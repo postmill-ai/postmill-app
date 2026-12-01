@@ -289,16 +289,35 @@ describe('HeyGenService', () => {
     expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
   });
 
-  it('rejects unsupported portrait formats before any HeyGen upload call', async () => {
+  it.each(['webp', 'gif', 'avif', 'bmp', 'tiff', ''])('rejects unsupported portrait format %s before any HeyGen upload call', async (ext) => {
     const { service, fileService } = makeService();
-    fileService.getFileById.mockResolvedValue({ id: 'photo-webp', path: 'portrait.webp', folderId: null });
+    fileService.getFileById.mockResolvedValue({ id: 'photo-unsupported', path: ext ? `portrait.${ext}` : 'portrait', folderId: null });
 
     await expect(service.createTalkingPhotoVideo('org-1', 'user-1', {
-      fileId: 'photo-webp',
+      fileId: 'photo-unsupported',
       voiceId: 'voice-1',
       inputText: 'Hello',
     })).rejects.toThrow('supports PNG and JPEG');
     expect(mockSafeFetch).not.toHaveBeenCalled();
+  });
+
+  it('uploads a JPEG portrait with the JPEG content type and filename', async () => {
+    const { service, fileService } = makeService();
+    fileService.getFileById.mockResolvedValue({ id: 'photo-jpg', path: 'portrait.jpg', folderId: null });
+    mockSafeFetch
+      .mockResolvedValueOnce(json({ data: { asset_id: 'asset-jpg' } }))
+      .mockResolvedValueOnce(json({ data: { video_id: 'video-jpg' } }));
+
+    await service.createTalkingPhotoVideo('org-1', 'user-1', {
+      fileId: 'photo-jpg',
+      voiceId: 'voice-1',
+      inputText: 'Hello from JPEG',
+    });
+
+    const form = mockSafeFetch.mock.calls[0][1].body as FormData;
+    const file = form.get('file') as File;
+    expect(file.type).toBe('image/jpeg');
+    expect(file.name).toBe('talking-photo.jpeg');
   });
 
   it('uses only translation languages available on the current plan when supplied', async () => {

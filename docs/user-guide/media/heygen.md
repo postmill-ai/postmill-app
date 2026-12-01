@@ -20,7 +20,7 @@ or language. Expiring voice-preview URLs are not held in the server-side catalog
 | Tab | What it does |
 |---|---|
 | **Storyboard** | Multi-scene avatar video. Each scene picks an avatar, a voice, a script, and an optional background (a solid color, or an image/video from `/files`). Scenes can be reordered, and every scene needs an avatar, voice, and script before you can generate. |
-| **Talking Photo** | Upload a portrait from `/files`; Postmill creates a HeyGen v3 asset and animates it speaking a script you provide, with a chosen voice and output dimension (16:9, 9:16, or 1:1). |
+| **Talking Photo** | Upload a PNG or JPEG portrait from `/files` (other formats are rejected before upload); Postmill creates a HeyGen v3 asset and animates it speaking a script you provide, with a chosen voice and output dimension (16:9, 9:16, or 1:1). |
 | **Translate** | Submits a source video from `/files` for AI dubbing into one or more target languages, picked from HeyGen's live list of supported languages. The source must be a HeyGen-reachable URL. One `AIMediaJob` is created per target language. |
 | **Voiceover** | Text-to-speech only — generates a voiced audio clip (no avatar) from a script and voice, saved into your audio files. |
 

@@ -9,6 +9,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { VoicePicker } from './voice-picker';
 import { HeyGenVoice } from './use-heygen';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 interface TalkingPhotoProps {
   voices: HeyGenVoice[];
@@ -62,13 +63,17 @@ export const TalkingPhoto: FC<TalkingPhotoProps> = ({ voices, onGenerated }) => 
         }),
       });
       if (!res.ok) {
-        toaster.show(t('heygen_failed_to_start_render', 'Failed to start the render'), 'warning');
+        const message = await readErrorMessage(res, t('heygen_failed_to_start_render', 'Failed to start the render'));
+        toaster.show(message, 'warning');
         return;
       }
       toaster.show(t('heygen_talking_photo_started_track_queue', 'Talking photo started — track it in the queue'), 'success');
       onGenerated();
-    } catch {
-      toaster.show(t('heygen_failed_to_start_render', 'Failed to start the render'), 'warning');
+    } catch (err) {
+      toaster.show(
+        err instanceof Error && err.message ? err.message : t('heygen_failed_to_start_render', 'Failed to start the render'),
+        'warning'
+      );
     } finally {
       setGenerating(false);
     }

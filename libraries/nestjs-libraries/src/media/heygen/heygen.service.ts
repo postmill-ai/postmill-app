@@ -354,7 +354,7 @@ export class HeyGenService {
       : await this._storage.getLocalAdapterForOrg(orgId, true);
     const buffer = await adapter.readFile(file.path);
     const ext = (file.path.split('.').pop() || '').toLowerCase();
-    const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const mime = ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext || 'unknown'}`;
     return { buffer, mime };
   }
 
