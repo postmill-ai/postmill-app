@@ -16,7 +16,13 @@ import {
   mediaUpstreamFailure,
   isTransientStatus,
 } from '@postmill-ai/provider-kernel';
-import { generateHeyGenTts, pollHeyGenTts } from './tts';
+import { generateHeyGenTts } from './tts';
+import {
+  heyGenHeaders,
+  heyGenVideoOutput,
+  listHeyGenAvatarLooks,
+  listHeyGenVoices,
+} from './v3';
 
 interface HeyGenGenerateResponse {
   data?: { video_id?: string };
@@ -27,15 +33,16 @@ interface HeyGenStatusResponse {
     status?: string;
     video_url?: string;
     duration?: number;
-    error?: { message?: string };
+    failure_message?: string;
   };
 }
 
 interface HeyGenTranslateStatusResponse {
   data?: {
     status?: string;
-    url?: string;
-    message?: string;
+    video_url?: string;
+    duration?: number;
+    failure_message?: string;
   };
 }
 
@@ -67,25 +74,18 @@ export class HeyGenAdapter implements MediaProviderAdapter {
   private _headers(options?: MediaCredentialOptions): Record<string, string> {
     const apiKey = resolveApiKey(options);
     if (!apiKey) throw new Error('HeyGen API key is required');
-    return {
-      accept: 'application/json',
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-    };
+    return heyGenHeaders(apiKey);
   }
 
   async generateImage(_prompt: string, _options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
     throw new Error('HeyGen does not support image generation');
   }
 
-  // Validate the key with a cheap authenticated GET (the voice catalog, ~200ms)
-  // so the Settings → Media "Test connection" doesn't fall back to image
-  // generation. Do NOT use /v2/avatars here: that catalog is enormous (3.9MB,
-  // 45s+ observed) and blows the default outbound timeout, falsely failing
-  // valid keys.
+  // Validate the key with HeyGen's free authenticated account probe so the
+  // Settings → Media "Test connection" never starts a render or downloads a catalog.
   async testConnection(options?: MediaCredentialOptions): Promise<{ ok: boolean; message: string }> {
     try {
-      const res = await this._fetch('https://api.heygen.com/v2/voices', { headers: this._headers(options) });
+      const res = await this._fetch('https://api.heygen.com/v3/users/me', { headers: this._headers(options) });
       if (res.ok) return { ok: true, message: 'Connection successful' };
       if (res.status === 401 || res.status === 403) return { ok: false, message: 'Invalid HeyGen API key' };
       return { ok: false, message: `HeyGen returned ${res.status}` };
@@ -105,35 +105,20 @@ export class HeyGenAdapter implements MediaProviderAdapter {
   async listModels(operation: MediaOperation, options?: MediaCredentialOptions): Promise<MediaModelOption[]> {
     if (operation !== 'video') return [];
     try {
-      // The avatar catalog is huge (3.9MB, 45s+ observed) — extend the budget.
-      const res = await this._fetch('https://api.heygen.com/v2/avatars', { headers: this._headers(options), timeoutMs: 120_000 });
-      if (!res.ok) return [];
-      const body = (await res.json()) as {
-        data?: { avatars?: { avatar_id?: string; avatar_name?: string }[] };
-      };
-      const avatars = body?.data?.avatars;
-      if (!Array.isArray(avatars)) return [];
-      return avatars
-        .filter((a) => a && typeof a.avatar_id === 'string' && a.avatar_id.length > 0)
-        .map((a) => ({ id: a.avatar_id as string, label: a.avatar_name || (a.avatar_id as string) }));
+      const looks = await listHeyGenAvatarLooks(this._fetch, options);
+      return looks.map((look) => ({ id: look.id, label: look.name }));
     } catch {
       return [];
     }
   }
 
   async listVoices(options?: MediaCredentialOptions): Promise<Array<{ id: string; label: string; previewUrl?: string }>> {
-    const res = await this._fetch('https://api.heygen.com/v2/voices', { headers: this._headers(options) });
-    if (!res.ok) throw await mediaUpstreamError(this, res, 'audio');
-    const body = (await res.json()) as {
-      data?: { voices?: Array<{ voice_id?: string; name?: string; preview_audio?: string }> };
-    };
-    return (body.data?.voices || [])
-      .filter((voice) => !!voice.voice_id)
-      .map((voice) => ({
-        id: voice.voice_id!,
-        label: voice.name || voice.voice_id!,
-        previewUrl: voice.preview_audio,
-      }));
+    const voices = await listHeyGenVoices(this._fetch, options);
+    return voices.map((voice) => ({
+      id: voice.id,
+      label: voice.name,
+      previewUrl: voice.previewUrl || undefined,
+    }));
   }
 
   async textToSpeech(text: string, options?: MediaGenerateOptions): Promise<Buffer> {
@@ -155,19 +140,31 @@ export class HeyGenAdapter implements MediaProviderAdapter {
   }
 
   private async _submitAvatar(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
-    const res = await this._fetch('https://api.heygen.com/v2/video/generate', {
+    // The avatar IS the model for HeyGen: the Media Defaults dropdown lists
+    // avatar looks via listModels, and the resolved default's `model` arrives here.
+    const avatarId = options?.avatarId ?? options?.model;
+    if (!avatarId) throw new Error('HeyGen avatar is required');
+    const size = options?.size?.match(/^(\d+)x(\d+)$/);
+    const aspectRatio = options?.aspectRatio || {
+      wide: '16:9',
+      tall: '9:16',
+      square: '1:1',
+    }[options?.aspect || ''];
+    const output = size
+      ? heyGenVideoOutput({ width: Number(size[1]), height: Number(size[2]) })
+      : aspectRatio && ['16:9', '9:16', '4:5', '5:4', '1:1'].includes(aspectRatio)
+        ? { aspect_ratio: aspectRatio }
+        : {};
+
+    const res = await this._fetch('https://api.heygen.com/v3/videos', {
       method: 'POST',
       headers: this._headers(options),
       body: JSON.stringify({
-        video_inputs: [
-          {
-            // The avatar IS the model for HeyGen: the Media Defaults dropdown lists
-            // account avatars via listModels, and the resolved default's `model`
-            // arrives here as the avatar to render.
-            character: { type: 'avatar', avatar_id: options?.avatarId ?? options?.model },
-            voice: { type: 'text', input_text: prompt },
-          },
-        ],
+        type: 'avatar',
+        avatar_id: avatarId,
+        script: prompt,
+        ...(options?.voiceId || options?.voice ? { voice_id: options.voiceId || options.voice } : {}),
+        ...output,
         ...(options?.webhookUrl ? { callback_url: options.webhookUrl } : {}),
       }),
     });
@@ -205,7 +202,7 @@ export class HeyGenAdapter implements MediaProviderAdapter {
   }
 
   private async _pollVideo(videoId: string, options?: MediaCredentialOptions): Promise<MediaPollResult> {
-    const res = await this._fetch(`https://api.heygen.com/v1/video_status.get?video_id=${encodeURIComponent(videoId)}`, {
+    const res = await this._fetch(`https://api.heygen.com/v3/videos/${encodeURIComponent(videoId)}`, {
       headers: this._headers(options),
     });
 
@@ -224,14 +221,12 @@ export class HeyGenAdapter implements MediaProviderAdapter {
         metadata: { provider: this.identifier, mime: 'video/mp4', durationSeconds: data.duration },
       };
     }
-    if (data?.status === 'failed') return { status: 'failed', error: mediaUpstreamFailure(this, undefined, data.error?.message) };
+    if (data?.status === 'failed') return { status: 'failed', error: mediaUpstreamFailure(this, undefined, data.failure_message) };
     return { status: 'pending' };
   }
 
-  // Video translation status — GET /v2/video_translate/{id}. Terminal status is
-  // `success` with a downloadable `url`; `failed` carries a message.
   private async _pollTranslate(translateId: string, options?: MediaCredentialOptions): Promise<MediaPollResult> {
-    const res = await this._fetch(`https://api.heygen.com/v2/video_translate/${encodeURIComponent(translateId)}`, {
+    const res = await this._fetch(`https://api.heygen.com/v3/video-translations/${encodeURIComponent(translateId)}`, {
       headers: this._headers(options),
     });
 
@@ -243,20 +238,23 @@ export class HeyGenAdapter implements MediaProviderAdapter {
     const { data } = (await res.json()) as HeyGenTranslateStatusResponse;
     const status = data?.status;
 
-    if (status === 'success') {
-      if (!data?.url) return { status: 'failed', error: 'HeyGen translation completed without a URL' };
+    if (status === 'completed') {
+      if (!data?.video_url) return { status: 'failed', error: 'HeyGen translation completed without a URL' };
       return {
         status: 'completed',
-        artifactUrl: data.url,
-        metadata: { provider: this.identifier, mime: 'video/mp4' },
+        artifactUrl: data.video_url,
+        metadata: { provider: this.identifier, mime: 'video/mp4', durationSeconds: data.duration },
       };
     }
-    if (status === 'failed') return { status: 'failed', error: mediaUpstreamFailure(this, undefined, data?.message || 'Translation failed') };
+    if (status === 'failed') return { status: 'failed', error: mediaUpstreamFailure(this, undefined, data?.failure_message || 'Translation failed') };
     return { status: 'pending' };
   }
 
-  private async _pollTts(audioId: string, options?: MediaCredentialOptions): Promise<MediaPollResult> {
-    return pollHeyGenTts(this._fetch, audioId, options);
+  private async _pollTts(_audioId: string, _options?: MediaCredentialOptions): Promise<MediaPollResult> {
+    return {
+      status: 'failed',
+      error: 'HeyGen no longer supports this legacy asynchronous audio job; resubmit the voiceover',
+    };
   }
 }
 

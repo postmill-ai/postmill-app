@@ -1,54 +1,96 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeyGenService } from './heygen.service';
 
-const mockSubmitHeyGenTts = vi.fn();
+const { mockSubmitHeyGenTts, mockSafeFetch, mockRedisGet, mockRedisSet } = vi.hoisted(() => ({
+  mockSubmitHeyGenTts: vi.fn(),
+  mockSafeFetch: vi.fn(),
+  mockRedisGet: vi.fn(),
+  mockRedisSet: vi.fn(),
+}));
 
-vi.mock('@postmill-ai/provider-heygen/v1', () => ({
+vi.mock('@postmill-ai/provider-heygen/v1', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@postmill-ai/provider-heygen/v1')>()),
   submitHeyGenTts: (...args: any[]) => mockSubmitHeyGenTts(...args),
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
-  ioRedis: { get: vi.fn(), set: vi.fn() },
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: (...args: any[]) => mockSafeFetch(...args),
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: { get: mockRedisGet, set: mockRedisSet },
+}));
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 function makeService() {
+  let jobNumber = 0;
   const job = {
     id: 'job-1',
     organizationId: 'org-1',
     provider: 'heygen',
-    operation: 'audio',
+    operation: 'avatar',
     folderId: 'folder-1',
   };
   const orgMediaProviderSettings = {
     getConfigForProvider: vi.fn().mockResolvedValue({ credentials: { apiKey: 'heygen-key' }, version: 'v1' }),
   };
   const lifecycle = {
-    createPendingJob: vi.fn().mockResolvedValue(job),
+    createPendingJob: vi.fn().mockImplementation(async (input) => ({
+      ...job,
+      id: `job-${++jobNumber}`,
+      operation: input.operation,
+      folderId: input.folderId,
+    })),
     completeJob: vi.fn().mockResolvedValue(true),
-    attachProviderJob: vi.fn(),
+    attachProviderJob: vi.fn().mockResolvedValue(undefined),
+    webhookUrlFor: vi.fn().mockImplementation((jobId: string) => `https://postmill.example/media-jobs/webhook/${jobId}/token`),
     failJob: vi.fn().mockResolvedValue(undefined),
+  };
+  const fileService = {
+    getFileById: vi.fn().mockImplementation(async (_orgId: string, fileId: string) => ({
+      id: fileId,
+      path: fileId === 'photo-1' ? 'photo.png' : 'video.mp4',
+      folderId: null,
+    })),
+  };
+  const storageAdapter = {
+    readFile: vi.fn().mockResolvedValue(Buffer.from('image-bytes')),
+    getFileUrl: vi.fn().mockReturnValue('https://cdn.postmill.example/source.mp4'),
+  };
+  const storage = {
+    getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
+    resolveAdapterForFolder: vi.fn(),
   };
   const service = new HeyGenService(
     orgMediaProviderSettings as never,
     lifecycle as never,
     {} as never,
-    {} as never,
-    {} as never,
+    storage as never,
+    fileService as never,
   );
-  return { service, job, lifecycle };
+  return { service, lifecycle, fileService, storageAdapter };
 }
 
-describe('HeyGenService voiceover', () => {
+describe('HeyGenService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSafeFetch.mockReset();
+    mockRedisGet.mockResolvedValue(null);
+    mockRedisSet.mockResolvedValue('OK');
     mockSubmitHeyGenTts.mockResolvedValue({
       artifactUrl: 'https://cdn.heygen/voice.mp3',
       durationSeconds: 2.5,
     });
   });
 
-  it('completes the job directly from the speech API audio URL instead of attaching a poll id', async () => {
-    const { service, job, lifecycle } = makeService();
+  it('completes voiceover directly from the v3 speech API audio URL', async () => {
+    const { service, lifecycle } = makeService();
 
     await expect(service.textToSpeech('org-1', 'user-1', {
       voiceId: 'voice-1',
@@ -62,12 +104,234 @@ describe('HeyGenService voiceover', () => {
       text: 'Fresh coffee, beautifully brewed.',
     });
     expect(lifecycle.completeJob).toHaveBeenCalledWith(
-      job,
+      expect.objectContaining({ id: 'job-1' }),
       'https://cdn.heygen/voice.mp3',
       { provider: 'heygen', mime: 'audio/mpeg', durationSeconds: 2.5 },
       'folder-1',
     );
     expect(lifecycle.attachProviderJob).not.toHaveBeenCalled();
     expect(lifecycle.failJob).not.toHaveBeenCalled();
+  });
+
+  it('maps v3 avatar looks into the existing picker response and caches it', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockResolvedValue(json({
+      data: [{ id: 'look-1', name: 'Ann', gender: 'female', preview_image_url: 'https://cdn.heygen/ann.jpg', status: 'completed' }],
+      has_more: false,
+    }));
+
+    await expect(service.listAvatars('org-1')).resolves.toEqual({
+      avatars: [{ avatarId: 'look-1', name: 'Ann', gender: 'female', previewImageUrl: 'https://cdn.heygen/ann.jpg' }],
+      talkingPhotos: [],
+    });
+    expect(mockSafeFetch).toHaveBeenCalledWith(
+      'https://api.heygen.com/v3/avatars/looks?limit=50',
+      expect.objectContaining({ timeoutMs: 120_000 }),
+    );
+    expect(mockRedisSet).toHaveBeenCalledWith('heygen:v3:avatars:org-1', expect.any(String), 'EX', 3600);
+  });
+
+  it('maps active private and public v3 voices into the existing picker response', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockImplementation((url) => {
+      const type = new URL(String(url)).searchParams.get('type');
+      return Promise.resolve(json({
+        data: [{
+          voice_id: type === 'private' ? 'voice-private' : 'voice-public',
+          name: type === 'private' ? 'Private voice' : 'Public voice',
+          language: 'en',
+          status: 'ACTIVE',
+          preview_audio_url: 'https://cdn.heygen/preview.wav',
+        }],
+        has_more: false,
+      }));
+    });
+
+    const result = await service.listVoices('org-1');
+
+    expect(result.voices).toEqual([
+      {
+        voiceId: 'voice-private',
+        name: 'Private voice',
+        language: 'en',
+        gender: null,
+        previewAudio: 'https://cdn.heygen/preview.wav',
+        supportPause: false,
+        emotionSupport: false,
+      },
+      expect.objectContaining({ voiceId: 'voice-public', name: 'Public voice' }),
+    ]);
+    expect(mockSafeFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('submits a v3 studio storyboard with mapped scenes, backgrounds, output, and callback', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-1', status: 'pending' } }));
+
+    await expect(service.createAvatarVideo('org-1', 'user-1', {
+      title: 'Launch',
+      dimension: { width: 720, height: 1280 },
+      folderId: 'folder-1',
+      scenes: [
+        {
+          avatarId: 'look-1',
+          voiceId: 'voice-1',
+          inputText: 'Scene one',
+          background: { type: 'color', color: '#112233' },
+        },
+        {
+          avatarId: 'look-2',
+          voiceId: 'voice-2',
+          inputText: 'Scene two',
+          background: { type: 'image', fileId: 'background-1' },
+        },
+      ],
+    })).resolves.toEqual({ jobId: 'job-1' });
+
+    expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockSafeFetch.mock.calls[0];
+    expect(url).toBe('https://api.heygen.com/v3/videos');
+    expect(JSON.parse(init.body)).toEqual({
+      type: 'studio',
+      scenes: [
+        {
+          type: 'avatar_video',
+          input: {
+            type: 'avatar',
+            avatar_id: 'look-1',
+            script: 'Scene one',
+            voice_id: 'voice-1',
+            background: { type: 'color', color: '#112233' },
+          },
+        },
+        {
+          type: 'avatar_video',
+          input: {
+            type: 'avatar',
+            avatar_id: 'look-2',
+            script: 'Scene two',
+            voice_id: 'voice-2',
+            background: { type: 'image', source: { type: 'url', url: 'https://cdn.postmill.example/source.mp4' } },
+          },
+        },
+      ],
+      aspect_ratio: '9:16',
+      resolution: '720p',
+      title: 'Launch',
+      callback_url: 'https://postmill.example/media-jobs/webhook/job-1/token',
+      callback_id: 'job-1',
+    });
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+    expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-1', 'org-1');
+  });
+
+  it('rejects legacy-only storyboard options before creating a job or calling HeyGen', async () => {
+    const { service, lifecycle } = makeService();
+
+    await expect(service.createAvatarVideo('org-1', 'user-1', {
+      scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello', speed: 1.2 }],
+    })).rejects.toThrow('not supported');
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+  });
+
+  it('uploads a talking photo as a v3 multipart asset and creates exactly one image video job', async () => {
+    const { service, lifecycle, storageAdapter } = makeService();
+    mockSafeFetch
+      .mockResolvedValueOnce(json({ data: { asset_id: 'asset-1', url: 'https://cdn.heygen/asset', mime_type: 'image/png', size_bytes: 11 } }))
+      .mockResolvedValueOnce(json({ data: { video_id: 'video-photo', status: 'pending' } }));
+
+    await expect(service.createTalkingPhotoVideo('org-1', 'user-1', {
+      fileId: 'photo-1',
+      voiceId: 'voice-1',
+      inputText: 'Hello from a photo',
+      dimension: { width: 1080, height: 1080 },
+      folderId: 'folder-1',
+    })).resolves.toEqual({ jobId: 'job-1' });
+
+    expect(storageAdapter.readFile).toHaveBeenCalledWith('photo.png');
+    const [uploadUrl, uploadInit] = mockSafeFetch.mock.calls[0];
+    expect(uploadUrl).toBe('https://api.heygen.com/v3/assets');
+    expect(uploadInit.headers).toEqual({ accept: 'application/json', 'x-api-key': 'heygen-key' });
+    expect(uploadInit.body).toBeInstanceOf(FormData);
+    expect(uploadInit.body.get('file')).toBeInstanceOf(Blob);
+
+    const [videoUrl, videoInit] = mockSafeFetch.mock.calls[1];
+    expect(videoUrl).toBe('https://api.heygen.com/v3/videos');
+    expect(JSON.parse(videoInit.body)).toEqual({
+      type: 'image',
+      image: { type: 'asset_id', asset_id: 'asset-1' },
+      script: 'Hello from a photo',
+      voice_id: 'voice-1',
+      aspect_ratio: '1:1',
+      resolution: '1080p',
+      callback_url: 'https://postmill.example/media-jobs/webhook/job-1/token',
+      callback_id: 'job-1',
+    });
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+    expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-photo', 'org-1');
+  });
+
+  it('does not create a talking-photo ledger job when asset upload fails', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ error: { message: 'invalid image' } }, 400));
+
+    await expect(service.createTalkingPhotoVideo('org-1', 'user-1', {
+      fileId: 'photo-1',
+      voiceId: 'voice-1',
+      inputText: 'Hello',
+    })).rejects.toThrow('upload failed (400)');
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+  });
+
+  it('uses only translation languages available on the current plan when supplied', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockResolvedValue(json({
+      data: { languages: ['English', 'Hindi (India)'], available_on_current_plan: ['English'] },
+    }));
+
+    await expect(service.listTranslateLanguages('org-1')).resolves.toEqual({ languages: ['English'] });
+    expect(mockSafeFetch.mock.calls[0][0]).toBe('https://api.heygen.com/v3/video-translations/languages');
+  });
+
+  it('maps one v3 translation id per language and preserves separate Postmill jobs', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockImplementation((_url, init) => {
+      const language = JSON.parse(init.body).output_languages[0];
+      return Promise.resolve(json({ data: { video_translation_ids: [language === 'Spanish' ? 'tr-es' : 'tr-fr'] } }));
+    });
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      fileId: 'video-1',
+      languages: ['Spanish', 'French'],
+      folderId: 'folder-1',
+    })).resolves.toEqual({
+      jobs: [{ language: 'Spanish', jobId: 'job-1' }, { language: 'French', jobId: 'job-2' }],
+    });
+
+    expect(mockSafeFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockSafeFetch.mock.calls[0][1].body)).toEqual({
+      video: { type: 'url', url: 'https://cdn.postmill.example/source.mp4' },
+      output_languages: ['Spanish'],
+      title: 'translate-Spanish',
+      callback_url: 'https://postmill.example/media-jobs/webhook/job-1/token',
+      callback_id: 'job-1',
+    });
+    expect(lifecycle.attachProviderJob).toHaveBeenNthCalledWith(1, 'job-1', 'translate:tr-es', 'org-1');
+    expect(lifecycle.attachProviderJob).toHaveBeenNthCalledWith(2, 'job-2', 'translate:tr-fr', 'org-1');
+  });
+
+  it('retains successful translation jobs when another language fails to start', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch
+      .mockResolvedValueOnce(json({ error: { message: 'unsupported' } }, 400))
+      .mockResolvedValueOnce(json({ data: { video_translation_ids: ['tr-fr'] } }));
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      url: 'https://cdn.postmill.example/source.mp4',
+      languages: ['Spanish', 'French'],
+    })).resolves.toEqual({ jobs: [{ language: 'French', jobId: 'job-2' }] });
+    expect(lifecycle.failJob).toHaveBeenCalledTimes(1);
+    expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-2', 'translate:tr-fr', 'org-1');
   });
 });
