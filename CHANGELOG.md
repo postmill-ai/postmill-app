@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Dependency patches for cross-spawn (Windows batch-file command injection) and engine.io (unhandled upgrade-request DoS).
+- Dependency patches for cross-spawn (Windows batch-file command injection), engine.io (unhandled upgrade-request DoS), websocket-driver, and ws (WebSocket denial-of-service advisories).
 
 ## [1.5.0] - 2026-11-11
 
