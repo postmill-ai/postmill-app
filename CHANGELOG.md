@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **HeyGen API v3 migration (#481):** the free connection test now uses `GET /v3/users/me` instead of the retired v2 voice catalog. Avatar/voice catalogs, avatar and multi-scene video creation, talking-photo asset upload, translation, polling, and synchronous MP3 speech now use current v3 endpoints and request/response schemas. Existing organization credentials, media defaults, and Postmill API contracts remain unchanged.
 
+### Security
+
+- Dependency patches for cross-spawn (Windows batch-file command injection) and engine.io (unhandled upgrade-request DoS).
+
 ## [1.5.0] - 2026-11-11
 
 ### Added

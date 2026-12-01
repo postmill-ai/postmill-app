@@ -98,9 +98,13 @@ overrides:
   # TLS cert validation bypass (GHSA-vmh5-mc38-953g), direct dependency; GHSA-rfgv-xxqx-mfg5 /
   # GHSA-vp8m-p9jh-q5pm raise the floor to 8.10.2. Same major.
   'undici@>=8.0.0 <8.10.2': '>=8.10.2 <9'
-  # engine.io >=6.6.0 <6.6.10: high protocol-revision-mismatch DoS (GHSA-2gc4-cqfq-p2gv),
-  # pulled by apps/backend socket.io. Bump to patched 6.6.x (same major).
-  'engine.io@>=6.6.0 <6.6.10': '>=6.6.10 <7'
+  # engine.io >=6.6.0 <6.6.12: high protocol-revision-mismatch and unhandled-upgrade-error
+  # DoS (GHSA-2gc4-cqfq-p2gv, GHSA-v775-f652-7rv6), pulled by apps/backend socket.io.
+  # Bump to patched 6.6.x (same major).
+  'engine.io@>=6.6.0 <6.6.12': '>=6.6.12 <7'
+  # cross-spawn >=7.0.0 <7.1.0: critical Windows batch-file command injection
+  # (GHSA-ghv9-86vm-4v8m), pulled by eslint and @swc/cli. Bump to patched 7.1.x.
+  'cross-spawn@>=7.0.0 <7.1.0': '>=7.1.0 <8'
   # @xhmikosr/decompress >=11.0.0 <=11.1.3: critical (GHSA-hrh2-vp3x-79xf), pulled by @swc/cli
   # (dev tooling). Bump to patched 11.1.4 (same major).
   '@xhmikosr/decompress@>=11.0.0 <11.1.4': '>=11.1.4 <12'
