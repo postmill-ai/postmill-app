@@ -96,7 +96,7 @@ Adapters receive decrypted credentials at call time and never store or log them.
 
 ### Media defaults reach generation
 
-The default an org picks in Settings → Content → Media Defaults is honored end-to-end: `AiMediaService._resolveDefaultForOperation` returns the resolved default's `model` **and** `settings` on the default candidate, and every generation call site (image, video, audio, avatar, TTS/STT, upscale, bg-remove, inpaint) forwards them as `options.model` / `options.input` — the fields adapters already read. For **HeyGen** the "model" is the account avatar: the adapter's live `listModels` enumerates `GET /v2/avatars` and `generateVideo` maps `options.model` → `avatar_id`, so the Media Defaults dropdown doubles as the avatar picker.
+The default an org picks in Settings → Content → Media Defaults is honored end-to-end: `AiMediaService._resolveDefaultForOperation` returns the resolved default's `model` **and** `settings` on the default candidate, and every generation call site (image, video, audio, avatar, TTS/STT, upscale, bg-remove, inpaint) forwards them as `options.model` / `options.input` — the fields adapters already read. For **HeyGen** the "model" is the account avatar look: the adapter's live `listModels` paginates `GET /v3/avatars/looks` and `generateAvatar` maps `options.model` → `avatar_id`, so the Media Defaults dropdown doubles as the avatar picker.
 
 ---
 

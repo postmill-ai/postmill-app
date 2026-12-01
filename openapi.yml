@@ -8666,10 +8666,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - HeyGen Studio
   /media/heygen/translate-languages:
@@ -13551,14 +13547,6 @@ components:
       properties:
         avatarId:
           type: string
-        talkingPhotoId:
-          type: string
-        avatarStyle:
-          type: string
-        scale:
-          type: number
-          minimum: 0.1
-          maximum: 2
         voiceId:
           type: string
         inputText:
@@ -13567,7 +13555,7 @@ components:
         speed:
           type: number
           minimum: 0.5
-          maximum: 2
+          maximum: 1.5
         background:
           $ref: "#/components/schemas/SceneBackgroundDto"
       required:

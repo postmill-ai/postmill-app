@@ -8,12 +8,18 @@ import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { redactError } from '@postmill-ai/provider-kernel';
-import { submitHeyGenTts } from '@postmill-ai/provider-heygen/v1';
+import {
+  heyGenHeaders,
+  heyGenVideoOutput,
+  listHeyGenAvatarLooks,
+  listHeyGenVoices,
+  submitHeyGenTts,
+} from '@postmill-ai/provider-heygen/v1';
 
 const BASE = 'https://api.heygen.com';
 
-// Avatar/voice catalogs are tied to the account (API key), not tenant content, and
-// change rarely — cache per-org for an hour to keep the pickers snappy.
+// The avatar catalog is tied to the account (API key), not tenant content, and
+// changes rarely — cache per-org for an hour to keep the picker snappy.
 const CATALOG_TTL_SECONDS = 60 * 60;
 
 // Default render size (16:9). The Studio sends an explicit dimension per generate.
@@ -21,9 +27,6 @@ const DEFAULT_DIMENSION = { width: 1280, height: 720 };
 
 export interface HeyGenScene {
   avatarId?: string;
-  talkingPhotoId?: string;
-  avatarStyle?: string;
-  scale?: number;
   voiceId: string;
   inputText: string;
   speed?: number;
@@ -35,27 +38,6 @@ export interface CreateAvatarVideoParams {
   dimension?: { width: number; height: number };
   title?: string;
   folderId?: string | null;
-}
-
-interface HeyGenAvatarsResponse {
-  data?: {
-    avatars?: Array<{ avatar_id?: string; avatar_name?: string; gender?: string; preview_image_url?: string }>;
-    talking_photos?: Array<{ talking_photo_id?: string; talking_photo_name?: string; preview_image_url?: string }>;
-  };
-}
-
-interface HeyGenVoicesResponse {
-  data?: {
-    voices?: Array<{
-      voice_id?: string;
-      name?: string;
-      language?: string;
-      gender?: string;
-      preview_audio?: string;
-      support_pause?: boolean;
-      emotion_support?: boolean;
-    }>;
-  };
 }
 
 interface HeyGenGenerateResponse {
@@ -91,11 +73,7 @@ export class HeyGenService {
   }
 
   private _headers(apiKey: string): Record<string, string> {
-    return {
-      accept: 'application/json',
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-    };
+    return heyGenHeaders(apiKey);
   }
 
   async getStatus(orgId: string): Promise<{ configured: boolean }> {
@@ -104,40 +82,23 @@ export class HeyGenService {
     return { configured: !!key };
   }
 
-  // ── Catalogs (cached) ──
+  // ── Catalogs ──
 
   async listAvatars(orgId: string) {
-    const cacheKey = `heygen:avatars:${orgId}`;
+    const cacheKey = `heygen:v3:avatars:${orgId}`;
     const cached = await ioRedis.get(cacheKey);
     if (cached) return JSON.parse(cached);
 
     const apiKey = await this._getApiKey(orgId);
-    // HeyGen's avatar catalog is huge (3.9MB / 45s+ observed on a real account)
-    // — the default 30s outbound budget 500s this route. Results are cached for
-    // an hour below, so the extended budget is paid once per hour at most.
-    const res = await safeFetch(`${BASE}/v2/avatars`, {
-      headers: this._headers(apiKey),
-      timeoutMs: 120_000,
-    });
-    if (!res.ok) throw new ForbiddenException(`HeyGen avatars request failed (${res.status})`);
-    const { data } = (await res.json()) as HeyGenAvatarsResponse;
-
+    const looks = await listHeyGenAvatarLooks((url, init) => safeFetch(String(url), init), { apiKey });
     const result = {
-      avatars: (data?.avatars || [])
-        .filter((a) => a.avatar_id)
-        .map((a) => ({
-          avatarId: a.avatar_id,
-          name: a.avatar_name || a.avatar_id,
-          gender: a.gender || null,
-          previewImageUrl: a.preview_image_url || null,
-        })),
-      talkingPhotos: (data?.talking_photos || [])
-        .filter((tp) => tp.talking_photo_id)
-        .map((tp) => ({
-          talkingPhotoId: tp.talking_photo_id,
-          name: tp.talking_photo_name || tp.talking_photo_id,
-          previewImageUrl: tp.preview_image_url || null,
-        })),
+      avatars: looks.map((look) => ({
+        avatarId: look.id,
+        name: look.name,
+        gender: look.gender,
+        previewImageUrl: look.previewImageUrl,
+      })),
+      talkingPhotos: [],
     };
 
     await ioRedis.set(cacheKey, JSON.stringify(result), 'EX', CATALOG_TTL_SECONDS);
@@ -145,30 +106,21 @@ export class HeyGenService {
   }
 
   async listVoices(orgId: string) {
-    const cacheKey = `heygen:voices:${orgId}`;
-    const cached = await ioRedis.get(cacheKey);
-    if (cached) return JSON.parse(cached);
-
+    // v3 preview URLs can expire, so do not serve them from the one-hour catalog cache.
     const apiKey = await this._getApiKey(orgId);
-    const res = await safeFetch(`${BASE}/v2/voices`, { headers: this._headers(apiKey) });
-    if (!res.ok) throw new ForbiddenException(`HeyGen voices request failed (${res.status})`);
-    const { data } = (await res.json()) as HeyGenVoicesResponse;
-
+    const voices = await listHeyGenVoices((url, init) => safeFetch(String(url), init), { apiKey });
     const result = {
-      voices: (data?.voices || [])
-        .filter((v) => v.voice_id)
-        .map((v) => ({
-          voiceId: v.voice_id,
-          name: v.name || v.voice_id,
-          language: v.language || null,
-          gender: v.gender || null,
-          previewAudio: v.preview_audio || null,
-          supportPause: !!v.support_pause,
-          emotionSupport: !!v.emotion_support,
-        })),
+      voices: voices.map((voice) => ({
+        voiceId: voice.id,
+        name: voice.name,
+        language: voice.language,
+        gender: voice.gender,
+        previewAudio: voice.previewUrl,
+        supportPause: false,
+        emotionSupport: false,
+      })),
     };
 
-    await ioRedis.set(cacheKey, JSON.stringify(result), 'EX', CATALOG_TTL_SECONDS);
     return result;
   }
 
@@ -183,11 +135,30 @@ export class HeyGenService {
       throw new ForbiddenException('At least one scene is required');
     }
 
-    const { key: apiKey, version } = await this._getConfig(orgId);
-    const videoInputs = await Promise.all(
-      params.scenes.map((scene) => this._buildVideoInput(orgId, scene)),
+    const scenes = await Promise.all(
+      params.scenes.map(async (scene) => ({
+        type: 'avatar_video',
+        input: await this._buildVideoInput(orgId, scene),
+      })),
     );
+    return this._createVideoJob(orgId, userId, {
+      folderId: params.folderId,
+      inputJson: JSON.stringify({ scenes: params.scenes, dimension: params.dimension, title: params.title }),
+    }, {
+      type: 'studio',
+      scenes,
+      ...heyGenVideoOutput(params.dimension || DEFAULT_DIMENSION),
+      ...(params.title ? { title: params.title } : {}),
+    });
+  }
 
+  private async _createVideoJob(
+    orgId: string,
+    userId: string,
+    params: { folderId?: string | null; inputJson: string },
+    payload: Record<string, unknown>,
+  ): Promise<{ jobId: string }> {
+    const { key: apiKey, version } = await this._getConfig(orgId);
     // Create the ledger row first so the completion webhook can be addressed to it.
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
@@ -197,20 +168,18 @@ export class HeyGenService {
       model: 'heygen',
       version,
       folderId: params.folderId,
-      inputJson: JSON.stringify({ scenes: params.scenes, dimension: params.dimension, title: params.title }),
+      inputJson: params.inputJson,
     });
 
     const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
 
     try {
-      const res = await safeFetch(`${BASE}/v2/video/generate`, {
+      const res = await safeFetch(`${BASE}/v3/videos`, {
         method: 'POST',
         headers: this._headers(apiKey),
         body: JSON.stringify({
-          video_inputs: videoInputs,
-          dimension: params.dimension || DEFAULT_DIMENSION,
-          ...(params.title ? { title: params.title } : {}),
-          ...(webhook ? { callback_url: webhook } : {}),
+          ...payload,
+          ...(webhook ? { callback_url: webhook, callback_id: job.id } : {}),
         }),
       });
 
@@ -237,30 +206,38 @@ export class HeyGenService {
     userId: string,
     params: { fileId: string; voiceId: string; inputText: string; dimension?: { width: number; height: number }; title?: string; folderId?: string | null },
   ): Promise<{ jobId: string }> {
-    const talkingPhotoId = await this._uploadTalkingPhoto(orgId, params.fileId);
-    return this.createAvatarVideo(orgId, userId, {
-      title: params.title,
-      dimension: params.dimension,
+    const assetId = await this._uploadTalkingPhoto(orgId, params.fileId);
+    return this._createVideoJob(orgId, userId, {
       folderId: params.folderId,
-      scenes: [{ talkingPhotoId, voiceId: params.voiceId, inputText: params.inputText }],
+      inputJson: JSON.stringify({ ...params, assetId }),
+    }, {
+      type: 'image',
+      image: { type: 'asset_id', asset_id: assetId },
+      script: params.inputText,
+      voice_id: params.voiceId,
+      ...heyGenVideoOutput(params.dimension || DEFAULT_DIMENSION),
+      ...(params.title ? { title: params.title } : {}),
     });
   }
 
-  // Upload a /files image to HeyGen to mint a talking_photo_id. HeyGen's upload host
-  // takes the raw image bytes with the real content-type.
   private async _uploadTalkingPhoto(orgId: string, fileId: string): Promise<string> {
     const apiKey = await this._getApiKey(orgId);
     const { buffer, mime } = await this._readFileBytes(orgId, fileId);
+    if (mime !== 'image/png' && mime !== 'image/jpeg') {
+      throw new ForbiddenException('HeyGen Talking Photo supports PNG and JPEG images; convert the portrait before uploading');
+    }
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(buffer)], { type: mime }), `talking-photo.${mime.split('/')[1] || 'jpeg'}`);
 
-    const res = await safeFetch('https://upload.heygen.com/v1/talking_photo', {
+    const res = await safeFetch(`${BASE}/v3/assets`, {
       method: 'POST',
-      headers: { 'x-api-key': apiKey, 'content-type': mime },
-      body: buffer,
+      headers: { accept: 'application/json', 'x-api-key': apiKey },
+      body: form,
     });
     if (!res.ok) throw new ForbiddenException(`HeyGen talking-photo upload failed (${res.status}): ${redactError(await res.text())}`);
-    const body = (await res.json()) as { data?: { talking_photo_id?: string } };
-    const id = body.data?.talking_photo_id;
-    if (!id) throw new ForbiddenException('HeyGen returned no talking_photo_id');
+    const body = (await res.json()) as { data?: { asset_id?: string } };
+    const id = body.data?.asset_id;
+    if (!id) throw new ForbiddenException('HeyGen returned no asset_id');
     return id;
   }
 
@@ -306,15 +283,15 @@ export class HeyGenService {
   // ── Video translation ──
 
   async listTranslateLanguages(orgId: string): Promise<{ languages: string[] }> {
-    const cacheKey = `heygen:translate-langs:${orgId}`;
+    const cacheKey = `heygen:v3:translate-langs:${orgId}`;
     const cached = await ioRedis.get(cacheKey);
     if (cached) return JSON.parse(cached);
 
     const apiKey = await this._getApiKey(orgId);
-    const res = await safeFetch(`${BASE}/v2/video_translate/target_languages`, { headers: this._headers(apiKey) });
+    const res = await safeFetch(`${BASE}/v3/video-translations/languages`, { headers: this._headers(apiKey) });
     if (!res.ok) throw new ForbiddenException(`HeyGen languages request failed (${res.status})`);
-    const body = (await res.json()) as { data?: { languages?: string[] } };
-    const result = { languages: body.data?.languages || [] };
+    const body = (await res.json()) as { data?: { languages?: string[]; available_on_current_plan?: string[] | null } };
+    const result = { languages: body.data?.available_on_current_plan ?? body.data?.languages ?? [] };
     await ioRedis.set(cacheKey, JSON.stringify(result), 'EX', CATALOG_TTL_SECONDS);
     return result;
   }
@@ -344,14 +321,20 @@ export class HeyGenService {
         inputJson: JSON.stringify({ source: sourceUrl, language }),
       });
       try {
-        const res = await safeFetch(`${BASE}/v2/video_translate/translate`, {
+        const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
+        const res = await safeFetch(`${BASE}/v3/video-translations`, {
           method: 'POST',
           headers: this._headers(apiKey),
-          body: JSON.stringify({ video_url: sourceUrl, output_language: language, title: `translate-${language}` }),
+          body: JSON.stringify({
+            video: { type: 'url', url: sourceUrl },
+            output_languages: [language],
+            title: `translate-${language}`,
+            ...(webhook ? { callback_url: webhook, callback_id: job.id } : {}),
+          }),
         });
         if (!res.ok) throw new Error(`HeyGen translation failed: ${redactError(await res.text())}`);
-        const body = (await res.json()) as { data?: { video_translate_id?: string } };
-        const id = body.data?.video_translate_id;
+        const body = (await res.json()) as { data?: { video_translation_ids?: string[] } };
+        const id = body.data?.video_translation_ids?.[0];
         if (!id) throw new Error('HeyGen returned no translation id');
         await this._lifecycle.attachProviderJob(job.id, `translate:${id}`, orgId);
         jobs.push({ language, jobId: job.id });
@@ -371,38 +354,23 @@ export class HeyGenService {
       : await this._storage.getLocalAdapterForOrg(orgId, true);
     const buffer = await adapter.readFile(file.path);
     const ext = (file.path.split('.').pop() || '').toLowerCase();
-    const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const mime = ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext || 'unknown'}`;
     return { buffer, mime };
   }
 
   private async _buildVideoInput(orgId: string, scene: HeyGenScene): Promise<Record<string, unknown>> {
-    if (!scene.avatarId && !scene.talkingPhotoId) {
-      throw new ForbiddenException('Each scene needs an avatar or a talking photo');
+    if (!scene.avatarId) {
+      throw new ForbiddenException('Each scene needs an avatar');
     }
     if (!scene.voiceId) throw new ForbiddenException('Each scene needs a voice');
     if (!scene.inputText?.trim()) throw new ForbiddenException('Each scene needs a script');
 
-    const character = scene.talkingPhotoId
-      ? {
-          type: 'talking_photo',
-          talking_photo_id: scene.talkingPhotoId,
-          ...(scene.scale ? { scale: scene.scale } : {}),
-        }
-      : {
-          type: 'avatar',
-          avatar_id: scene.avatarId,
-          ...(scene.avatarStyle ? { avatar_style: scene.avatarStyle } : {}),
-          ...(scene.scale ? { scale: scene.scale } : {}),
-        };
-
     const input: Record<string, unknown> = {
-      character,
-      voice: {
-        type: 'text',
-        voice_id: scene.voiceId,
-        input_text: scene.inputText,
-        ...(scene.speed ? { speed: scene.speed } : {}),
-      },
+      type: 'avatar',
+      avatar_id: scene.avatarId,
+      script: scene.inputText,
+      voice_id: scene.voiceId,
+      ...(scene.speed !== undefined ? { voice_settings: { speed: scene.speed } } : {}),
     };
 
     const background = await this._buildBackground(orgId, scene.background);
@@ -417,11 +385,11 @@ export class HeyGenService {
   ): Promise<Record<string, unknown> | null> {
     if (!background) return null;
     if (background.type === 'color') {
-      return background.color ? { type: 'color', value: background.color } : null;
+      return background.color ? { type: 'color', color: background.color } : null;
     }
     if (background.fileId) {
       const url = await this._resolvePublicUrl(orgId, background.fileId);
-      return { type: background.type, url };
+      return { type: background.type, source: { type: 'url', url } };
     }
     return null;
   }

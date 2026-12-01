@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **HeyGen API v3 migration (#481):** the free connection test now uses `GET /v3/users/me` instead of the retired v2 voice catalog. Avatar/voice catalogs, avatar and multi-scene video creation, talking-photo asset upload, translation, polling, and synchronous MP3 speech now use current v3 endpoints and request/response schemas. No credential or database migration is required. For direct Storyboard API callers, `speed` maps to `voice_settings.speed` with HeyGen's 0.5–1.5 range; retired `talkingPhotoId`, `avatarStyle`, and `scale` fields are no longer accepted. Talking Photo accepts PNG and JPEG portraits and rejects other formats before upload.
+
+### Security
+
+- Dependency patches for cross-spawn (Windows batch-file command injection), engine.io (unhandled upgrade-request DoS), websocket-driver, and ws (WebSocket denial-of-service advisories).
+
 ## [1.5.0] - 2026-11-11
 
 ### Added
