@@ -162,6 +162,8 @@ describe('HeyGenService', () => {
       expect.objectContaining({ voiceId: 'voice-public', name: 'Public voice' }),
     ]);
     expect(mockSafeFetch).toHaveBeenCalledTimes(2);
+    expect(mockRedisGet).not.toHaveBeenCalled();
+    expect(mockRedisSet).not.toHaveBeenCalled();
   });
 
   it('submits a v3 studio storyboard with mapped scenes, backgrounds, output, and callback', async () => {
@@ -225,14 +227,17 @@ describe('HeyGenService', () => {
     expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-1', 'org-1');
   });
 
-  it('rejects legacy-only storyboard options before creating a job or calling HeyGen', async () => {
-    const { service, lifecycle } = makeService();
+  it('maps supported storyboard speed into v3 voice_settings', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-speed', status: 'pending' } }));
 
-    await expect(service.createAvatarVideo('org-1', 'user-1', {
+    await service.createAvatarVideo('org-1', 'user-1', {
       scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello', speed: 1.2 }],
-    })).rejects.toThrow('not supported');
-    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
-    expect(mockSafeFetch).not.toHaveBeenCalled();
+    });
+
+    expect(JSON.parse(mockSafeFetch.mock.calls[0][1].body).scenes[0].input).toMatchObject({
+      voice_settings: { speed: 1.2 },
+    });
   });
 
   it('uploads a talking photo as a v3 multipart asset and creates exactly one image video job', async () => {
@@ -282,6 +287,18 @@ describe('HeyGenService', () => {
       inputText: 'Hello',
     })).rejects.toThrow('upload failed (400)');
     expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsupported portrait formats before any HeyGen upload call', async () => {
+    const { service, fileService } = makeService();
+    fileService.getFileById.mockResolvedValue({ id: 'photo-webp', path: 'portrait.webp', folderId: null });
+
+    await expect(service.createTalkingPhotoVideo('org-1', 'user-1', {
+      fileId: 'photo-webp',
+      voiceId: 'voice-1',
+      inputText: 'Hello',
+    })).rejects.toThrow('supports PNG and JPEG');
+    expect(mockSafeFetch).not.toHaveBeenCalled();
   });
 
   it('uses only translation languages available on the current plan when supplied', async () => {

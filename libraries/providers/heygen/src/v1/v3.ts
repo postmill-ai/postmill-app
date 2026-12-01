@@ -7,7 +7,6 @@ import {
 
 const PROVIDER = { identifier: 'heygen', name: 'HeyGen' } as const;
 const API_BASE = 'https://api.heygen.com';
-const MAX_CATALOG_PAGES = 100;
 const CATALOG_TIMEOUT_MS = 120_000;
 
 export interface HeyGenAvatarLook {
@@ -57,7 +56,7 @@ async function listCatalogPages<T>(
   const seenTokens = new Set<string>();
   let token: string | null = null;
 
-  for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
+  while (true) {
     const params = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '');
     if (token) params.set('token', token);
     const res = await fetch(`${API_BASE}${path.split('?')[0]}?${params.toString()}`, {
@@ -80,8 +79,6 @@ async function listCatalogPages<T>(
     seenTokens.add(body.next_token);
     token = body.next_token;
   }
-
-  throw new Error('HeyGen catalog exceeded the pagination limit');
 }
 
 export async function listHeyGenAvatarLooks(
@@ -158,7 +155,7 @@ export async function listHeyGenVoices(
 
 export function heyGenVideoOutput(dimension?: HeyGenDimension): {
   aspect_ratio: '16:9' | '9:16' | '4:5' | '5:4' | '1:1';
-  resolution: '720p' | '1080p' | '4k';
+  resolution: '720p' | '1080p';
 } {
   const { width, height } = dimension || { width: 1280, height: 720 };
   const ratio = width / height;
@@ -175,6 +172,7 @@ export function heyGenVideoOutput(dimension?: HeyGenDimension): {
   const shortEdge = Math.min(width, height);
   return {
     aspect_ratio: aspect.value,
-    resolution: shortEdge > 1080 ? '4k' : shortEdge > 720 ? '1080p' : '720p',
+    // Cap at 1080p until the selected avatar/image engine is known to support 4k.
+    resolution: shortEdge > 720 ? '1080p' : '720p',
   };
 }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { makeCtx, res } from '@postmill-ai/provider-kernel/testing/media-int-helpers';
 import { heygenMediaModule } from './media.adapter';
+import { heyGenVideoOutput, listHeyGenAvatarLooks } from './v3';
 
 // UNVERIFIED vs live key: recorded fixtures follow HeyGen's official v3 OpenAPI schemas.
 // No network. The stub ctx.fetch records each request and returns the documented response shape.
@@ -318,6 +319,48 @@ describe('heygen media adapter (v3 avatar video, translation, and speech)', () =
       error: expect.stringContaining('resubmit the voiceover'),
     });
     expect(recs).toHaveLength(0);
+  });
+
+  it('rejects a repeated catalog cursor instead of looping forever', async () => {
+    const { ctx } = makeCtx(() => res({
+      data: [{ id: 'av-1', name: 'Ann', status: 'completed' }],
+      has_more: true,
+      next_token: 'same-token',
+    }));
+
+    await expect(listHeyGenAvatarLooks(ctx.fetch, { apiKey: 'k' })).rejects.toThrow('repeated pagination token');
+  });
+
+  it('rejects a malformed catalog response instead of returning partial data', async () => {
+    const { ctx } = makeCtx(() => res({ data: { looks: [] }, has_more: false }));
+
+    await expect(listHeyGenAvatarLooks(ctx.fetch, { apiKey: 'k' })).rejects.toThrow('invalid catalog response');
+  });
+
+  it('continues past 100 catalog pages and returns the complete usable list', async () => {
+    const { recs, ctx } = makeCtx((url) => {
+      const token = new URL(url).searchParams.get('token');
+      const page = token ? Number(token) : 0;
+      return res({
+        data: [{ id: `av-${page}`, name: `Avatar ${page}`, status: 'completed' }],
+        has_more: page < 100,
+        next_token: page < 100 ? String(page + 1) : null,
+      });
+    });
+
+    const looks = await listHeyGenAvatarLooks(ctx.fetch, { apiKey: 'k' });
+
+    expect(looks).toHaveLength(101);
+    expect(looks[100].id).toBe('av-100');
+    expect(recs).toHaveLength(101);
+  });
+
+  it('maps all supported aspect ratios and caps output at 1080p without assuming 4k support', () => {
+    expect(heyGenVideoOutput({ width: 800, height: 1000 })).toEqual({ aspect_ratio: '4:5', resolution: '1080p' });
+    expect(heyGenVideoOutput({ width: 1000, height: 800 })).toEqual({ aspect_ratio: '5:4', resolution: '1080p' });
+    expect(heyGenVideoOutput({ width: 1280, height: 720 })).toEqual({ aspect_ratio: '16:9', resolution: '720p' });
+    expect(heyGenVideoOutput({ width: 721, height: 721 })).toEqual({ aspect_ratio: '1:1', resolution: '1080p' });
+    expect(heyGenVideoOutput({ width: 4096, height: 4096 })).toEqual({ aspect_ratio: '1:1', resolution: '1080p' });
   });
 
   it('requires an explicit voice and preserves TTS upstream errors', async () => {

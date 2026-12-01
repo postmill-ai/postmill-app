@@ -18,8 +18,8 @@ import {
 
 const BASE = 'https://api.heygen.com';
 
-// Avatar/voice catalogs are tied to the account (API key), not tenant content, and
-// change rarely — cache per-org for an hour to keep the pickers snappy.
+// The avatar catalog is tied to the account (API key), not tenant content, and
+// changes rarely — cache per-org for an hour to keep the picker snappy.
 const CATALOG_TTL_SECONDS = 60 * 60;
 
 // Default render size (16:9). The Studio sends an explicit dimension per generate.
@@ -27,9 +27,6 @@ const DEFAULT_DIMENSION = { width: 1280, height: 720 };
 
 export interface HeyGenScene {
   avatarId?: string;
-  talkingPhotoId?: string;
-  avatarStyle?: string;
-  scale?: number;
   voiceId: string;
   inputText: string;
   speed?: number;
@@ -85,7 +82,7 @@ export class HeyGenService {
     return { configured: !!key };
   }
 
-  // ── Catalogs (cached) ──
+  // ── Catalogs ──
 
   async listAvatars(orgId: string) {
     const cacheKey = `heygen:v3:avatars:${orgId}`;
@@ -109,10 +106,7 @@ export class HeyGenService {
   }
 
   async listVoices(orgId: string) {
-    const cacheKey = `heygen:v3:voices:${orgId}`;
-    const cached = await ioRedis.get(cacheKey);
-    if (cached) return JSON.parse(cached);
-
+    // v3 preview URLs can expire, so do not serve them from the one-hour catalog cache.
     const apiKey = await this._getApiKey(orgId);
     const voices = await listHeyGenVoices((url, init) => safeFetch(String(url), init), { apiKey });
     const result = {
@@ -127,7 +121,6 @@ export class HeyGenService {
       })),
     };
 
-    await ioRedis.set(cacheKey, JSON.stringify(result), 'EX', CATALOG_TTL_SECONDS);
     return result;
   }
 
@@ -230,6 +223,9 @@ export class HeyGenService {
   private async _uploadTalkingPhoto(orgId: string, fileId: string): Promise<string> {
     const apiKey = await this._getApiKey(orgId);
     const { buffer, mime } = await this._readFileBytes(orgId, fileId);
+    if (mime !== 'image/png' && mime !== 'image/jpeg') {
+      throw new ForbiddenException('HeyGen Talking Photo supports PNG and JPEG images; convert the portrait before uploading');
+    }
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(buffer)], { type: mime }), `talking-photo.${mime.split('/')[1] || 'jpeg'}`);
 
@@ -363,23 +359,18 @@ export class HeyGenService {
   }
 
   private async _buildVideoInput(orgId: string, scene: HeyGenScene): Promise<Record<string, unknown>> {
-    if (scene.talkingPhotoId) {
-      throw new ForbiddenException('Legacy talking photo IDs are not supported by HeyGen API v3; use the Talking Photo flow');
-    }
     if (!scene.avatarId) {
       throw new ForbiddenException('Each scene needs an avatar');
     }
     if (!scene.voiceId) throw new ForbiddenException('Each scene needs a voice');
     if (!scene.inputText?.trim()) throw new ForbiddenException('Each scene needs a script');
-    if (scene.avatarStyle || scene.scale !== undefined || scene.speed !== undefined) {
-      throw new ForbiddenException('Avatar style, scale, and speed are not supported for HeyGen API v3 storyboard scenes');
-    }
 
     const input: Record<string, unknown> = {
       type: 'avatar',
       avatar_id: scene.avatarId,
       script: scene.inputText,
       voice_id: scene.voiceId,
+      ...(scene.speed !== undefined ? { voice_settings: { speed: scene.speed } } : {}),
     };
 
     const background = await this._buildBackground(orgId, scene.background);

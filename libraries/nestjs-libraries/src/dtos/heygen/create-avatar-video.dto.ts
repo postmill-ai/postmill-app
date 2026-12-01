@@ -33,20 +33,6 @@ export class HeyGenSceneDto {
   @IsString()
   avatarId?: string;
 
-  @IsOptional()
-  @IsString()
-  talkingPhotoId?: string;
-
-  @IsOptional()
-  @IsString()
-  avatarStyle?: string;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0.1)
-  @Max(2)
-  scale?: number;
-
   @IsString()
   voiceId!: string;
 
@@ -57,7 +43,7 @@ export class HeyGenSceneDto {
   @IsOptional()
   @IsNumber()
   @Min(0.5)
-  @Max(2)
+  @Max(1.5)
   speed?: number;
 
   @IsOptional()

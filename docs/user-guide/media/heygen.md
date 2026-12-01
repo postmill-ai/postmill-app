@@ -10,9 +10,10 @@ For shared visual-generation routing, HeyGen is **avatar-only**: its catalog dec
 `text-to-speech` and `video-avatar`, so it supports avatar and talking-photo workflows, not ordinary
 text-to-video or image-to-video generation. It therefore does not appear as an ordinary visual
 provider in the Designer. HeyGen is also available as a voiceover provider, including for faceless
-product videos with separate visual and narration tracks. Avatar pickers load the account's avatar
-catalog with an extended 120-second budget (the catalog is large); voice pickers list voices in
-batches of 50 with a **Show more** button and a search box that filters by name or language.
+product videos with separate visual and narration tracks. Avatar pickers follow the v3 catalog's
+cursor pages, allowing up to 120 seconds per request; voice pickers list freshly read active private
+and public voices in batches of 50 with a **Show more** button and a search box that filters by name
+or language. Expiring voice-preview URLs are not held in the server-side catalog cache.
 
 ## Four tabs
 
@@ -64,4 +65,4 @@ See [Media Studios](./index) for the render-queue/hand-off flow shared across st
 - [Settings](../settings) — configuring the HeyGen media provider and its storage destination.
 
 ---
-> Verified against v1.6.0
+> Verified against v1.5.0

@@ -37,15 +37,6 @@ interface HeyGenStatusResponse {
   };
 }
 
-interface HeyGenTranslateStatusResponse {
-  data?: {
-    status?: string;
-    video_url?: string;
-    duration?: number;
-    failure_message?: string;
-  };
-}
-
 // 2.1 — a 429/5xx on a status poll is transient: THROW so the lifecycle retries the render
 // rather than permanently failing a job whose generation may still be fine. 4xx / a
 // provider-reported terminal state stays a returned { status: 'failed' }.
@@ -235,7 +226,7 @@ export class HeyGenAdapter implements MediaProviderAdapter {
       if (isTransientStatus(res.status)) throw new Error(`HeyGen translate poll transient error ${res.status}: ${body.slice(0, 200)}`);
       return { status: 'failed', error: mediaUpstreamFailure(this, res.status, body) };
     }
-    const { data } = (await res.json()) as HeyGenTranslateStatusResponse;
+    const { data } = (await res.json()) as HeyGenStatusResponse;
     const status = data?.status;
 
     if (status === 'completed') {
