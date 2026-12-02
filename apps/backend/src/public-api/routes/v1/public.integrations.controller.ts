@@ -44,7 +44,6 @@ import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
 const PUBLIC_POSTS_MAX_LIMIT = 100;
