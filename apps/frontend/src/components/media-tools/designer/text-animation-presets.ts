@@ -171,7 +171,7 @@ export const TEXT_ANIMATION_PRESETS: TextAnimationPreset[] = [
     category: 'emphasis',
     loop: true,
     keyframes: [
-      { tMs: 0, props: { rotation: -8 }, ease: 'easeInOut' as EaseType },
+      { tMs: 0, props: { rotation: 0 }, ease: 'easeInOut' as EaseType },
       { tMs: 250, props: { rotation: 6 }, ease: 'easeInOut' as EaseType },
       { tMs: 500, props: { rotation: -3 }, ease: 'easeInOut' as EaseType },
       { tMs: 750, props: { rotation: 0 }, ease: 'easeInOut' as EaseType },
@@ -425,6 +425,20 @@ export const clearTextAnimationCategory = (
     textReveal: category === 'entrance' ? undefined : clip.textReveal,
   };
 };
+
+export const setTextAnimationLoop = (
+  clip: AnimationClip,
+  category: AnimationPresetCategory,
+  loop: boolean
+): Pick<VideoClip, 'keyframes'> => ({
+  keyframes: (clip.keyframes ?? []).map((frame) => {
+    if (frame.animationPreset?.category !== category) return frame;
+    const animationPreset = { ...frame.animationPreset };
+    if (loop) animationPreset.loop = true;
+    else delete animationPreset.loop;
+    return { ...frame, animationPreset };
+  }),
+});
 
 /** Apply one category without merging its values into another category's frames. */
 export const buildTextAnimationUpdate = (

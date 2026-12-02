@@ -80,9 +80,11 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
     if (!candidate || !variationId || busy) return;
     setBusy(true);
     setError('');
+    retainedRef.current = true;
     try {
       const applied = await onApply(candidate, variationId);
       if (!applied) {
+        retainedRef.current = false;
         discardedRef.current = candidate;
         setCandidate(null);
         setError(t('designer_product_scene_outdated', 'The design changed before this scene could be applied. Please generate it again.'));
@@ -91,6 +93,8 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
       retainedRef.current = true;
       onCancel();
     } catch (cause) {
+      retainedRef.current = false;
+      if (!mountedRef.current) discard(candidate);
       setError((cause as Error)?.message || t('designer_product_scene_failed', 'Product background generation failed'));
     } finally {
       setBusy(false);

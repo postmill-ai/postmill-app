@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { seedChildren } from './seed-copy';
 import type { DesignerElement } from './designer-doc.schema';
+import { computeMediaDraw } from './media-geometry';
 
 describe('seedChildren rich-text reflow', () => {
   it('scales explicit run sizes without mutating the source children', () => {
@@ -57,7 +58,7 @@ describe('seedChildren rich-text reflow', () => {
       id: 'masked-photo', type: 'image', src: '/photo.png',
       x: 40, y: 80, width: 400, height: 200,
       naturalWidth: 1600, naturalHeight: 900,
-      crop: { x: 100, y: 50, width: 1200, height: 700 },
+      crop: { x: 300, y: 50, width: 600, height: 600 },
       fitMode: 'contain', mask,
       rotation: 0, opacity: 1, locked: false, hidden: false,
     };
@@ -72,8 +73,59 @@ describe('seedChildren rich-text reflow', () => {
     expect(copy.fitMode).toBe('cover');
     expect(copy.crop).toBeUndefined();
     expect(copy.focalPoint).toBeDefined();
+    const draw = computeMediaDraw({
+      sourceWidth: 1600, sourceHeight: 900,
+      targetWidth: copy.width, targetHeight: copy.height,
+      crop: copy.crop, fitMode: copy.fitMode, focalPoint: copy.focalPoint,
+    });
+    expect(draw.destination).toEqual({ x: 0, y: 0, width: copy.width, height: copy.height });
+    expect(draw.source.x + draw.source.width / 2).toBeCloseTo(600, 6);
     expect(source.fitMode).toBe('contain');
     expect(source.crop).toBeDefined();
+  });
+
+  it('normalizes an unmasked cover crop without letterboxing or losing its centre', () => {
+    const source: DesignerElement = {
+      id: 'cropped-photo', type: 'image', src: '/photo.png',
+      x: 40, y: 80, width: 400, height: 200,
+      naturalWidth: 1600, naturalHeight: 900,
+      crop: { x: 300, y: 50, width: 600, height: 600 }, fitMode: 'cover',
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    };
+
+    const [copy] = seedChildren(
+      [source], { width: 1080, height: 1080 },
+      { width: 1080, height: 1920, formatId: 'ig-story' }, () => undefined
+    );
+    const draw = computeMediaDraw({
+      sourceWidth: 1600, sourceHeight: 900,
+      targetWidth: copy.width, targetHeight: copy.height,
+      crop: copy.crop, fitMode: copy.fitMode, focalPoint: copy.focalPoint,
+    });
+
+    expect(copy.crop).toBeUndefined();
+    expect(draw.destination).toEqual({ x: 0, y: 0, width: copy.width, height: copy.height });
+    expect(draw.source.x + draw.source.width / 2).toBeCloseTo(600, 6);
+  });
+
+  it('preserves a painted product mask and its aspect ratio across ad sizes', () => {
+    const source: DesignerElement = {
+      id: 'product', type: 'image', src: '/product.png', maskSrc: '/product-mask.png',
+      x: 40, y: 80, width: 440, height: 550,
+      naturalWidth: 800, naturalHeight: 1000, fitMode: 'cover',
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    };
+
+    const [copy] = seedChildren(
+      [source], { width: 1080, height: 1080 },
+      { width: 1080, height: 1920, formatId: 'ig-story' }, () => undefined
+    );
+
+    expect(copy.width / copy.height).toBeCloseTo(source.width / source.height, 6);
+    expect(copy.width).toBe(440);
+    expect(copy.height).toBe(550);
+    expect(copy.maskSrc).toBe('/product-mask.png');
+    expect(copy.y).toBe(356);
   });
 
   it('preserves contain for an unmasked image', () => {

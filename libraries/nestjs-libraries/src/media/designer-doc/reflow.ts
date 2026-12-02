@@ -2,6 +2,7 @@ import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/soci
 import { getEnforcedSafeZones } from './safe-zones';
 import type { DesignerBackground, DesignerElement } from './designer-doc.schema';
 import { subjectPointToFocalPoint } from './focal-point';
+import { computeCoverCrop } from './media-geometry';
 import { scalePathNodes } from './path-geometry';
 
 // Scale (natW × natH) down to fit inside (maxW × maxH) using a single uniform
@@ -521,7 +522,7 @@ export const computeTextStackBoxes = (
 const coverFocalPoint = (
   el: Pick<
     DesignerElement,
-    'subjectPoint' | 'naturalWidth' | 'naturalHeight' | 'focalPoint'
+    'subjectPoint' | 'naturalWidth' | 'naturalHeight' | 'focalPoint' | 'crop'
   >,
   boxW: number,
   boxH: number
@@ -534,6 +535,24 @@ const coverFocalPoint = (
       boxW,
       boxH
     );
+  }
+  if (el.crop && el.naturalWidth && el.naturalHeight) {
+    const sourceWindow = computeCoverCrop(
+      el.naturalWidth,
+      el.naturalHeight,
+      boxW,
+      boxH,
+      { x: 0.5, y: 0.5 }
+    );
+    const focalAxis = (start: number, size: number, sourceSize: number, windowSize: number) => {
+      const slack = sourceSize - windowSize;
+      if (slack <= 0) return 0.5;
+      return Math.min(1, Math.max(0, (start + size / 2 - windowSize / 2) / slack));
+    };
+    return {
+      x: focalAxis(el.crop.x, el.crop.width, el.naturalWidth, sourceWindow.width),
+      y: focalAxis(el.crop.y, el.crop.height, el.naturalHeight, sourceWindow.height),
+    };
   }
   return el.focalPoint || { x: 0.5, y: 0.5 };
 };
@@ -602,6 +621,8 @@ export const smartReflow = (
     : deriveAnchor(el, source);
   let newW: number;
   let newH: number;
+  let paintedMaskOffsetX = 0;
+  let paintedMaskOffsetY = 0;
   const result: Partial<DesignerElement> = { anchor };
 
   // A shape that spans (≈) the full source canvas on an axis — split-panel
@@ -678,13 +699,22 @@ export const smartReflow = (
       // the full target here turned partial-area covers — e.g. a split-panel
       // image column — into full-canvas backgrounds on seeded outputs,
       // burying the panel and copy under the image.
-      newW = scaleDim(el.width, scaleX);
-      newH = scaleDim(el.height, scaleY);
+      const frameW = scaleDim(el.width, scaleX);
+      const frameH = scaleDim(el.height, scaleY);
+      newW = frameW;
+      newH = frameH;
+      if (el.maskSrc) {
+        const uniformScale = Math.min(frameW / el.width, frameH / el.height);
+        newW = scaleDim(el.width, uniformScale);
+        newH = scaleDim(el.height, uniformScale);
+        paintedMaskOffsetX = Math.round((frameW - newW) / 2);
+        paintedMaskOffsetY = Math.round((frameH - newH) / 2);
+      }
       result.width = newW;
       result.height = newH;
       result.fitMode = mode;
       result.focalPoint = coverFocalPoint(el, newW, newH);
-      if (el.mask) result.crop = undefined;
+      if (!el.maskSrc && el.crop && !el.groupId) result.crop = undefined;
     } else if (mode === 'contain') {
       if (perAxis) {
         // Full-canvas contain media keeps the established target fit. Its frame
@@ -805,8 +835,8 @@ export const smartReflow = (
       ? Math.round((target.height - newH) / 2)
       : Math.max(0, Math.min(Math.round(el.y * scaleY), target.height - newH));
   } else if (perAxis) {
-    x = Math.round(el.x * scaleX);
-    y = Math.round(el.y * scaleY);
+    x = Math.round(el.x * scaleX) + paintedMaskOffsetX;
+    y = Math.round(el.y * scaleY) + paintedMaskOffsetY;
   } else if (groupBox) {
     x = Math.round(
       (container

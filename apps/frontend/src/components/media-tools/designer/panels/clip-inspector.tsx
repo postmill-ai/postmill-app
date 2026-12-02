@@ -11,7 +11,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import type { VideoClip } from '../designer.store';
-import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, clearTextAnimationCategory, matchTextAnimationPresets } from '../text-animation-presets';
+import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, clearTextAnimationCategory, matchTextAnimationPresets, setTextAnimationLoop } from '../text-animation-presets';
 import { GraphEditor, GRAPH_PROPS } from '../graph-editor';
 import { keyframeIdentityMatches, PROP_DOT_COLORS, type ClipKeyframe } from '../keyframe-props';
 import { SmartFilterList } from './smart-filter-list';
@@ -1814,6 +1814,18 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
               </div>
             </div>
           ))}
+          {keyframes.some((frame) => frame.animationPreset?.category === 'emphasis') && (
+            <label className="flex items-center gap-2 px-1 py-1 text-[11px] text-textColor">
+              <input
+                type="checkbox"
+                checked={keyframes.filter((frame) => frame.animationPreset?.category === 'emphasis')
+                  .every((frame) => frame.animationPreset?.loop === true)}
+                onChange={(event) => updateClip(setTextAnimationLoop(clip, 'emphasis', event.target.checked))}
+                className="h-3.5 w-3.5 accent-designerAccent"
+              />
+              {translate('designer_animation_repeat', 'Repeat animation')}
+            </label>
+          )}
           <button
             type="button"
             disabled={!keyframes.length && !clip.textReveal}

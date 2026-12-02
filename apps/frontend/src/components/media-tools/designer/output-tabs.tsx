@@ -233,7 +233,10 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const [removedFormat, setRemovedFormat] = useState<RemovedFormatState | null>(null);
   const compatiblePresets = Object.values(CHANNEL_GROUPS).filter((group) =>
     mode === 'video' ? group.mode === 'video' : group.mode !== 'video'
-  ).flatMap((group) => group.presets).filter((preset) => preset.id !== 'custom');
+  ).flatMap((group) => group.presets).filter((preset) =>
+    preset.id !== 'custom' && preset.id !== 'custom-video' &&
+    !outputs.some((output) => output.formatId === preset.id)
+  );
   const compatibleIds = compatiblePresets.map((preset) => preset.id);
   const selectedCompatibleCount = compatibleIds.filter((id) => pendingFormats.has(id)).length;
   const allCompatibleSelected = compatibleIds.length > 0 && selectedCompatibleCount === compatibleIds.length;

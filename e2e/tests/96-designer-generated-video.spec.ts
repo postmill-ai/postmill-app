@@ -3797,7 +3797,17 @@ test.describe('Designer KAN-51 and format workflows', () => {
     const mocks = new DesignerMocks();
     mocks.directImageTools = true;
     mocks.doc = staticCropDoc();
-    mocks.doc.outputs[0].children![0].src = CUTOUT_SOURCE_URL;
+    const product = mocks.doc.outputs[0].children![0];
+    product.src = CUTOUT_SOURCE_URL;
+    mocks.doc.outputs[0].children = [
+      { ...product, id: 'old-background', src: ASYMMETRIC_URL, x: 0, y: 0, width: 400, height: 300 },
+      {
+        id: 'headline', type: 'text', text: 'Visible headline', x: 40, y: 180,
+        width: 300, height: 60, rotation: 0, opacity: 1, locked: false, hidden: false,
+        fontSize: 32, fontFamily: 'Inter', fill: '#ffffff',
+      },
+      product,
+    ];
     await mocks.install(page);
     await openStaticDesigner(page, mocks);
     await fitDesignerCanvas(page);
@@ -3811,24 +3821,43 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await page.getByAltText('Background variation 2', { exact: true }).click();
     await page.getByRole('button', { name: 'Apply result', exact: true }).click();
 
-    await expect.poll(() => mocks.doc.outputs[0].children?.length).toBe(2);
+    await expect.poll(() => mocks.doc.outputs[0].children?.length).toBe(4);
     expect(mocks.backgroundRemovalPosts).toHaveLength(1);
     expect(mocks.directImagePosts.filter((post) => post.path === '/media/inpaint')).toHaveLength(3);
-    expect(mocks.doc.outputs[0].children![1]).toMatchObject({
+    expect(mocks.doc.outputs[0].children!.map((element) => element.id)).toEqual([
+      'old-background', mocks.doc.outputs[0].children![1].id, 'headline', 'static-image',
+    ]);
+    expect(mocks.doc.outputs[0].children![1].fitMode).toBe('cover');
+    expect(mocks.doc.outputs[0].children![3]).toMatchObject({
       id: 'static-image', src: CUTOUT_SOURCE_URL, originalSrc: CUTOUT_SOURCE_URL,
       maskEnabled: true,
     });
-    expect(mocks.doc.outputs[0].children![1].maskSrc).toContain('/mock-masks/');
+    expect(mocks.doc.outputs[0].children![3].maskSrc).toContain('/mock-masks/');
+
+    await page.getByRole('button', { name: 'Add format', exact: true }).click();
+    await page.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }).click();
+    await page.getByRole('button', { name: 'Add 1 format', exact: true }).click();
+    await expect.poll(() => mocks.doc.outputs.length).toBe(2);
+    const story = mocks.doc.outputs[1];
+    const storyBackground = story.children![1];
+    const storyProduct = story.children![3];
+    expect(storyBackground).toMatchObject({ width: 1080, height: 1920, fitMode: 'cover' });
+    expect(storyProduct.width! / storyProduct.height!).toBeCloseTo(2, 6);
+    expect(storyProduct.maskSrc).toContain('/mock-masks/');
+
     await saveDesign(page);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.konvajs-content').first()).toBeVisible({ timeout: 60_000 });
-    expect(mocks.doc.outputs[0].children).toHaveLength(2);
+    expect(mocks.doc.outputs[0].children).toHaveLength(4);
+    expect(mocks.doc.outputs[1].children![1].fitMode).toBe('cover');
+    expect(mocks.doc.outputs[1].children![3].width! / mocks.doc.outputs[1].children![3].height!).toBeCloseTo(2, 6);
     mocks.expectClean();
   });
 
   test('Select all creates every compatible channel format', async ({ page }) => {
     const mocks = new DesignerMocks();
     mocks.doc = staticCropDoc();
+    mocks.doc.outputs[0].formatId = 'ig-post';
     await mocks.install(page);
     await openStaticDesigner(page, mocks);
     await page.getByRole('button', { name: 'Add format', exact: true }).click();
@@ -3841,6 +3870,8 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await expect.poll(() => mocks.doc.outputs.length).toBe(count + 1);
     expect(mocks.doc.outputs.some((output) => output.formatId === 'ig-story')).toBe(true);
     expect(mocks.doc.outputs.some((output) => output.formatId === 'x-post')).toBe(true);
+    expect(mocks.doc.outputs.filter((output) => output.formatId === 'ig-post')).toHaveLength(1);
+    expect(new Set(mocks.doc.outputs.map((output) => output.formatId)).size).toBe(mocks.doc.outputs.length);
     mocks.expectClean();
   });
 
@@ -3864,6 +3895,27 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.konvajs-content').first()).toBeVisible({ timeout: 60_000 });
     expect(mocks.doc.outputs[1].children![0].fitMode).toBe('cover');
+    mocks.expectClean();
+  });
+
+  test('Add Formats fills an unmasked cover crop without letterboxing', async ({ page }) => {
+    const mocks = new DesignerMocks();
+    mocks.doc = staticCropDoc();
+    Object.assign(mocks.doc.outputs[0].children![0], {
+      fitMode: 'cover',
+      crop: { x: 0, y: 0, width: 8, height: 2 },
+      mask: undefined,
+    });
+    await mocks.install(page);
+    await openStaticDesigner(page, mocks);
+    await page.getByRole('button', { name: 'Add format', exact: true }).click();
+    await page.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }).click();
+    await page.getByRole('button', { name: 'Add 1 format', exact: true }).click();
+
+    await expect.poll(() => mocks.doc.outputs.length).toBe(2);
+    expect(mocks.doc.outputs[1].children![0].crop).toBeUndefined();
+    expect(mocks.doc.outputs[1].children![0].fitMode).toBe('cover');
+    expect(mocks.doc.outputs[1].children![0].focalPoint).toBeDefined();
     mocks.expectClean();
   });
 });
@@ -4024,6 +4076,67 @@ test.describe('Designer non-destructive cutout refinement', () => {
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 250, 150)).toEqual([0, 0, 255, 255]);
     await page.getByRole('button', { name: 'Show cutout', exact: true }).click();
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 150, 150)).toEqual([0, 0, 0, 255]);
+    mocks.expectClean();
+  });
+
+  test('keeps Restore and Erase under the pointer on a rotated and flipped static cutout', async ({ page }) => {
+    const mocks = new DesignerMocks();
+    mocks.doc = staticCropDoc();
+    delete mocks.doc.outputs[0].bg;
+    const image = mocks.doc.outputs[0].children![0];
+    Object.assign(image, {
+      src: CUTOUT_SOURCE_URL,
+      fileId: 'source-file',
+      originalSrc: CUTOUT_SOURCE_URL,
+      originalFileId: 'source-file',
+      naturalWidth: 8,
+      naturalHeight: 2,
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 300,
+      rotation: 30,
+      flipX: true,
+      flipY: true,
+      fitMode: 'fill',
+      crop: undefined,
+      focalPoint: undefined,
+    });
+    const documentPoint = (x: number, y: number) => {
+      const angle = 30 * Math.PI / 180;
+      const scaledX = 400 - x;
+      const scaledY = 300 - y;
+      return {
+        x: scaledX * Math.cos(angle) - scaledY * Math.sin(angle),
+        y: scaledX * Math.sin(angle) + scaledY * Math.cos(angle),
+      };
+    };
+    await mocks.install(page);
+    await openStaticDesigner(page, mocks);
+    await fitDesignerCanvas(page);
+    const center = documentPoint(200, 150);
+    const selection = await canvasDocumentPoint(page, 400, 300, center.x, center.y);
+    await page.mouse.click(selection.x, selection.y);
+
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
+    await page.getByRole('button', { name: 'Remove Background', exact: true }).click();
+    await page.getByRole('button', { name: 'Generate', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply result', exact: true }).click();
+    await expect.poll(() => mocks.doc.outputs[0].children![0].maskSrc).toContain('/mock-masks/');
+
+    const restore = documentPoint(250, 100);
+    await page.getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.getByRole('spinbutton', { name: 'Brush size', exact: true }).fill('500');
+    const restorePoint = await canvasDocumentPoint(page, 400, 300, restore.x, restore.y);
+    await page.mouse.click(restorePoint.x, restorePoint.y);
+    await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, restore.x, restore.y)).toEqual([0, 0, 255, 255]);
+
+    const erase = documentPoint(150, 100);
+    await page.getByRole('button', { name: 'Erase', exact: true }).click();
+    await page.getByRole('spinbutton', { name: 'Brush size', exact: true }).fill('500');
+    const erasePoint = await canvasDocumentPoint(page, 400, 300, erase.x, erase.y);
+    await page.mouse.click(erasePoint.x, erasePoint.y);
+    await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, erase.x, erase.y)).toEqual([0, 0, 0, 255]);
     mocks.expectClean();
   });
 

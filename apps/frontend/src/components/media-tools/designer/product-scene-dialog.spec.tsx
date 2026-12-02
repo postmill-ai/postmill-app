@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { act } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ProductSceneDialog } from './product-scene-dialog';
@@ -17,7 +17,6 @@ const candidate: ProductSceneCandidate = {
   historyIndex: 0,
   historyLength: 0,
   output: { width: 1080, height: 1080 },
-  beforePreviewUrl: 'data:image/jpeg;base64,before',
   variations: [1, 2, 3].map((number) => ({
     id: `variation-${number}`,
     backgroundUrl: `/scene-${number}.png`,
@@ -70,5 +69,87 @@ describe('ProductSceneDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Change settings' }));
     expect(onDiscard).toHaveBeenCalledWith(candidate);
     expect(screen.getByRole('button', { name: 'Generate 3 backgrounds' })).toBeTruthy();
+  });
+
+  it('retains the applied candidate if the dialog unmounts during Apply', async () => {
+    let resolveApply!: (applied: boolean) => void;
+    const pendingApply = new Promise<boolean>((resolve) => { resolveApply = resolve; });
+    const onDiscard = vi.fn();
+    const view = render(
+      <ProductSceneDialog
+        onPrepare={vi.fn().mockResolvedValue(candidate)}
+        onApply={vi.fn().mockReturnValue(pendingApply)}
+        onDiscard={onDiscard}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Generate 3 backgrounds' }));
+    await waitFor(() => expect(screen.getByAltText('Background variation 1')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply result' }));
+
+    view.unmount();
+    expect(onDiscard).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveApply(true);
+      await pendingApply;
+    });
+    expect(onDiscard).not.toHaveBeenCalled();
+  });
+
+  it('cleans the candidate when Apply rejects after the dialog has unmounted', async () => {
+    let rejectApply!: (cause: Error) => void;
+    const pendingApply = new Promise<boolean>((_resolve, reject) => { rejectApply = reject; });
+    const onDiscard = vi.fn();
+    const view = render(
+      <ProductSceneDialog
+        onPrepare={vi.fn().mockResolvedValue(candidate)}
+        onApply={vi.fn().mockReturnValue(pendingApply)}
+        onDiscard={onDiscard}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Generate 3 backgrounds' }));
+    await waitFor(() => expect(screen.getByAltText('Background variation 1')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply result' }));
+    view.unmount();
+    expect(onDiscard).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectApply(new Error('Apply failed'));
+      await pendingApply.catch(() => undefined);
+    });
+    await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1));
+  });
+
+  it('still discards once on a plain close and after a failed Apply', async () => {
+    const onDiscard = vi.fn();
+    const view = render(
+      <ProductSceneDialog
+        onPrepare={vi.fn().mockResolvedValue(candidate)}
+        onApply={vi.fn().mockRejectedValue(new Error('Apply failed'))}
+        onDiscard={onDiscard}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Generate 3 backgrounds' }));
+    await waitFor(() => expect(screen.getByAltText('Background variation 1')).toBeTruthy());
+    view.unmount();
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+
+    const failedDiscard = vi.fn();
+    const failedView = render(
+      <ProductSceneDialog
+        onPrepare={vi.fn().mockResolvedValue(candidate)}
+        onApply={vi.fn().mockRejectedValue(new Error('Apply failed'))}
+        onDiscard={failedDiscard}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Generate 3 backgrounds' }));
+    await waitFor(() => expect(screen.getByAltText('Background variation 1')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply result' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Apply failed'));
+    failedView.unmount();
+    expect(failedDiscard).toHaveBeenCalledTimes(1);
   });
 });

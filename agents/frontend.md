@@ -339,10 +339,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   intentionally stay format-local because stored data cannot distinguish them from independent
   copies. `stripIds` captures link groups from shared origins and the empty-format fallback before
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
-  tri-state Select all over mode-compatible channel presets (Custom Size stays separate), with
-  capacity/frozen-source preflight before any output is added. Newly seeded shape/text-masked
-  photos use cover geometry and a recalculated focal window instead of letterboxing the mask;
-  unmasked contain media keeps its fit and existing outputs are never rewritten. Later-page insertion
+  tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
+  and Custom Video stay separate), with capacity/frozen-source preflight before any output is added.
+  Newly seeded shape/text-masked photos use cover geometry and a focal window recalculated from the
+  source-space crop centre instead of letterboxing the mask; ungrouped, unmasked cover crops use the
+  same normalization, while grouped logos retain their explicit crop. Intentional unmasked contain media keeps its fit, and existing outputs are never
+  rewritten. Box-space painted product masks retain their frame aspect ratio and center within the
+  reflowed frame rather than stretching away from the subject. Later-page insertion
   is always local. Presets include grouped
   1080×1350 Instagram/Facebook/LinkedIn/Threads portraits and Facebook/LinkedIn squares with safe
   zones. `FormatThumbnail` lazily renders near-visible output/page previews through one queued,
@@ -591,17 +594,23 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Product scenes (`product-scene.ts`) reuse one reviewed cutout plus three explicit masked-inpaint
   requests. The Inspector offers minimalist/luxury/promotional/lifestyle art direction and a variation
   picker; source and inverse-subject masks are composed in canvas space with the element's media
-  geometry and transform. Generated backgrounds are cleared under the subject, saved as internal
-  design assets, and inserted immediately below the still-editable product on Apply. A newly needed
+  geometry and transform. Generated backgrounds are cleared only under fully opaque subject pixels,
+  preserving opaque antialiased edges, then saved as internal design assets. On Apply the new cover
+  background sits above the topmost existing full-bleed image backdrop but below all foreground
+  content; the still-editable product remains above it. A newly needed
   cutout mask and the chosen background commit through one `setDoc` plus one `Generate product
   background` history entry, current output/page only. Candidate history/index/length and target
   identity guards reject stale writes; cancel, stale, and unselected variations use the same
-  org-scoped internal-asset cleanup. No provider, standalone studio, or linked-format propagation.
+  org-scoped internal-asset cleanup. Apply marks the chosen assets retained before its first await,
+  so a mid-Apply dialog close cannot delete them; post-upload preparation failures clean up orphaned
+  masks. No provider, standalone studio, or linked-format propagation.
   `cutout-refine-controls.tsx` arms the same mask for Restore
   (white brush) and Erase (alpha removal); still-image clip masks use optional-additive doc v11
   fields and mirror through `video-canvas-overlay.tsx` and the isolated frame-render buffer. Static
   Konva and node-canvas painted masks apply the same origin-pivot rotation and centered flips as
-  their layer; the stencil itself stays in local `(0,0,width,height)` coordinates. Legacy
+  their layer; the stencil itself stays in local `(0,0,width,height)` coordinates. Static Restore and
+  Erase map pointer coordinates through the inverse origin-rotation and centered-flip transform for
+  both stroke start and movement; ordinary raster painting and video clip masks retain their mapping. Legacy
   flattened cutouts without originals say so. `doc-file-refs.ts` collects and remaps all three file
   references. `use-pixel-ops.tsx` must not let an older rebake overwrite a newer media source. Static
   and video Inspectors share `corner-radius-control.tsx` and `text-style-control.tsx`.
@@ -755,8 +764,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `animationPreset` identity; applying, replacing or clicking the selected preset again affects only
   that category and preserves unrelated manual keyframes. Newly applied Pulse/Shake/Swing carry
   optional v16 `animationPreset.loop` metadata and repeat their one-cycle frames for the full clip
-  in the shared evaluator, without expanding keyframes. Older untagged-loop presets remain one-shot;
-  entrance/exit/manual composition is unchanged. Typewriter coexists with emphasis/exit.
+  in the shared evaluator, without expanding keyframes. Every loop preset has matching values at the
+  cycle boundary; the Inspector's Repeat animation control updates only that emphasis category and
+  can switch it between continuous and one-shot with one history entry. Older untagged/loop-less
+  presets remain one-shot; entrance/exit/manual composition is unchanged. Typewriter coexists with emphasis/exit.
   Untagged-only clips retain legacy interpolation. Tagged categories interpolate independently before
   adding x/y/rotation offsets, multiplying width/height/fontSize scale factors, and multiplying shared
   opacity factors, so one category never resets another's properties. Untagged manual frames always use

@@ -252,6 +252,23 @@ describe('buildTextAnimationUpdate', () => {
     expect(entrance.keyframes?.every((frame) => !frame.animationPreset?.loop)).toBe(true);
   });
 
+  it('has no jump at the wrap of any continuously looping preset', () => {
+    for (const preset of TEXT_ANIMATION_PRESETS.filter((candidate) => candidate.loop)) {
+      const clip = {
+        x: 100, y: 200, width: 200, height: 100, rotation: 5,
+        text: 'Continuous', fontSize: 24, startMs: 0, endMs: 5000, keyframes: [],
+      };
+      const animated = { ...clip, ...buildTextAnimationUpdate(preset, clip, true) };
+      const cycleMs = Math.max(...animated.keyframes.map((frame) => frame.tMs));
+      const before = interpolateKeyframes(animated, cycleMs - 0.001);
+      const after = interpolateKeyframes(animated, cycleMs + 0.001);
+      const props = new Set(animated.keyframes.flatMap((frame) => Object.keys(frame.props)));
+      for (const prop of props) {
+        expect(after[prop], `${preset.name} ${prop}`).toBeCloseTo(before[prop], 5);
+      }
+    }
+  });
+
   it('covers entrance, emphasis, and exit categories', () => {
     expect(new Set(TEXT_ANIMATION_PRESETS.map((preset) => preset.category))).toEqual(
       new Set(['entrance', 'emphasis', 'exit'])

@@ -35,7 +35,6 @@ export interface ProductSceneCandidate {
   historyIndex: number;
   historyLength: number;
   output: { width: number; height: number };
-  beforePreviewUrl: string;
   subjectMask?: CommitResult;
   variations: ProductSceneVariation[];
 }
@@ -128,6 +127,19 @@ const makeCanvas = (width: number, height: number): { canvas: HTMLCanvasElement;
   return { canvas, context };
 };
 
+export const opaqueInteriorAlpha = (alpha: number): number => alpha === 255 ? 255 : 0;
+
+const opaqueProductKnockout = (productPage: HTMLCanvasElement): HTMLCanvasElement => {
+  const { canvas, context } = makeCanvas(productPage.width, productPage.height);
+  context.drawImage(productPage, 0, 0);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  for (let offset = 3; offset < pixels.data.length; offset += 4) {
+    pixels.data[offset] = opaqueInteriorAlpha(pixels.data[offset]);
+  }
+  context.putImageData(pixels, 0, 0);
+  return canvas;
+};
+
 const encodePair = (source: HTMLCanvasElement, mask: HTMLCanvasElement): { imageUrl: string; maskUrl: string } => {
   let imageUrl: string;
   let maskUrl: string;
@@ -196,22 +208,32 @@ export const prepareProductScene = async (
     });
   }
 
-  const productPage = makeCanvas(output.width, output.height);
-  drawProduct(productPage.context, productFrame, before);
-  const sourcePage = makeCanvas(output.width, output.height);
-  sourcePage.context.fillStyle = '#f4f4f4';
-  sourcePage.context.fillRect(0, 0, output.width, output.height);
-  sourcePage.context.drawImage(productPage.canvas, 0, 0);
-  const inpaintMask = makeCanvas(output.width, output.height);
-  inpaintMask.context.fillStyle = '#ffffff';
-  inpaintMask.context.fillRect(0, 0, output.width, output.height);
-  inpaintMask.context.globalCompositeOperation = 'destination-out';
-  inpaintMask.context.drawImage(productPage.canvas, 0, 0);
-  inpaintMask.context.globalCompositeOperation = 'destination-over';
-  inpaintMask.context.fillStyle = '#000000';
-  inpaintMask.context.fillRect(0, 0, output.width, output.height);
-  inpaintMask.context.globalCompositeOperation = 'source-over';
-  const { imageUrl, maskUrl } = encodePair(sourcePage.canvas, inpaintMask.canvas);
+  let productPage: ReturnType<typeof makeCanvas>;
+  let productKnockout: HTMLCanvasElement;
+  let imageUrl: string;
+  let maskUrl: string;
+  try {
+    productPage = makeCanvas(output.width, output.height);
+    drawProduct(productPage.context, productFrame, before);
+    productKnockout = opaqueProductKnockout(productPage.canvas);
+    const sourcePage = makeCanvas(output.width, output.height);
+    sourcePage.context.fillStyle = '#f4f4f4';
+    sourcePage.context.fillRect(0, 0, output.width, output.height);
+    sourcePage.context.drawImage(productPage.canvas, 0, 0);
+    const inpaintMask = makeCanvas(output.width, output.height);
+    inpaintMask.context.fillStyle = '#ffffff';
+    inpaintMask.context.fillRect(0, 0, output.width, output.height);
+    inpaintMask.context.globalCompositeOperation = 'destination-out';
+    inpaintMask.context.drawImage(productKnockout, 0, 0);
+    inpaintMask.context.globalCompositeOperation = 'destination-over';
+    inpaintMask.context.fillStyle = '#000000';
+    inpaintMask.context.fillRect(0, 0, output.width, output.height);
+    inpaintMask.context.globalCompositeOperation = 'source-over';
+    ({ imageUrl, maskUrl } = encodePair(sourcePage.canvas, inpaintMask.canvas));
+  } catch (cause) {
+    await cleanupFile(fetch, subjectMask?.fileId);
+    throw cause;
+  }
   const prompt = buildProductScenePrompt(request);
 
   const generate = async (index: number): Promise<ProductSceneVariation> => {
@@ -227,19 +249,24 @@ export const prepareProductScene = async (
     const background = makeCanvas(output.width, output.height);
     background.context.drawImage(generated, 0, 0, output.width, output.height);
     background.context.globalCompositeOperation = 'destination-out';
-    background.context.drawImage(productPage.canvas, 0, 0);
+    background.context.drawImage(productKnockout, 0, 0);
     background.context.globalCompositeOperation = 'source-over';
     const uploaded = await commitCanvas(background.canvas, `${before.id}:product-scene:${index}`, fetch);
     if (!uploaded) throw new Error('The generated background could not be saved.');
-    const preview = makeCanvas(output.width, output.height);
-    preview.context.drawImage(background.canvas, 0, 0);
-    preview.context.drawImage(productPage.canvas, 0, 0);
-    return {
-      id: `variation-${index + 1}`,
-      backgroundUrl: uploaded.src,
-      fileId: uploaded.fileId,
-      previewUrl: preview.canvas.toDataURL('image/jpeg', 0.88),
-    };
+    try {
+      const preview = makeCanvas(output.width, output.height);
+      preview.context.drawImage(background.canvas, 0, 0);
+      preview.context.drawImage(productPage.canvas, 0, 0);
+      return {
+        id: `variation-${index + 1}`,
+        backgroundUrl: uploaded.src,
+        fileId: uploaded.fileId,
+        previewUrl: preview.canvas.toDataURL('image/jpeg', 0.88),
+      };
+    } catch (cause) {
+      await cleanupFile(fetch, uploaded.fileId);
+      throw cause;
+    }
   };
 
   const settled = await Promise.allSettled([0, 1, 2].map(generate));
@@ -252,7 +279,6 @@ export const prepareProductScene = async (
     historyIndex: state.historyIndex,
     historyLength: state.history.length,
     output: { width: output.width, height: output.height },
-    beforePreviewUrl: sourcePage.canvas.toDataURL('image/jpeg', 0.88),
     subjectMask,
     variations,
   };
@@ -266,6 +292,23 @@ export const prepareProductScene = async (
     throw new Error('The design changed while the product backgrounds were being prepared. Please try again.');
   }
   return candidate;
+};
+
+export const productSceneBackgroundIndex = (
+  children: DesignerElement[],
+  productIndex: number,
+  output: { width: number; height: number }
+): number => {
+  let index = 0;
+  for (let position = 0; position < productIndex; position++) {
+    const element = children[position];
+    if (element.type === 'image' && !element.hidden && (element.opacity ?? 1) > 0 &&
+      element.x <= 0 && element.y <= 0 &&
+      element.width >= output.width && element.height >= output.height) {
+      index = position + 1;
+    }
+  }
+  return index;
 };
 
 export const applyProductScene = async ({
@@ -308,7 +351,7 @@ export const applyProductScene = async ({
     fileId: variation.fileId,
     naturalWidth: candidate.output.width,
     naturalHeight: candidate.output.height,
-    fitMode: 'fill',
+    fitMode: 'cover',
   };
   const product = candidate.subjectMask ? {
     ...children[productIndex],
@@ -320,7 +363,7 @@ export const applyProductScene = async ({
     smartFilters: undefined,
   } : children[productIndex];
   const nextChildren = children.map((element, index) => index === productIndex ? product : element);
-  nextChildren.splice(productIndex, 0, background);
+  nextChildren.splice(productSceneBackgroundIndex(children, productIndex, candidate.output), 0, background);
   const nextOutput = withPageChildren(output, candidate.pageNumber, nextChildren);
   const outputs = [...state.doc.outputs];
   outputs[candidate.outputIndex] = nextOutput;

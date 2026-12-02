@@ -115,9 +115,11 @@ describe('OutputTabs in video mode', () => {
     const selectAll = screen.getByRole('checkbox', { name: 'Select all' });
     fireEvent.click(selectAll);
 
-    const presets = screen.getAllByRole('checkbox').filter((input) => input !== selectAll);
+    const customVideo = screen.getByRole('checkbox', { name: /Custom Video/ });
+    const presets = screen.getAllByRole('checkbox').filter((input) => input !== selectAll && input !== customVideo);
     expect(presets.length).toBeGreaterThan(0);
     expect(presets.every((input) => (input as HTMLInputElement).checked)).toBe(true);
+    expect(customVideo).toHaveProperty('checked', false);
     expect(screen.queryByRole('checkbox', { name: /Instagram Post/ })).toBeNull();
 
     fireEvent.click(selectAll);
@@ -190,7 +192,7 @@ describe('OutputTabs repeated dimensions', () => {
     fireEvent.click(selectAll);
 
     expect(selectAll).toHaveProperty('checked', true);
-    expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', false);
     expect(screen.getAllByRole('checkbox', { name: /Facebook/ }).every((input) => (input as HTMLInputElement).checked)).toBe(true);
     expect(screen.getByRole('checkbox', { name: /Custom/ })).toHaveProperty('checked', false);
 
