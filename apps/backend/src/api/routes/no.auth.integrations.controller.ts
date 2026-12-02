@@ -58,7 +58,7 @@ export class NoAuthIntegrationsController {
         .getAllowedSocialsIntegrations()
         .includes(integration)
     ) {
-      throw new Error('Integration not allowed');
+      throw new BadRequestException('Integration not allowed');
     }
 
     // Resolve the org from the state BEFORE the provider: the enabled gate
@@ -431,12 +431,12 @@ export class NoAuthIntegrationsController {
   @UsePipes(new ValidationPipe({ whitelist: false }))
   async saveProviderPage(@Param('id') id: string, @Body() body: SaveProviderPageDto) {
     if (!body?.state) {
-      throw new Error('Invalid state');
+      throw new BadRequestException('Invalid or expired state');
     }
 
     const organization = await ioRedis.get(`organization:${body.state}`);
     if (!organization) {
-      throw new Error('Organization not found');
+      throw new BadRequestException('Invalid or expired state');
     }
 
     const org = await this._organizationService.getOrgById(organization);

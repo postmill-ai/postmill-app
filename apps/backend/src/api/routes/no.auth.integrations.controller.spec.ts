@@ -182,6 +182,23 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     );
   });
 
+  it('rejects a disallowed provider as a 400', async () => {
+    await expect(
+      controller.connectSocialMedia('otherprovider', body('state'))
+    ).rejects.toMatchObject({ status: 400 });
+    expect(getSocialIntegration).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { state: 'unknown' }])(
+    'rejects an invalid provider-page state as a 400: %j',
+    async (pageBody) => {
+      await expect(
+        controller.saveProviderPage('int-1', pageBody as any)
+      ).rejects.toMatchObject({ status: 400 });
+      expect(saveProviderPage).not.toHaveBeenCalled();
+    }
+  );
+
   it("passes the provider's platform-level id (rootId) through as arg 19 so it lands in rootInternalId", async () => {
     const provider = makeProvider({
       customFields: true,

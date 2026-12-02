@@ -36,7 +36,7 @@ import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/soci
 import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { variantProviders, groupFilesByProvider } from './export-channels';
 import { readErrorMessage } from './read-error-message';
-import { ExportBackgroundImage } from './export-background';
+import { ExportBackgroundImage, isRenderableImage, loadBackgroundImage } from './export-background';
 import { mergePosterPoll } from './poster-selection';
 import { analyzeDesignerPreflight } from './design-preflight';
 import { ExportPreflight } from './export-preflight';
@@ -259,24 +259,10 @@ const renderOutputToBlob = async (
   const solidBg =
     bg?.type === 'gradient' ? undefined : bg?.color || output.background || '#ffffff';
   const bgImageSrc = bg?.type === 'image' ? bg.src : undefined;
-  const bgImageEl = (() => {
-    if (!bgImageSrc) return null;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.src = bgImageSrc;
-    return img;
-  })();
+  const bgImage = bgImageSrc ? await loadBackgroundImage(bgImageSrc) : null;
   // The texture is part of the background: it exports with it and is skipped
   // for a transparent export, exactly like the base fill.
   const bgTexture = !transparent && bg?.texture ? textureFillProps(bg.texture) : null;
-  if (bgImageEl && !bgImageEl.complete) {
-    await new Promise<void>((resolve) => {
-      const done = () => resolve();
-      bgImageEl.addEventListener('load', done, { once: true });
-      bgImageEl.addEventListener('error', done, { once: true });
-      setTimeout(done, 5000);
-    });
-  }
 
   try {
     await new Promise<void>((resolve) => {
@@ -301,9 +287,10 @@ const renderOutputToBlob = async (
                       fill={solidBg}
                       {...bgGrad}
                     />
-                    {bg?.type === 'image' && bgImageEl && (
+                    {bg?.type === 'image' && bgImage && isRenderableImage(bgImage.image, bgImage.failed) && (
                       <ExportBackgroundImage
-                        image={bgImageEl}
+                        image={bgImage.image}
+                        loadFailed={bgImage.failed}
                         width={output.width}
                         height={output.height}
                         focalPoint={bg.focalPoint}

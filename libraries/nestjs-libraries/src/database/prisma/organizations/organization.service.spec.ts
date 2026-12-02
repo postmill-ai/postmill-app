@@ -191,6 +191,15 @@ describe('OrganizationService', () => {
       expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
 
+    it('rejects deleting a user outside the organization as a 404', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([]);
+
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+      ).rejects.toMatchObject({ status: 404 });
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
+    });
+
     it('allows deleting an owner when another owner remains', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
@@ -219,6 +228,15 @@ describe('OrganizationService', () => {
   describe('changeTeamMemberRole', () => {
     beforeEach(() => {
       mockRepo.getOwnerRoleId.mockResolvedValue('role-owner');
+    });
+
+    it('rejects changing a user outside the organization as a 404', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([]);
+
+      await expect(
+        service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER')
+      ).rejects.toMatchObject({ status: 404 });
+      expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
     });
 
     it("403s on the legacy bypass: role:'USER' + roleId:<owner> as admin", async () => {

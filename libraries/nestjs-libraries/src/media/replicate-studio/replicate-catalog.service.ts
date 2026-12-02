@@ -105,6 +105,9 @@ export class ReplicateCatalogService {
       },
     });
     if (!res.ok) {
+      if (res.status === 404) {
+        throw new NotFoundException(`Replicate model ${owner}/${name} not found`);
+      }
       throw new Error(`Replicate model fetch failed for ${owner}/${name}: ${res.status}`);
     }
     return (await res.json()) as ReplicateModelApi;

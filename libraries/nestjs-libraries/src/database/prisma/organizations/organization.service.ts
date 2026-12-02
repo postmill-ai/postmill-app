@@ -1,11 +1,13 @@
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import {
   BadRequestException,
+  ForbiddenException,
   forwardRef,
   HttpException,
   HttpStatus,
   Inject,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -145,7 +147,7 @@ export class OrganizationService {
     const userOrgs = await this._organizationRepository.getOrgsByUserId(userId);
     const findOrgToDelete = userOrgs.find((orgUser) => orgUser.id === org.id);
     if (!findOrgToDelete) {
-      throw new Error('User is not part of this organization');
+      throw new NotFoundException('User is not part of this organization');
     }
 
     const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;
@@ -156,7 +158,7 @@ export class OrganizationService {
     const userLevel = isOwner(userRole) ? 2 : userRole ? 1 : 0;
 
     if (myLevel < userLevel) {
-      throw new Error('You do not have permission to delete this user');
+      throw new ForbiddenException('You do not have permission to delete this user');
     }
 
     // F1: removing the last enabled owner strands the org — rejected
@@ -184,7 +186,7 @@ export class OrganizationService {
     const userOrgs = await this._organizationRepository.getOrgsByUserId(userId);
     const findOrg = userOrgs.find((orgUser) => orgUser.id === org.id);
     if (!findOrg) {
-      throw new Error('User is not part of this organization');
+      throw new NotFoundException('User is not part of this organization');
     }
 
     const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;

@@ -265,6 +265,16 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     });
   }
 
+  it('rejects a same-provider migration as a 400 before lookup', async () => {
+    const repo = repoForMigrate([]);
+    const service = makeStorageService(repo);
+
+    await expect(service.migrate('src', 'src', 'org-1')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(repo.findById).not.toHaveBeenCalled();
+  });
+
   it('deletes the source only after the target is verified', async () => {
     const repo = repoForMigrate([
       { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },

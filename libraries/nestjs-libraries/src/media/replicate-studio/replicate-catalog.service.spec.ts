@@ -289,6 +289,14 @@ describe('ReplicateCatalogService', () => {
         },
       });
 
+    it('returns a 404 when Replicate does not have the requested model', async () => {
+      mockSafeFetch.mockResolvedValue(jsonResponse({ detail: 'Not found' }, 404));
+
+      await expect(service.getModel('missing', 'model', 'org1')).rejects.toMatchObject({
+        status: 404,
+      });
+    });
+
     it('inlines enum/type/min/max/title AND default/description from a $ref component', async () => {
       // Regression: default/description lived on the $ref'd component for many
       // schemas (aspect_ratio, mode, …) and were dropped here, so form default

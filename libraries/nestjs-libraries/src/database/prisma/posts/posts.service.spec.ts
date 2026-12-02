@@ -661,6 +661,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPost: vi.fn(),
     getPostById: vi.fn(),
     getPostsByGroup: vi.fn(),
+    getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
@@ -1328,5 +1329,18 @@ describe('getPostsByGroup', () => {
       picture: 'picture.png',
       profile: 'profile',
     });
+  });
+});
+
+describe('getPostGroupDebugExport', () => {
+  it('returns 404 for an empty group before reading its publish date', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostsByGroup.mockResolvedValue([]);
+
+    await expect(service.getPostGroupDebugExport('org-1', 'missing')).rejects.toMatchObject({
+      status: 404,
+      message: 'Post not found',
+    });
+    expect(postRepository.getErrorsByPostIds).not.toHaveBeenCalled();
   });
 });
