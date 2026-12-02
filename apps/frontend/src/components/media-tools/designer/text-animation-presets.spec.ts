@@ -241,6 +241,17 @@ describe('buildTextAnimationUpdate', () => {
     expect(updated.keyframes[1].props.opacity).toBe(0);
   });
 
+  it('marks newly applied emphasis effects as continuous without changing other categories', () => {
+    const clip = { x: 0, y: 0, width: 100, height: 100, startMs: 0, endMs: 5000 };
+    for (const name of ['Pulse', 'Shake', 'Swing']) {
+      const update = buildTextAnimationUpdate(presetByName(name), clip);
+      expect(update.keyframes?.length).toBeGreaterThan(0);
+      expect(update.keyframes?.every((frame) => frame.animationPreset?.loop === true)).toBe(true);
+    }
+    const entrance = buildTextAnimationUpdate(presetByName('Fade Up'), clip);
+    expect(entrance.keyframes?.every((frame) => !frame.animationPreset?.loop)).toBe(true);
+  });
+
   it('covers entrance, emphasis, and exit categories', () => {
     expect(new Set(TEXT_ANIMATION_PRESETS.map((preset) => preset.category))).toEqual(
       new Set(['entrance', 'emphasis', 'exit'])

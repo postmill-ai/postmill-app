@@ -671,7 +671,7 @@ export const smartReflow = (
     );
 
   if (el.type === 'image') {
-    const mode = el.fitMode || 'cover';
+    const mode = el.mask ? 'cover' : el.fitMode || 'cover';
     if (mode === 'cover') {
       // Cover images keep their template-assigned box, scaled per-axis to the
       // target canvas (the render-time cover-crop handles aspect). Sizing to
@@ -684,6 +684,7 @@ export const smartReflow = (
       result.height = newH;
       result.fitMode = mode;
       result.focalPoint = coverFocalPoint(el, newW, newH);
+      if (el.mask) result.crop = undefined;
     } else if (mode === 'contain') {
       if (perAxis) {
         // Full-canvas contain media keeps the established target fit. Its frame

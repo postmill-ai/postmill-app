@@ -387,6 +387,10 @@ class DesignerMocks {
       file: 'asymmetric-8x2.png',
       contentType: 'image/png',
     },
+    '/mock-storage/static-export.png': {
+      file: 'asymmetric-8x2.png',
+      contentType: 'image/png',
+    },
     [GENERATED_POSTER_URL]: {
       file: 'asymmetric-8x2.png',
       contentType: 'image/png',
@@ -630,6 +634,11 @@ class DesignerMocks {
               ? CUTOUT_RESULT_URL
               : TRANSPARENT_IMAGE_URL,
         });
+        return;
+      }
+
+      if (pathname === '/media/outpaint/cleanup' && method === 'POST') {
+        await json(route, { success: true });
         return;
       }
 
@@ -1632,6 +1641,25 @@ test.describe('Designer animation clipboard (mocked local document)', () => {
     }
     await framePage.close();
     expect(mocks.generatePosts).toHaveLength(0);
+    mocks.expectClean();
+  });
+
+  test('repeats Pulse in exported frames after the first cycle', async ({ page }) => {
+    const mocks = new DesignerMocks();
+    mocks.doc = animationClipboardDoc();
+    await mocks.install(page);
+    await openDesigner(page, mocks);
+    await clipOnTrack(page, 'Shape target').click();
+    await page.getByRole('button', { name: 'Pulse', exact: true }).click();
+    await expect.poll(() => mocks.savedClips().find((clip) => clip.id === 'shape-target')?.keyframes
+      ?.every((frame) => (frame as { animationPreset?: { loop?: boolean } }).animationPreset?.loop === true)).toBe(true);
+
+    const framePage = await page.context().newPage();
+    await mocks.install(framePage);
+    expect(await renderedFrameRgba(framePage, mocks, 219, 190, 0)).not.toEqual([255, 0, 0, 255]);
+    expect(await renderedFrameRgba(framePage, mocks, 219, 190, 300)).toEqual([255, 0, 0, 255]);
+    expect(await renderedFrameRgba(framePage, mocks, 219, 190, 900)).toEqual([255, 0, 0, 255]);
+    await framePage.close();
     mocks.expectClean();
   });
 });
@@ -3760,6 +3788,82 @@ test.describe('Designer desktop Brand rail', () => {
     await panel.getByRole('button', { name: 'Collapse panel', exact: true }).click();
     await expect(panel).toBeHidden();
     expect(mocks.generatePosts).toHaveLength(0);
+    mocks.expectClean();
+  });
+});
+
+test.describe('Designer KAN-51 and format workflows', () => {
+  test('generates three product scenes and persists the selected editable composition', async ({ page }) => {
+    const mocks = new DesignerMocks();
+    mocks.directImageTools = true;
+    mocks.doc = staticCropDoc();
+    mocks.doc.outputs[0].children![0].src = CUTOUT_SOURCE_URL;
+    await mocks.install(page);
+    await openStaticDesigner(page, mocks);
+    await fitDesignerCanvas(page);
+    const center = await canvasDocumentPoint(page, 400, 300, 200, 100);
+    await page.mouse.click(center.x, center.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
+    await page.getByRole('button', { name: 'Generate Background', exact: true }).click();
+    await page.getByRole('button', { name: 'Create product scene…', exact: true }).click();
+    await page.getByRole('button', { name: 'Generate 3 backgrounds', exact: true }).click();
+    await expect(page.getByAltText('Background variation 3', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await page.getByAltText('Background variation 2', { exact: true }).click();
+    await page.getByRole('button', { name: 'Apply result', exact: true }).click();
+
+    await expect.poll(() => mocks.doc.outputs[0].children?.length).toBe(2);
+    expect(mocks.backgroundRemovalPosts).toHaveLength(1);
+    expect(mocks.directImagePosts.filter((post) => post.path === '/media/inpaint')).toHaveLength(3);
+    expect(mocks.doc.outputs[0].children![1]).toMatchObject({
+      id: 'static-image', src: CUTOUT_SOURCE_URL, originalSrc: CUTOUT_SOURCE_URL,
+      maskEnabled: true,
+    });
+    expect(mocks.doc.outputs[0].children![1].maskSrc).toContain('/mock-masks/');
+    await saveDesign(page);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('.konvajs-content').first()).toBeVisible({ timeout: 60_000 });
+    expect(mocks.doc.outputs[0].children).toHaveLength(2);
+    mocks.expectClean();
+  });
+
+  test('Select all creates every compatible channel format', async ({ page }) => {
+    const mocks = new DesignerMocks();
+    mocks.doc = staticCropDoc();
+    await mocks.install(page);
+    await openStaticDesigner(page, mocks);
+    await page.getByRole('button', { name: 'Add format', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
+    const add = page.getByRole('button', { name: /^Add \d+ format$/ });
+    await expect(add).toBeVisible();
+    const count = Number((await add.innerText()).match(/\d+/)?.[0]);
+    expect(count).toBeGreaterThan(1);
+    await add.click();
+    await expect.poll(() => mocks.doc.outputs.length).toBe(count + 1);
+    expect(mocks.doc.outputs.some((output) => output.formatId === 'ig-story')).toBe(true);
+    expect(mocks.doc.outputs.some((output) => output.formatId === 'x-post')).toBe(true);
+    mocks.expectClean();
+  });
+
+  test('Add Formats fills a masked contain photo in the new aspect ratio', async ({ page }) => {
+    const mocks = new DesignerMocks();
+    mocks.doc = staticCropDoc();
+    Object.assign(mocks.doc.outputs[0].children![0], {
+      fitMode: 'contain',
+      crop: { x: 0, y: 0, width: 8, height: 2 },
+      mask: { type: 'shape', shape: 'ellipse' },
+    });
+    await mocks.install(page);
+    await openStaticDesigner(page, mocks);
+    await page.getByRole('button', { name: 'Add format', exact: true }).click();
+    await page.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }).click();
+    await page.getByRole('button', { name: 'Add 1 format', exact: true }).click();
+    await expect.poll(() => mocks.doc.outputs.length).toBe(2);
+    expect(mocks.doc.outputs[1].children![0]).toMatchObject({ fitMode: 'cover' });
+    expect(mocks.doc.outputs[1].children![0].crop).toBeUndefined();
+    await saveDesign(page);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('.konvajs-content').first()).toBeVisible({ timeout: 60_000 });
+    expect(mocks.doc.outputs[1].children![0].fitMode).toBe('cover');
     mocks.expectClean();
   });
 });

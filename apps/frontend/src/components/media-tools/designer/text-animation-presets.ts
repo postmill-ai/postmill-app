@@ -9,6 +9,7 @@ export interface TextAnimationPreset {
   /** i18n key for the display label — the `name` above stays the canonical stored value. */
   nameKey: string;
   category: AnimationPresetCategory;
+  loop?: boolean;
   keyframes: VideoClip['keyframes'];
   /**
    * Progressive text reveal instead of transform keyframes (Typewriter):
@@ -144,6 +145,7 @@ export const TEXT_ANIMATION_PRESETS: TextAnimationPreset[] = [
     name: 'Pulse',
     nameKey: 'designer_anim_pulse',
     category: 'emphasis',
+    loop: true,
     keyframes: [
       { tMs: 0, props: { width: 1, height: 1 }, ease: 'easeInOut' as EaseType },
       { tMs: 300, props: { width: 1.08, height: 1.08 }, ease: 'easeInOut' as EaseType },
@@ -154,6 +156,7 @@ export const TEXT_ANIMATION_PRESETS: TextAnimationPreset[] = [
     name: 'Shake',
     nameKey: 'designer_anim_shake',
     category: 'emphasis',
+    loop: true,
     keyframes: [
       { tMs: 0, props: { x: 0 }, ease: 'easeInOut' as EaseType },
       { tMs: 100, props: { x: -10 }, ease: 'easeInOut' as EaseType },
@@ -166,6 +169,7 @@ export const TEXT_ANIMATION_PRESETS: TextAnimationPreset[] = [
     name: 'Swing',
     nameKey: 'designer_anim_swing',
     category: 'emphasis',
+    loop: true,
     keyframes: [
       { tMs: 0, props: { rotation: -8 }, ease: 'easeInOut' as EaseType },
       { tMs: 250, props: { rotation: 6 }, ease: 'easeInOut' as EaseType },
@@ -257,6 +261,7 @@ const buildPresetKeyframes = (
       animationPreset: {
         name: preset.name,
         category: preset.category,
+        ...(preset.loop ? { loop: true } : {}),
         base: {
           x: base.x,
           y: base.y,

@@ -1798,6 +1798,9 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
                       key={preset.name}
                       onClick={() => handleApplyTextAnimation(preset.name)}
                       aria-pressed={active}
+                      title={preset.loop
+                        ? translate('designer_animation_continuous_hint', 'Repeats for the full clip')
+                        : undefined}
                       className={`px-2 py-1 rounded-sm text-[10px] border transition-all ${
                         active
                           ? 'border-designerAccent bg-designerAccent/20 text-textColor'

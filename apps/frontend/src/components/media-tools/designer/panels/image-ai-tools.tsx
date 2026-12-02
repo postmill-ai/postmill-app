@@ -24,6 +24,12 @@ import { prepareStaticMagicGrab, applyStaticMagicGrab } from '../magic-grab';
 import { openMagicGrabReview } from '../magic-grab-modal';
 import { trySetPointerCapture } from '../pointer-capture';
 import { AiGenerateButton, AiToolCard } from './ai-tool-card';
+import { ProductSceneDialog } from '../product-scene-dialog';
+import {
+  applyProductScene,
+  cleanupProductSceneCandidate,
+  prepareProductScene,
+} from '../product-scene';
 
 interface ImageAiToolsProps {
   element: DesignerElement;
@@ -156,6 +162,22 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
     } finally {
       setAiLoading(false);
     }
+  };
+
+  const handleProductScene = () => {
+    modals.openModal({
+      id: `product-scene-${element.id}`,
+      title: t('designer_generate_background', 'Generate Background'),
+      size: 760,
+      children: (close: () => void) => (
+        <ProductSceneDialog
+          onCancel={close}
+          onPrepare={(request) => prepareProductScene({ fetch, store, elementId: element.id }, request)}
+          onDiscard={(candidate) => cleanupProductSceneCandidate(fetch, candidate)}
+          onApply={(candidate, variationId) => applyProductScene({ fetch, store, candidate, variationId })}
+        />
+      ),
+    });
   };
 
   const handleOutpaint = () => {
@@ -323,6 +345,25 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
               <option value={4}>{t('designer_upscale_4x', '4× Upscale')}</option>
             </select>
             <AiGenerateButton busy={aiLoading === 'upscale'} disabled={!!aiLoading || !element.src} onClick={handleUpscale} />
+          </AiToolCard>
+        )}
+
+        {operationAvailable('inpaint') && (operationAvailable('bg-remove') || !!element.maskSrc) && (
+          <AiToolCard
+            id="product-scene"
+            title={t('designer_generate_background', 'Generate Background')}
+            description={t('designer_product_scene_desc', 'Create studio or lifestyle advertising scenes while keeping your product intact and editable.')}
+            expanded={expanded === 'product-scene'}
+            onToggle={() => toggle('product-scene')}
+          >
+            <button
+              type="button"
+              onClick={handleProductScene}
+              disabled={!element.src}
+              className="w-full rounded-sm border border-designerAccent bg-designerAccent/10 px-3 py-1.5 text-xs text-btnPrimaryAccent hover:bg-designerAccent/20 disabled:opacity-40"
+            >
+              {t('designer_product_scene_create', 'Create product scene…')}
+            </button>
           </AiToolCard>
         )}
 

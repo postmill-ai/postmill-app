@@ -28,7 +28,7 @@ import {
   genId,
   matchPreset,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
-import { withMotionPathVersion, withTextStrokeVersion } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.version';
+import { withLoopAnimationVersion, withMotionPathVersion, withTextStrokeVersion } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.version';
 import { rescaleMotionPathTimes, splitMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import {
   smartReflow,
@@ -2303,7 +2303,7 @@ export const createDesignerStore = (
         };
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
-        mutate({ doc: withTextStrokeVersion({ ...doc, outputs: outs }, newClip), isDirty: true });
+        mutate({ doc: withLoopAnimationVersion(withTextStrokeVersion({ ...doc, outputs: outs }, newClip), newClip), isDirty: true });
         get().pushHistory();
       },
 
@@ -2537,8 +2537,11 @@ export const createDesignerStore = (
           patched,
           editFormatOnly
         );
-        const nextDoc = withMotionPathVersion(
-          withTextStrokeVersion({ ...doc, outputs }, patched),
+        const nextDoc = withLoopAnimationVersion(
+          withMotionPathVersion(
+            withTextStrokeVersion({ ...doc, outputs }, patched),
+            patched
+          ),
           patched
         );
         if (affected.length) {
@@ -3247,8 +3250,11 @@ export const createDesignerStore = (
         };
         const outputs = [...doc.outputs];
         outputs[outputIndex] = updated;
-        const nextDoc = withMotionPathVersion(
-          { ...doc, outputs },
+        const nextDoc = withLoopAnimationVersion(
+          withMotionPathVersion(
+            { ...doc, outputs },
+            Array.from(patches.values())
+          ),
           Array.from(patches.values())
         );
         if (!mutate({ doc: nextDoc, isDirty: true })) {

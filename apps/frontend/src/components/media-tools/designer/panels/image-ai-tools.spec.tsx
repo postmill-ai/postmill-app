@@ -96,6 +96,14 @@ describe('ImageAiTools', () => {
     );
   });
 
+  it('offers product scene generation through the existing Inspector AI tools', () => {
+    render(<ImageAiTools element={element()} store={store} />);
+    const trigger = screen.getByRole('button', { name: 'Generate Background', exact: true });
+    fireEvent.click(trigger);
+    expect(screen.getByText('Create studio or lifestyle advertising scenes while keeping your product intact and editable.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create product scene…' })).toHaveProperty('disabled', false);
+  });
+
   it('preserves a draft across collapse but not across a keyed target change', () => {
     const { rerender } = render(<ImageAiTools key="image-1" element={element('image-1')} store={store} />);
     const open = () => fireEvent.click(screen.getByRole('button', { name: 'Image to Image', exact: true }));

@@ -50,6 +50,7 @@ export interface Keyframe {
   animationPreset?: {
     name: string;
     category: 'entrance' | 'emphasis' | 'exit';
+    loop?: boolean;
     base?: {
       x: number;
       y: number;
@@ -281,7 +282,11 @@ const interpolateComposedKeyframes = (
   for (const category of ['entrance', 'emphasis', 'exit'] as const) {
     const frames = kfs.filter((frame) => frame.animationPreset?.category === category);
     if (!frames.length) continue;
-    const props = interpolateKeyframeGroup(frames, relativeMs);
+    const cycleMs = category === 'emphasis' && frames[0].animationPreset?.loop
+      ? Math.max(...frames.map((frame) => frame.tMs))
+      : 0;
+    const sampleMs = cycleMs > 0 && relativeMs > cycleMs ? relativeMs % cycleMs : relativeMs;
+    const props = interpolateKeyframeGroup(frames, sampleMs);
     const snapshot = frames[0].animationPreset?.base;
     const presetBase = snapshot ? { ...defaults, ...snapshot } : defaults;
     for (const prop of ['x', 'y', 'rotation'] as const) {

@@ -109,6 +109,21 @@ describe('OutputTabs in video mode', () => {
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBeGreaterThan(0);
   });
 
+  it('selects and clears every visible video preset with Select all', () => {
+    render(<OutputTabs store={videoStore()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all' });
+    fireEvent.click(selectAll);
+
+    const presets = screen.getAllByRole('checkbox').filter((input) => input !== selectAll);
+    expect(presets.length).toBeGreaterThan(0);
+    expect(presets.every((input) => (input as HTMLInputElement).checked)).toBe(true);
+    expect(screen.queryByRole('checkbox', { name: /Instagram Post/ })).toBeNull();
+
+    fireEvent.click(selectAll);
+    expect(presets.every((input) => !(input as HTMLInputElement).checked)).toBe(true);
+  });
+
   it('adding a video format clones the timeline as a second output', () => {
     const store = videoStore();
     render(<OutputTabs store={store} />);
@@ -165,6 +180,39 @@ describe('OutputTabs repeated dimensions', () => {
     expect(store.getState().doc.outputs[1]).toMatchObject({
       formatId: 'ig-post', name: 'Instagram Post 2', width: 1080, height: 1080,
     });
+  });
+
+  it('selects all channel presets and clears them with one checkbox', () => {
+    const store = createDesignerStore();
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all' });
+    fireEvent.click(selectAll);
+
+    expect(selectAll).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', true);
+    expect(screen.getAllByRole('checkbox', { name: /Facebook/ }).every((input) => (input as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getByRole('checkbox', { name: /Custom/ })).toHaveProperty('checked', false);
+
+    fireEvent.click(selectAll);
+    expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', false);
+  });
+
+  it('rejects an over-capacity selection before adding any formats', () => {
+    const store = createDesignerStore();
+    for (let index = store.getState().doc.outputs.length; index < MAX_OUTPUTS - 1; index++) {
+      store.getState().addOutput({ formatId: `custom-${index}`, name: `Custom ${index}`, width: 100, height: 100 });
+    }
+    const before = store.getState().doc.outputs.length;
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Instagram Post 1080×1080/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 2 format' }));
+
+    expect(store.getState().doc.outputs).toHaveLength(before);
+    expect(toasterShow).toHaveBeenCalledWith('Format limit reached', 'warning');
+    expect(screen.getByText('Add Formats')).toBeTruthy();
   });
 
   it('keeps the recommended-set shortcut limited to formats not already present', () => {

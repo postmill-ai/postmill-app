@@ -1730,6 +1730,7 @@ const KeyframeAnimationPresetBaseSchema = z.object({
 const KeyframeAnimationPresetSchema = z.object({
   name: z.string().min(1).max(100),
   category: z.enum(['entrance', 'emphasis', 'exit']),
+  loop: z.boolean().optional(),
   base: KeyframeAnimationPresetBaseSchema.optional(),
 }).strict();
 

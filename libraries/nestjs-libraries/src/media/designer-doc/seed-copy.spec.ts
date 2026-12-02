@@ -48,4 +48,49 @@ describe('seedChildren rich-text reflow', () => {
     }
     expect(source).toEqual(before);
   });
+
+  it.each([
+    { type: 'shape', shape: 'ellipse' },
+    { type: 'text', text: 'SALE' },
+  ] as const)('fills a newly seeded $type photo mask instead of letterboxing it', (mask) => {
+    const source: DesignerElement = {
+      id: 'masked-photo', type: 'image', src: '/photo.png',
+      x: 40, y: 80, width: 400, height: 200,
+      naturalWidth: 1600, naturalHeight: 900,
+      crop: { x: 100, y: 50, width: 1200, height: 700 },
+      fitMode: 'contain', mask,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    };
+
+    const [copy] = seedChildren(
+      [source],
+      { width: 1080, height: 1080 },
+      { width: 1080, height: 1920, formatId: 'ig-story' },
+      () => undefined
+    );
+
+    expect(copy.fitMode).toBe('cover');
+    expect(copy.crop).toBeUndefined();
+    expect(copy.focalPoint).toBeDefined();
+    expect(source.fitMode).toBe('contain');
+    expect(source.crop).toBeDefined();
+  });
+
+  it('preserves contain for an unmasked image', () => {
+    const source: DesignerElement = {
+      id: 'logo', type: 'image', src: '/logo.png',
+      x: 40, y: 80, width: 400, height: 200,
+      naturalWidth: 1600, naturalHeight: 900, fitMode: 'contain',
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    };
+
+    const [copy] = seedChildren(
+      [source],
+      { width: 1080, height: 1080 },
+      { width: 1080, height: 1920, formatId: 'ig-story' },
+      () => undefined
+    );
+
+    expect(copy.fitMode).toBe('contain');
+  });
 });
