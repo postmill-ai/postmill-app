@@ -384,17 +384,17 @@ export class OrgShortLinkSettingsService {
   async setActive(orgId: string, identifier: string, version?: string) {
     const config = await this._repository.getByIdentifier(orgId, identifier);
     if (!config) {
-      throw new Error(`Short-link provider "${identifier}" not configured for this organization`);
+      throw new BadRequestException(`Short-link provider "${identifier}" not configured for this organization`);
     }
 
     const adapter = this._adapterFor(identifier, config.version ?? 'v1');
     if (!adapter) {
-      throw new Error(`Unknown short-link provider: ${identifier}`);
+      throw new BadRequestException(`Unknown short-link provider: ${identifier}`);
     }
 
     const decrypted = this._decryptCredentials(config.credentials);
     if (!this._hasRequiredCredentials(adapter, decrypted)) {
-      throw new Error(`Short-link provider "${identifier}" is not fully configured. Fill in all required credential fields first.`);
+      throw new BadRequestException(`Short-link provider "${identifier}" is not fully configured. Fill in all required credential fields first.`);
     }
 
     const pinnedVersion =
@@ -480,7 +480,7 @@ export class OrgShortLinkSettingsService {
 
     const config = await this._repository.getByIdentifier(orgId, identifier);
     if (!config) {
-      throw new Error(`Short-link provider "${identifier}" not configured for this organization`);
+      throw new BadRequestException(`Short-link provider "${identifier}" not configured for this organization`);
     }
 
     const adapter = this.requireAdapter(identifier);

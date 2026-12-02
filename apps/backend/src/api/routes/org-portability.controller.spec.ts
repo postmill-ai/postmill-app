@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { PassThrough } from 'stream';
 import path from 'path';
 import { BadRequestException } from '@nestjs/common';
 import {
@@ -30,6 +32,24 @@ describe('OrgPortabilityController', () => {
     const controller = new OrgPortabilityDownloadController(service as any);
     await expect(controller.download('invalid', {} as any)).rejects.toBeInstanceOf(BadRequestException);
     expect(service.consumeDownload).not.toHaveBeenCalled();
+  });
+
+  it('treats a disconnected archive download as a closed response', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'postmill-download-test-'));
+    const spoolPath = path.join(directory, 'archive.zip');
+    writeFileSync(spoolPath, 'archive');
+    const service = { consumeDownload: vi.fn(async () => ({ id: 'job-1', spoolPath })) };
+    const controller = new OrgPortabilityDownloadController(service as any);
+    const res = new PassThrough() as any;
+    res.set = vi.fn();
+    res.on('error', () => {});
+    res.destroy();
+
+    try {
+      await expect(controller.download('a'.repeat(43), res)).resolves.toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('keeps management authenticated and only the token download public', () => {

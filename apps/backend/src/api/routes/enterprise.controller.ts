@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Post, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, NotFoundException, Param, Post, Res } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -71,7 +71,7 @@ export class EnterpriseController {
       const org = apiKey?.organization || null;
 
       if (!org) {
-        throw new Error('Organization not found');
+        throw new NotFoundException('Organization not found');
       }
 
       if (
@@ -79,7 +79,7 @@ export class EnterpriseController {
           .getAllowedSocialsIntegrations()
           .includes(load.provider)
       ) {
-        throw new Error('Integration not allowed');
+        throw new BadRequestException('Integration not allowed');
       }
 
       const integrationProvider = await this._integrationManager.getSocialIntegration(

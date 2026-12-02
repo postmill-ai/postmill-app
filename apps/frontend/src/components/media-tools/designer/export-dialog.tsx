@@ -36,7 +36,7 @@ import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/soci
 import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { variantProviders, groupFilesByProvider } from './export-channels';
 import { readErrorMessage } from './read-error-message';
-import { ExportBackgroundImage } from './export-background';
+import { ExportBackgroundImage, isRenderableImage } from './export-background';
 import { mergePosterPoll } from './poster-selection';
 import { analyzeDesignerPreflight } from './design-preflight';
 import { ExportPreflight } from './export-preflight';
@@ -301,7 +301,7 @@ const renderOutputToBlob = async (
                       fill={solidBg}
                       {...bgGrad}
                     />
-                    {bg?.type === 'image' && bgImageEl && (
+                    {bg?.type === 'image' && isRenderableImage(bgImageEl) && (
                       <ExportBackgroundImage
                         image={bgImageEl}
                         width={output.width}

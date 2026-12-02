@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import 'reflect-metadata';
 
 vi.mock('@sentry/nestjs', () => ({ metrics: { count: vi.fn() } }));
-// neutralize the top-level CJS require of file-type
+// Keep file-type detection inert in controller unit tests.
 vi.mock('file-type', () => ({ fromBuffer: vi.fn() }));
 
 import { HttpException } from '@nestjs/common';

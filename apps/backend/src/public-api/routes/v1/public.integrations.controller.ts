@@ -42,8 +42,9 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
 import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { fromBuffer } = require('file-type');
+import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
 const PUBLIC_POSTS_MAX_LIMIT = 100;
@@ -533,16 +534,26 @@ export class PublicIntegrationsController {
       );
     }
 
-    const voices = await this._aiMediaService.listVoices(org.id, {
-      provider: body.identifier,
-    });
-    return {
-      voices: voices.map((v) => ({
-        id: v.id,
-        name: v.label,
-        preview_url: v.previewUrl,
-      })),
-    };
+    try {
+      const voices = await this._aiMediaService.listVoices(org.id, {
+        provider: body.identifier,
+      });
+      return {
+        voices: voices.map((v) => ({
+          id: v.id,
+          name: v.label,
+          preview_url: v.previewUrl,
+        })),
+      };
+    } catch (error) {
+      if (
+        error instanceof CapabilityNotAvailable ||
+        error instanceof DefaultNotConfiguredError
+      ) {
+        throw new HttpException(error.message, 409);
+      }
+      throw error;
+    }
   }
 
   @Delete('/integrations/:id')

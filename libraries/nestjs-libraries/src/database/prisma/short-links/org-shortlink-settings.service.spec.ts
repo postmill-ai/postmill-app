@@ -368,7 +368,7 @@ describe('OrgShortLinkSettingsService', () => {
     it('throws when config does not exist for the org', async () => {
       (repository.getByIdentifier as any).mockResolvedValue(null);
       await expect(service.setActive(orgId, 'bitly'))
-        .rejects.toThrow('not configured for this organization');
+        .rejects.toMatchObject({ status: 400, message: expect.stringContaining('not configured for this organization') });
     });
 
     it('throws when adapter is not in the registry', async () => {
@@ -461,7 +461,7 @@ describe('OrgShortLinkSettingsService', () => {
     it('throws when config does not exist', async () => {
       (repository.getByIdentifier as any).mockResolvedValue(null);
       await expect(service.testConnection(orgId, 'bitly'))
-        .rejects.toThrow('not configured for this organization');
+        .rejects.toMatchObject({ status: 400, message: expect.stringContaining('not configured for this organization') });
     });
 
     it('throws when adapter is not in registry', async () => {

@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { OrgImportController } from './org-import.controller';
+import { ImportChunkDto } from '@postmill-ai/nestjs-libraries/dtos/org-portability/org-import-upload.dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 describe('OrgImportController', () => {
   it('delegates upload, validation, commit and status without business logic', async () => {
@@ -26,6 +29,13 @@ describe('OrgImportController', () => {
     expect(service.commitImport).toHaveBeenCalledWith('org-1', 'owner-1', 'job-1', 'owner passphrase');
     await controller.getJob(user, organization, 'job-1');
     expect(service.getJob).toHaveBeenCalledWith('org-1', 'owner-1', 'job-1');
+  });
+
+  it('validates a maximum-size import chunk without overflowing the call stack', async () => {
+    const data = Buffer.alloc(8 * 1024 * 1024).toString('base64');
+    const dto = plainToInstance(ImportChunkDto, { offset: 0, data });
+
+    await expect(validate(dto)).resolves.toEqual([]);
   });
 
   it('registers every import route for authentication and CSRF', () => {

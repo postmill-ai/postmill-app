@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@sentry/nestjs', () => ({ metrics: { count: vi.fn() } }));
-// neutralize the top-level CJS require of file-type
+// Keep file-type detection inert in controller unit tests.
 vi.mock('file-type', () => ({ fromBuffer: vi.fn() }));
 
 import { HttpException } from '@nestjs/common';
 import { PublicIntegrationsController } from './public.integrations.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
+import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
@@ -427,6 +428,17 @@ describe('PublicIntegrationsController.video/function — loadVoices compat', ()
         { id: 'voice-2', name: 'Voice Two', preview_url: 'https://cdn/p2.mp3' },
       ],
     });
+  });
+
+  it('maps an unavailable voice capability to a client configuration error', async () => {
+    const { ctrl, aiMediaService } = make();
+    aiMediaService.listVoices.mockRejectedValueOnce(
+      new CapabilityNotAvailable('Voice list is not available', 'tts')
+    );
+
+    await expect(
+      ctrl.videoFunction(org, { identifier: 'elevenlabs', functionName: 'loadVoices' })
+    ).rejects.toMatchObject({ status: 409 });
   });
 
   it('rejects any function other than loadVoices', async () => {

@@ -76,7 +76,10 @@ vi.mock('./elements', () => ({
   getImageNaturalSize: vi.fn(),
 }));
 vi.mock('./textures', () => ({ textureFillProps: vi.fn() }));
-vi.mock('./export-background', () => ({ ExportBackgroundImage: () => null }));
+vi.mock('./export-background', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./export-background')>()),
+  ExportBackgroundImage: () => null,
+}));
 vi.mock('@postmill-ai/nestjs-libraries/media/designer-doc/svg-export', () => ({
   layersNeedingRaster: () => [],
   outputToSvg: vi.fn(),

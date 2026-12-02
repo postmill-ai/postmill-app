@@ -31,6 +31,7 @@ const sourceImage = async (): Promise<HTMLImageElement> => {
   ctx.fillRect(4, 1, 4, 1);
 
   Object.defineProperties(source, {
+    complete: { value: true },
     naturalWidth: { value: 8 },
     naturalHeight: { value: 2 },
   });
@@ -78,5 +79,29 @@ describe('ExportBackgroundImage', () => {
     expect(bottom[1]).toBeGreaterThan(252);
     expect(bottom[2]).toBeLessThan(3);
     expect(bottom[3]).toBe(255);
+  });
+
+  it('omits a broken image instead of passing it to Konva', async () => {
+    const image = document.createElement('img');
+    Object.defineProperties(image, {
+      complete: { value: true },
+      naturalWidth: { value: 0 },
+      naturalHeight: { value: 0 },
+    });
+    const stageRef = React.createRef<Konva.Stage>();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <Stage ref={stageRef} width={100} height={100} pixelRatio={1}>
+          <Layer>
+            <ExportBackgroundImage image={image} width={100} height={100} />
+          </Layer>
+        </Stage>
+      );
+    });
+
+    expect(stageRef.current!.findOne('Image')).toBeUndefined();
   });
 });

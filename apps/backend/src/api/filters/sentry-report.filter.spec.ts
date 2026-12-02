@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ArgumentsHost, HttpException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import * as Sentry from '@sentry/nestjs';
 
 vi.mock('@sentry/nestjs', () => ({ captureException: vi.fn() }));
@@ -9,8 +10,8 @@ import { SentryReportFilter } from './sentry-report.filter';
  * Backstop filter contract: unexpected (non-HttpException) errors that fall
  * past the specific filters must be reported to Sentry — previously they only
  * hit the Nest log (prod gap: the HeyGen catalog-timeout 500 never reached
- * Sentry, 2026-10-22). Deliberate HttpExceptions (4xx/5xx envelopes) are
- * expected control flow and stay quiet.
+ * Sentry, 2026-10-22). Deliberate HttpExceptions (4xx) and missing-record
+ * Prisma lookups stay quiet; unexpected errors and 5xx envelopes remain visible.
  */
 describe('SentryReportFilter', () => {
   const reply = vi.fn();
@@ -62,6 +63,34 @@ describe('SentryReportFilter', () => {
     filter.catch(new HttpException('Cannot read private member …', 500), makeHost());
 
     expect(Sentry.captureException).toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith('response', expect.anything(), 500);
+  });
+
+  it('turns a Prisma missing-record error into a quiet 404', () => {
+    const error = new Prisma.PrismaClientKnownRequestError('Record not found', {
+      code: 'P2025',
+      clientVersion: 'test',
+    });
+
+    filter.catch(error, makeHost());
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith(
+      'response',
+      expect.objectContaining({ statusCode: 404 }),
+      404,
+    );
+  });
+
+  it('keeps other Prisma request failures reportable', () => {
+    const error = new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      code: 'P2002',
+      clientVersion: 'test',
+    });
+
+    filter.catch(error, makeHost());
+
+    expect(Sentry.captureException).toHaveBeenCalledWith(error, expect.anything());
     expect(reply).toHaveBeenCalledWith('response', expect.anything(), 500);
   });
 });

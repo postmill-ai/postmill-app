@@ -610,6 +610,9 @@ export class PostsService {
 
   async getPostGroupDebugExport(orgId: string, group: string) {
     const loadAll = await this._postRepository.getPostsByGroup(orgId, group);
+    if (!loadAll.length) {
+      throw new NotFoundException('Post not found');
+    }
     const errors = await this._postRepository.getErrorsByPostIds(
       loadAll.map((p) => p.id)
     );

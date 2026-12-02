@@ -82,6 +82,22 @@ export class OrgPortabilityDownloadController {
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
     });
-    await pipeline(createReadStream(job.spoolPath!), response);
+    if (response.destroyed || response.writableEnded) return;
+
+    try {
+      await pipeline(createReadStream(job.spoolPath!), response);
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (
+        response.destroyed ||
+        response.writableEnded ||
+        code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+        code === 'ERR_STREAM_UNABLE_TO_PIPE' ||
+        code === 'ECONNRESET'
+      ) {
+        return;
+      }
+      throw error;
+    }
   }
 }

@@ -9,7 +9,7 @@ import type {
   SymbolDefinition,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { CanvasElements, gradientFillProps } from './elements';
-import { ExportBackgroundImage } from './export-background';
+import { ExportBackgroundImage, isRenderableImage } from './export-background';
 import { getThumbnailDataUrl } from './stage-thumbnail';
 import { textureFillProps } from './textures';
 
@@ -120,7 +120,7 @@ const renderWithLifecycle = async (
               fill={solidBg}
               {...bgGrad}
             />
-            {bg?.type === 'image' && bgImageEl && (
+            {bg?.type === 'image' && isRenderableImage(bgImageEl) && (
               <ExportBackgroundImage
                 image={bgImageEl}
                 width={output.width}

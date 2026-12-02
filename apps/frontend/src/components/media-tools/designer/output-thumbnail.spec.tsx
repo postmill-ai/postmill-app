@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   elements: [] as Record<string, unknown>[],
   capture: vi.fn(() => 'data:image/jpeg;base64,preview'),
   texture: vi.fn(() => ({ fill: 'texture' })),
+  background: vi.fn(() => null),
 }));
 
 vi.mock('react-dom/client', async () => {
@@ -49,7 +50,10 @@ vi.mock('./elements', () => ({
   },
   gradientFillProps: () => ({}),
 }));
-vi.mock('./export-background', () => ({ ExportBackgroundImage: () => null }));
+vi.mock('./export-background', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./export-background')>()),
+  ExportBackgroundImage: mocks.background,
+}));
 vi.mock('./stage-thumbnail', () => ({ getThumbnailDataUrl: mocks.capture }));
 vi.mock('./textures', () => ({ textureFillProps: mocks.texture }));
 
@@ -83,11 +87,13 @@ describe('output thumbnail render lifecycles', () => {
     mocks.elements.length = 0;
     mocks.capture.mockClear();
     mocks.texture.mockClear();
+    mocks.background.mockClear();
     document.body.innerHTML = '';
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('serializes scaled thumbnails through one shared root and stage lifecycle', async () => {
@@ -116,6 +122,31 @@ describe('output thumbnail render lifecycles', () => {
     await flush();
 
     await expect(pending).resolves.toBe('data:image/jpeg;base64,preview');
+    expect(mocks.stages).toHaveLength(1);
+  });
+
+  it('uses the fallback background when an image fails to load', async () => {
+    class BrokenImage {
+      complete = true;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      crossOrigin: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      addEventListener() {}
+      set src(_value: string) {
+        this.onerror?.();
+      }
+    }
+    vi.stubGlobal('Image', BrokenImage);
+    const doc = output();
+    doc.bg = { type: 'image', src: 'https://example.com/broken.png' };
+
+    const pending = renderOutputThumbnail(doc, undefined, 72);
+    await flush();
+
+    await expect(pending).resolves.toBe('data:image/jpeg;base64,preview');
+    expect(mocks.background).not.toHaveBeenCalled();
     expect(mocks.stages).toHaveLength(1);
   });
 

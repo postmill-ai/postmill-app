@@ -3,7 +3,9 @@ import {
   Catch,
   HttpException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import * as Sentry from '@sentry/nestjs';
 
@@ -34,6 +36,14 @@ export class SentryReportFilter extends BaseExceptionFilter {
   }
 
   catch(exception: unknown, host: ArgumentsHost) {
+    if (
+      exception instanceof Prisma.PrismaClientKnownRequestError &&
+      exception.code === 'P2025'
+    ) {
+      super.catch(new NotFoundException('Resource not found'), host);
+      return;
+    }
+
     // Capture unexpected errors AND 5xx HttpExceptions — controllers often wrap
     // root causes into HttpException(500) (e.g. media-provider test route), and
     // those would otherwise stay invisible too. Deliberate 4xx stays quiet.

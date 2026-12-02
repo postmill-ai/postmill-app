@@ -1,4 +1,4 @@
-import { HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { StorageRepository } from './storage.repository';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
@@ -591,7 +591,7 @@ export class StorageService {
     done: boolean;
   }> {
     if (sourceId === targetId) {
-      throw new Error('Source and target providers must be different.');
+      throw new BadRequestException('Source and target providers must be different.');
     }
 
     const source = await this.#getOrgScopedConfig(sourceId, orgId);
