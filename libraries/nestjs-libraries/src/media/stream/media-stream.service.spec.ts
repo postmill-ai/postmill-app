@@ -68,6 +68,20 @@ describe('MediaStreamService', () => {
     expect(res.listenerCount('close')).toBe(0);
   });
 
+  it('releases the upstream request when it answers with an error status', async () => {
+    let signal: AbortSignal | undefined;
+    safeFetch.mockImplementation(async (_url, options) => {
+      signal = options.signal;
+      return { ok: false, status: 503, statusText: 'Unavailable' };
+    });
+    const req = request();
+    const res = response();
+
+    await new MediaStreamService().streamExternalUrl('https://cdn.example.com/video.mp4', req, res);
+
+    expect(signal!.aborted).toBe(true);
+  });
+
   it('contains an upstream body stream failure', async () => {
     const body = new ReadableStream({
       start(controller) {

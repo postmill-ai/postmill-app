@@ -40,6 +40,9 @@ export class SentryReportFilter extends BaseExceptionFilter {
       exception instanceof Prisma.PrismaClientKnownRequestError &&
       exception.code === 'P2025'
     ) {
+      this._logger.warn(
+        `Prisma P2025 answered as 404 (model=${exception.meta?.modelName ?? 'unknown'}, cause=${exception.meta?.cause ?? 'n/a'})`,
+      );
       super.catch(new NotFoundException('Resource not found'), host);
       return;
     }

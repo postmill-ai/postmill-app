@@ -9,6 +9,13 @@ import {
   OrgPortabilityDownloadController,
 } from './org-portability.controller';
 
+const downloadResponse = () => {
+  const res = new PassThrough({ highWaterMark: 1024 }) as any;
+  res.set = vi.fn();
+  res.on('error', () => {});
+  return res;
+};
+
 describe('OrgPortabilityController', () => {
   it('delegates owner-only export creation and download issuance', async () => {
     const service = {
@@ -47,6 +54,36 @@ describe('OrgPortabilityController', () => {
 
     try {
       await expect(controller.download('a'.repeat(43), res)).resolves.toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves when the client disconnects mid-download', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'postmill-download-test-'));
+    const spoolPath = path.join(directory, 'archive.zip');
+    writeFileSync(spoolPath, Buffer.alloc(4 * 1024 * 1024));
+    const service = { consumeDownload: vi.fn(async () => ({ id: 'job-1', spoolPath })) };
+    const controller = new OrgPortabilityDownloadController(service as any);
+    const res = downloadResponse();
+    res.once('data', () => res.destroy());
+
+    try {
+      await expect(controller.download('a'.repeat(43), res)).resolves.toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('still rejects when the spool file cannot be read', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'postmill-download-test-'));
+    const service = { consumeDownload: vi.fn(async () => ({ id: 'job-1', spoolPath: directory })) };
+    const controller = new OrgPortabilityDownloadController(service as any);
+    const res = downloadResponse();
+    res.resume();
+
+    try {
+      await expect(controller.download('a'.repeat(43), res)).rejects.toMatchObject({ code: 'EISDIR' });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

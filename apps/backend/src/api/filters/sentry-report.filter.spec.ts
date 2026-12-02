@@ -22,6 +22,7 @@ describe('SentryReportFilter', () => {
       getRequestUrl: (req: { url: string }) => req.url,
     },
   } as any);
+  const loggerWarn = vi.spyOn((filter as any)._logger, 'warn').mockImplementation(() => {});
 
   const makeHost = () =>
     ({
@@ -70,11 +71,15 @@ describe('SentryReportFilter', () => {
     const error = new Prisma.PrismaClientKnownRequestError('Record not found', {
       code: 'P2025',
       clientVersion: 'test',
+      meta: { modelName: 'Design', cause: 'Nested connect target is missing' },
     });
 
     filter.catch(error, makeHost());
 
     expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(loggerWarn).toHaveBeenCalledWith(
+      'Prisma P2025 answered as 404 (model=Design, cause=Nested connect target is missing)',
+    );
     expect(reply).toHaveBeenCalledWith(
       'response',
       expect.objectContaining({ statusCode: 404 }),

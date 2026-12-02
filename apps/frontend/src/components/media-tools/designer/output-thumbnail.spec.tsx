@@ -150,6 +150,34 @@ describe('output thumbnail render lifecycles', () => {
     expect(mocks.stages).toHaveLength(1);
   });
 
+  it('keeps a successfully loaded dimensionless SVG background', async () => {
+    class SvgImage {
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      crossOrigin: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        this.complete = true;
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('Image', SvgImage);
+    const doc = output();
+    doc.bg = { type: 'image', src: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>' };
+
+    const pending = renderOutputThumbnail(doc, undefined, 72);
+    await flush();
+
+    await expect(pending).resolves.toBe('data:image/jpeg;base64,preview');
+    expect(mocks.background).toHaveBeenCalledTimes(1);
+    expect(mocks.background.mock.calls[0][0]).toMatchObject({
+      loadFailed: false,
+      image: { naturalWidth: 0, naturalHeight: 0, complete: true },
+    });
+  });
+
   it('keeps saved library previews on the original full-size effects path', async () => {
     const doc = output();
     const preview = renderLibraryPreview(doc);

@@ -89,8 +89,6 @@ export class OrgPortabilityDownloadController {
     } catch (error) {
       const code = (error as { code?: string })?.code;
       if (
-        response.destroyed ||
-        response.writableEnded ||
         code === 'ERR_STREAM_PREMATURE_CLOSE' ||
         code === 'ERR_STREAM_UNABLE_TO_PIPE' ||
         code === 'ECONNRESET'

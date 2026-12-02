@@ -78,6 +78,7 @@ export class MediaStreamService {
     } finally {
       req.off('aborted', onClose);
       res.off('close', onClose);
+      ac.abort();
     }
   }
 }

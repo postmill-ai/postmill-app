@@ -192,15 +192,15 @@ describe('OrganizationService', () => {
     });
 
     it('rejects deleting a user outside the organization as a 404', async () => {
-    mockRepo.getOrgsByUserId.mockResolvedValue([]);
+      mockRepo.getOrgsByUserId.mockResolvedValue([]);
 
-    await expect(
-      service.deleteTeamMember(orgAs('role-owner'), 'u-target')
-    ).rejects.toMatchObject({ status: 404 });
-    expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
-  });
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+      ).rejects.toMatchObject({ status: 404 });
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
+    });
 
-  it('allows deleting an owner when another owner remains', async () => {
+    it('allows deleting an owner when another owner remains', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
       ]);
