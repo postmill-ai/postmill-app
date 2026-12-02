@@ -3862,7 +3862,7 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await openStaticDesigner(page, mocks);
     await page.getByRole('button', { name: 'Add format', exact: true }).click();
     await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
-    const add = page.getByRole('button', { name: /^Add \d+ format$/ });
+    const add = page.getByRole('button', { name: /^Add \d+ formats?$/ });
     await expect(add).toBeVisible();
     const count = Number((await add.innerText()).match(/\d+/)?.[0]);
     expect(count).toBeGreaterThan(1);
