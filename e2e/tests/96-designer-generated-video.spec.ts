@@ -3824,6 +3824,7 @@ test.describe('Designer KAN-51 and format workflows', () => {
     const product = mocks.doc.outputs[0].children![0];
     Object.assign(product, {
       src: CUTOUT_SOURCE_URL, x: 40, y: 40, width: 200, height: 100, rotation: 0,
+      fitMode: 'fill', focalPoint: undefined,
     });
     mocks.doc.outputs[0].children = [
       { ...product, id: 'old-background', src: ASYMMETRIC_URL, x: 0, y: 0, width: 400, height: 300 },
@@ -3883,9 +3884,14 @@ test.describe('Designer KAN-51 and format workflows', () => {
       });
       expect(sceneProduct.maskSrc).toContain('/mock-masks/');
       const png = PNG.sync.read(mocks.productSceneUploads.get(background.src!)!);
+      const mask = PNG.sync.read(mocks.maskUploads.get(sceneProduct.maskSrc!)!);
       expect([png.width, png.height]).toEqual([output.width, output.height]);
-      const insideX = Math.floor(sceneProduct.x! + sceneProduct.width! / 4);
-      const insideY = Math.floor(sceneProduct.y! + sceneProduct.height! / 2);
+      const localX = Math.floor(sceneProduct.width! / 4);
+      const localY = Math.floor(sceneProduct.height! / 2);
+      expect(Array.from(mask.data.slice((localY * mask.width + localX) * 4, (localY * mask.width + localX) * 4 + 4)))
+        .toEqual([255, 255, 255, 255]);
+      const insideX = Math.floor(sceneProduct.x! + localX);
+      const insideY = Math.floor(sceneProduct.y! + localY);
       const outsideX = Math.max(0, Math.floor(sceneProduct.x!) - 10);
       const outsideY = Math.max(0, Math.floor(sceneProduct.y! + sceneProduct.height! / 2));
       expect(png.data[(insideY * png.width + insideX) * 4 + 3]).toBe(0);
