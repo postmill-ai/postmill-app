@@ -42,13 +42,27 @@ describe('proxy federation discovery', () => {
 
   it('preserves the cold OAuth consent destination through login', async () => {
     const target =
-      'https://app.example.com/oauth/authorize?client=federation&redirect_uri=https%3A%2F%2Ftemplates.postmill.ai%2Fauth%2Fcallback%2Fpostmill&state=state-1';
-    const response = await proxy(new NextRequest(target));
+      '/oauth/authorize?client=federation&redirect_uri=https%3A%2F%2Ftemplates.postmill.ai%2Fauth%2Fcallback%2Fpostmill&state=state-1';
+    const response = await proxy(
+      new NextRequest(`https://app.example.com${target}`)
+    );
     const location = new URL(response.headers.get('location')!);
 
     expect(response.status).toBe(307);
     expect(location.origin).toBe('https://app.example.com');
     expect(location.pathname).toBe('/auth/login');
     expect(location.searchParams.get('returnUrl')).toBe(target);
+  });
+
+  it('does not leak the internal Next.js origin into the OAuth return URL', async () => {
+    const target = '/oauth/authorize?client=federation&state=state-1';
+    const response = await proxy(
+      new NextRequest(`https://localhost:4200${target}`)
+    );
+    const location = new URL(response.headers.get('location')!);
+    const returnUrl = location.searchParams.get('returnUrl');
+
+    expect(returnUrl).toBe(target);
+    expect(returnUrl).not.toContain('localhost');
   });
 });
