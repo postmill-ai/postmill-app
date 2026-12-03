@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { UpdateWatchlistDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
+import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
@@ -38,6 +39,7 @@ vi.mock('@postmill-ai/nestjs-libraries/analytics/analytics.service', () => ({
 
 import {
   PublicAnalyticsV1Controller,
+  AddWatchlistDto,
   parseIntegrations,
   parseCampaigns,
   parsePage,
@@ -781,5 +783,43 @@ describe('UpdateWatchlistDto (global validation pipe)', () => {
     await expect(
       pipe.transform({ enabled: 'yes' }, metadata)
     ).rejects.toThrow(BadRequestException);
+  });
+});
+
+describe('AddWatchlistDto (global validation pipe)', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  });
+  const metadata = { type: 'body' as const, metatype: AddWatchlistDto };
+
+  it.each(['x', 'instagram', 'instagram-standalone', 'youtube', 'tiktok'])(
+    'accepts supported provider %s',
+    async (provider) => {
+      await expect(
+        pipe.transform({ provider, handle: 'rival' }, metadata),
+      ).resolves.toMatchObject({ provider, handle: 'rival' });
+    },
+  );
+
+  it.each(['twitter', 'linkedin', 'facebook'])(
+    'rejects unsupported provider %s before creating a row',
+    async (provider) => {
+      await expect(
+        pipe.transform({ provider, handle: 'rival' }, metadata),
+      ).rejects.toThrow(BadRequestException);
+    },
+  );
+
+  it('accepts exactly the providers the sweep will probe (capability matrix)', async () => {
+    for (const [provider, capability] of Object.entries(PROVIDER_CAPABILITIES)) {
+      const result = pipe.transform({ provider, handle: 'rival' }, metadata);
+      if (capability.watchlist) {
+        await expect(result, provider).resolves.toMatchObject({ provider });
+      } else {
+        await expect(result, provider).rejects.toThrow(BadRequestException);
+      }
+    }
   });
 });
