@@ -38,7 +38,8 @@ import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
-import { IsString, IsOptional, IsIn, MinLength, MaxLength, isUUID } from 'class-validator';
+import { IsString, IsOptional, IsIn, Matches, isUUID } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 // Date-range helpers live in the shared util (used by the campaigns + public
 // controllers too); re-exported here for back-compat with existing imports.
@@ -87,13 +88,13 @@ export interface BestTimeResponse {
   bestSlots: { day: number; hour: number; avgEngagement: number }[];
 }
 
-class AddWatchlistDto {
-  @IsIn(['twitter', 'linkedin', 'instagram', 'facebook', 'youtube', 'tiktok'])
+export class AddWatchlistDto {
+  @IsIn(['x', 'instagram', 'instagram-standalone', 'youtube', 'tiktok'])
   provider!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim().replace(/^@/, '') : value)
   @IsString()
-  @MinLength(1)
-  @MaxLength(100)
+  @Matches(/^[a-zA-Z0-9._-]{1,100}$/)
   handle!: string;
 
   @IsOptional()

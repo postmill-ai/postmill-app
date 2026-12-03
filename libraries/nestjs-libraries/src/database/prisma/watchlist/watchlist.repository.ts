@@ -45,13 +45,32 @@ export class WatchlistRepository {
     });
   }
 
-  create(data: {
+  async create(data: {
     organizationId: string;
     provider: string;
     handle: string;
     displayName?: string;
   }) {
-    return this._prisma.watchedAccount.create({ data });
+    const organizationId_provider_handle = {
+      organizationId: data.organizationId,
+      provider: data.provider,
+      handle: data.handle,
+    };
+    const existing = await this._prisma.watchedAccount.findUnique({
+      where: { organizationId_provider_handle },
+    });
+    if (existing && !existing.deletedAt) return existing;
+
+    return this._prisma.watchedAccount.upsert({
+      where: { organizationId_provider_handle },
+      create: data,
+      update: {
+        displayName: data.displayName ?? null,
+        enabled: true,
+        lastError: null,
+        deletedAt: null,
+      },
+    });
   }
 
   update(id: string, organizationId: string, data: { displayName?: string; enabled?: boolean }) {
