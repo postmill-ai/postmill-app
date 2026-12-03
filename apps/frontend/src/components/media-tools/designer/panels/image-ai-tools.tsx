@@ -28,6 +28,7 @@ import { ProductSceneDialog } from '../product-scene-dialog';
 import {
   applyProductScene,
   cleanupProductSceneCandidate,
+  listProductSceneFormats,
   prepareProductScene,
 } from '../product-scene';
 
@@ -171,10 +172,12 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
       size: 760,
       children: (close: () => void) => (
         <ProductSceneDialog
+          formats={listProductSceneFormats(store, element.id)}
+          activeOutputId={store.getState().doc.outputs[store.getState().currentOutput]?.id}
           onCancel={close}
           onPrepare={(request) => prepareProductScene({ fetch, store, elementId: element.id }, request)}
           onDiscard={(candidate) => cleanupProductSceneCandidate(fetch, candidate)}
-          onApply={(candidate, variationId) => applyProductScene({ fetch, store, candidate, variationId })}
+          onApply={(candidate, variationIds) => applyProductScene({ fetch, store, candidate, variationIds })}
         />
       ),
     });

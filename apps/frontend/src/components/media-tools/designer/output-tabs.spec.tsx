@@ -4,6 +4,7 @@ import { act, render, screen, fireEvent, waitFor, within } from '@testing-librar
 import { computePopoverLeft, computePopoverPlacement, OutputTabs } from './output-tabs';
 import { createDesignerStore } from './designer.store';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 
 const toasterShow = vi.hoisted(() => vi.fn());
 const promptOpen = vi.hoisted(() => vi.fn());
@@ -198,6 +199,23 @@ describe('OutputTabs repeated dimensions', () => {
 
     fireEvent.click(selectAll);
     expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', false);
+  });
+
+  it('disables Select all when every eligible format is already present', () => {
+    const store = createDesignerStore();
+    for (const preset of CHANNEL_PRESETS.filter((candidate) =>
+      candidate.id !== 'custom' && candidate.category !== 'video'
+    )) {
+      if (!store.getState().doc.outputs.some((output) => output.formatId === preset.id)) {
+        store.getState().addOutput({
+          formatId: preset.id, name: preset.name, width: preset.width, height: preset.height,
+        });
+      }
+    }
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+
+    expect(screen.getByRole('checkbox', { name: 'Select all' })).toHaveProperty('disabled', true);
   });
 
   it('rejects an over-capacity selection before adding any formats', () => {

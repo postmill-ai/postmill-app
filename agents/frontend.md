@@ -340,12 +340,15 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   copies. `stripIds` captures link groups from shared origins and the empty-format fallback before
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
-  and Custom Video stay separate), with capacity/frozen-source preflight before any output is added.
-  Newly seeded shape/text-masked photos use cover geometry and a focal window recalculated from the
-  source-space crop centre instead of letterboxing the mask; ungrouped, unmasked cover crops use the
-  same normalization, while grouped logos retain their explicit crop. Intentional unmasked contain media keeps its fit, and existing outputs are never
-  rewritten. Box-space painted product masks retain their frame aspect ratio and center within the
-  reflowed frame rather than stretching away from the subject. Later-page insertion
+  and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Newly seeded shape/text-masked photos use cover geometry and a nested source window recalculated inside the
+  original crop, preserving its centre and zoom instead of letterboxing the mask or exposing cropped pixels;
+  this applies whether the masked photo is grouped or ungrouped. Ungrouped, unmasked cover crops use the same
+  normalization, while grouped unmasked logos retain their explicit crop. Intentional unmasked contain media
+  keeps its fit, and existing outputs are never rewritten. Box-space painted product masks retain their frame
+  aspect ratio and center within the reflowed frame rather than stretching away from the subject. Generated
+  product scenes additionally require explicit per-format regeneration because each background's transparent
+  product knockout is canvas-specific. Later-page insertion
   is always local. Presets include grouped
   1080×1350 Instagram/Facebook/LinkedIn/Threads portraits and Facebook/LinkedIn squares with safe
   zones. `FormatThumbnail` lazily renders near-visible output/page previews through one queued,
@@ -591,19 +594,22 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   without flattening the selected image, other layers, or page background.
   Final compositions are referenced `internal: 'design-asset'` Files, hidden from the library;
   cancel/stale cleanup uses `/media/outpaint/cleanup`, while Apply and Undo/redo retain them.
-  Product scenes (`product-scene.ts`) reuse one reviewed cutout plus three explicit masked-inpaint
-  requests. The Inspector offers minimalist/luxury/promotional/lifestyle art direction and a variation
-  picker; source and inverse-subject masks are composed in canvas space with the element's media
-  geometry and transform. Generated backgrounds are cleared only under fully opaque subject pixels,
-  preserving opaque antialiased edges, then saved as internal design assets. On Apply the new cover
-  background sits above the topmost existing full-bleed image backdrop but below all foreground
-  content; the still-editable product remains above it. A newly needed
-  cutout mask and the chosen background commit through one `setDoc` plus one `Generate product
-  background` history entry, current output/page only. Candidate history/index/length and target
-  identity guards reject stale writes; cancel, stale, and unselected variations use the same
-  org-scoped internal-asset cleanup. Apply marks the chosen assets retained before its first await,
-  so a mid-Apply dialog close cannot delete them; post-upload preparation failures clean up orphaned
-  masks. No provider, standalone studio, or linked-format propagation.
+  Product scenes (`product-scene.ts`) reuse one compatible product extraction plus three explicit masked-inpaint
+  requests per selected format. The Inspector offers minimalist/luxury/promotional/lifestyle art direction and a
+  per-format variation picker; the active format is always selected and other eligible linked static formats are
+  explicit opt-ins. Each target's source and inverse-subject masks are composed in its own canvas space with that
+  product copy's media geometry and transform. Generated backgrounds are cleared only under fully opaque subject
+  pixels, preserving opaque antialiased edges, then saved as internal design assets. On Apply the new cover
+  background sits above the bottom contiguous run of visible full-bleed image/shape backdrops but below all
+  foreground content; the still-editable product remains above it. Optional v17 product-scene IDs associate each
+  generated background with its product, are remapped by format cloning, and let regeneration replace the old
+  generated layer instead of accumulating hidden backgrounds. Replaced assets remain available to history.
+  Newly needed cutout masks and all chosen backgrounds commit through one `setDoc` plus one `Generate product
+  background` history entry across every selected output/page. Candidate history/index/length and every target
+  identity guard reject stale writes; cancel, stale, and unselected variations use the same org-scoped
+  internal-asset cleanup. Apply marks all chosen assets retained before its first await, so a mid-Apply dialog
+  close cannot delete them; post-upload preparation failures clean up orphaned masks. Add Formats itself never
+  triggers generation. No provider, standalone studio, or linked-format propagation.
   `cutout-refine-controls.tsx` arms the same mask for Restore
   (white brush) and Erase (alpha removal); still-image clip masks use optional-additive doc v11
   fields and mirror through `video-canvas-overlay.tsx` and the isolated frame-render buffer. Static
@@ -766,8 +772,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   optional v16 `animationPreset.loop` metadata and repeat their one-cycle frames for the full clip
   in the shared evaluator, without expanding keyframes. Every loop preset has matching values at the
   cycle boundary; the Inspector's Repeat animation control updates only that emphasis category and
-  can switch it between continuous and one-shot with one history entry. Older untagged/loop-less
-  presets remain one-shot; entrance/exit/manual composition is unchanged. Typewriter coexists with emphasis/exit.
+  can switch it between continuous and one-shot with one history entry. Main's tagged and untagged
+  legacy Swing values (`-8, 6, -3, 0`) still match and clear as Swing without being rewritten, but its
+  open loop is not offered Repeat. Other older untagged/loop-less presets remain one-shot;
+  entrance/exit/manual composition is unchanged. Typewriter coexists with emphasis/exit.
   Untagged-only clips retain legacy interpolation. Tagged categories interpolate independently before
   adding x/y/rotation offsets, multiplying width/height/fontSize scale factors, and multiplying shared
   opacity factors, so one category never resets another's properties. Untagged manual frames always use

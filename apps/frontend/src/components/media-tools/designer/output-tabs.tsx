@@ -774,9 +774,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               : t('designer_add_formats_heading', 'Add Formats')}
           </div>
 
-          <label className="mb-2 flex items-center gap-2 rounded-sm border border-studioBorder px-2 py-1.5 text-[12px] text-textColor hover:bg-studioBorder/10">
+          <label className={`mb-2 flex items-center gap-2 rounded-sm border border-studioBorder px-2 py-1.5 text-[12px] text-textColor ${
+            compatibleIds.length ? 'hover:bg-studioBorder/10' : 'opacity-50'
+          }`}>
             <input
               type="checkbox"
+              disabled={!compatibleIds.length}
               checked={allCompatibleSelected}
               ref={(input) => {
                 if (input) input.indeterminate = someCompatibleSelected;

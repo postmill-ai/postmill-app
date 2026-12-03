@@ -234,6 +234,23 @@ export const TEXT_ANIMATION_PRESETS: TextAnimationPreset[] = [
   },
 ];
 
+const presetVariants = (preset: TextAnimationPreset): TextAnimationPreset[] => {
+  if (preset.name !== 'Swing' || preset.category !== 'emphasis') return [preset];
+  return [
+    preset,
+    {
+      ...preset,
+      loop: false,
+      keyframes: [
+        { tMs: 0, props: { rotation: -8 }, ease: 'easeInOut' as EaseType },
+        { tMs: 250, props: { rotation: 6 }, ease: 'easeInOut' as EaseType },
+        { tMs: 500, props: { rotation: -3 }, ease: 'easeInOut' as EaseType },
+        { tMs: 750, props: { rotation: 0 }, ease: 'easeInOut' as EaseType },
+      ],
+    },
+  ];
+};
+
 type AnimationClip = Pick<
   VideoClip,
   'x' | 'y' | 'width' | 'height' | 'rotation' | 'text' | 'startMs' | 'endMs' |
@@ -296,6 +313,24 @@ const buildPresetKeyframes = (
 const matchingNumber = (actual: number | undefined, expected: number) =>
   typeof actual === 'number' && Number.isFinite(actual) && Math.abs(actual - expected) <= 0.01;
 
+const matchesPresetKeyframes = (
+  preset: TextAnimationPreset,
+  actual: AnimationKeyframe[],
+  clip: AnimationClip,
+  scaleText: boolean,
+  durationMs: number
+) => {
+  const expected = buildPresetKeyframes(preset, clip, scaleText, durationMs);
+  if (expected.length !== actual.length) return false;
+  return expected.every((frame, index) =>
+    frame.tMs === actual[index].tMs &&
+    Object.keys(frame.props).length === Object.keys(actual[index].props).length &&
+    Object.entries(frame.props).every(([key, value]) =>
+      matchingNumber(actual[index].props[key], value)
+    )
+  );
+};
+
 const removePresetKeyframes = (
   keyframes: VideoClip['keyframes'],
   preset: TextAnimationPreset,
@@ -303,7 +338,13 @@ const removePresetKeyframes = (
   scaleText: boolean,
   durationMs: number
 ): AnimationKeyframe[] => {
-  const owned = buildPresetKeyframes(preset, clip, scaleText, durationMs);
+  const actual = (keyframes ?? []).filter((frame) => !frame.animationPreset)
+    .sort((a, b) => a.tMs - b.tMs);
+  const matched = presetVariants(preset).find((variant) =>
+    matchesPresetKeyframes(variant, actual, clip, scaleText, durationMs)
+  );
+  if (!matched) return keyframes ?? [];
+  const owned = buildPresetKeyframes(matched, clip, scaleText, durationMs);
   return (keyframes ?? []).flatMap((frame) => {
     if (frame.animationPreset) return [frame];
     const expected = owned.filter((candidate) => candidate.tMs === frame.tMs);
@@ -354,39 +395,60 @@ export const matchTextAnimationPreset = (
       frame.animationPreset?.name !== identity.name ||
       frame.animationPreset?.category !== identity.category
     )) return null;
-    const expected = buildPresetKeyframes(
-      preset,
-      identity.base ? { ...clip, ...identity.base } : clip,
-      scaleText,
-      durationMs
-    );
     const actual = [...tagged].sort((a, b) => a.tMs - b.tMs);
-    if (expected.length !== actual.length) return null;
-    return expected.every((frame, index) =>
-      frame.tMs === actual[index].tMs &&
-      Object.keys(frame.props).length === Object.keys(actual[index].props).length &&
-      Object.entries(frame.props).every(([key, value]) =>
-        matchingNumber(actual[index].props[key], value)
-      )
+    const presetClip = identity.base ? { ...clip, ...identity.base } : clip;
+    return presetVariants(preset).some((variant) =>
+      matchesPresetKeyframes(variant, actual, presetClip, scaleText, durationMs)
     ) ? preset.name : null;
   }
 
   const legacy = keyframes.filter((frame) => !frame.animationPreset);
+  const actual = [...legacy].sort((a, b) => a.tMs - b.tMs);
   for (const preset of TEXT_ANIMATION_PRESETS) {
     if ((category && preset.category !== category) || preset.textReveal) continue;
-    const expected = buildPresetKeyframes(preset, clip, scaleText, durationMs);
-    const actual = [...legacy].sort((a, b) => a.tMs - b.tMs);
-    if (expected.length !== actual.length) continue;
-    const matches = expected.every((frame, index) =>
-      frame.tMs === actual[index].tMs &&
-      Object.keys(frame.props).length === Object.keys(actual[index].props).length &&
-      Object.entries(frame.props).every(([key, value]) =>
-        matchingNumber(actual[index].props[key], value)
-      )
-    );
-    if (matches) return preset.name;
+    if (presetVariants(preset).some((variant) =>
+      matchesPresetKeyframes(variant, actual, clip, scaleText, durationMs)
+    )) return preset.name;
   }
   return null;
+};
+
+export const canRepeatTextAnimationCategory = (
+  clip: AnimationClip,
+  category: AnimationPresetCategory,
+  scaleText = false
+): boolean => {
+  const durationMs = clip.endMs - clip.startMs;
+  const name = matchTextAnimationPreset(
+    clip.keyframes,
+    clip.x ?? 0,
+    clip.y ?? 0,
+    clip.rotation ?? 0,
+    clip.textReveal,
+    clip.width ?? 1,
+    clip.height ?? 1,
+    durationMs,
+    clip.fontSize ?? 16,
+    scaleText,
+    category
+  );
+  const preset = TEXT_ANIMATION_PRESETS.find(
+    (candidate) => candidate.name === name && candidate.category === category && candidate.loop
+  );
+  if (!preset) return false;
+  const tagged = (clip.keyframes ?? []).filter(
+    (frame) => frame.animationPreset?.category === category
+  );
+  const actual = (tagged.length ? tagged : (clip.keyframes ?? []).filter((frame) => !frame.animationPreset))
+    .sort((a, b) => a.tMs - b.tMs);
+  const base = tagged[0]?.animationPreset?.base;
+  return matchesPresetKeyframes(
+    preset,
+    actual,
+    base ? { ...clip, ...base } : clip,
+    scaleText,
+    durationMs
+  );
 };
 
 export const clearTextAnimationCategory = (

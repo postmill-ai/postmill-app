@@ -11,7 +11,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import type { VideoClip } from '../designer.store';
-import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, clearTextAnimationCategory, matchTextAnimationPresets, setTextAnimationLoop } from '../text-animation-presets';
+import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, canRepeatTextAnimationCategory, clearTextAnimationCategory, matchTextAnimationPresets, setTextAnimationLoop } from '../text-animation-presets';
 import { GraphEditor, GRAPH_PROPS } from '../graph-editor';
 import { keyframeIdentityMatches, PROP_DOT_COLORS, type ClipKeyframe } from '../keyframe-props';
 import { SmartFilterList } from './smart-filter-list';
@@ -1814,7 +1814,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
               </div>
             </div>
           ))}
-          {keyframes.some((frame) => frame.animationPreset?.category === 'emphasis') && (
+          {keyframes.some((frame) => frame.animationPreset?.category === 'emphasis') &&
+            canRepeatTextAnimationCategory(clip, 'emphasis', clipTrackType === 'text' || clipTrackType === 'caption') && (
             <label className="flex items-center gap-2 px-1 py-1 text-[11px] text-textColor">
               <input
                 type="checkbox"

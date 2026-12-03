@@ -79,7 +79,14 @@ export const seedChildren = (
   );
   const idMap = new Map(elements.map((el, index) => [el.id, copies[index].id]));
   return copies.map((copy, index) => {
+    const next = { ...copy };
     const parentId = elements[index].parentId;
-    return parentId ? { ...copy, parentId: idMap.get(parentId) ?? parentId } : copy;
+    if (parentId) next.parentId = idMap.get(parentId) ?? parentId;
+    if (next.productSceneProductId) {
+      const productId = idMap.get(next.productSceneProductId);
+      if (productId) next.productSceneProductId = productId;
+      else delete next.productSceneProductId;
+    }
+    return next;
   });
 };

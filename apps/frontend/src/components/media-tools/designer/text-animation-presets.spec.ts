@@ -3,6 +3,7 @@ import {
   TEXT_ANIMATION_PRESETS,
   TYPEWRITER_MS_PER_CHAR,
   buildTextAnimationUpdate,
+  canRepeatTextAnimationCategory,
   clearTextAnimationCategory,
   matchTextAnimationPreset,
   matchTextAnimationPresets,
@@ -14,6 +15,26 @@ const presetByName = (name: string) => {
   const preset = TEXT_ANIMATION_PRESETS.find((p) => p.name === name);
   if (!preset) throw new Error(`preset ${name} not found`);
   return preset;
+};
+
+const legacySwing = (tagged: boolean) => {
+  const clip = {
+    x: 100, y: 200, width: 200, height: 100, rotation: 5,
+    text: 'Legacy', fontSize: 24, startMs: 0, endMs: 5000,
+  };
+  const generated = buildTextAnimationUpdate(presetByName('Swing'), clip, true).keyframes;
+  const offsets = [-8, 6, -3, 0];
+  const keyframes = generated.map((frame, index) => {
+    const { animationPreset, ...rest } = frame;
+    const identity = animationPreset ? { ...animationPreset } : undefined;
+    if (identity) delete identity.loop;
+    return {
+      ...rest,
+      props: { rotation: clip.rotation + offsets[index] },
+      ...(tagged ? { animationPreset: identity } : {}),
+    };
+  });
+  return { clip: { ...clip, keyframes }, keyframes };
 };
 
 describe('matchTextAnimationPreset', () => {
@@ -108,6 +129,26 @@ describe('matchTextAnimationPreset', () => {
         )
       ).toBe(preset.name);
     }
+  });
+
+  it.each([false, true])('matches and clears main Swing frames (tagged: %s)', (tagged) => {
+    const { clip, keyframes } = legacySwing(tagged);
+    expect(matchTextAnimationPreset(
+      keyframes,
+      clip.x,
+      clip.y,
+      clip.rotation,
+      undefined,
+      clip.width,
+      clip.height,
+      clip.endMs - clip.startMs,
+      clip.fontSize,
+      true,
+      'emphasis'
+    )).toBe('Swing');
+    expect(matchTextAnimationPresets(clip, true)).toEqual({ emphasis: 'Swing' });
+    expect(canRepeatTextAnimationCategory(clip, 'emphasis', true)).toBe(false);
+    expect(clearTextAnimationCategory(clip, 'emphasis', true).keyframes).toEqual([]);
   });
 });
 
@@ -247,6 +288,9 @@ describe('buildTextAnimationUpdate', () => {
       const update = buildTextAnimationUpdate(presetByName(name), clip);
       expect(update.keyframes?.length).toBeGreaterThan(0);
       expect(update.keyframes?.every((frame) => frame.animationPreset?.loop === true)).toBe(true);
+      expect(canRepeatTextAnimationCategory(
+        { ...clip, keyframes: update.keyframes }, 'emphasis'
+      )).toBe(true);
     }
     const entrance = buildTextAnimationUpdate(presetByName('Fade Up'), clip);
     expect(entrance.keyframes?.every((frame) => !frame.animationPreset?.loop)).toBe(true);

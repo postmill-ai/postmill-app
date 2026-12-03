@@ -714,7 +714,15 @@ export const smartReflow = (
       result.height = newH;
       result.fitMode = mode;
       result.focalPoint = coverFocalPoint(el, newW, newH);
-      if (!el.maskSrc && el.crop && !el.groupId) result.crop = undefined;
+      if (!el.maskSrc && el.crop && (el.mask || !el.groupId)) {
+        const inner = computeCoverCrop(el.crop.width, el.crop.height, newW, newH);
+        result.crop = {
+          x: el.crop.x + inner.x,
+          y: el.crop.y + inner.y,
+          width: inner.width,
+          height: inner.height,
+        };
+      }
     } else if (mode === 'contain') {
       if (perAxis) {
         // Full-canvas contain media keeps the established target fit. Its frame

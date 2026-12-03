@@ -1,10 +1,12 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
+import { PNG } from 'pngjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildFramePage } from '../../libraries/nestjs-libraries/src/media/design-render/frame-page';
 import { escapeForScriptTag, FRAME_RENDERER_SCRIPT } from '../../libraries/nestjs-libraries/src/media/design-render/frame-renderer-script';
 import { interpolateClipWithMotionPath } from '../../libraries/nestjs-libraries/src/media/designer-doc/motion-path';
 import type { VideoClip } from '../../libraries/nestjs-libraries/src/media/designer-doc/designer-doc.schema';
+import { computeMediaDraw } from '../../libraries/nestjs-libraries/src/media/designer-doc/media-geometry';
 
 const DESIGN_ID = 'design-generated-video-e2e';
 const GENERATED_URL = '/mock-storage/generated.mp4';
@@ -99,7 +101,10 @@ interface VideoClipSnapshot {
 
 interface DesignerElementSnapshot extends Omit<VideoClipSnapshot, 'startMs' | 'endMs'> {
   type?: string;
+  name?: string;
   parentId?: string;
+  productSceneId?: string;
+  productSceneProductId?: string;
   richText?: Array<{
     text: string;
     fontFamily?: string;
@@ -294,6 +299,7 @@ class DesignerMocks {
   readonly directImagePosts: Array<{ path: string; body: Record<string, unknown> }> = [];
   directImageTools = false;
   readonly maskUploads = new Map<string, Buffer>();
+  readonly productSceneUploads = new Map<string, Buffer>();
   readonly maskUploadInternal = new Map<string, string | null>();
   readonly assistantCopyPosts: string[] = [];
   readonly assistantSuggestionPosts: string[] = [];
@@ -488,6 +494,14 @@ class DesignerMocks {
 
       if (method === 'GET' && pathname.startsWith('/mock-masks/')) {
         const body = this.maskUploads.get(pathname);
+        if (body) {
+          await route.fulfill({ status: 200, contentType: 'image/png', body });
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname.startsWith('/mock-product-scenes/')) {
+        const body = this.productSceneUploads.get(pathname);
         if (body) {
           await route.fulfill({ status: 200, contentType: 'image/png', body });
           return;
@@ -907,6 +921,16 @@ class DesignerMocks {
         if (multipart.includes('QA outline vector.png')) {
           this.stockVectorUploads++;
           await json(route, { id: 'vector-file-1', path: IMPORTED_VECTOR_URL });
+          return;
+        }
+        if (multipart.includes(':product-scene:')) {
+          const raw = request.postDataBuffer()!;
+          const start = raw.indexOf(Buffer.from('\r\n\r\n')) + 4;
+          const end = raw.indexOf(Buffer.from('\r\n--'), start);
+          const fileId = `product-scene-file-${this.productSceneUploads.size + 1}`;
+          const path = `/mock-product-scenes/${fileId}.png`;
+          this.productSceneUploads.set(path, raw.subarray(start, end));
+          await json(route, { id: fileId, path });
           return;
         }
         if (multipart.includes(':mask')) {
@@ -3793,12 +3817,14 @@ test.describe('Designer desktop Brand rail', () => {
 });
 
 test.describe('Designer KAN-51 and format workflows', () => {
-  test('generates three product scenes and persists the selected editable composition', async ({ page }) => {
+  test('generates aligned editable product scenes for multiple formats and persists them', async ({ page }) => {
     const mocks = new DesignerMocks();
     mocks.directImageTools = true;
     mocks.doc = staticCropDoc();
     const product = mocks.doc.outputs[0].children![0];
-    product.src = CUTOUT_SOURCE_URL;
+    Object.assign(product, {
+      src: CUTOUT_SOURCE_URL, x: 40, y: 40, width: 200, height: 100, rotation: 0,
+    });
     mocks.doc.outputs[0].children = [
       { ...product, id: 'old-background', src: ASYMMETRIC_URL, x: 0, y: 0, width: 400, height: 300 },
       {
@@ -3810,47 +3836,84 @@ test.describe('Designer KAN-51 and format workflows', () => {
     ];
     await mocks.install(page);
     await openStaticDesigner(page, mocks);
-    await fitDesignerCanvas(page);
-    const center = await canvasDocumentPoint(page, 400, 300, 200, 100);
-    await page.mouse.click(center.x, center.y);
-    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
-    await page.getByRole('button', { name: 'Generate Background', exact: true }).click();
-    await page.getByRole('button', { name: 'Create product scene…', exact: true }).click();
-    await page.getByRole('button', { name: 'Generate 3 backgrounds', exact: true }).click();
-    await expect(page.getByAltText('Background variation 3', { exact: true })).toBeVisible({ timeout: 60_000 });
-    await page.getByAltText('Background variation 2', { exact: true }).click();
-    await page.getByRole('button', { name: 'Apply result', exact: true }).click();
-
-    await expect.poll(() => mocks.doc.outputs[0].children?.length).toBe(4);
-    expect(mocks.backgroundRemovalPosts).toHaveLength(1);
-    expect(mocks.directImagePosts.filter((post) => post.path === '/media/inpaint')).toHaveLength(3);
-    expect(mocks.doc.outputs[0].children!.map((element) => element.id)).toEqual([
-      'old-background', mocks.doc.outputs[0].children![1].id, 'headline', 'static-image',
-    ]);
-    expect(mocks.doc.outputs[0].children![1].fitMode).toBe('cover');
-    expect(mocks.doc.outputs[0].children![3]).toMatchObject({
-      id: 'static-image', src: CUTOUT_SOURCE_URL, originalSrc: CUTOUT_SOURCE_URL,
-      maskEnabled: true,
-    });
-    expect(mocks.doc.outputs[0].children![3].maskSrc).toContain('/mock-masks/');
-
     await page.getByRole('button', { name: 'Add format', exact: true }).click();
     await page.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }).click();
     await page.getByRole('button', { name: 'Add 1 format', exact: true }).click();
     await expect.poll(() => mocks.doc.outputs.length).toBe(2);
-    const story = mocks.doc.outputs[1];
-    const storyBackground = story.children![1];
-    const storyProduct = story.children![3];
-    expect(storyBackground).toMatchObject({ width: 1080, height: 1920, fitMode: 'cover' });
-    expect(storyProduct.width! / storyProduct.height!).toBeCloseTo(2, 6);
-    expect(storyProduct.maskSrc).toContain('/mock-masks/');
+    const sourceId = mocks.doc.outputs[0].id!;
+    const sourceName = mocks.doc.outputs[0].name!;
+    await page.locator(`[data-format-select="${sourceId}"]`).click();
+    await fitDesignerCanvas(page);
+    const center = await canvasDocumentPoint(page, 400, 300, 140, 90);
+    await page.mouse.click(center.x, center.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
+
+    const generateForBoth = async () => {
+      const create = page.getByRole('button', { name: 'Create product scene…', exact: true });
+      if (!await create.isVisible()) {
+        await page.getByRole('button', { name: 'Generate Background', exact: true }).click();
+      }
+      await create.click();
+      await page.getByRole('checkbox', { name: /Instagram Story/ }).click();
+      await page.getByRole('button', { name: 'Generate 6 backgrounds', exact: true }).click();
+      const sourcePreviews = page.getByRole('group', { name: `${sourceName} previews`, exact: true });
+      const storyPreviews = page.getByRole('group', { name: 'Instagram Story previews', exact: true });
+      await expect(storyPreviews.getByAltText('Background variation 3', { exact: true })).toBeVisible({ timeout: 60_000 });
+      await sourcePreviews.getByAltText('Background variation 2', { exact: true }).click();
+      await storyPreviews.getByAltText('Background variation 2', { exact: true }).click();
+      await page.getByRole('button', { name: 'Apply result', exact: true }).click();
+      await expect.poll(() => mocks.doc.outputs.every((output) => output.children?.length === 4)).toBe(true);
+    };
+
+    await generateForBoth();
+    expect(mocks.backgroundRemovalPosts).toHaveLength(1);
+    expect(mocks.directImagePosts.filter((post) => post.path === '/media/inpaint')).toHaveLength(6);
+    expect(mocks.doc.outputs[0].children!.map((element) => element.id)).toEqual([
+      'old-background', mocks.doc.outputs[0].children![1].id, 'headline', 'static-image',
+    ]);
+    const firstBackgrounds: string[] = [];
+    for (const output of mocks.doc.outputs) {
+      const background = output.children!.find((element) => element.name === 'AI product background')!;
+      const sceneProduct = output.children!.find((element) => element.id === background.productSceneProductId)!;
+      firstBackgrounds.push(background.src!);
+      expect(background).toMatchObject({
+        width: output.width, height: output.height,
+        naturalWidth: output.width, naturalHeight: output.height,
+        fitMode: 'cover',
+      });
+      expect(sceneProduct.maskSrc).toContain('/mock-masks/');
+      const png = PNG.sync.read(mocks.productSceneUploads.get(background.src!)!);
+      expect([png.width, png.height]).toEqual([output.width, output.height]);
+      const insideX = Math.floor(sceneProduct.x! + sceneProduct.width! / 2);
+      const insideY = Math.floor(sceneProduct.y! + sceneProduct.height! / 2);
+      const outsideX = Math.max(0, Math.floor(sceneProduct.x!) - 10);
+      const outsideY = Math.max(0, Math.floor(sceneProduct.y! + sceneProduct.height! / 2));
+      expect(png.data[(insideY * png.width + insideX) * 4 + 3]).toBe(0);
+      expect(png.data[(outsideY * png.width + outsideX) * 4 + 3]).toBe(255);
+    }
+    expect(new Set(firstBackgrounds).size).toBe(2);
+    expect(new Set(mocks.doc.outputs.map((output) =>
+      output.children!.find((element) => element.productSceneId && element.type === 'image' && element.name !== 'AI product background')?.maskSrc
+    )).size).toBe(2);
+
+    await generateForBoth();
+    expect(mocks.doc.outputs.every((output) => output.children?.length === 4)).toBe(true);
+    expect(mocks.directImagePosts.filter((post) => post.path === '/media/inpaint')).toHaveLength(12);
+    expect(mocks.doc.outputs.map((output) =>
+      output.children!.find((element) => element.name === 'AI product background')?.src
+    )).not.toEqual(firstBackgrounds);
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => mocks.doc.outputs.map((output) =>
+      output.children!.find((element) => element.name === 'AI product background')?.src
+    )).toEqual(firstBackgrounds);
 
     await saveDesign(page);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.konvajs-content').first()).toBeVisible({ timeout: 60_000 });
-    expect(mocks.doc.outputs[0].children).toHaveLength(4);
-    expect(mocks.doc.outputs[1].children![1].fitMode).toBe('cover');
-    expect(mocks.doc.outputs[1].children![3].width! / mocks.doc.outputs[1].children![3].height!).toBeCloseTo(2, 6);
+    expect(mocks.doc.outputs.every((output) => output.children?.length === 4)).toBe(true);
+    expect(mocks.doc.outputs.map((output) =>
+      output.children!.find((element) => element.name === 'AI product background')?.src
+    )).toEqual(firstBackgrounds);
     mocks.expectClean();
   });
 
@@ -3878,9 +3941,10 @@ test.describe('Designer KAN-51 and format workflows', () => {
   test('Add Formats fills a masked contain photo in the new aspect ratio', async ({ page }) => {
     const mocks = new DesignerMocks();
     mocks.doc = staticCropDoc();
+    const originalCrop = { x: 0, y: 0, width: 8, height: 2 };
     Object.assign(mocks.doc.outputs[0].children![0], {
       fitMode: 'contain',
-      crop: { x: 0, y: 0, width: 8, height: 2 },
+      crop: originalCrop,
       mask: { type: 'shape', shape: 'ellipse' },
     });
     await mocks.install(page);
@@ -3889,8 +3953,22 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await page.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }).click();
     await page.getByRole('button', { name: 'Add 1 format', exact: true }).click();
     await expect.poll(() => mocks.doc.outputs.length).toBe(2);
-    expect(mocks.doc.outputs[1].children![0]).toMatchObject({ fitMode: 'cover' });
-    expect(mocks.doc.outputs[1].children![0].crop).toBeUndefined();
+    const copy = mocks.doc.outputs[1].children![0];
+    expect(copy).toMatchObject({ fitMode: 'cover' });
+    const draw = computeMediaDraw({
+      sourceWidth: 8, sourceHeight: 2,
+      targetWidth: copy.width, targetHeight: copy.height,
+      crop: copy.crop, fitMode: copy.fitMode, focalPoint: copy.focalPoint,
+    });
+    expect(copy.crop).toBeDefined();
+    expect(draw.destination.x).toBeCloseTo(0, 8);
+    expect(draw.destination.y).toBeCloseTo(0, 8);
+    expect(draw.destination.width).toBeCloseTo(copy.width, 8);
+    expect(draw.destination.height).toBeCloseTo(copy.height, 8);
+    expect(draw.source.x).toBeGreaterThanOrEqual(originalCrop.x);
+    expect(draw.source.y).toBeGreaterThanOrEqual(originalCrop.y);
+    expect(draw.source.x + draw.source.width).toBeLessThanOrEqual(originalCrop.x + originalCrop.width);
+    expect(draw.source.y + draw.source.height).toBeLessThanOrEqual(originalCrop.y + originalCrop.height);
     await saveDesign(page);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.konvajs-content').first()).toBeVisible({ timeout: 60_000 });
@@ -3901,9 +3979,10 @@ test.describe('Designer KAN-51 and format workflows', () => {
   test('Add Formats fills an unmasked cover crop without letterboxing', async ({ page }) => {
     const mocks = new DesignerMocks();
     mocks.doc = staticCropDoc();
+    const originalCrop = { x: 2, y: 0, width: 4, height: 2 };
     Object.assign(mocks.doc.outputs[0].children![0], {
       fitMode: 'cover',
-      crop: { x: 0, y: 0, width: 8, height: 2 },
+      crop: originalCrop,
       mask: undefined,
     });
     await mocks.install(page);
@@ -3913,9 +3992,24 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await page.getByRole('button', { name: 'Add 1 format', exact: true }).click();
 
     await expect.poll(() => mocks.doc.outputs.length).toBe(2);
-    expect(mocks.doc.outputs[1].children![0].crop).toBeUndefined();
-    expect(mocks.doc.outputs[1].children![0].fitMode).toBe('cover');
-    expect(mocks.doc.outputs[1].children![0].focalPoint).toBeDefined();
+    const copy = mocks.doc.outputs[1].children![0];
+    const draw = computeMediaDraw({
+      sourceWidth: 8, sourceHeight: 2,
+      targetWidth: copy.width, targetHeight: copy.height,
+      crop: copy.crop, fitMode: copy.fitMode, focalPoint: copy.focalPoint,
+    });
+    expect(copy.crop).toBeDefined();
+    expect(copy.fitMode).toBe('cover');
+    expect(copy.focalPoint).toBeDefined();
+    expect(draw.destination.x).toBeCloseTo(0, 8);
+    expect(draw.destination.y).toBeCloseTo(0, 8);
+    expect(draw.destination.width).toBeCloseTo(copy.width, 8);
+    expect(draw.destination.height).toBeCloseTo(copy.height, 8);
+    expect(draw.source.x).toBeGreaterThanOrEqual(originalCrop.x);
+    expect(draw.source.y).toBeGreaterThanOrEqual(originalCrop.y);
+    expect(draw.source.x + draw.source.width).toBeLessThanOrEqual(originalCrop.x + originalCrop.width);
+    expect(draw.source.y + draw.source.height).toBeLessThanOrEqual(originalCrop.y + originalCrop.height);
+    expect(draw.source.width).toBeLessThan(originalCrop.width);
     mocks.expectClean();
   });
 });
@@ -4126,17 +4220,27 @@ test.describe('Designer non-destructive cutout refinement', () => {
 
     const restore = documentPoint(250, 100);
     await page.getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.getByRole('spinbutton', { name: 'Brush size', exact: true }).fill('500');
+    await page.getByRole('spinbutton', { name: 'Brush size', exact: true }).fill('40');
     const restorePoint = await canvasDocumentPoint(page, 400, 300, restore.x, restore.y);
     await page.mouse.click(restorePoint.x, restorePoint.y);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, restore.x, restore.y)).toEqual([0, 0, 255, 255]);
+    const restoreControl = documentPoint(250, 140);
+    await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, restoreControl.x, restoreControl.y)).toEqual([0, 0, 0, 255]);
 
     const erase = documentPoint(150, 100);
+    const eraseEnd = documentPoint(150, 120);
     await page.getByRole('button', { name: 'Erase', exact: true }).click();
-    await page.getByRole('spinbutton', { name: 'Brush size', exact: true }).fill('500');
+    await page.getByRole('spinbutton', { name: 'Brush size', exact: true }).fill('40');
     const erasePoint = await canvasDocumentPoint(page, 400, 300, erase.x, erase.y);
-    await page.mouse.click(erasePoint.x, erasePoint.y);
+    const eraseEndPoint = await canvasDocumentPoint(page, 400, 300, eraseEnd.x, eraseEnd.y);
+    await page.mouse.move(erasePoint.x, erasePoint.y);
+    await page.mouse.down();
+    await page.mouse.move(eraseEndPoint.x, eraseEndPoint.y, { steps: 4 });
+    await page.mouse.up();
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, erase.x, erase.y)).toEqual([0, 0, 0, 255]);
+    await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, eraseEnd.x, eraseEnd.y)).toEqual([0, 0, 0, 255]);
+    const eraseControl = documentPoint(150, 150);
+    await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, eraseControl.x, eraseControl.y)).toEqual([255, 0, 0, 255]);
     mocks.expectClean();
   });
 

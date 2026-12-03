@@ -7,18 +7,23 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import {
   PRODUCT_SCENE_STYLES,
   type ProductSceneCandidate,
+  type ProductSceneFormat,
   type ProductSceneRequest,
   type ProductSceneStyle,
 } from './product-scene';
 
 interface ProductSceneDialogProps {
+  formats?: ProductSceneFormat[];
+  activeOutputId?: string;
   onPrepare: (request: ProductSceneRequest) => Promise<ProductSceneCandidate>;
-  onApply: (candidate: ProductSceneCandidate, variationId: string) => Promise<boolean>;
+  onApply: (candidate: ProductSceneCandidate, variationIds: Record<string, string>) => Promise<boolean>;
   onDiscard: (candidate: ProductSceneCandidate) => Promise<void> | void;
   onCancel: () => void;
 }
 
 export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
+  formats,
+  activeOutputId,
   onPrepare,
   onApply,
   onDiscard,
@@ -27,8 +32,11 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
   const t = useT();
   const [style, setStyle] = useState<ProductSceneStyle>('minimalist');
   const [prompt, setPrompt] = useState('');
+  const [selectedFormats, setSelectedFormats] = useState<Set<string>>(
+    () => new Set(activeOutputId ? [activeOutputId] : [])
+  );
   const [candidate, setCandidate] = useState<ProductSceneCandidate | null>(null);
-  const [variationId, setVariationId] = useState('');
+  const [variationIds, setVariationIds] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const candidateRef = useRef<ProductSceneCandidate | null>(null);
@@ -58,17 +66,24 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
   }, []);
 
   const prepare = async () => {
-    if (busy) return;
+    if (busy || (formats && !selectedFormats.size)) return;
     setBusy(true);
     setError('');
     try {
-      const next = await onPrepare({ style, prompt: prompt.trim() || undefined });
+      const next = await onPrepare({
+        style,
+        prompt: prompt.trim() || undefined,
+        ...(formats ? { targetOutputIds: Array.from(selectedFormats) } : {}),
+      });
       if (!mountedRef.current) {
         discard(next);
         return;
       }
       setCandidate(next);
-      setVariationId(next.variations[0]?.id ?? '');
+      setVariationIds(Object.fromEntries(next.targets.map((target) => [
+        target.outputId,
+        target.variations[0]?.id ?? '',
+      ])));
     } catch (cause) {
       setError((cause as Error)?.message || t('designer_product_scene_failed', 'Product background generation failed'));
     } finally {
@@ -77,12 +92,12 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
   };
 
   const apply = async () => {
-    if (!candidate || !variationId || busy) return;
+    if (!candidate || busy || candidate.targets.some((target) => !variationIds[target.outputId])) return;
     setBusy(true);
     setError('');
     retainedRef.current = true;
     try {
-      const applied = await onApply(candidate, variationId);
+      const applied = await onApply(candidate, variationIds);
       if (!applied) {
         retainedRef.current = false;
         discardedRef.current = candidate;
@@ -100,6 +115,8 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
       setBusy(false);
     }
   };
+
+  const generationCount = (formats ? selectedFormats.size : 1) * 3;
 
   return (
     <div className="flex min-w-[300px] flex-col gap-3">
@@ -130,34 +147,76 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
               className="resize-none rounded-md border border-studioBorder bg-newBgColor px-2 py-2 text-[12px] text-textColor outline-hidden"
             />
           </label>
+          {formats && formats.length > 1 && (
+            <fieldset className="rounded-md border border-studioBorder p-2">
+              <legend className="px-1 text-[10px] text-textColor/60">
+                {t('designer_product_scene_formats', 'Generate for formats')}
+              </legend>
+              <div className="max-h-32 space-y-1 overflow-y-auto">
+                {formats.map((format) => (
+                  <label key={format.id} className="flex items-center gap-2 px-1 py-1 text-[11px] text-textColor">
+                    <input
+                      type="checkbox"
+                      checked={selectedFormats.has(format.id)}
+                      disabled={format.id === activeOutputId}
+                      onChange={() => setSelectedFormats((current) => {
+                        const next = new Set(current);
+                        if (next.has(format.id)) next.delete(format.id);
+                        else next.add(format.id);
+                        return next;
+                      })}
+                      className="h-3.5 w-3.5 shrink-0 accent-designerAccent"
+                    />
+                    <span className="flex-1 truncate">{format.name}</span>
+                    <span className="text-[10px] text-textColor/40">{format.width}×{format.height}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <p className="text-[11px] leading-relaxed text-textColor/50">
-            {t('designer_product_scene_cost_hint', 'Generates three backgrounds from one product extraction. Your product remains a separate editable layer.')}
+            {generationCount === 3
+              ? t('designer_product_scene_cost_hint', 'Generates three backgrounds from one product extraction. Your product remains a separate editable layer.')
+              : t('designer_product_scene_cost_hint_multi', 'Generates {{count}} backgrounds (3 per selected format) from one product extraction. Your product remains a separate editable layer.', { count: generationCount })}
           </p>
         </>
       ) : (
-        <div className="flex flex-col gap-3">
-          <div className="text-[12px] font-medium text-textColor/70">
-            {t('designer_product_scene_choose', 'Choose a background')}
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {candidate.variations.map((variation, index) => (
-              <button
-                key={variation.id}
-                type="button"
-                aria-pressed={variationId === variation.id}
-                onClick={() => setVariationId(variation.id)}
-                className={`overflow-hidden rounded-md border-2 bg-designerCanvas p-1 transition-colors ${
-                  variationId === variation.id ? 'border-designerAccent' : 'border-studioBorder hover:border-designerAccent/60'
-                }`}
-              >
-                <img
-                  src={variation.previewUrl}
-                  alt={t('designer_product_scene_variation', 'Background variation {{number}}', { number: index + 1 })}
-                  className="aspect-square h-full max-h-44 w-full object-contain"
-                />
-              </button>
-            ))}
-          </div>
+        <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto pe-1">
+          {candidate.targets.map((target) => (
+            <section
+              key={target.outputId}
+              role="group"
+              aria-label={t('designer_product_scene_format_previews', '{{name}} previews', { name: target.name })}
+              className="flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-textColor/70">
+                <span>{target.name}</span>
+                <span className="text-[10px] text-textColor/40">{target.output.width}×{target.output.height}</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {target.variations.map((variation, index) => (
+                  <button
+                    key={variation.id}
+                    type="button"
+                    aria-pressed={variationIds[target.outputId] === variation.id}
+                    onClick={() => setVariationIds((current) => ({
+                      ...current,
+                      [target.outputId]: variation.id,
+                    }))}
+                    className={`overflow-hidden rounded-md border-2 bg-designerCanvas p-1 transition-colors ${
+                      variationIds[target.outputId] === variation.id ? 'border-designerAccent' : 'border-studioBorder hover:border-designerAccent/60'
+                    }`}
+                  >
+                    <img
+                      src={variation.previewUrl}
+                      alt={t('designer_product_scene_variation', 'Background variation {{number}}', { number: index + 1 })}
+                      className="aspect-square h-full max-h-44 w-full object-contain"
+                    />
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
         </div>
       )}
       {error && <div role="alert" className="text-[12px] text-dangerText">{error}</div>}
@@ -169,7 +228,7 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
             onClick={() => {
               discard(candidate);
               setCandidate(null);
-              setVariationId('');
+              setVariationIds({});
             }}
             className="rounded-md border border-studioBorder px-3 py-1.5 text-[12px] text-textColor hover:bg-boxHover disabled:opacity-50"
           >
@@ -187,7 +246,7 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
         )}
         <button
           type="button"
-          disabled={busy || (!!candidate && !variationId)}
+          disabled={busy || (!!candidate && candidate.targets.some((target) => !variationIds[target.outputId]))}
           onClick={candidate ? apply : prepare}
           className="rounded-md bg-designerAccent px-4 py-1.5 text-[12px] text-white hover:bg-designerAccent/80 disabled:opacity-50"
         >
@@ -195,7 +254,9 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
             ? t('designer_processing_ellipsis', 'Processing...')
             : candidate
               ? t('designer_apply_result', 'Apply result')
-              : t('designer_product_scene_generate', 'Generate 3 backgrounds')}
+              : generationCount === 3
+                ? t('designer_product_scene_generate', 'Generate 3 backgrounds')
+                : t('designer_product_scene_generate_count', 'Generate {{count}} backgrounds', { count: generationCount })}
         </button>
       </div>
     </div>

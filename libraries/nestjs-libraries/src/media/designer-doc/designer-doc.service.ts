@@ -791,7 +791,7 @@ export class DesignerDocService {
     return { ...doc, outputs };
   }
 
-  private _normalizeItems<T extends { id?: string; originId?: string; parentId?: string }>(
+  private _normalizeItems<T extends { id?: string; originId?: string; parentId?: string; productSceneProductId?: string }>(
     items: T[],
     prefix: string,
     remint = false
@@ -811,6 +811,11 @@ export class DesignerDocService {
       };
       if (next.parentId) {
         next.parentId = idMap.get(next.parentId) ?? next.parentId;
+      }
+      if (next.productSceneProductId) {
+        const productId = idMap.get(next.productSceneProductId);
+        if (productId) next.productSceneProductId = productId;
+        else delete next.productSceneProductId;
       }
       return next;
     });
