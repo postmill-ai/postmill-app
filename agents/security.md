@@ -46,7 +46,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Must use **npm undici's** `fetch`, not the global one — the v8 `Agent` dispatcher is
   incompatible with Node's built-in undici (comment :93-98).
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
-  (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s.
+  (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
+  a caller `signal` disables the built-in timer; it is only for a streaming caller that
+  enforces its own stall timer on that signal (`MediaStreamService`). Without a signal the
+  default still applies.
 - `SSRF_ALLOWED_PRIVATE_CIDRS` (comma-separated CIDRs) is the opt-in for self-hosted
   internal targets; unset = all private ranges blocked (`.env.example:27`).
 

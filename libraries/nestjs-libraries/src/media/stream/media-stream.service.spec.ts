@@ -6,6 +6,7 @@ const safeFetch = vi.hoisted(() => vi.fn());
 
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch,
+  outboundTimeoutMs: () => 30_000,
 }));
 
 import { MediaStreamService } from './media-stream.service';
@@ -100,5 +101,70 @@ describe('MediaStreamService', () => {
     await expect(
       new MediaStreamService().streamExternalUrl('https://cdn.example.com/video.mp4', req, res)
     ).resolves.toBeUndefined();
+  });
+
+  it('delivers an active transfer whose total duration exceeds the default timeout', async () => {
+    vi.useFakeTimers();
+    const req = request();
+    const res = response();
+    const chunks: string[] = [];
+    res.on('data', (chunk) => chunks.push(chunk.toString()));
+    safeFetch.mockImplementation(async (_url, options) => {
+      const defaultTimeout = new AbortController();
+      const defaultTimer = setTimeout(() => defaultTimeout.abort(), 30_000);
+      const signal = options.timeoutMs === 0
+        ? options.signal
+        : AbortSignal.any([options.signal, defaultTimeout.signal]);
+      const scheduled: ReturnType<typeof setTimeout>[] = [];
+      let streamController: ReadableStreamDefaultController;
+      const body = new ReadableStream({
+        start(controller) {
+          streamController = controller;
+          controller.enqueue('first');
+          scheduled.push(setTimeout(() => controller.enqueue('second'), 20_000));
+          scheduled.push(setTimeout(() => {
+            controller.enqueue('third');
+            controller.close();
+          }, 40_000));
+        },
+      });
+      signal.addEventListener('abort', () => {
+        clearTimeout(defaultTimer);
+        scheduled.forEach(clearTimeout);
+        streamController.error(new Error('Timeout'));
+      });
+      return { ok: true, status: 200, headers: new Headers(), body };
+    });
+
+    try {
+      const pending = new MediaStreamService().streamExternalUrl('https://cdn.example.com/video.mp4', req, res);
+      await vi.advanceTimersByTimeAsync(40_000);
+      await pending;
+
+      expect(chunks.join('')).toBe('firstsecondthird');
+      expect(safeFetch.mock.calls[0][1].timeoutMs).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts when the upstream never answers within the stall timeout', async () => {
+    vi.useFakeTimers();
+    const req = request();
+    const res = response();
+    safeFetch.mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(options.signal.reason));
+    }));
+    const pending = new MediaStreamService().streamExternalUrl('https://cdn.example.com/video.mp4', req, res);
+
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(res.status).toHaveBeenCalledWith(502);
+    } finally {
+      req.aborted = true;
+      req.emit('aborted');
+      await pending;
+      vi.useRealTimers();
+    }
   });
 });

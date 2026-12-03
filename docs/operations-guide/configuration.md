@@ -420,7 +420,7 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 | `BACKEND_LISTEN_HOST` | (Node default) | Explicit bind host for the backend HTTP server (e.g. `0.0.0.0` to force IPv4 in CI/containers). Unset = Node's default bind address |
 | `COLLAB_SINGLE_INSTANCE` | `true` | Collaboration websocket keeps Yjs state in memory; must be `true` unless `COLLAB_REDIS_ADAPTER` is set |
 | `COLLAB_REDIS_ADAPTER` | — | Reserved for the future Yjs-over-Redis adapter |
-| `OUTBOUND_HTTP_TIMEOUT_MS` | `30000` | Bound provider and webhook calls |
+| `OUTBOUND_HTTP_TIMEOUT_MS` | `30000` | Bound provider and webhook calls; for /public/stream it is the idle limit (first response and each gap between data), not a total-transfer limit |
 | `WEBHOOK_TIMEOUT_MS` | `10000` | Outbound webhook delivery timeout |
 | `WEBHOOK_SIGNING_SECRET` | — | HMAC secret for `X-Postmill-Signature`. When unset, derives from `JWT_SECRET` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP/HTTP tracing endpoint. Off unless set |
