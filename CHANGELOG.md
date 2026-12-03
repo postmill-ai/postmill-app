@@ -43,7 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Provider and production errors:** missing or foreign storage configurations and other absent resources return scoped 404s instead of 500s; expected request failures use typed 400/403/404/409 responses; public streams, organization downloads, and render/export paths contain disconnects and timeouts; and primary/fallback media failures retain provider attribution.
 - **Provider polling:** HeyGen tolerates newly observed job statuses, and Replicate retries transient synchronous poll failures instead of failing a valid generation immediately.
 - **Signup and pagination failures** show recoverable errors rather than crashing or losing the current workflow.
-- **Watchlist provider validation (#485):** X and Instagram Standalone are accepted, Instagram Standalone is available in the picker, and unsupported providers are rejected before creating rows that could not be probed.
+- **Watchlist reliability (#485, #486):**
+  - The DTO accepts exactly the providers flagged `watchlist: true`, with a regression test locking it to the capability matrix. Adding X through the UI no longer returns 400, and the picker offers one option per supported public-profile platform.
+  - Probes parse observed raw/escaped X follower fields and exact/abbreviated counts on X, Instagram, YouTube, and TikTok without reading Instagram's Following count or introducing floating-point artifacts. Missing/non-numeric content no longer records a false zero.
+  - Handles are normalized and validated before persistence. Re-adding a removed account restores the existing row; adding an already-active account leaves its display name, enabled state, and error state unchanged.
 - **Documentation re-verification:** all 117 documentation pages were checked and restamped. Corrections cover the new schema/routes and Designer/Brand Studio behavior, current RBAC and feature flags, public-link security, job names, watchlist capabilities, navigation, and upgrade/rollback instructions.
 
 ### Security
