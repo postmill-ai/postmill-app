@@ -70,6 +70,12 @@ describe('safeFetch IP family selection', () => {
     expect(mocks.fetch.mock.calls[0][1].signal).not.toBe(caller.signal);
   });
 
+  it('keeps the default timeout when the override is requested without a caller signal', async () => {
+    await safeFetch('https://api.provider.example/generate', { timeoutMs: 0 });
+
+    expect(mocks.fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+
   it('still blocks unsafe URLs before dispatching a family-selected request', async () => {
     mocks.isSafeUrl.mockResolvedValue(false);
 

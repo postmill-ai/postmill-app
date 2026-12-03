@@ -116,13 +116,17 @@ export async function safeFetch(
   // WEBHOOK_TIMEOUT_MS signal via `init.signal`, which wins via AbortSignal.any.
   // Per-call override for known-slow providers (bounded to 5 min); the
   // env/default budget applies otherwise.
-  const timeoutMs = init?.timeoutMs === 0
+  const callerSignal = (init as { signal?: AbortSignal } | undefined)?.signal;
+  // `timeoutMs: 0` hands the deadline to the caller (a streaming proxy that runs
+  // its own stall timer). It is honoured only together with a caller signal, so
+  // no request is ever left without a way to abort it.
+  const callerOwnsDeadline = init?.timeoutMs === 0 && !!callerSignal;
+  const timeoutMs = callerOwnsDeadline
     ? 0
     : init?.timeoutMs && Number.isFinite(init.timeoutMs)
       ? Math.min(init.timeoutMs, 300_000)
       : outboundTimeoutMs();
-  const callerSignal = (init as { signal?: AbortSignal } | undefined)?.signal;
-  const signal = timeoutMs === 0
+  const signal = callerOwnsDeadline
     ? callerSignal
     : withTimeoutSignal(callerSignal, timeoutMs);
   const dispatcher = getSsrfSafeDispatcher(init?.ipFamily);
@@ -152,7 +156,11 @@ export async function safeFetch(
     } catch (err) {
       const name = (err as { name?: string })?.name;
       if (name === 'TimeoutError' || name === 'AbortError') {
-        throw new Error(`safeFetch request timed out after ${timeoutMs}ms`);
+        throw new Error(
+          callerOwnsDeadline
+            ? 'safeFetch request aborted by the caller'
+            : `safeFetch request timed out after ${timeoutMs}ms`,
+        );
       }
       throw err;
     }
