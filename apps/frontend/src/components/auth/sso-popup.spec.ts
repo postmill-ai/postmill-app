@@ -63,6 +63,12 @@ describe('navigateAfterAuth', () => {
     expect(location.href).toBe('https://app.example.com/launches?x=1');
   });
 
+  it('resolves a stored relative return URL against the public browser origin', () => {
+    getAndClear.mockReturnValue('/oauth/authorize?client=federation&state=state-1');
+    navigateAfterAuth('onboarding', getAndClear);
+    expect(location.href).toBe('/oauth/authorize?client=federation&state=state-1');
+  });
+
   it('refuses a cross-origin return URL', () => {
     getAndClear.mockReturnValue('https://evil.example.com/');
     navigateAfterAuth('reload', getAndClear);

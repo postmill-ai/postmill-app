@@ -107,12 +107,10 @@ export async function proxy(request: NextRequest) {
   // /auth* page) parks it in localStorage and navigateAfterAuth restores it,
   // which every sign-in path already reaches via layout.context's reload header.
   if (nextUrl.pathname === '/oauth/authorize' && !authCookie) {
-    // Absolute on purpose: ReturnUrlComponent compares `parsed.origin` to decide
-    // whether to keep the value, so a relative path is dropped on the floor.
-    const target = new URL(
-      nextUrl.pathname + nextUrl.search,
-      nextUrl.origin
-    ).toString();
+    // Keep this relative: ReturnUrlComponent and navigateAfterAuth resolve it
+    // against the browser's public origin. nextUrl.origin can be the internal
+    // Next.js listener when the app sits behind a reverse proxy.
+    const target = nextUrl.pathname + nextUrl.search;
     return NextResponse.redirect(
       new URL(`/auth/login?returnUrl=${encodeURIComponent(target)}`, nextUrl.href)
     );
