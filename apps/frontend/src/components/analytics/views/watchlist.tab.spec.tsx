@@ -89,14 +89,12 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
-  it('offers every provider supported by the public-profile probe', () => {
+  it('offers one option per platform the public-profile probe supports', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
-    expect(screen.getByRole('option', { name: 'X/Twitter' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'Instagram' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'Instagram (Standalone)' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'TikTok' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'YouTube' })).toBeTruthy();
+    expect(
+      screen.getAllByRole('option').map((option) => option.textContent),
+    ).toEqual(['X/Twitter', 'Instagram', 'TikTok', 'YouTube']);
   });
 
   it('disables Add until a handle is entered, then keeps enabled after typing', () => {

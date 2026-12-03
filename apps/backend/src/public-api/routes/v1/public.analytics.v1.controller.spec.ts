@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { UpdateWatchlistDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
+import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
@@ -810,4 +811,15 @@ describe('AddWatchlistDto (global validation pipe)', () => {
       ).rejects.toThrow(BadRequestException);
     },
   );
+
+  it('accepts exactly the providers the sweep will probe (capability matrix)', async () => {
+    for (const [provider, capability] of Object.entries(PROVIDER_CAPABILITIES)) {
+      const result = pipe.transform({ provider, handle: 'rival' }, metadata);
+      if (capability.watchlist) {
+        await expect(result, provider).resolves.toMatchObject({ provider });
+      } else {
+        await expect(result, provider).rejects.toThrow(BadRequestException);
+      }
+    }
+  });
 });

@@ -168,7 +168,6 @@ export const WatchlistTab: FC = () => {
           >
             <option value="x">X/Twitter</option>
             <option value="instagram">Instagram</option>
-            <option value="instagram-standalone">Instagram (Standalone)</option>
             <option value="tiktok">TikTok</option>
             <option value="youtube">YouTube</option>
           </select>
