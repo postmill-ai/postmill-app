@@ -410,8 +410,8 @@ describe('FederationService (Postmill ID)', () => {
       expect(doc.scopes_supported).toEqual(['profile', 'email', 'org', 'templates:install']);
     });
 
-    it('prefers the public same-host API base over the server-side backend URL', async () => {
-      process.env.BACKEND_URL = 'http://backend.internal:3000';
+    it('advertises same-host /api endpoints when only NEXT_PUBLIC_BACKEND_URL is set', async () => {
+      delete process.env.BACKEND_URL;
       process.env.NEXT_PUBLIC_BACKEND_URL = 'https://instance.example.com/api/';
       process.env.FRONTEND_URL = 'https://instance.example.com';
 

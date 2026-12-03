@@ -24,6 +24,10 @@ read claims; the `templates:install` capability scope authorizes the install end
 5. Redirect the user to openUrl — the imported design opens in the Designer.
 ```
 
+Build the install URL as `<issuer>/federation/install-template`, using the `issuer` from the
+discovery document. This example shows a same-host instance whose issuer is
+`https://instance.example.com/api`:
+
 ```bash
 curl -X POST https://instance.example.com/api/federation/install-template \
   -H 'Authorization: Bearer posf_…' \

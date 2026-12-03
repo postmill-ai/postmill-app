@@ -58,8 +58,8 @@ export class FederationService {
     const issuer =
       process.env.FEDERATION_ISSUER ||
       process.env.NEXT_PUBLIC_OVERRIDE_BACKEND_URL ||
-      process.env.NEXT_PUBLIC_BACKEND_URL ||
-      process.env.BACKEND_URL;
+      process.env.BACKEND_URL ||
+      process.env.NEXT_PUBLIC_BACKEND_URL;
     if (!issuer) {
       throw new HttpException(
         {

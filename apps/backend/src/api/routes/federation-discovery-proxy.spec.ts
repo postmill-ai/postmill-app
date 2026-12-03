@@ -11,11 +11,11 @@ describe.each(configurations)('%s', (relativePath, upstream) => {
   const source = readFileSync(
     resolve(__dirname, '../../../../../', relativePath),
     'utf8'
-  );
+  ).replace(/^\s*#.*$/gm, '');
 
   it('routes same-host federation discovery directly to NestJS', () => {
     const block = source.match(
-      /location = \/.well-known\/postmill-identity\s*\{([^}]*)\}/
+      /location = \/\.well-known\/postmill-identity\s*\{([^}]*)\}/
     )?.[1];
 
     expect(block).toBeDefined();

@@ -13,7 +13,8 @@ product, and the code exchange is protected by PKCE alone.
 A relying party uses the instance's public app origin exactly as entered. Discovery is
 `https://app.example.com/.well-known/postmill-identity`; the standard deployment advertises
 consent at `/oauth/authorize` and API endpoints at `/api/federation/*` on that same origin.
-No separate API hostname or additional DNS configuration is required.
+No separate API hostname or additional DNS configuration is required. A deployment with a
+separate API host remains supported and advertises its configured issuer and endpoints.
 
 ## How it works
 
@@ -107,7 +108,8 @@ revoking the grant (or its 1 h token expiring) closes the capability. See
    access token.
 ```
 
-Example token exchange:
+Example token exchange (always use the discovery document's `token_endpoint`; this example
+shows a same-host instance):
 
 ```bash
 curl -X POST https://instance.example.com/api/federation/token \
@@ -143,7 +145,7 @@ hour.
 | Variable | Default | Purpose |
 |---|---|---|
 | `FEDERATION_TRUSTED_REDIRECT_URIS` | `https://templates.postmill.ai/auth/callback/postmill` | Comma-separated allow-list of redirect URIs codes may be sent to. Exact match. **Setting it REPLACES the default rather than extending it**, so listing a staging or dev URL means re-listing production too. |
-| `FEDERATION_ISSUER` | `NEXT_PUBLIC_OVERRIDE_BACKEND_URL` / `NEXT_PUBLIC_BACKEND_URL` / `BACKEND_URL` | Explicit `iss` override, including any `/api` path (e.g. behind a path-rewriting proxy). Public backend URLs take precedence over server-side `BACKEND_URL`. |
+| `FEDERATION_ISSUER` | `BACKEND_URL` / `NEXT_PUBLIC_BACKEND_URL` | Explicit `iss` override (e.g. behind a path-rewriting proxy). |
 
 To rotate the signing key, delete the `InstanceIdentity` row **and restart the
 backend** — the keypair is memoised in-process for the lifetime of the process, so
