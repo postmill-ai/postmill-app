@@ -410,6 +410,34 @@ describe('FederationService (Postmill ID)', () => {
       expect(doc.scopes_supported).toEqual(['profile', 'email', 'org', 'templates:install']);
     });
 
+    it('prefers the public same-host API base over the server-side backend URL', async () => {
+      process.env.BACKEND_URL = 'http://backend.internal:3000';
+      process.env.NEXT_PUBLIC_BACKEND_URL = 'https://instance.example.com/api/';
+      process.env.FRONTEND_URL = 'https://instance.example.com';
+
+      const doc = await service.getDiscoveryDocument();
+
+      expect(doc).toMatchObject({
+        issuer: 'https://instance.example.com/api',
+        authorization_endpoint:
+          'https://instance.example.com/oauth/authorize?client=federation',
+        token_endpoint: 'https://instance.example.com/api/federation/token',
+        userinfo_endpoint: 'https://instance.example.com/api/federation/userinfo',
+        jwks_uri: 'https://instance.example.com/api/federation/jwks',
+      });
+    });
+
+    it('keeps FEDERATION_ISSUER as the explicit highest-priority override', async () => {
+      process.env.FEDERATION_ISSUER = 'https://login.example.com/api/';
+      process.env.NEXT_PUBLIC_OVERRIDE_BACKEND_URL = 'https://override.example.com/api';
+      process.env.NEXT_PUBLIC_BACKEND_URL = 'https://instance.example.com/api';
+
+      const doc = await service.getDiscoveryDocument();
+
+      expect(doc.issuer).toBe('https://login.example.com/api');
+      expect(doc.token_endpoint).toBe('https://login.example.com/api/federation/token');
+    });
+
     it('fails loudly (500) when FRONTEND_URL is unset instead of advertising "undefined/..."', async () => {
       delete process.env.FRONTEND_URL;
 

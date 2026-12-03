@@ -25,7 +25,7 @@ read claims; the `templates:install` capability scope authorizes the install end
 ```
 
 ```bash
-curl -X POST https://instance.example.com/federation/install-template \
+curl -X POST https://instance.example.com/api/federation/install-template \
   -H 'Authorization: Bearer posf_…' \
   -F 'file=@/path/to/template.pdesign'
 ```

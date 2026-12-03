@@ -58,14 +58,14 @@ export class FederationService {
     const issuer =
       process.env.FEDERATION_ISSUER ||
       process.env.NEXT_PUBLIC_OVERRIDE_BACKEND_URL ||
-      process.env.BACKEND_URL ||
-      process.env.NEXT_PUBLIC_BACKEND_URL;
+      process.env.NEXT_PUBLIC_BACKEND_URL ||
+      process.env.BACKEND_URL;
     if (!issuer) {
       throw new HttpException(
         {
           error: 'server_error',
           error_description:
-            'Federation issuer is not configured (BACKEND_URL or FEDERATION_ISSUER)',
+            'Federation issuer is not configured (NEXT_PUBLIC_BACKEND_URL, BACKEND_URL, or FEDERATION_ISSUER)',
         },
         HttpStatus.INTERNAL_SERVER_ERROR
       );

@@ -250,12 +250,12 @@ See [OAuth / SSO](./oauth-sso.md) for a complete setup walkthrough.
 
 ## Postmill ID federation
 
-"Sign in with Postmill" lets a pinned first-party relying party (the template store) authenticate users of this instance. There is no client registration or secret, and the signing key is generated on first use — nothing needs configuring unless you change the defaults below. `FRONTEND_URL` must be set: it is the published `authorization_endpoint`.
+"Sign in with Postmill" lets a pinned first-party relying party (the template store) authenticate users of this instance. There is no client registration or secret, and the signing key is generated on first use — nothing needs configuring unless you change the defaults below. `FRONTEND_URL` must be set: it is the published `authorization_endpoint` and the same-origin root discovery URL (`<FRONTEND_URL>/.well-known/postmill-identity`). The standard deployment advertises federation API endpoints under `<NEXT_PUBLIC_BACKEND_URL>/federation/*`, normally `/api/federation/*` on that same hostname. No separate API hostname or federation enablement flag is required.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `FEDERATION_TRUSTED_REDIRECT_URIS` | `https://templates.postmill.ai/auth/callback/postmill` | Comma-separated allow-list of redirect URIs an authorization code may be sent to. Exact full-string match (a trailing slash counts). Setting it **replaces** the default, so re-list production when adding a dev URL |
-| `FEDERATION_ISSUER` | (backend URL) | Explicit `iss` for issued id_tokens. Falls back to `NEXT_PUBLIC_OVERRIDE_BACKEND_URL`, then `BACKEND_URL`, then `NEXT_PUBLIC_BACKEND_URL` |
+| `FEDERATION_ISSUER` | (public backend URL) | Explicit `iss` for issued id_tokens, including any `/api` path. Falls back to `NEXT_PUBLIC_OVERRIDE_BACKEND_URL`, then `NEXT_PUBLIC_BACKEND_URL`, then `BACKEND_URL` |
 
 ## Social login bootstrap
 

@@ -52,7 +52,7 @@ digest from the registry you actually pull from.
 
 | Service              | Image                                   | Port            | Purpose |
 |----------------------|-----------------------------------------|-----------------|---------|
-| `postmill`           | `ghcr.io/postmill-ai/postmill-app:latest` (or `postmillai/postmill-app:latest` — see [Container images](#container-images))  | `4007:5000`     | All-in-one app: nginx on :5000 routes `/api/*` → NestJS backend (:3000), serves `/uploads/*` from the uploads volume (missing files fall through to the frontend), and sends everything else → Next.js frontend (:4200); backend and frontend are internal-only |
+| `postmill`           | `ghcr.io/postmill-ai/postmill-app:latest` (or `postmillai/postmill-app:latest` — see [Container images](#container-images))  | `4007:5000`     | All-in-one app: nginx on :5000 routes `/api/*` and `/.well-known/postmill-identity` → NestJS backend (:3000), serves `/uploads/*` from the uploads volume (missing files fall through to the frontend), and sends everything else → Next.js frontend (:4200); backend and frontend are internal-only |
 | `postmill-postgres`  | `postgres:17-alpine`                    | —               | Application database |
 | `spotlight`          | `ghcr.io/getsentry/spotlight:latest`    | `8969:8969`     | Sentry debug proxy (dev/monitoring) |
 
