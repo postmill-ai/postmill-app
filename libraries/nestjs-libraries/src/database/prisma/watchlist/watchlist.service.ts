@@ -147,13 +147,17 @@ export class WatchlistService {
       /"followers_count"\s*:\s*(\d+)/i,
       /"followerCount"\s*:\s*(\d+)/i,
       /"subscriberCount"\s*:\s*"?(\d+)"?/i,
-      /([\d,.]+)\s+(?:Followers|followers|subscribers|Subscribers)/,
+      /\bfollowers\b\W*(\d+)/i,
+      /(\d[\d,.]*)\s*([KMB])?\s+(?:Followers|followers|subscribers|Subscribers)/,
     ];
+    const multipliers: Record<string, number> = { K: 1_000, M: 1_000_000, B: 1_000_000_000 };
 
     for (const pattern of patterns) {
       const match = normalized.match(pattern);
       if (!match) continue;
-      const value = Number(match[1].replace(/[,.]/g, ''));
+      const numeric = Number(match[1].replace(/,/g, ''));
+      const multiplier = match[2] ? multipliers[match[2].toUpperCase()] : 1;
+      const value = numeric * multiplier;
       if (Number.isFinite(value)) return value;
     }
 
