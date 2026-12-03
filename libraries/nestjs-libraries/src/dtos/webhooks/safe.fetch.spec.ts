@@ -51,6 +51,25 @@ describe('safeFetch IP family selection', () => {
     });
   });
 
+  it('uses only the caller signal when the built-in timeout is explicitly disabled', async () => {
+    const caller = new AbortController();
+
+    await safeFetch('https://api.provider.example/generate', {
+      timeoutMs: 0,
+      signal: caller.signal,
+    });
+
+    expect(mocks.fetch.mock.calls[0][1].signal).toBe(caller.signal);
+  });
+
+  it('still combines a caller signal with a timeout when no override is requested', async () => {
+    const caller = new AbortController();
+
+    await safeFetch('https://api.provider.example/generate', { signal: caller.signal });
+
+    expect(mocks.fetch.mock.calls[0][1].signal).not.toBe(caller.signal);
+  });
+
   it('still blocks unsafe URLs before dispatching a family-selected request', async () => {
     mocks.isSafeUrl.mockResolvedValue(false);
 

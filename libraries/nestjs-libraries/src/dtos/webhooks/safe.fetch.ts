@@ -116,14 +116,15 @@ export async function safeFetch(
   // WEBHOOK_TIMEOUT_MS signal via `init.signal`, which wins via AbortSignal.any.
   // Per-call override for known-slow providers (bounded to 5 min); the
   // env/default budget applies otherwise.
-  const timeoutMs =
-    init?.timeoutMs && Number.isFinite(init.timeoutMs)
+  const timeoutMs = init?.timeoutMs === 0
+    ? 0
+    : init?.timeoutMs && Number.isFinite(init.timeoutMs)
       ? Math.min(init.timeoutMs, 300_000)
       : outboundTimeoutMs();
-  const signal = withTimeoutSignal(
-    (init as { signal?: AbortSignal } | undefined)?.signal,
-    timeoutMs,
-  );
+  const callerSignal = (init as { signal?: AbortSignal } | undefined)?.signal;
+  const signal = timeoutMs === 0
+    ? callerSignal
+    : withTimeoutSignal(callerSignal, timeoutMs);
   const dispatcher = getSsrfSafeDispatcher(init?.ipFamily);
 
   // 1.4: track the origin the credential headers were issued for; once a
