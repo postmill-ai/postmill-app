@@ -65,7 +65,7 @@ export class FederationService {
         {
           error: 'server_error',
           error_description:
-            'Federation issuer is not configured (BACKEND_URL or FEDERATION_ISSUER)',
+            'Federation issuer is not configured (NEXT_PUBLIC_BACKEND_URL, BACKEND_URL, or FEDERATION_ISSUER)',
         },
         HttpStatus.INTERNAL_SERVER_ERROR
       );

@@ -250,7 +250,7 @@ See [OAuth / SSO](./oauth-sso.md) for a complete setup walkthrough.
 
 ## Postmill ID federation
 
-"Sign in with Postmill" lets a pinned first-party relying party (the template store) authenticate users of this instance. There is no client registration or secret, and the signing key is generated on first use — nothing needs configuring unless you change the defaults below. `FRONTEND_URL` must be set: it is the published `authorization_endpoint`.
+"Sign in with Postmill" lets a pinned first-party relying party (the template store) authenticate users of this instance. There is no client registration or secret, and the signing key is generated on first use — nothing needs configuring unless you change the defaults below. `FRONTEND_URL` must be set: it is the published `authorization_endpoint` and the root discovery URL (`<FRONTEND_URL>/.well-known/postmill-identity`). The frontend rewrites that exact discovery path to `BACKEND_INTERNAL_URL`; bundled nginx routes it directly to the backend. The standard deployment advertises federation API endpoints under `<NEXT_PUBLIC_BACKEND_URL>/federation/*`, normally `/api/federation/*` on the same hostname. A separate API host remains supported and advertises its configured public issuer. No federation enablement flag is required.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

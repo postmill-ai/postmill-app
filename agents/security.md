@@ -124,6 +124,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   is persisted on the grant at consent time, and is re-checked from the stored grant
   on every call — a revoked grant or expired token fails closed
   (`FederationRepository.findByAccessToken`).
+- **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
+  `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
+  bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
+  come from environment configuration, never a hostname derived from the request. Same-host
+  instances need no API subdomain; separate API hosts remain supported and advertise their
+  configured issuer. `FEDERATION_ISSUER` remains the explicit override, followed by
+  `NEXT_PUBLIC_OVERRIDE_BACKEND_URL`, `BACKEND_URL`, then `NEXT_PUBLIC_BACKEND_URL`.
 
 ## Public design-share capabilities
 

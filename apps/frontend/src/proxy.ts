@@ -13,6 +13,13 @@ acceptLanguage.languages(languages);
 // This function can be marked `async` if using `await` inside
 export async function proxy(request: NextRequest) {
   const nextUrl = request.nextUrl;
+  if (nextUrl.pathname === '/.well-known/postmill-identity') {
+    const backendUrl = process.env.BACKEND_INTERNAL_URL!.replace(/\/+$/, '');
+    return NextResponse.rewrite(
+      `${backendUrl}${nextUrl.pathname}${nextUrl.search}`
+    );
+  }
+
   const authCookie =
     request.cookies.get('auth') ||
     request.headers.get('auth') ||

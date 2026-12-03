@@ -10,6 +10,12 @@ org-scoped `pos_` API tokens to registered third-party clients). Postmill ID has
 client registration and no client secrets**: the first-party client is pinned in the
 product, and the code exchange is protected by PKCE alone.
 
+A relying party uses the instance's public app origin exactly as entered. Discovery is
+`https://app.example.com/.well-known/postmill-identity`; the standard deployment advertises
+consent at `/oauth/authorize` and API endpoints at `/api/federation/*` on that same origin.
+No separate API hostname or additional DNS configuration is required. A deployment with a
+separate API host remains supported and advertises its configured issuer and endpoints.
+
 ## How it works
 
 1. Every instance auto-generates an RS256 keypair on first use. The private key is
@@ -102,10 +108,11 @@ revoking the grant (or its 1 h token expiring) closes the capability. See
    access token.
 ```
 
-Example token exchange:
+Example token exchange (always use the discovery document's `token_endpoint`; this example
+shows a same-host instance):
 
 ```bash
-curl -X POST https://instance.example.com/federation/token \
+curl -X POST https://instance.example.com/api/federation/token \
   -H 'Content-Type: application/json' \
   -d '{
     "grant_type": "authorization_code",
