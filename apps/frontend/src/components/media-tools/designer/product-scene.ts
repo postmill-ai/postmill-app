@@ -11,6 +11,7 @@ import { originalSubjectWithAlpha, rasterizeMediaFrame } from './image-edit-pixe
 import { commitCanvas, type CommitResult } from './raster-layers';
 
 export const PRODUCT_SCENE_STYLES = ['minimalist', 'luxury', 'promotional', 'lifestyle'] as const;
+export const MAX_PRODUCT_SCENE_FORMATS_PER_RUN = 4;
 export type ProductSceneStyle = typeof PRODUCT_SCENE_STYLES[number];
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -54,6 +55,7 @@ export interface ProductSceneCandidate {
   historyIndex: number;
   historyLength: number;
   targets: ProductSceneTarget[];
+  failures: Array<{ outputId: string; name: string }>;
 }
 
 interface ResolvedTarget {
@@ -114,7 +116,7 @@ const findLinkedTarget = (
   const before = pageChildren(output, active.pageNumber).find(
     (element) => element.type === 'image' && !!element.src && element.originId === active.before.originId
   );
-  if (!before || hasExistingMask(before) !== hasExistingMask(active.before)) return undefined;
+  if (!before || before.src !== active.before.src || hasExistingMask(before) !== hasExistingMask(active.before)) return undefined;
   return {
     before,
     output,
@@ -150,7 +152,13 @@ const resolveTargets = (
 ): { active: ResolvedTarget & { state: ReturnType<Store['getState']> }; targets: ResolvedTarget[] } => {
   const active = getActiveTarget(store, elementId);
   if (active.output.frozen) throw new Error('This format is frozen. Unfreeze it to edit.');
-  const ids = [active.outputId, ...(targetOutputIds ?? []).filter((id) => id !== active.outputId)];
+  const ids = Array.from(new Set([
+    active.outputId,
+    ...(targetOutputIds ?? []).filter((id) => id !== active.outputId),
+  ]));
+  if (ids.length > MAX_PRODUCT_SCENE_FORMATS_PER_RUN) {
+    throw new Error(`Choose up to ${MAX_PRODUCT_SCENE_FORMATS_PER_RUN} formats per product scene run.`);
+  }
   const targets = ids.map((outputId) => {
     const outputIndex = active.state.doc.outputs.findIndex((output) => output.id === outputId);
     const target = outputIndex >= 0 ? findLinkedTarget(active, outputIndex) : undefined;
@@ -187,20 +195,27 @@ const cleanupFile = async (fetch: FetchLike, fileId?: string) => {
   }
 };
 
+const cleanupProductSceneTarget = async (
+  fetch: FetchLike,
+  target: ProductSceneTarget,
+  retained?: { variationId?: string; keepSubjectMask?: boolean }
+): Promise<void> => {
+  const retainedVariation = target.variations.find((item) => item.id === retained?.variationId);
+  await Promise.all([
+    ...target.variations.filter((item) => item !== retainedVariation).map((item) => cleanupFile(fetch, item.fileId)),
+    retained?.keepSubjectMask ? Promise.resolve() : cleanupFile(fetch, target.subjectMask?.fileId),
+  ]);
+};
+
 export const cleanupProductSceneCandidate = async (
   fetch: FetchLike,
   candidate: ProductSceneCandidate,
   retained?: { variationIds?: Record<string, string>; keepSubjectMask?: boolean }
 ): Promise<void> => {
-  await Promise.all(candidate.targets.flatMap((target) => {
-    const retainedVariation = target.variations.find(
-      (item) => item.id === retained?.variationIds?.[target.outputId]
-    );
-    return [
-      ...target.variations.filter((item) => item !== retainedVariation).map((item) => cleanupFile(fetch, item.fileId)),
-      retained?.keepSubjectMask ? Promise.resolve() : cleanupFile(fetch, target.subjectMask?.fileId),
-    ];
-  }));
+  await Promise.all(candidate.targets.map((target) => cleanupProductSceneTarget(fetch, target, {
+    variationId: retained?.variationIds?.[target.outputId],
+    keepSubjectMask: retained?.keepSubjectMask,
+  })));
 };
 
 const drawProduct = (
@@ -272,6 +287,7 @@ export const prepareProductScene = async (
     historyIndex: active.state.historyIndex,
     historyLength: active.state.history.length,
     targets: [],
+    failures: [],
   };
   const prompt = buildProductScenePrompt(request);
 
@@ -296,111 +312,119 @@ export const prepareProductScene = async (
         variations: [],
       };
       candidate.targets.push(target);
-      const frame: BackgroundRemovalMaskFrame & { x: number; y: number } = {
-        x: before.x,
-        y: before.y,
-        width: before.width,
-        height: before.height,
-        crop: before.crop,
-        fitMode: before.fitMode,
-        focalPoint: before.focalPoint,
-      };
-      let naturalWidth = before.naturalWidth;
-      let naturalHeight = before.naturalHeight;
-      if (!naturalWidth || !naturalHeight) {
-        const source = await loadMaskImage(before.src!);
-        naturalWidth = source.naturalWidth;
-        naturalHeight = source.naturalHeight;
-      }
-      const sourceNatural = { width: naturalWidth, height: naturalHeight };
-      let productFrame: HTMLCanvasElement;
-
-      if (hasExistingMask(before)) {
-        const rasterized = await rasterizeMediaFrame({ sourceUrl: before.src!, sourceNatural, frame });
-        const mask = await loadMaskImage(before.maskSrc!);
-        const context = rasterized.canvas.getContext('2d');
-        if (!context) throw new Error('Could not read the product cutout.');
-        context.globalCompositeOperation = 'destination-in';
-        context.drawImage(mask, 0, 0, rasterized.canvas.width, rasterized.canvas.height);
-        productFrame = rasterized.canvas;
-      } else {
-        if (!removal || !originalSubject) throw new Error('The product could not be extracted.');
-        productFrame = (await rasterizeMediaFrame({ sourceUrl: originalSubject, sourceNatural, frame })).canvas;
-        target.subjectMask = await uploadBackgroundRemovalMask({
-          fetch,
-          source: {
-            ...removal.source,
-            naturalWidth: sourceNatural.width,
-            naturalHeight: sourceNatural.height,
-          },
-          cutout: removal.asset,
-          frame,
-          id: before.id,
-        });
-      }
-
-      const productPage = makeCanvas(target.output.width, target.output.height);
-      drawProduct(productPage.context, productFrame, before);
-      const productKnockout = opaqueProductKnockout(productPage.canvas);
-      const sourcePage = makeCanvas(target.output.width, target.output.height);
-      sourcePage.context.fillStyle = '#f4f4f4';
-      sourcePage.context.fillRect(0, 0, target.output.width, target.output.height);
-      sourcePage.context.drawImage(productPage.canvas, 0, 0);
-      const inpaintMask = makeCanvas(target.output.width, target.output.height);
-      inpaintMask.context.fillStyle = '#ffffff';
-      inpaintMask.context.fillRect(0, 0, target.output.width, target.output.height);
-      inpaintMask.context.globalCompositeOperation = 'destination-out';
-      inpaintMask.context.drawImage(productKnockout, 0, 0);
-      inpaintMask.context.globalCompositeOperation = 'destination-over';
-      inpaintMask.context.fillStyle = '#000000';
-      inpaintMask.context.fillRect(0, 0, target.output.width, target.output.height);
-      inpaintMask.context.globalCompositeOperation = 'source-over';
-      const { imageUrl, maskUrl } = encodePair(sourcePage.canvas, inpaintMask.canvas);
-
-      const generate = async (index: number): Promise<ProductSceneVariation> => {
-        const response = await fetch('/media/inpaint', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageUrl, maskUrl, prompt }),
-        });
-        if (!response.ok) throw new Error(await readErrorMessage(response, 'Product background generation failed'));
-        const data = await response.json() as { url?: string };
-        if (!data.url) throw new Error('Product background generation returned no result.');
-        const generated = await loadMaskImage(data.url);
-        const background = makeCanvas(target.output.width, target.output.height);
-        background.context.drawImage(generated, 0, 0, target.output.width, target.output.height);
-        background.context.globalCompositeOperation = 'destination-out';
-        background.context.drawImage(productKnockout, 0, 0);
-        background.context.globalCompositeOperation = 'source-over';
-        const uploaded = await commitCanvas(
-          background.canvas,
-          `${resolved.outputId}:${before.id}:product-scene:${index}`,
-          fetch
-        );
-        if (!uploaded) throw new Error('The generated background could not be saved.');
-        try {
-          const preview = makeCanvas(target.output.width, target.output.height);
-          preview.context.drawImage(background.canvas, 0, 0);
-          preview.context.drawImage(productPage.canvas, 0, 0);
-          return {
-            id: `${target.outputId}:variation-${index + 1}`,
-            backgroundUrl: uploaded.src,
-            fileId: uploaded.fileId,
-            previewUrl: preview.canvas.toDataURL('image/jpeg', 0.88),
-          };
-        } catch (cause) {
-          await cleanupFile(fetch, uploaded.fileId);
-          throw cause;
+      try {
+        const frame: BackgroundRemovalMaskFrame & { x: number; y: number } = {
+          x: before.x,
+          y: before.y,
+          width: before.width,
+          height: before.height,
+          crop: before.crop,
+          fitMode: before.fitMode,
+          focalPoint: before.focalPoint,
+        };
+        let naturalWidth = before.naturalWidth;
+        let naturalHeight = before.naturalHeight;
+        if (!naturalWidth || !naturalHeight) {
+          const source = await loadMaskImage(before.src!);
+          naturalWidth = source.naturalWidth;
+          naturalHeight = source.naturalHeight;
         }
-      };
+        const sourceNatural = { width: naturalWidth, height: naturalHeight };
+        let productFrame: HTMLCanvasElement;
 
-      const settled = await Promise.allSettled([0, 1, 2].map(generate));
-      target.variations = settled.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-      if (!target.variations.length) {
-        const firstError = settled.find((result) => result.status === 'rejected') as PromiseRejectedResult | undefined;
-        throw new Error(firstError?.reason?.message || `No product backgrounds could be generated for ${target.name}.`);
+        if (hasExistingMask(before)) {
+          const rasterized = await rasterizeMediaFrame({ sourceUrl: before.src!, sourceNatural, frame });
+          const mask = await loadMaskImage(before.maskSrc!);
+          const context = rasterized.canvas.getContext('2d');
+          if (!context) throw new Error('Could not read the product cutout.');
+          context.globalCompositeOperation = 'destination-in';
+          context.drawImage(mask, 0, 0, rasterized.canvas.width, rasterized.canvas.height);
+          productFrame = rasterized.canvas;
+        } else {
+          if (!removal || !originalSubject) throw new Error('The product could not be extracted.');
+          productFrame = (await rasterizeMediaFrame({ sourceUrl: originalSubject, sourceNatural, frame })).canvas;
+          target.subjectMask = await uploadBackgroundRemovalMask({
+            fetch,
+            source: {
+              ...removal.source,
+              naturalWidth: sourceNatural.width,
+              naturalHeight: sourceNatural.height,
+            },
+            cutout: removal.asset,
+            frame,
+            id: before.id,
+          });
+        }
+
+        const productPage = makeCanvas(target.output.width, target.output.height);
+        drawProduct(productPage.context, productFrame, before);
+        const productKnockout = opaqueProductKnockout(productPage.canvas);
+        const sourcePage = makeCanvas(target.output.width, target.output.height);
+        sourcePage.context.fillStyle = '#f4f4f4';
+        sourcePage.context.fillRect(0, 0, target.output.width, target.output.height);
+        sourcePage.context.drawImage(productPage.canvas, 0, 0);
+        const inpaintMask = makeCanvas(target.output.width, target.output.height);
+        inpaintMask.context.fillStyle = '#ffffff';
+        inpaintMask.context.fillRect(0, 0, target.output.width, target.output.height);
+        inpaintMask.context.globalCompositeOperation = 'destination-out';
+        inpaintMask.context.drawImage(productKnockout, 0, 0);
+        inpaintMask.context.globalCompositeOperation = 'destination-over';
+        inpaintMask.context.fillStyle = '#000000';
+        inpaintMask.context.fillRect(0, 0, target.output.width, target.output.height);
+        inpaintMask.context.globalCompositeOperation = 'source-over';
+        const { imageUrl, maskUrl } = encodePair(sourcePage.canvas, inpaintMask.canvas);
+
+        const generate = async (index: number): Promise<ProductSceneVariation> => {
+          const response = await fetch('/media/inpaint', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageUrl, maskUrl, prompt }),
+          });
+          if (!response.ok) throw new Error(await readErrorMessage(response, 'Product background generation failed'));
+          const data = await response.json() as { url?: string };
+          if (!data.url) throw new Error('Product background generation returned no result.');
+          const generated = await loadMaskImage(data.url);
+          const background = makeCanvas(target.output.width, target.output.height);
+          background.context.drawImage(generated, 0, 0, target.output.width, target.output.height);
+          background.context.globalCompositeOperation = 'destination-out';
+          background.context.drawImage(productKnockout, 0, 0);
+          background.context.globalCompositeOperation = 'source-over';
+          const uploaded = await commitCanvas(
+            background.canvas,
+            `${resolved.outputId}:${before.id}:product-scene:${index}`,
+            fetch
+          );
+          if (!uploaded) throw new Error('The generated background could not be saved.');
+          try {
+            const preview = makeCanvas(target.output.width, target.output.height);
+            preview.context.drawImage(background.canvas, 0, 0);
+            preview.context.drawImage(productPage.canvas, 0, 0);
+            return {
+              id: `${target.outputId}:variation-${index + 1}`,
+              backgroundUrl: uploaded.src,
+              fileId: uploaded.fileId,
+              previewUrl: preview.canvas.toDataURL('image/jpeg', 0.88),
+            };
+          } catch (cause) {
+            await cleanupFile(fetch, uploaded.fileId);
+            throw cause;
+          }
+        };
+
+        const settled = await Promise.allSettled([0, 1, 2].map(generate));
+        target.variations = settled.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+        if (!target.variations.length) {
+          const firstError = settled.find((result) => result.status === 'rejected') as PromiseRejectedResult | undefined;
+          throw new Error(firstError?.reason?.message || `No product backgrounds could be generated for ${target.name}.`);
+        }
+      } catch (cause) {
+        if (resolved.outputIndex === active.outputIndex) throw cause;
+        candidate.targets = candidate.targets.filter((item) => item !== target);
+        candidate.failures.push({ outputId: target.outputId, name: target.name });
+        await cleanupProductSceneTarget(fetch, target);
       }
     }
+    if (!candidate.targets.length) throw new Error('No product backgrounds could be generated. Please try again.');
   } catch (cause) {
     await cleanupProductSceneCandidate(fetch, candidate);
     throw cause;

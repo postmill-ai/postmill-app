@@ -218,6 +218,29 @@ describe('OutputTabs repeated dimensions', () => {
     expect(screen.getByRole('checkbox', { name: 'Select all' })).toHaveProperty('disabled', true);
   });
 
+  it('warns when Add Formats copies a canvas-specific product background', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'generated-background', type: 'image', src: '/scene.png',
+      x: 0, y: 0, width: 1080, height: 1080,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      productSceneId: 'scene-1', productSceneProductId: 'product-1',
+    });
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+
+    expect(screen.getByText("Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")).toBeTruthy();
+    act(() => {
+      const state = store.getState();
+      const output = state.doc.outputs[0];
+      state.setDoc({
+        ...state.doc,
+        outputs: [{ ...output, children: output.children.map((element) => ({ ...element, productSceneProductId: undefined })) }],
+      });
+    });
+    expect(screen.queryByText("Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")).toBeNull();
+  });
+
   it('rejects an over-capacity selection before adding any formats', () => {
     const store = createDesignerStore();
     for (let index = store.getState().doc.outputs.length; index < MAX_OUTPUTS - 1; index++) {

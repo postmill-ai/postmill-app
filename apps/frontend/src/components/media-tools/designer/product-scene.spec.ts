@@ -4,6 +4,7 @@ import {
   applyProductScene,
   buildProductScenePrompt,
   cleanupProductSceneCandidate,
+  listProductSceneFormats,
   opaqueInteriorAlpha,
   type ProductSceneCandidate,
 } from './product-scene';
@@ -27,6 +28,7 @@ const makeCandidate = (formatCount = 1): { store: ReturnType<typeof createDesign
     history: state.history,
     historyIndex: state.historyIndex,
     historyLength: state.history.length,
+    failures: [],
     targets: state.doc.outputs.slice(0, formatCount).map((output, outputIndex) => {
       const suffix = outputIndex ? `-${outputIndex + 1}` : '';
       const before = output.children.find((element) => element.originId === state.doc.outputs[0].children[0].originId)!;
@@ -61,6 +63,26 @@ describe('buildProductScenePrompt', () => {
 });
 
 describe('product scene candidates', () => {
+  it('excludes a linked copy that displays different source pixels', () => {
+    const { store } = makeCandidate(2);
+    store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    const state = store.getState();
+    const sourceOrigin = state.doc.outputs[0].children[0].originId;
+    const outputs = state.doc.outputs.map((output, index) => index !== 1 ? output : {
+      ...output,
+      children: output.children.map((element) => element.originId === sourceOrigin
+        ? { ...element, src: '/different-product.png' }
+        : element),
+    });
+    state.setDoc({ ...state.doc, outputs });
+
+    expect(listProductSceneFormats(store, 'product').map((format) => format.id)).toEqual([
+      outputs[0].id,
+      outputs[2].id,
+    ]);
+  });
+
   it('applies one background and the cutout atomically beneath the unchanged product', async () => {
     const { store, candidate, fetch } = makeCandidate();
     const historyLength = store.getState().history.length;
@@ -201,6 +223,7 @@ describe('product scene candidates', () => {
       history: state.history,
       historyIndex: state.historyIndex,
       historyLength: state.history.length,
+    failures: [],
       targets: [{
         before: product,
         outputId: output.id,

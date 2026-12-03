@@ -241,6 +241,9 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const selectedCompatibleCount = compatibleIds.filter((id) => pendingFormats.has(id)).length;
   const allCompatibleSelected = compatibleIds.length > 0 && selectedCompatibleCount === compatibleIds.length;
   const someCompatibleSelected = selectedCompatibleCount > 0 && !allCompatibleSelected;
+  const sourceOutput = outputs[currentOutput];
+  const sourceHasProductScene = !!sourceOutput?.children?.some((element: any) => element.productSceneProductId) ||
+    !!sourceOutput?.pages?.some((page: any) => page.children?.some((element: any) => element.productSceneProductId));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
@@ -773,6 +776,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               ? t('designer_add_video_format_heading', 'Add Video Format')
               : t('designer_add_formats_heading', 'Add Formats')}
           </div>
+
+          {sourceHasProductScene && (
+            <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10px] leading-relaxed text-textColor">
+              {t('designer_add_formats_product_scene_hint', "Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")}
+            </p>
+          )}
 
           <label className={`mb-2 flex items-center gap-2 rounded-sm border border-studioBorder px-2 py-1.5 text-[12px] text-textColor ${
             compatibleIds.length ? 'hover:bg-studioBorder/10' : 'opacity-50'

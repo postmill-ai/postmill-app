@@ -15,6 +15,7 @@ const candidate: ProductSceneCandidate = {
   history: [],
   historyIndex: 0,
   historyLength: 0,
+  failures: [],
   targets: [{
     before: { id: 'product' } as any,
     outputId: 'out-1',
@@ -102,6 +103,57 @@ describe('ProductSceneDialog', () => {
       'out-1': 'variation-1',
       'out-2': 'story-variation-2',
     }));
+  });
+
+  it('caps one run at four formats and twelve backgrounds', () => {
+    const formats = [1, 2, 3, 4, 5].map((number) => ({
+      id: `out-${number}`, name: `Format ${number}`, width: 1000, height: 1000,
+    }));
+    render(
+      <ProductSceneDialog
+        formats={formats}
+        activeOutputId="out-1"
+        onPrepare={vi.fn()}
+        onApply={vi.fn()}
+        onDiscard={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    for (const number of [2, 3, 4]) {
+      fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(`Format ${number}`) }));
+    }
+
+    expect(screen.getByRole('checkbox', { name: /Format 5/ })).toHaveProperty('disabled', true);
+    expect(screen.getByText('Up to 4 formats (12 backgrounds) per run.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Generate 12 backgrounds' })).toBeTruthy();
+  });
+
+  it('shows failed formats while applying successful results', async () => {
+    const partialCandidate = {
+      ...candidate,
+      failures: [{ outputId: 'out-2', name: 'Instagram Story' }],
+    };
+    const onPrepare = vi.fn().mockResolvedValue(partialCandidate);
+    const onApply = vi.fn().mockResolvedValue(true);
+    render(
+      <ProductSceneDialog
+        formats={[
+          { id: 'out-1', name: 'Instagram Post', width: 1080, height: 1080 },
+          { id: 'out-2', name: 'Instagram Story', width: 1080, height: 1920 },
+        ]}
+        activeOutputId="out-1"
+        onPrepare={onPrepare}
+        onApply={onApply}
+        onDiscard={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: /Instagram Story/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate 6 backgrounds' }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Instagram Story could not be generated'));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply result' }));
+    await waitFor(() => expect(onApply).toHaveBeenCalledWith(partialCandidate, { 'out-1': 'variation-1' }));
   });
 
   it('discards generated assets when returning to settings', async () => {

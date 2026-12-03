@@ -6,6 +6,7 @@ import React, { FC, useEffect, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   PRODUCT_SCENE_STYLES,
+  MAX_PRODUCT_SCENE_FORMATS_PER_RUN,
   type ProductSceneCandidate,
   type ProductSceneFormat,
   type ProductSceneRequest,
@@ -117,6 +118,7 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
   };
 
   const generationCount = (formats ? selectedFormats.size : 1) * 3;
+  const formatCapReached = selectedFormats.size >= MAX_PRODUCT_SCENE_FORMATS_PER_RUN;
 
   return (
     <div className="flex min-w-[300px] flex-col gap-3">
@@ -158,11 +160,11 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
                     <input
                       type="checkbox"
                       checked={selectedFormats.has(format.id)}
-                      disabled={format.id === activeOutputId}
+                      disabled={format.id === activeOutputId || (formatCapReached && !selectedFormats.has(format.id))}
                       onChange={() => setSelectedFormats((current) => {
                         const next = new Set(current);
                         if (next.has(format.id)) next.delete(format.id);
-                        else next.add(format.id);
+                        else if (next.size < MAX_PRODUCT_SCENE_FORMATS_PER_RUN) next.add(format.id);
                         return next;
                       })}
                       className="h-3.5 w-3.5 shrink-0 accent-designerAccent"
@@ -172,6 +174,12 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
                   </label>
                 ))}
               </div>
+              <p className="mt-2 px-1 text-[10px] leading-relaxed text-textColor/50">
+                {t('designer_product_scene_format_limit', 'Up to {{count}} formats ({{requests}} backgrounds) per run.', {
+                  count: MAX_PRODUCT_SCENE_FORMATS_PER_RUN,
+                  requests: MAX_PRODUCT_SCENE_FORMATS_PER_RUN * 3,
+                })}
+              </p>
             </fieldset>
           )}
           <p className="text-[11px] leading-relaxed text-textColor/50">
@@ -182,6 +190,13 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
         </>
       ) : (
         <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto pe-1">
+          {candidate.failures.length > 0 && (
+            <div role="alert" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-textColor">
+              {t('designer_product_scene_partial_failure', '{{names}} could not be generated. Apply the successful formats or change settings.', {
+                names: candidate.failures.map((failure) => failure.name).join(', '),
+              })}
+            </div>
+          )}
           {candidate.targets.map((target) => (
             <section
               key={target.outputId}

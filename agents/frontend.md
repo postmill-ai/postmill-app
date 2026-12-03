@@ -348,7 +348,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   keeps its fit, and existing outputs are never rewritten. Box-space painted product masks retain their frame
   aspect ratio and center within the reflowed frame rather than stretching away from the subject. Generated
   product scenes additionally require explicit per-format regeneration because each background's transparent
-  product knockout is canvas-specific. Later-page insertion
+  product knockout is canvas-specific. Add Formats intentionally copies generated backgrounds as-is and shows a
+  visible warning to regenerate each new format's scene; it never triggers provider calls. Later-page insertion
   is always local. Presets include grouped
   1080×1350 Instagram/Facebook/LinkedIn/Threads portraits and Facebook/LinkedIn squares with safe
   zones. `FormatThumbnail` lazily renders near-visible output/page previews through one queued,
@@ -595,21 +596,26 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Final compositions are referenced `internal: 'design-asset'` Files, hidden from the library;
   cancel/stale cleanup uses `/media/outpaint/cleanup`, while Apply and Undo/redo retain them.
   Product scenes (`product-scene.ts`) reuse one compatible product extraction plus three explicit masked-inpaint
-  requests per selected format. The Inspector offers minimalist/luxury/promotional/lifestyle art direction and a
-  per-format variation picker; the active format is always selected and other eligible linked static formats are
-  explicit opt-ins. Each target's source and inverse-subject masks are composed in its own canvas space with that
-  product copy's media geometry and transform. Generated backgrounds are cleared only under fully opaque subject
-  pixels, preserving opaque antialiased edges, then saved as internal design assets. On Apply the new cover
-  background sits above the bottom contiguous run of visible full-bleed image/shape backdrops but below all
-  foreground content; the still-editable product remains above it. Optional v17 product-scene IDs associate each
-  generated background with its product, are remapped by format cloning, and let regeneration replace the old
-  generated layer instead of accumulating hidden backgrounds. Replaced assets remain available to history.
-  Newly needed cutout masks and all chosen backgrounds commit through one `setDoc` plus one `Generate product
-  background` history entry across every selected output/page. Candidate history/index/length and every target
-  identity guard reject stale writes; cancel, stale, and unselected variations use the same org-scoped
-  internal-asset cleanup. Apply marks all chosen assets retained before its first await, so a mid-Apply dialog
-  close cannot delete them; post-upload preparation failures clean up orphaned masks. Add Formats itself never
-  triggers generation. No provider, standalone studio, or linked-format propagation.
+  requests per selected format, capped at four formats/12 generations per run in both the dialog and preparation
+  guard. The Inspector offers minimalist/luxury/promotional/lifestyle art direction and a per-format variation
+  picker; the active format is always selected and other eligible linked static formats are explicit opt-ins.
+  Eligibility requires matching `originId` AND `src`, plus compatible mask state, so a linked copy displaying other
+  pixels never receives the active product's mask. Each target's source and inverse-subject masks are composed in
+  its own canvas space with that product copy's media geometry and transform. Generated backgrounds are cleared
+  only under fully opaque subject pixels, preserving opaque antialiased edges, then saved as internal design assets.
+  A failed non-active format cleans only its own new assets and is named in a dialog warning while successful
+  formats remain reviewable and applicable; active-format/zero-success failure still cleans the whole candidate.
+  On Apply the new cover background sits above the bottom contiguous run of visible full-bleed image/shape
+  backdrops but below all foreground content; the still-editable product remains above it. Optional v17 product-
+  scene IDs associate each generated background with its product, are remapped by format cloning, and let
+  regeneration replace the old generated layer instead of accumulating hidden backgrounds. Pre-v17 builds refuse
+  these v17 scene documents on rollback. Replaced assets remain available to history. Newly needed cutout masks
+  and all chosen backgrounds commit through one `setDoc` plus one `Generate product background` history entry
+  across every successful output/page. Candidate history/index/length and every target identity guard reject stale
+  writes; cancel, stale, and unselected variations use the same org-scoped internal-asset cleanup. Apply marks all
+  chosen assets retained before its first await, so a mid-Apply dialog close cannot delete them; post-upload
+  preparation failures clean up orphaned masks. Add Formats itself never triggers generation. No provider,
+  standalone studio, or linked-format propagation.
   `cutout-refine-controls.tsx` arms the same mask for Restore
   (white brush) and Erase (alpha removal); still-image clip masks use optional-additive doc v11
   fields and mirror through `video-canvas-overlay.tsx` and the isolated frame-render buffer. Static

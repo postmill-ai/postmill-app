@@ -3908,6 +3908,8 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await expect.poll(() => mocks.doc.outputs.map((output) =>
       output.children!.find((element) => element.name === 'AI product background')?.src
     )).not.toEqual(firstBackgrounds);
+    await expect(page.getByRole('dialog', { name: 'Generate Background', exact: true })).toBeHidden();
+    await page.getByRole('application', { name: 'Design canvas', exact: true }).focus();
     await page.keyboard.press('Control+z');
     await expect.poll(() => mocks.doc.outputs.map((output) =>
       output.children!.find((element) => element.name === 'AI product background')?.src
@@ -3920,6 +3922,9 @@ test.describe('Designer KAN-51 and format workflows', () => {
     expect(mocks.doc.outputs.map((output) =>
       output.children!.find((element) => element.name === 'AI product background')?.src
     )).toEqual(firstBackgrounds);
+    await page.getByRole('button', { name: 'Add format', exact: true }).click();
+    await expect(page.getByText("Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.", { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Add format', exact: true }).click();
     mocks.expectClean();
   });
 
