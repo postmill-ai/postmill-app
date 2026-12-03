@@ -87,8 +87,8 @@ export interface BestTimeResponse {
   bestSlots: { day: number; hour: number; avgEngagement: number }[];
 }
 
-class AddWatchlistDto {
-  @IsIn(['twitter', 'linkedin', 'instagram', 'facebook', 'youtube', 'tiktok'])
+export class AddWatchlistDto {
+  @IsIn(['x', 'instagram', 'instagram-standalone', 'youtube', 'tiktok'])
   provider!: string;
 
   @IsString()

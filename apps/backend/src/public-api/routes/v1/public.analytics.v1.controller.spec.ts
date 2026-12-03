@@ -38,6 +38,7 @@ vi.mock('@postmill-ai/nestjs-libraries/analytics/analytics.service', () => ({
 
 import {
   PublicAnalyticsV1Controller,
+  AddWatchlistDto,
   parseIntegrations,
   parseCampaigns,
   parsePage,
@@ -782,4 +783,31 @@ describe('UpdateWatchlistDto (global validation pipe)', () => {
       pipe.transform({ enabled: 'yes' }, metadata)
     ).rejects.toThrow(BadRequestException);
   });
+});
+
+describe('AddWatchlistDto (global validation pipe)', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  });
+  const metadata = { type: 'body' as const, metatype: AddWatchlistDto };
+
+  it.each(['x', 'instagram', 'instagram-standalone', 'youtube', 'tiktok'])(
+    'accepts supported provider %s',
+    async (provider) => {
+      await expect(
+        pipe.transform({ provider, handle: 'rival' }, metadata),
+      ).resolves.toMatchObject({ provider, handle: 'rival' });
+    },
+  );
+
+  it.each(['twitter', 'linkedin', 'facebook'])(
+    'rejects unsupported provider %s before creating a row',
+    async (provider) => {
+      await expect(
+        pipe.transform({ provider, handle: 'rival' }, metadata),
+      ).rejects.toThrow(BadRequestException);
+    },
+  );
 });

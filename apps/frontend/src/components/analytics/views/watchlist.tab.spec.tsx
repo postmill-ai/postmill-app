@@ -89,6 +89,16 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
+  it('offers every provider supported by the public-profile probe', () => {
+    stubAccounts({ data: [] });
+    render(<WatchlistTab />);
+    expect(screen.getByRole('option', { name: 'X/Twitter' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Instagram' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Instagram (Standalone)' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'TikTok' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'YouTube' })).toBeTruthy();
+  });
+
   it('disables Add until a handle is entered, then keeps enabled after typing', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
