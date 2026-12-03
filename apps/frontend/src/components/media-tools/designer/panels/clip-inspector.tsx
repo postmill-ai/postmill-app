@@ -11,7 +11,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import type { VideoClip } from '../designer.store';
-import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, clearTextAnimationCategory, matchTextAnimationPresets } from '../text-animation-presets';
+import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, canRepeatTextAnimationCategory, clearTextAnimationCategory, matchTextAnimationPresets, setTextAnimationLoop } from '../text-animation-presets';
 import { GraphEditor, GRAPH_PROPS } from '../graph-editor';
 import { keyframeIdentityMatches, PROP_DOT_COLORS, type ClipKeyframe } from '../keyframe-props';
 import { SmartFilterList } from './smart-filter-list';
@@ -1798,6 +1798,9 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
                       key={preset.name}
                       onClick={() => handleApplyTextAnimation(preset.name)}
                       aria-pressed={active}
+                      title={preset.loop
+                        ? translate('designer_animation_continuous_hint', 'Repeats for the full clip')
+                        : undefined}
                       className={`px-2 py-1 rounded-sm text-[10px] border transition-all ${
                         active
                           ? 'border-designerAccent bg-designerAccent/20 text-textColor'
@@ -1811,6 +1814,19 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
               </div>
             </div>
           ))}
+          {keyframes.some((frame) => frame.animationPreset?.category === 'emphasis') &&
+            canRepeatTextAnimationCategory(clip, 'emphasis', clipTrackType === 'text' || clipTrackType === 'caption') && (
+            <label className="flex items-center gap-2 px-1 py-1 text-[11px] text-textColor">
+              <input
+                type="checkbox"
+                checked={keyframes.filter((frame) => frame.animationPreset?.category === 'emphasis')
+                  .every((frame) => frame.animationPreset?.loop === true)}
+                onChange={(event) => updateClip(setTextAnimationLoop(clip, 'emphasis', event.target.checked))}
+                className="h-3.5 w-3.5 accent-designerAccent"
+              />
+              {translate('designer_animation_repeat', 'Repeat animation')}
+            </label>
+          )}
           <button
             type="button"
             disabled={!keyframes.length && !clip.textReveal}

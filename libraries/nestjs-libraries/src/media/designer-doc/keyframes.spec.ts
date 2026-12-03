@@ -211,6 +211,36 @@ describe('interpolateClipKeyframes', () => {
     });
   });
 
+  it('repeats loop-tagged emphasis cycles while legacy presets keep holding their last frame', () => {
+    const identity = { name: 'Pulse', category: 'emphasis' as const };
+    const looping = {
+      x: 100, y: 0, width: 100, height: 100,
+      keyframes: [
+        { tMs: 0, props: { x: 100 }, animationPreset: { ...identity, loop: true } },
+        { tMs: 300, props: { x: 110 }, animationPreset: { ...identity, loop: true } },
+        { tMs: 600, props: { x: 100 }, animationPreset: { ...identity, loop: true } },
+      ],
+    };
+    const oneShot = {
+      ...looping,
+      keyframes: looping.keyframes.map((frame) => ({
+        ...frame,
+        animationPreset: identity,
+      })),
+    };
+
+    expect(interpolateClipKeyframes(looping, 900).x).toBeCloseTo(110);
+    expect(interpolateClipKeyframes(looping, 1500).x).toBeCloseTo(110);
+    expect(interpolateClipKeyframes(oneShot, 900).x).toBeCloseTo(100);
+
+    const injected = new Function(
+      `${keyframesSource()} return interpolateClipKeyframes;`
+    )() as typeof interpolateClipKeyframes;
+    for (const tMs of [300, 600, 900, 1250, 1500]) {
+      expect(injected(looping, tMs).x).toBeCloseTo(interpolateClipKeyframes(looping, tMs).x, 6);
+    }
+  });
+
   it('handles two keyframes at the same time without dividing by zero', () => {
     const degenerate = {
       ...clip,

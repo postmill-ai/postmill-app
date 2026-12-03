@@ -40,6 +40,7 @@ import {
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readErrorMessage } from './read-error-message';
+import { maskPaintPoint } from './mask-paint';
 
 /**
  * Wires the paint and selection tool groups to the Konva stage.
@@ -348,7 +349,9 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const canvas = ensureBuffer(target);
       backdrop.current = snapshotBackdrop(target.id);
 
-      const local = { x: point.x - target.x, y: point.y - target.y };
+      const local = maskOwnerId.current && store.getState().doc.mode === 'image'
+        ? maskPaintPoint(point, target)
+        : { x: point.x - target.x, y: point.y - target.y };
       // The stroke's first paint point pivots the clone offset — record it
       // BEFORE settings are read so the very first stamp already samples from
       // the right place.
@@ -452,7 +455,9 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const ctx = canvas?.getContext('2d');
       if (!origin || !canvas || !ctx) return;
 
-      const local = { x: point.x - origin.x, y: point.y - origin.y };
+      const local = maskOwnerId.current && store.getState().doc.mode === 'image'
+        ? maskPaintPoint(point, origin as DesignerElement)
+        : { x: point.x - origin.x, y: point.y - origin.y };
       const settings = settingsFor(toolId);
       const from = lastPoint.current || local;
 

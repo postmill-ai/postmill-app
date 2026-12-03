@@ -4,6 +4,7 @@ import { act, render, screen, fireEvent, waitFor, within } from '@testing-librar
 import { computePopoverLeft, computePopoverPlacement, OutputTabs } from './output-tabs';
 import { createDesignerStore } from './designer.store';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 
 const toasterShow = vi.hoisted(() => vi.fn());
 const promptOpen = vi.hoisted(() => vi.fn());
@@ -109,6 +110,23 @@ describe('OutputTabs in video mode', () => {
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBeGreaterThan(0);
   });
 
+  it('selects and clears every visible video preset with Select all', () => {
+    render(<OutputTabs store={videoStore()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all' });
+    fireEvent.click(selectAll);
+
+    const customVideo = screen.getByRole('checkbox', { name: /Custom Video/ });
+    const presets = screen.getAllByRole('checkbox').filter((input) => input !== selectAll && input !== customVideo);
+    expect(presets.length).toBeGreaterThan(0);
+    expect(presets.every((input) => (input as HTMLInputElement).checked)).toBe(true);
+    expect(customVideo).toHaveProperty('checked', false);
+    expect(screen.queryByRole('checkbox', { name: /Instagram Post/ })).toBeNull();
+
+    fireEvent.click(selectAll);
+    expect(presets.every((input) => !(input as HTMLInputElement).checked)).toBe(true);
+  });
+
   it('adding a video format clones the timeline as a second output', () => {
     const store = videoStore();
     render(<OutputTabs store={store} />);
@@ -165,6 +183,79 @@ describe('OutputTabs repeated dimensions', () => {
     expect(store.getState().doc.outputs[1]).toMatchObject({
       formatId: 'ig-post', name: 'Instagram Post 2', width: 1080, height: 1080,
     });
+  });
+
+  it('selects all channel presets and clears them with one checkbox', () => {
+    const store = createDesignerStore();
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all' });
+    fireEvent.click(selectAll);
+
+    expect(selectAll).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', false);
+    expect(screen.getAllByRole('checkbox', { name: /Facebook/ }).every((input) => (input as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getByRole('checkbox', { name: /Custom/ })).toHaveProperty('checked', false);
+
+    fireEvent.click(selectAll);
+    expect(screen.getByRole('checkbox', { name: /Instagram Post/ })).toHaveProperty('checked', false);
+  });
+
+  it('disables Select all when every eligible format is already present', () => {
+    const store = createDesignerStore();
+    for (const preset of CHANNEL_PRESETS.filter((candidate) =>
+      candidate.id !== 'custom' && candidate.category !== 'video'
+    )) {
+      if (!store.getState().doc.outputs.some((output) => output.formatId === preset.id)) {
+        store.getState().addOutput({
+          formatId: preset.id, name: preset.name, width: preset.width, height: preset.height,
+        });
+      }
+    }
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+
+    expect(screen.getByRole('checkbox', { name: 'Select all' })).toHaveProperty('disabled', true);
+  });
+
+  it('warns when Add Formats copies a canvas-specific product background', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'generated-background', type: 'image', src: '/scene.png',
+      x: 0, y: 0, width: 1080, height: 1080,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      productSceneId: 'scene-1', productSceneProductId: 'product-1',
+    });
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+
+    expect(screen.getByText("Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")).toBeTruthy();
+    act(() => {
+      const state = store.getState();
+      const output = state.doc.outputs[0];
+      state.setDoc({
+        ...state.doc,
+        outputs: [{ ...output, children: output.children.map((element) => ({ ...element, productSceneProductId: undefined })) }],
+      });
+    });
+    expect(screen.queryByText("Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")).toBeNull();
+  });
+
+  it('rejects an over-capacity selection before adding any formats', () => {
+    const store = createDesignerStore();
+    for (let index = store.getState().doc.outputs.length; index < MAX_OUTPUTS - 1; index++) {
+      store.getState().addOutput({ formatId: `custom-${index}`, name: `Custom ${index}`, width: 100, height: 100 });
+    }
+    const before = store.getState().doc.outputs.length;
+    render(<OutputTabs store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Instagram Post 1080×1080/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Instagram Story 1080×1920/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 2 format' }));
+
+    expect(store.getState().doc.outputs).toHaveLength(before);
+    expect(toasterShow).toHaveBeenCalledWith('Format limit reached', 'warning');
+    expect(screen.getByText('Add Formats')).toBeTruthy();
   });
 
   it('keeps the recommended-set shortcut limited to formats not already present', () => {

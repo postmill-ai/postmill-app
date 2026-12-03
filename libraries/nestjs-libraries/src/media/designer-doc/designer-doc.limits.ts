@@ -65,7 +65,9 @@ export const MAX_FILTERS_PER_ELEMENT = 16;
 // v13 adds editable QR settings to image elements and still-image clips.
 // v14 adds optional textStroke to video text/caption clips.
 // v15 adds optional timestamped canvas-space motionPath data to video clips.
-export const DESIGNER_DOC_VERSION = 15;
+// v16 adds optional loop metadata to preset-tagged emphasis keyframes.
+// v17 adds non-rendered product-scene identity used to replace generated backgrounds safely.
+export const DESIGNER_DOC_VERSION = 17;
 
 /**
  * Maximum pages per image output, INCLUDING page 1 (`output.children` itself).

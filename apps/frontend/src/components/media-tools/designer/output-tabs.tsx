@@ -231,6 +231,19 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const [cH, setCH] = useState('1080');
   const [linkContent, setLinkContent] = useState(true);
   const [removedFormat, setRemovedFormat] = useState<RemovedFormatState | null>(null);
+  const compatiblePresets = Object.values(CHANNEL_GROUPS).filter((group) =>
+    mode === 'video' ? group.mode === 'video' : group.mode !== 'video'
+  ).flatMap((group) => group.presets).filter((preset) =>
+    preset.id !== 'custom' && preset.id !== 'custom-video' &&
+    !outputs.some((output) => output.formatId === preset.id)
+  );
+  const compatibleIds = compatiblePresets.map((preset) => preset.id);
+  const selectedCompatibleCount = compatibleIds.filter((id) => pendingFormats.has(id)).length;
+  const allCompatibleSelected = compatibleIds.length > 0 && selectedCompatibleCount === compatibleIds.length;
+  const someCompatibleSelected = selectedCompatibleCount > 0 && !allCompatibleSelected;
+  const sourceOutput = outputs[currentOutput];
+  const sourceHasProductScene = !!sourceOutput?.children?.some((element: any) => element.productSceneProductId) ||
+    !!sourceOutput?.pages?.some((page: any) => page.children?.some((element: any) => element.productSceneProductId));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
@@ -362,6 +375,16 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
 
   const handleAddFormats = () => {
     const s = store.getState();
+    if (pendingFormats.size > MAX_OUTPUTS - s.doc.outputs.length) {
+      toaster.show(t('designer_format_limit', 'Format limit reached'), 'warning');
+      return;
+    }
+    const source = s.doc.outputs[s.currentOutput] as any;
+    const sourceItems = source?.children ?? source?.tracks?.flatMap((track: any) => track.clips) ?? [];
+    if (linkContent && source?.frozen && sourceItems.some((item: any) => !item.originId)) {
+      toaster.show(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'), 'warning');
+      return;
+    }
     const applied: string[] = [];
     for (const id of pendingFormats) {
       const preset = CHANNEL_PRESETS.find((p) => p.id === id);
@@ -753,6 +776,37 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               ? t('designer_add_video_format_heading', 'Add Video Format')
               : t('designer_add_formats_heading', 'Add Formats')}
           </div>
+
+          {sourceHasProductScene && (
+            <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10px] leading-relaxed text-textColor">
+              {t('designer_add_formats_product_scene_hint', "Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")}
+            </p>
+          )}
+
+          <label className={`mb-2 flex items-center gap-2 rounded-sm border border-studioBorder px-2 py-1.5 text-[12px] text-textColor ${
+            compatibleIds.length ? 'hover:bg-studioBorder/10' : 'opacity-50'
+          }`}>
+            <input
+              type="checkbox"
+              disabled={!compatibleIds.length}
+              checked={allCompatibleSelected}
+              ref={(input) => {
+                if (input) input.indeterminate = someCompatibleSelected;
+              }}
+              onChange={() => {
+                setPendingFormats((current) => {
+                  const next = new Set(current);
+                  for (const id of compatibleIds) {
+                    if (allCompatibleSelected) next.delete(id);
+                    else next.add(id);
+                  }
+                  return next;
+                });
+              }}
+              className="h-3.5 w-3.5 shrink-0 accent-designerAccent"
+            />
+            {t('designer_select_all_formats', 'Select all')}
+          </label>
 
           <fieldset className="mb-2 rounded-md border border-studioBorder p-2">
             <legend className="px-1 text-[10px] text-textColor/60">{t('designer_output_content_mode', 'Content')}</legend>

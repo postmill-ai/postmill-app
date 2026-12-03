@@ -461,6 +461,18 @@ export const maskSceneRect = (element: Pick<DesignerElement, 'width' | 'height'>
   height: element.height,
 });
 
+export const maskSceneProps = (
+  element: Pick<DesignerElement, 'x' | 'y' | 'width' | 'height' | 'rotation' | 'flipX' | 'flipY'>
+) => ({
+  x: element.x,
+  y: element.y,
+  rotation: element.rotation,
+  scaleX: element.flipX ? -1 : 1,
+  scaleY: element.flipY ? -1 : 1,
+  offsetX: element.flipX ? element.width : 0,
+  offsetY: element.flipY ? element.height : 0,
+});
+
 export const MaskedLayer: FC<{
   element: DesignerElement;
   mask: HTMLImageElement | HTMLCanvasElement;
@@ -484,8 +496,7 @@ export const MaskedLayer: FC<{
     <Group ref={ref} listening={!element.locked}>
       {children}
       <Shape
-        x={element.x}
-        y={element.y}
+        {...maskSceneProps(element)}
         width={element.width}
         height={element.height}
         listening={false}

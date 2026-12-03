@@ -670,6 +670,10 @@ export interface DesignerElement {
 
   // reflow / linked-by-default
   originId?: string;
+  /** Product and generated-background ownership; never read by renderers. */
+  productSceneId?: string;
+  /** Generated background's product element id, remapped with format copies. */
+  productSceneProductId?: string;
   anchor?:
     | 'top-left'
     | 'top-center'
@@ -1476,6 +1480,8 @@ const elementCommon = {
 
   // reflow / linked-by-default
   originId: z.string().max(200).optional(),
+  productSceneId: z.string().max(200).optional(),
+  productSceneProductId: z.string().max(200).optional(),
   anchor: z
     .enum([
       'top-left',
@@ -1730,6 +1736,7 @@ const KeyframeAnimationPresetBaseSchema = z.object({
 const KeyframeAnimationPresetSchema = z.object({
   name: z.string().min(1).max(100),
   category: z.enum(['entrance', 'emphasis', 'exit']),
+  loop: z.boolean().optional(),
   base: KeyframeAnimationPresetBaseSchema.optional(),
 }).strict();
 

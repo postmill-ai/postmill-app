@@ -149,6 +149,49 @@ describe('ClipInspector playback controls', () => {
     });
     expect(store.getState().history.length).toBe(initialHistory + 4);
   });
+
+  it('switches a newly applied continuous effect to one-shot and back with one history entry each', () => {
+    const store = makeStore('text');
+    render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Fade Up', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pulse', exact: true }));
+    const initialHistory = store.getState().history.length;
+    const repeat = screen.getByRole('checkbox', { name: 'Repeat animation' });
+    expect(repeat).toHaveProperty('checked', true);
+
+    fireEvent.click(repeat);
+    let frames = store.getState().doc.outputs[0].tracks[0].clips[0].keyframes ?? [];
+    expect(frames.filter((frame) => frame.animationPreset?.category === 'emphasis')
+      .every((frame) => frame.animationPreset?.loop === undefined)).toBe(true);
+    expect(frames.find((frame) => frame.animationPreset?.category === 'entrance')?.animationPreset?.loop).toBeUndefined();
+    expect(store.getState().history.length).toBe(initialHistory + 1);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Repeat animation' }));
+    frames = store.getState().doc.outputs[0].tracks[0].clips[0].keyframes ?? [];
+    expect(frames.filter((frame) => frame.animationPreset?.category === 'emphasis')
+      .every((frame) => frame.animationPreset?.loop === true)).toBe(true);
+    expect(store.getState().history.length).toBe(initialHistory + 2);
+  });
+
+  it('recognizes legacy Swing without offering a non-seamless Repeat control', () => {
+    const store = makeStore('text');
+    const base = { x: 100, y: 200, width: 200, height: 100, rotation: 0, fontSize: 24 };
+    store.getState().updateClipSilent(0, 'track-1', 'clip-1', {
+      keyframes: [-8, 6, -3, 0].map((rotation, index) => ({
+        tMs: index * 250,
+        props: { rotation },
+        ease: 'easeInOut' as const,
+        animationPreset: { name: 'Swing', category: 'emphasis' as const, base },
+      })),
+    });
+    render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
+
+    const swing = screen.getByRole('button', { name: 'Swing', exact: true });
+    expect(swing.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('checkbox', { name: 'Repeat animation' })).toBeNull();
+    fireEvent.click(swing);
+    expect(store.getState().doc.outputs[0].tracks[0].clips[0].keyframes).toEqual([]);
+  });
 });
 
 describe('ClipInspector combined keyframe editing', () => {

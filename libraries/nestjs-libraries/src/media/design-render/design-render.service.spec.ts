@@ -307,6 +307,44 @@ describe('DesignRenderService', () => {
     expect(at(80, 50)[1]).toBeLessThan(80);
   });
 
+  it('rotates the painted mask with the layer around the same origin', async () => {
+    const raw = Buffer.alloc(2 * 1 * 4);
+    raw[3] = 0;
+    raw[7] = 255;
+    raw[4] = raw[5] = raw[6] = 255;
+    const maskPng = await sharp(raw, { raw: { width: 2, height: 1, channels: 4 } })
+      .png()
+      .toBuffer();
+    const service = makeService();
+    const doc: any = {
+      version: 5,
+      mode: 'image',
+      outputs: [{
+        id: 'o', formatId: 'square', name: 'S',
+        width: 100, height: 140, background: '#ffffff',
+        children: [{
+          id: 'masked', type: 'shape', shape: 'rect',
+          x: 20, y: 20, width: 100, height: 50,
+          rotation: 90, opacity: 1, locked: false, hidden: false,
+          fill: '#ff0000',
+          maskSrc: `data:image/png;base64,${maskPng.toString('base64')}`,
+        }],
+      }],
+    };
+
+    const png = await service.renderPage(doc, 0, { pixelRatio: 1 });
+    const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const at = (x: number, y: number) => {
+      const i = (y * info.width + x) * info.channels;
+      return [data[i], data[i + 1], data[i + 2]];
+    };
+
+    expect(at(0, 50)[0]).toBeGreaterThan(200);
+    expect(at(0, 50)[1]).toBeGreaterThan(200);
+    expect(at(0, 90)[0]).toBeGreaterThan(200);
+    expect(at(0, 90)[1]).toBeLessThan(80);
+  });
+
   it.each([1, 2])('paints a masked layer’s drop shadow outside the mask at %sx', async (ratio) => {
     const raw = Buffer.alloc(2 * 1 * 4);
     raw[3] = 0;

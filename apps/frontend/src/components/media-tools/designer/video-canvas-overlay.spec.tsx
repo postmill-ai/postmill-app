@@ -9,6 +9,7 @@ import { VideoPreviewEngine } from './video-preview';
 import { resetVideoElementRegistry } from './video-element-registry';
 import { videoSrcErrored, resetVideoSrcErrors } from './video-src';
 import { createDesignerStore, type VideoOutput } from './designer.store';
+import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 
 /**
  * Regression (D2): the Konva artboard stayed blank during playback until the
@@ -982,7 +983,7 @@ describe('motion path recording and editing', () => {
       { x: 200, y: 50, tMs: 1000 },
     ]);
     expect(clip).toMatchObject({ x: 0, y: 0, width: 400, height: 300 });
-    expect(store.getState().doc.version).toBe(15);
+    expect(store.getState().doc.version).toBe(DESIGNER_DOC_VERSION);
     expect(store.getState().history).toHaveLength(historyBefore + 1);
     expect(store.getState().motionPathRecording).toBeNull();
     expect(store.getState().gestureDepth).toBe(0);

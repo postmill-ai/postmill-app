@@ -2072,8 +2072,17 @@ export class DesignRenderService {
     bctx.scale(ratio, ratio);
 
     await this.drawElement(bctx, el, true);
+    bctx.save();
     bctx.globalCompositeOperation = 'destination-in';
-    bctx.drawImage(mask, el.x, el.y, el.width, el.height);
+    bctx.translate(el.x, el.y);
+    if (el.rotation) bctx.rotate((el.rotation * Math.PI) / 180);
+    if (el.flipX || el.flipY) {
+      bctx.translate(el.width / 2, el.height / 2);
+      bctx.scale(el.flipX ? -1 : 1, el.flipY ? -1 : 1);
+      bctx.translate(-el.width / 2, -el.height / 2);
+    }
+    bctx.drawImage(mask, 0, 0, el.width, el.height);
+    bctx.restore();
     bctx.globalCompositeOperation = 'source-over';
 
     if (elementStyles(el)?.length) {
