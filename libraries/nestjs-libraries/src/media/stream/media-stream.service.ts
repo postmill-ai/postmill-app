@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { Readable, pipeline } from 'stream';
 import { promisify } from 'util';
-import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { outboundTimeoutMs, safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
 const pump = promisify(pipeline);
 
@@ -26,13 +26,19 @@ export class MediaStreamService {
     const ac = new AbortController();
     const onClose = () => ac.abort();
     const clientClosed = () => req.aborted || res.destroyed || res.writableEnded;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => ac.abort(), outboundTimeoutMs());
+    };
     req.on('aborted', onClose);
     res.on('close', onClose);
 
     try {
+      resetStallTimer();
       let r: globalThis.Response;
       try {
-        r = await safeFetch(url, { signal: ac.signal });
+        r = await safeFetch(url, { signal: ac.signal, timeoutMs: 0 });
       } catch (err: any) {
         if (clientClosed()) return;
         if (err?.message === 'Blocked URL') {
@@ -71,11 +77,14 @@ export class MediaStreamService {
       if (r.status === 206) res.status(206); // Partial Content for range responses
 
       try {
-        await pump(Readable.fromWeb(r.body as any), res);
+        const source = Readable.fromWeb(r.body as any);
+        source.on('data', resetStallTimer);
+        await pump(source, res);
       } catch {
         // Response already closed or client disconnected; nothing to do.
       }
     } finally {
+      if (stallTimer) clearTimeout(stallTimer);
       req.off('aborted', onClose);
       res.off('close', onClose);
       ac.abort();
