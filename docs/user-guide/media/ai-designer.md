@@ -122,4 +122,4 @@ thumbnails are kept out of the [Media Library](../media-library) listing. Deleti
 its intermediates, except any a delivered design still uses.
 
 ---
-> Verified against v1.5.0
+> Verified against v1.6.0

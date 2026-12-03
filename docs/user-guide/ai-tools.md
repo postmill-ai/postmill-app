@@ -124,7 +124,7 @@ The response includes a `passed` boolean, an array of `violations` (type, severi
 
 ### Brands (multiple per organisation)
 
-The `AIBrandProfile` model stores brand writing instructions. An organisation can have **multiple brands** with one default; manage them in **Settings → AI → Brands** (`GET/POST /brands`, `PUT/DELETE /brands/:id`, `POST /brands/:id/default`) and pick a brand per post in the composer.
+The `AIBrandProfile` model stores brand writing instructions. An organisation can have **multiple brands** with one default; manage them in **Brand Studio** (`/brands`, using `GET/POST /brands`, `PUT/DELETE /brands/:id`, and `POST /brands/:id/default`) and pick a brand per post in the composer. The old Settings → AI → Brands route redirects to Brand Studio.
 
 The single-profile endpoints remain as an alias for the **default** brand:
 
@@ -154,7 +154,7 @@ The RAG (Retrieval Augmented Generation) system indexes your top-performing post
 - `POST /ai/brand-memory/search` — semantic search of only brand-memory-indexed content.
 - `GET /ai/search` — general semantic search across all RAG-indexed content in your organisation.
 
-The RAG system supports the built-in `pgvector` store (PostgreSQL ANN index via HNSW) or a remote pgvector, Qdrant, or Pinecone vector store. Configure it via `/rag/settings` or **Settings → AI → Brands → Knowledge Base**.
+The RAG system supports the built-in `pgvector` store (PostgreSQL ANN index via HNSW) or a remote pgvector, Qdrant, or Pinecone vector store. Manage organization and brand Knowledge in **Brand Studio**; platform super-admins configure vector stores through `/rag/settings`.
 
 ## Model defaults
 
@@ -269,4 +269,4 @@ All AI operations are subject to three governance layers:
 
 All AI operations log to the spend ledger (`AISpendLog`) for audit and cost tracking.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

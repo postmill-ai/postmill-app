@@ -117,6 +117,7 @@ Postmill is organized into these sections, accessible from the left sidebar:
 | Analytics       | `/analytics`    | Dashboard with overview, channel, post, and best-time metrics |
 | Files           | `/files`        | Media library (upload, organize, search)               |
 | Media           | `/media`        | Media studios (Designer, AI Designer, provider studios, stock) |
+| Brand Studio    | `/brands`       | Brand voice, visual kits, preferred formats, templates, and Knowledge |
 | Campaigns       | `/campaigns`    | Campaign folders for grouping posts and analytics      |
 | Billing         | `/billing`      | Plans and payment (only when billing is enabled)       |
 | Settings        | `/settings`     | Org settings: channels, team, AI, storage, subscription, and more |
@@ -132,4 +133,4 @@ Postmill is organized into these sections, accessible from the left sidebar:
 - Set up campaigns to organize posts into themed folders: [Campaigns](./campaigns.md).
 - Explore the full composer capabilities: [Composer](./composer.md).
 
-> Verified against v1.5.0
+> Verified against v1.6.0

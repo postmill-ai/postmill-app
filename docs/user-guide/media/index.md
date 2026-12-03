@@ -109,4 +109,4 @@ rides another provider's credential entirely (your fal.ai key). Each studio's ow
 its credential lives.
 
 ---
-> Verified against v1.5.0
+> Verified against v1.6.0

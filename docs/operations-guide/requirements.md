@@ -3,7 +3,7 @@
 ## Hardware sizing
 
 Postmill is a Node.js monorepo application backed by PostgreSQL and Redis. Background jobs run on
-Inngest, so self-hosted deployments do not need a local workflow engine.
+Inngest Cloud or a self-hosted Inngest engine.
 
 | Tier      | Users  | CPU       | RAM    | Disk    | Notes |
 |-----------|--------|-----------|--------|---------|-------|
@@ -126,4 +126,4 @@ This is a benign, macOS-only conflict between the native modules `sharp` and `ca
 packages register the same macOS notification-delegate class independently; the warning does not
 affect Linux production images or runtime correctness. No operator action is required.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

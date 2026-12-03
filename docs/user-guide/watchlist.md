@@ -31,15 +31,19 @@ watchlist tracking.
 The handle is validated to contain only alphanumeric characters, dots, underscores, and hyphens
 (1–100 characters). Handles are sanitized: the `@` prefix is stripped, and whitespace is trimmed.
 
+Adding an account that is already on your watchlist leaves it unchanged. Re-adding an account you
+removed restores it, with its earlier history.
+
 ## Metrics Collected
 
 Postmill probes the public profile page of each watched account and extracts follower/subscriber
 counts. The metric recorded depends on what the profile page exposes:
 
-- **followers_count** or **followerCount**: Follower count from JSON metadata.
+- **followers_count**, **followerCount**, or X's **followers** field: Follower count from JSON metadata.
 - **subscriberCount**: Subscriber count (YouTube).
-- **Text pattern matching**: Falls back to parsing visible follower/subscriber counts from the
-  page HTML.
+- **Text pattern matching**: Falls back to the visible follower/subscriber count in the page HTML.
+  When the platform shows a rounded figure such as `104M Followers` or `15.1M subscribers`, that
+  rounded value is what is recorded (104,000,000 and 15,100,000).
 
 Metrics are stored as `WatchedAccountMetric` records and displayed as time-series data on the
 Analytics **Watchlist** tab.
@@ -47,7 +51,7 @@ Analytics **Watchlist** tab.
 ## Probe Schedule
 
 Watched account probes run as part of the standard analytics collection sweep
-(`analyticsCollection`). Each enabled watched account is probed once per sweep (daily cycle).
+(`analytics-collection` / `analytics-sync-org`). Each enabled watched account is probed once per sweep (daily cycle).
 The backend must have `USE_INNGEST=true` and valid Inngest Cloud credentials or a production self-hosted Inngest engine (or
 `INNGEST_DEV=1` for local development).
 
@@ -77,4 +81,4 @@ appear in the Overview, Channels, Posts, or Insights tabs.
 You can manage your watched accounts (enable/disable, remove) from the Watchlist tab, or edit the
 display name too via the watchlist API endpoints under `/public/v1/analytics/watchlist`.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/License-AGPL%203.0-blue.svg" alt="License: AGPL-3.0">
   </a>
   <a href="https://postmill.ai">
-    <img src="https://img.shields.io/badge/version-v1.5.0-2B5CD3.svg" alt="Version v1.5.0">
+    <img src="https://img.shields.io/badge/version-v1.6.0-2B5CD3.svg" alt="Version v1.6.0">
   </a>
   <a href="https://docs.postmill.ai">
     <img src="https://img.shields.io/badge/docs-docs.postmill.ai-2B5CD3.svg" alt="Documentation">
@@ -99,7 +99,7 @@ A production-grade, layered editor inside your publishing workspace — no round
 - **Image mode** — a Photoshop-style layered canvas: rich text, shapes, pen and path tools, brushes, gradients, marquee/lasso/object selections, crop, clone stamp, blend modes, and brand-kit colors and fonts surfaced while you work.
 - **Video mode** — a multi-track timeline (video, image, text, audio, captions) with trimming, splitting, transitions, keyframed motion (custom or one-click Ken Burns), speed ramps, reverse, freeze frames, filters and cinematic looks, fades, and volume envelopes — up to three minutes at 30 fps.
 - **AI generation without leaving the canvas** — generate images, video, music, voiceovers, and avatar clips from inside the editor. Each prompt dialog uses your organization's default model, or drops down to any configured provider — Replicate, OpenAI, OpenRouter, HeyGen, Runway, and more — with that provider's own settings embedded. Results land directly on the canvas or timeline.
-- **AI edit tools** — remove backgrounds, upscale, inpaint, expand images, auto-detect subjects, and replace images in place.
+- **AI edit tools** — remove backgrounds, upscale, inpaint, expand images, auto-detect subjects, replace images in place, and generate reviewed multi-format product scenes while keeping the product editable.
 - **Multi-format by design** — one editable file holds every channel variant (square post, portrait reel, story, and more), each with its own aspect ratio and layout. Export any variant to the media library, or attach the whole set to a multi-channel scheduled post.
 - **Templates** — save any design as a reusable, on-brand template for the team.
 
@@ -159,9 +159,9 @@ The hub tracks draft, scheduled, and published posts alongside views, likes, rep
 
 ## 🏷️ Multi-brand publishing
 
-Manage distinct voices and visual identities for clients, products, or publications. Set a default brand, choose a brand per post in the composer, and give each one language- and channel-specific writing instructions so AI-assisted content stays in voice.
+Manage distinct voices and visual identities for clients, products, or publications in **Brand Studio**. Set a default brand, choose a brand per post or design, and give each one language- and channel-specific writing instructions so AI-assisted content stays in voice.
 
-Each brand carries a reusable kit of colors, logos, fonts, reference images, and optional video intros and outros. The Designer surfaces the default brand's kit and flags off-brand colors and fonts; the AI Designer works from the selected brand's instructions, palette, and fonts.
+Each brand carries a reusable kit of colors, logos, fonts, reference images, preferred formats, associated templates, optional video intros/outros, and brand-scoped Knowledge. Designer has explicit Brand and General modes: in Brand mode it surfaces the selected brand's kit and flags off-brand colors and fonts. AI Designer works from the selected brand's instructions, palette, fonts, assets, and Knowledge.
 
 ## 👥 Teams & access control
 

@@ -192,8 +192,8 @@ posting job, citing X's ~300-posts-per-3-hours rate ceiling.)
 **SSO caveat:** X login uses a separate OAuth 2.0 + PKCE flow, which X
 authenticates with the app's **OAuth 2.0 Client ID and Client Secret** — a
 different pair from the consumer keys above (`X_CLIENT_ID` / `X_CLIENT_SECRET`;
-enable OAuth 2.0 in User authentication settings to get them). It requests only
-`users.read`, which returns **no email address**: X SSO accounts get a synthetic
+enable OAuth 2.0 in User authentication settings to get them). It requests
+`tweet.read users.read users.email`. Without the email permission, X SSO accounts get a synthetic
 address (`x_<id>@x.login.postmill.local`) and are skipped by newsletter/welcome
 email — see [SSO dual-use](#sso-dual-use-login-with-the-same-app).
 
@@ -605,7 +605,7 @@ from the Facebook Pages credentials.
 3. Add the OAuth redirect URI
    `https://<your-domain>/integrations/social/threads`, and under the Threads
    use case settings the **Deauthorize** / **Data Deletion** callback URLs
-   (same two URLs as the Facebook app — see [App Review / going Live](#facebook)).
+   (same two URLs as the Facebook app — see [App Review / going Live](#meta--facebook-pages)).
 4. Copy the Threads App ID and App Secret:
 
 ```yaml
@@ -626,7 +626,7 @@ permissions → Invites**. The tester must be added on the app whose ID is in
 count. Without this, OAuth fails at authorize or token exchange. To remove the
 requirement entirely, switch the app to **Live** mode (App Review → go live).
 Going Live needs the same **Deauthorize** / **Data Deletion** callback URLs as
-the Facebook app (see [App Review / going Live](#facebook) above) — register
+the Facebook app (see [App Review / going Live](#meta--facebook-pages) above) — register
 them on this app too.
 
 ## Twitch
@@ -765,4 +765,4 @@ steps), **PeerTube**, **Skool**, **Hashnode**, **Medium**, **WordPress**,
 - [Configuration](./configuration.md#channel-oauth-apps-platform-click-connect) — the full env var table
 - [OAuth / SSO](./oauth-sso.md) — login providers, callback routing, registration policy
 
-> Verified against v1.5.0
+> Verified against v1.6.0

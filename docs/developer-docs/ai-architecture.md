@@ -4,7 +4,7 @@ Postmill ships a pluggable, multi-provider AI layer. Every AI surface resolves i
 
 > For the end-user view, see [AI Tools](../user-guide/ai-tools.md).
 
-> Verified against v1.5.0
+> Verified against v1.6.0
 
 ---
 
@@ -178,7 +178,7 @@ Agent/MCP tool allow/deny lists. Enforces a 256 KB max input size for tool calls
 
 ### RagService
 
-pgvector-based RAG: content chunking, embedding computation via `AIModelProvider.embeddingModel()`, HNSW ANN index, dual vector store (pgvector + Qdrant), reciprocal-rank fusion, Redis index queue, per-org scoped search + admin backfill. Raw SQL is confined to `AiRagRepository`.
+RAG content chunking, embedding computation via `AIModelProvider.embeddingModel()`, HNSW ANN indexing, built-in or remote pgvector plus Qdrant/Pinecone stores, reciprocal-rank fusion, Redis index queue, and organization/brand-scoped search and backfill. Nullable `AIContentIndex.brandProfileId` keeps unassigned legacy content org-wide rather than assigning it arbitrarily. Raw SQL is confined to `AiRagRepository`.
 
 ### AI rate limiting
 

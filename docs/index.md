@@ -45,4 +45,4 @@ features:
 - [Organization export](/user-guide/organization-export) — back up or move a whole organization with an encrypted archive
 :::
 
-> Verified against v1.5.0
+> Verified against v1.6.0

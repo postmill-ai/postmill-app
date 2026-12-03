@@ -37,8 +37,8 @@ organisation:
 
 - **Invite Member** — send an email invitation (or copy the invitation link instead). Invited users
   receive a registration link valid for one hour.
-- **Create User** — create an activated local account with a password and role directly (the
-  button shows for members with `members:manage`; the API requires `settings:update`).
+- **Create User** — create an activated local account with a password and role directly. Both the
+  button and the API require `members:manage`.
 - **Roles** — membership is governed by a full role-based access control (RBAC) system.
   Five system roles are seeded for every organisation:
 
@@ -346,8 +346,8 @@ premium provider for higher-quality, licensed content.
 - **Supported premium packs** — Magnific, Vecteezy, Adobe Stock, and Envato Elements.
 - **Credentials** — encrypted at rest and never returned to the browser.
 
-See [Media Library → Content Packs](./media-library.md#content-packs) and the individual stock
-browser pages under [Media Studios](./media/index.md) for how packs affect search results.
+See the [Media Library](./media-library.md) and the individual stock browser pages under
+[Media Studios](./media/index.md) for how packs affect search results.
 
 ### AI Media sub-tab
 
@@ -581,4 +581,4 @@ Settings access is permission-gated: reading and changing the org-level settings
 permissions. A member whose role lacks the grant receives **HTTP 403**; an org can grant these
 permissions to a custom role. Billing management is owner-only.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

@@ -385,6 +385,17 @@ Media multipart/presigned operations are **org-bound** via an upload ownership l
 never signed, listed, or completed by client-supplied `key`/`uploadId` alone — the server
 verifies ownership.
 
+### Design sharing
+
+Team preview routes are organization- and RBAC-scoped. Client preview links use a 32-byte CSPRNG
+token, are disabled by default until enabled, expire at their configured date (default seven days,
+maximum one year), and can be revoked. Re-enabling a disabled link rotates the token and resets its
+approval. Public routes return only preview metadata, no-store server-rendered PNGs, optional bounded
+comments and first-approval-wins approval — never the editable DesignerDoc. Every public operation
+rechecks token validity, enablement, expiry and design soft-delete state; comment/approval routes have
+additional throttles. Organization import does not carry these capabilities over: imported sharing is
+disabled and share tokens are regenerated.
+
 ### Validation pipe
 
 Global `ValidationPipe` with `whitelist: true` and `forbidNonWhitelisted: true` rejects unknown
@@ -404,4 +415,4 @@ fields on all DTOs. Declare new optional fields explicitly on their DTO.
 - [Configuration](./configuration.md) — `ENCRYPTION_KEY`, `SSRF_ALLOWED_PRIVATE_CIDRS`,
   `INTEGRATION_RETURN_URL_ALLOWLIST`, `NOT_SECURED`
 
-> Verified against v1.5.0
+> Verified against v1.6.0

@@ -80,6 +80,20 @@ saved.
   `.json` design file as a **new** design. Reopening preserves editable layers and effects and waits
   for the document's fonts before laying out text. Preview thumbnails are generated for image and
   video designs, including designs that use remote stock videos.
+- **Galleries** — Recent Designs and Templates use compact S/M/L grids with search and Newest, Name,
+  or Recently opened sorting. Template category/folder filters and totals come from the organization-scoped
+  catalog. Recently opened is per user; opening a design or applying a template records it. Bulk Create
+  batches appear as navigable groups rather than duplicate cards, with source context and **Back to batch**
+  links preserved across reloads.
+- **Edit as Video** — converts a static design into a separate video design, leaving the source and its
+  previews unchanged. Choose scene timing; every output/page becomes a sequential scene with editable
+  supported layers and preserved z-order. Unsupported constructs are retained as internal raster fallbacks,
+  and the conversion summary identifies them.
+- **Sharing and review** — **Share** offers an organization-only team link with **Can edit** or a
+  read-only **Can view** preview. A separately enabled client link shows the latest saved design without
+  requiring an account; set its expiry, allow comments, and review first-approval-wins client approval and
+  feedback in the dialog. Disable the client link to revoke access. Public previews expose rendered pages
+  or video posters, not the editable document. Real-time collaboration is a separate team-editing switch.
 
 ## Workspace panels
 
@@ -152,7 +166,9 @@ via headless Chromium + FFmpeg.
   **Animations** presets apply to text, shape, image, and sticker clips and are grouped into
   **Entrance** (such as Pop, Fade Up, Slide In Left, Zoom In), **Emphasis** (Pulse, Shake, Swing), and
   **Exit** (such as Fade Out, Slide Out Left, Spin Out) presets; text clips also get a **Typewriter**
-  reveal. You can combine one preset from each category on the same clip. Click a selected preset again
+  reveal. You can combine one preset from each category on the same clip. Newly applied Pulse, Shake,
+  and Swing emphasis presets can use **Repeat** for a seamless loop; legacy non-seamless Swing animations
+  are recognized without offering a misleading Repeat control. Click a selected preset again
   to remove only that category, leaving the others intact. When animations overlap, movement and rotation
   offsets add together, while scale and opacity factors multiply. Manual keyframes keep their existing
   behavior and take precedence over preset contributions to the same property. Audio clips can detect beats.
@@ -285,9 +301,20 @@ Batch uploads continue past individual failures and report partial success; WOFF
 used in server-rendered exports.
 
 The image Inspector also groups **Remove Background**, **Magic Grab**, **Upscale**, **Image to
-Image**, **Inpaint**, and **Expand Image** into expandable **AI Tools** cards. Each card keeps its
-description, prompt or mask controls, and **Generate** action together. Drafts remain attached to
-their selected image, and results cannot overwrite a newer edit.
+Image**, **Inpaint**, **Expand Image**, and **Product Scene** into expandable **AI Tools** cards. Each
+card keeps its description, prompt or mask controls, and **Generate** action together. Drafts remain
+attached to their selected image, and results cannot overwrite a newer edit.
+
+**Create product scene…** keeps the product intact and editable while generating three reviewed
+background variations in Minimalist, Luxury, Promotional, or Lifestyle style, with optional art direction.
+It reuses one product extraction and makes three masked-inpaint requests per selected format. The active
+format is always included; explicitly select up to four compatible linked static formats (12 backgrounds
+total). Each target gets correctly sized source/subject masks and its own variation choice. If only some
+formats succeed, their previews remain applicable and the warning names the failed formats. Apply commits
+all chosen backgrounds as one Undo step, below foreground content and above the existing full-bleed
+backdrop. Regenerating replaces the associated generated background instead of accumulating hidden layers.
+Adding a format copies its current scene but never triggers generation; regenerate each new format's scene
+when its cutout needs to align.
 
 **Crop** works on both images and visual timeline clips, through canvas handles or the Inspector's
 inset sliders. Choose **Free**, **1:1**, **4:5**, **9:16**, or **16:9**, drag with the
@@ -450,4 +477,4 @@ fails, the whole batch rolls back without partial designs, editable files, sourc
 Batches heartbeat while running and stop if the job is cancelled or swept as stale.
 
 ---
-> Verified against v1.5.0
+> Verified against v1.6.0

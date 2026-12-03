@@ -6,7 +6,7 @@ for triage, reply, and assignment.
 
 ## Comment Sync
 
-Comments are collected by a background Inngest function (`commentsCollection`). The backend must
+Comments are collected by background Inngest functions (`comments-collection` and `comments-sync-org`). The backend must
 have `USE_INNGEST=true` and valid Inngest Cloud credentials or a production self-hosted Inngest
 engine (or `INNGEST_DEV=1` for local development). The function periodically fetches comments from each connected channel that supports
 the comments capability and syncs them into the `SocialComment` table.
@@ -147,4 +147,4 @@ the post detail modal with the comments section.
 
 See [Schedule](./calendar.md) for details on post cards and the post detail modal.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

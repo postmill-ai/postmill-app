@@ -1,6 +1,6 @@
 # Glossary
 
-> Verified against v1.5.0
+> Verified against v1.6.0
 
 Terminology reference for the Postmill platform.
 
@@ -98,7 +98,7 @@ A provider-specific implementation of `AIProviderAdapter`. Each supported AI pro
 The AI compliance layer: `GuardrailService` (prompt-injection, PII, brand-safety, NSFW filtering), `BudgetService` (the organization-wide AI budget ceiling plus per-provider spend caps, with threshold alerts), `TelemetryService` (OpenTelemetry GenAI tracing), and `ProviderHealthService` (connection health tracking).
 
 **RAG**
-Retrieval Augmented Generation — semantic search over the organization's past content. Uses pgvector with HNSW ANN indexes for similarity search, a Redis-based indexing queue for durability, and org-scoped search. All raw SQL is confined to `AiRagRepository`.
+Retrieval Augmented Generation — semantic search over the organization's past content. Uses pgvector with HNSW ANN indexes or a supported remote vector store, a Redis-based indexing queue for durability, and organization/brand-scoped search. All raw SQL is confined to `AiRagRepository`.
 
 **Media Pipeline**
 AI-powered media operations: image generation, video generation, text-to-speech, speech-to-text, upscale, background removal, and inpainting. Wired through provider adapters and `AiMediaService`, each gated on its configured provider. Includes C2PA provenance and cost ledger.
@@ -120,7 +120,7 @@ A synced platform comment from a social provider. Stored in the `SocialComment` 
 Per-user read-state tracking for the comment inbox. Records which comments each user has seen, enabling unread counts and the unified inbox.
 
 **Comment Inbox**
-The unified cross-channel comment view at `/comments`. Filters by unread, assigned, and status. Supports bulk mark-read, quick replies, and sentiment/priority badges.
+The unified cross-channel comment view at `/replies` (the older `/comments` URL redirects there). Filters by unread, assigned, and status. Supports bulk mark-read, quick replies, and sentiment/priority badges.
 
 **Plug**
 An automation hook attached to a social provider. Auto plugs run on a schedule; post plugs run once immediately after a successful publish.
@@ -167,7 +167,7 @@ The platform operator flag (`User.isSuperAdmin`) — a different axis from the o
 A login session backing refresh-token rotation. Stores only the SHA-256 hash of the refresh token; rotated on every refresh, revoked on logout or token reuse. Backs the per-user device list.
 
 **Brand**
-A brand voice profile (`AIBrandProfile`) — instructions, language, and per-platform overrides injected into AI generation. An org can have many brands with one default; individual posts can select a brand (`Post.brandId`).
+A Brand Studio profile (`AIBrandProfile`) — voice instructions, language, visual kit, preferred formats, associated templates, and optional brand-scoped Knowledge. An org can have many brands with one default; individual posts and designs can select a brand.
 
 **Media Provider**
 An AI media-generation backend (Runway, ElevenLabs, HeyGen, …) configured per organization via `MediaProviderConfig`, with credentials encrypted at rest and output bound to the tenant's own storage under typed folders.

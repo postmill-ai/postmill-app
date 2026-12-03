@@ -31,8 +31,8 @@ docker exec postmill-postgres pg_dump -U postmill-user postmill-db-local > pre_u
 # docker-compose.yaml or your deployment config
 services:
   postmill:
-    image: ghcr.io/postmill-ai/postmill-app:v1.5.0  # pin a specific tag, not :latest
-    # image: postmillai/postmill-app:v1.5.0         # the same image on Docker Hub
+    image: ghcr.io/postmill-ai/postmill-app:v1.6.0  # pin a specific tag, not :latest
+    # image: postmillai/postmill-app:v1.6.0         # the same image on Docker Hub
 ```
 
 Pinning specific tags gives you a known rollback target. Using `:latest` means every restart may
@@ -78,28 +78,36 @@ CHANGELOG carefully, take a backup, and follow the expand-contract path document
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
 Docker Compose environment, or deployment config, then redeploy if needed.
 
-## DesignerDoc v14 compatibility
+## v1.6.0
 
-- **Upgrade the frontend and backend together.** Video text/caption outlines use the optional-additive
-  `textStroke` field in DesignerDoc v14. New designs use v14, and writing an outline to an older video
-  document raises its version to 14. Older documents that never use the field keep their existing version.
-- **Do not send v14 writes to an old replica during a rolling deploy.** An old backend rejects v14 save,
-  create-version, server-preview, and `.pdesign` export requests as `Invalid DesignerDoc`. Drain old
-  replicas before enabling outline edits, or route all Designer writes and previews to upgraded replicas.
-  A new frontend paired with an old backend has the same boundary.
-- **Rollback is forward-only for edited designs.** An older image can open v13-and-earlier documents but
-  cannot validate or render v14 documents. Export any required assets before rollback and return to an
-  image that supports v14 to edit those designs again; there is no document down-migration.
-- **Organization archives are not backward-importable.** An archive containing v14 `Design`,
-  `DesignVersion`, or `DesignTemplate` documents cannot be imported into an older deployment. Current
-  importers reject documents newer than their supported version with an explicit upgrade error instead
-  of creating unreadable rows. Finish upgrading the destination before importing; use a pre-v14 archive
-  for an older destination. Standalone `.pdesign` imports retain their existing newer-document guard.
-
-## Brand Studio upgrade notes
-
-- **Apply the additive migration.** `20261112020000_brand_studio_knowledge` adds nullable org RAG,
-  brand Knowledge, preferred-format and template-association columns. Existing Knowledge rows retain
+- **Migrations.** v1.6.0 adds four additive migrations. None drops or rewrites existing data or needs
+  `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run `prisma migrate deploy` as
+  in [Apply migrations](#_5-apply-migrations).
+  - `20261112020000_brand_studio_knowledge` adds nullable organization RAG, preferred-format, brand
+    Knowledge and template-association columns plus their indexes/foreign keys.
+  - `20261119000000_designer_recent_opens` creates `DesignerRecentOpen` for per-user/org design and
+    template history.
+  - `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`.
+  - `20261119162000_add_design_sharing` creates `DesignShare` and `DesignShareComment` for expiring
+    client preview links, comments and approval.
+- **DesignerDoc compatibility covers v14 through v17.** v14 adds video text/caption outlines, v15 custom
+  motion paths, v16 seamless-loop metadata for emphasis presets, and v17 product-scene identity. These
+  fields are optional-additive and need no document-column migration, but new designs are stamped v17.
+- **Upgrade the frontend and backend together.** During a rolling deploy, do not send Designer writes,
+  create-version, server-preview or `.pdesign` export requests to a pre-v17 backend. An older backend
+  rejects a document version above its supported maximum as `Invalid DesignerDoc`; a new frontend paired
+  with an old backend has the same boundary. Drain old replicas before using the new editing features,
+  or route all Designer writes and previews to upgraded replicas.
+- **Rollback is forward-only for edited designs.** An older image cannot validate or render documents
+  stamped above its supported version. In particular, pre-v17 builds refuse v17 product-scene documents.
+  Export required assets before rollback and return to a v17-capable image to edit those designs again;
+  there is no document down-migration.
+- **Organization archives are not backward-importable.** An archive containing `Design`, `DesignVersion`
+  or `DesignTemplate` documents newer than the destination supports is rejected with an explicit upgrade
+  error instead of creating unreadable rows. Finish upgrading the destination before importing; use an
+  archive whose documents the older destination supports. Standalone `.pdesign` imports retain the same
+  newer-document guard. Organization import regenerates design-share tokens.
+- **Brand Studio Knowledge keeps legacy rows unassigned.** Existing Knowledge rows retain
   `brandProfileId = NULL`; they are not assigned to an arbitrary brand. **Unassigned Knowledge** holds
   content not assigned to a Brand Kit, including these legacy rows and org-wide auto-indexed content.
   It remains available to intentionally org-wide AI searches and can be reviewed or deleted in Brand
@@ -121,6 +129,16 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 - **Brand backfills are intentionally narrower.** A Brand Kit backfill indexes only posts with that
   kit's `Post.brandId` and skips media, which has no brand ownership field. External vector stores
   persist native brand metadata for newly indexed content; legacy unassigned vectors remain org-wide.
+- **HeyGen uses API v3.** Existing organization credentials and jobs remain in place. New voiceovers are
+  synchronous MP3 requests; legacy asynchronous `tts:` jobs cannot be polled through v3 and must be
+  resubmitted. Direct Storyboard API callers must use the v3 field mapping documented in the changelog.
+- **No new required environment variables or Inngest functions.** The four migrations and the new
+  Designer routes are covered by the normal redeploy/migration process; no additional job re-sync entry
+  is needed beyond the deployment's normal Inngest synchronization.
+- **Rebuild the render image when using Podman renders.** The shared frame renderer now covers v14–v17
+  motion paths, emphasis loops, product-scene metadata, mask transforms and export fixes. Rebuild
+  `localhost/postmill-render:latest` from `docker/Containerfile.render` during the upgrade; a stale image
+  keeps the old behavior. See [Video rendering](./video-rendering.md).
 
 ## v1.5.0
 
@@ -320,4 +338,4 @@ If an upgrade causes issues:
 - [Backup & Retention](./backup-and-retention.md) — backup before upgrade
 - [Developer Docs: Database](../developer-docs/database.md) — schema management and safety
 
-> Verified against v1.5.0
+> Verified against v1.6.0

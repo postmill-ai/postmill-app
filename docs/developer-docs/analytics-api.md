@@ -157,7 +157,7 @@ Rule body:
 | PUT | `/public/v1/analytics/watchlist/:id` | `analytics:update` | Update account |
 | DELETE | `/public/v1/analytics/watchlist/:id` | `analytics:update` | Remove account |
 
-Body (`POST`): `{ provider, handle, displayName? }` where `provider` is one of `twitter`, `linkedin`, `instagram`, `facebook`, `youtube`, `tiktok`.
+Body (`POST`): `{ provider, handle, displayName? }`. Supported probing is limited to `x`, `instagram`, `instagram-standalone`, `youtube`, and `tiktok`; unsupported providers are rejected at creation rather than being saved only to fail the next sweep. `handle` is trimmed and a leading `@` is removed; what remains may contain only letters, digits, dots, underscores and hyphens (1–100 characters), otherwise the request is rejected with 400. Posting an account that is already watched returns the existing row unchanged; posting one that was removed restores it.
 
 Body (`PUT`): `{ displayName?, enabled? }`
 
@@ -221,4 +221,4 @@ Connecting a new social channel emits an `analytics/backfill` Inngest event, gat
 | `ANALYTICS_DAILY_RETENTION_DAYS` | `548` | Keep raw daily channel snapshots this long before weekly rollup |
 | `ANALYTICS_POST_RETENTION_DAYS` | `90` | Prune per-post daily snapshots older than this |
 
-> Verified against v1.5.0
+> Verified against v1.6.0

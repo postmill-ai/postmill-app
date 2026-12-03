@@ -2,7 +2,7 @@
 
 This guide gets the Postmill stack running on a normal developer machine without swapping or crashing. The repo ships with opt-in subsystems and lightweight commands so you only pay for what you use.
 
-> Verified against v1.5.0
+> Verified against v1.6.0
 
 ---
 
@@ -124,7 +124,7 @@ Set any of these environment variables before `pnpm run dev:minimal`. All flags 
 | `DEV_DISABLE_SHORTLINKS` | Short-link adapter registration |
 | `DEV_DISABLE_EMAIL` | Email-provider adapter registration |
 | `DEV_DISABLE_VIDEO` | Video-generation adapter registration |
-| `DEV_DISABLE_AGENT` | Agent-graph services |
+| `DEV_DISABLE_AGENT` | Mastra agent map on the MCP server (MCP endpoints and tools stay mounted) |
 | `DEV_DISABLE_CRON` | `ScheduleModule.forRoot()` (used by session cleanup) |
 | `DEV_DISABLE_SENTRY` | Sentry initialization |
 | `DEV_DISABLE_OPENTELEMETRY` | OpenTelemetry exporter setup |
