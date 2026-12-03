@@ -3884,7 +3884,7 @@ test.describe('Designer KAN-51 and format workflows', () => {
       expect(sceneProduct.maskSrc).toContain('/mock-masks/');
       const png = PNG.sync.read(mocks.productSceneUploads.get(background.src!)!);
       expect([png.width, png.height]).toEqual([output.width, output.height]);
-      const insideX = Math.floor(sceneProduct.x! + sceneProduct.width! / 2);
+      const insideX = Math.floor(sceneProduct.x! + sceneProduct.width! / 4);
       const insideY = Math.floor(sceneProduct.y! + sceneProduct.height! / 2);
       const outsideX = Math.max(0, Math.floor(sceneProduct.x!) - 10);
       const outsideY = Math.max(0, Math.floor(sceneProduct.y! + sceneProduct.height! / 2));
