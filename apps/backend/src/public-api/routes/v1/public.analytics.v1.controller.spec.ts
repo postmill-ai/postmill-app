@@ -822,4 +822,19 @@ describe('AddWatchlistDto (global validation pipe)', () => {
       }
     }
   });
+
+  it('normalizes whitespace and an optional leading @ like the probe', async () => {
+    await expect(
+      pipe.transform({ provider: 'x', handle: '  @rival  ' }, metadata),
+    ).resolves.toMatchObject({ handle: 'rival' });
+  });
+
+  it.each(['https://x.com/rival', ' ', 'bad handle', 'bad/handle'])(
+    'rejects invalid handle %s before persistence',
+    async (handle) => {
+      await expect(
+        pipe.transform({ provider: 'x', handle }, metadata),
+      ).rejects.toThrow(BadRequestException);
+    },
+  );
 });
