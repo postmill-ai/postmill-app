@@ -61,4 +61,4 @@ The wizard has eight steps. Only the LLM step is required; the rest can be skipp
 
 After completion, the org can still change every configured provider from the corresponding Settings tab.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

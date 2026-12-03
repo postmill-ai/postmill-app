@@ -126,7 +126,7 @@ See [Frontend Conventions](./frontend-conventions.md) for the full policy.
 
 ## How analytics works
 
-1. An Inngest `analyticsCollection` function runs one sweep per org on a daily cron schedule.
+1. An Inngest `analytics-collection` function fans out one `analytics/sync-org` event per org on a daily cron schedule.
 2. Each sweep calls `AnalyticsActivity` which queries channel analytics (7-day lookback for channel metrics, 30-day lookback for per-post metrics).
 3. Results are saved as daily `AnalyticsSnapshot` and `PostAnalyticsSnapshot` rows.
 4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into weekly: flow metrics summed, stock metrics keep the week's latest value.
@@ -170,7 +170,7 @@ The full inventory with schedules is in [Inngest & Cron](../operations-guide/inn
 |---------|---------------|
 | **SSRF protection** | All outbound HTTP on user-influenced URLs goes through `safeFetch` (validates HTTPS, validates redirects per-hop) in `libraries/nestjs-libraries/src/dtos/webhooks/safe.fetch.ts`. |
 | **At-rest encryption** | `EncryptionService` (AES-256-GCM, `v2:` prefix) encrypts OAuth tokens, API keys, credentials, and Nostr keys. Falls back to deriving a key from `JWT_SECRET` if `ENCRYPTION_KEY` is unset. |
-| **CSRF** | CSRF middleware on cookie-authenticated mutating routes. Bypassed under `NOT_SECURED` (dev only). Header/API-key clients are unaffected. |
+| **CSRF** | CSRF middleware on cookie-authenticated mutating routes. `NOT_SECURED` relaxes development cookie flags but does not disable HTTP CSRF; header/API-key clients are unaffected. |
 | **Helmet** | HSTS (1 year, includeSubDomains, preload), `noSniff`, `referrerPolicy`, `frameguard: deny`, conservative CSP. Gated by `NOT_SECURED`. |
 | **Throttling** | `ThrottlerBehindProxyGuard` applies default per-route limits. Global default: `API_LIMIT` env var (600/hour). |
 | **Sentry** | `beforeSend`/`beforeBreadcrumb` scrubs auth headers, tokens, PII. OpenAI capture disabled (`recordInputs: false`). Optional Epure mirroring (`EPURE_DSN` / `NEXT_PUBLIC_EPURE_DSN`) rides the Sentry multiplexed transport and receives only scrubbed error events. `SentryReportFilter` (the first `APP_FILTER`, i.e. the last-match catch-all) captures uncaught controller 500s; typed filters win first, so a `ProviderUpstreamError` becomes a structured **502** (`provider`, `kind`, `upstreamStatus`, `retryable`, `settingsUrl`) and only outage-class kinds reach Sentry. |
@@ -232,4 +232,4 @@ The AI, Media, Storage, and Shortlinks settings surfaces share one foundation:
 
 The post composer lives on dedicated routes: `/posts/post` (create — accepts `date`/`channel`/`content` query params) and `/posts/post/:id` (edit). Both render the shared `PostComposer` component; the time picker displays in the user's IANA timezone and saves UTC.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

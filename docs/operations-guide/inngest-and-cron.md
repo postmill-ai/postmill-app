@@ -150,7 +150,7 @@ A successful empty provider response is authoritative and can reconcile on-platf
 Start the Inngest dev server:
 
 ```bash
-npx inngest-cli@latest dev -u http://localhost:3000/api/inngest
+pnpm dlx inngest-cli@latest dev -u http://localhost:3000/api/inngest
 ```
 
 The dev server UI is available at `http://localhost:8288`. Run the backend with `INNGEST_DEV=1` and `INNGEST_BASE_URL=http://localhost:8288`.
@@ -198,4 +198,4 @@ Enable in `.env`:
 AGENT_DIGEST_ENABLED=true
 ```
 
-> Verified against v1.5.0
+> Verified against v1.6.0

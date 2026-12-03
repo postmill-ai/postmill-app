@@ -67,7 +67,7 @@ timezone-aware end-to-end, including dates prefilled from a calendar slot).
 
 ### Brand Picker
 
-If your organisation has [brands](./settings.md#brands-tab) configured, a brand picker in the
+If your organisation has [brands](./settings.md#brand-studio) configured, a brand picker in the
 composer selects which brand voice AI generation uses for this post. Leaving it unset uses the
 organisation's default brand.
 
@@ -199,4 +199,4 @@ You can import multiple posts at once via CSV. Each row is validated and created
 and per-row successes, warnings, and errors are reported. Failed rows do not block successful rows. See [Bulk Import](./bulk-import.md)
 for details.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

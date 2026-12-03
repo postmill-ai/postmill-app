@@ -1,6 +1,6 @@
 # Data Model
 
-91 Prisma models and 8 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
+95 Prisma models and 8 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
 
 ---
 
@@ -8,7 +8,7 @@
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `Organization` | Tenant — every resource belongs to an org. Carries `paymentProvider` (the payments provider its `paymentId` belongs to) and the nullable org-wide AI budget columns `aiBudgetMonthlyCap` / `aiBudgetDailyCap` / `aiBudgetAlertThresholdPct` | FK to `Subscription`; has many `Integration`, `UserOrganization`, `Post`, `Campaign` |
+| `Organization` | Tenant — every resource belongs to an org. Carries `paymentProvider` (the payments provider its `paymentId` belongs to), nullable org-wide AI budget columns, and nullable `ragEnabled` (NULL inherits the platform Knowledge setting) | FK to `Subscription`; has many `Integration`, `UserOrganization`, `Post`, `Campaign` |
 | `User` | Identity/auth only — email, password, `providerName`/`providerId`, `isSuperAdmin`, `activated`, last-online telemetry | Unique on `(email, providerName)`; has one `UserProfile`, many `Session`, `UserOrganization` |
 | `UserProfile` | 1:1 profile split off from `User` — name, lastName, bio, `avatarUrl` (provider/Gravatar), `pictureId` (uploaded), IANA `timezone`, `preferredLanguage` (persisted UI language, set via `POST /user/preferred-language`), notification prefs | FK → `User` (unique, cascade), `File` (picture) |
 | `Session` | Login session backing refresh-token rotation — `tokenHash` (sha256 of the refresh token, rotated on every use), `previousTokenHash` (last rotated-out hash; reusing it revokes the session), userAgent/ip, `expiresAt`, `revokedAt` | FK → `User` (cascade) |
@@ -38,7 +38,7 @@
 
 ---
 
-## Media (13)
+## Media (17)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
@@ -48,10 +48,14 @@
 | `StorageProviderConfig` | Per-org cloud storage config (S3, R2, B2, IDrive E2, LOCAL, and many S3-compatible backends). `accountFingerprint` enforces unique account per org. | FK → `Organization`; has many `FileFolder`, `MediaProviderConfig` |
 | `MediaProviderConfig` | Per-org AI media-generation provider config — encrypted credentials, storage binding (`storageProviderId`, null = LOCAL; `storageRootFolderId`) | FK → `Organization`, `StorageProviderConfig` (nullable); unique on `(organizationId, identifier, version)` |
 | `MultipartUpload` | Tracks ownership and state of multipart S3 uploads | FK → `Organization` |
-| `Design` | Editable Designer (Konva) document — doc JSON, dimensions, preview | FK → `Organization`, `User`, `Campaign`; preview `File` |
+| `Design` | Editable Designer (Konva) document — doc JSON, dimensions, preview and optional Bulk Create batch membership | FK → `Organization`, `User`, `Campaign`, `DesignBatch` (nullable, `onDelete: SetNull`); preview `File`; one optional `DesignShare` |
+| `DesignBatch` | Persistent Bulk Create group with source design/template context and unique source job id | FK → `Organization` (cascade), `User` (`createdById`, restrict); has many `Design` |
 | `DesignVersion` | Named or automatic snapshot of a `Design`'s doc (the Designer's version history); `auto` marks the safety snapshot taken before a restore | FK → `Design` (cascade), `Organization` (cascade), `User` (nullable `createdById`, `onDelete: SetNull` since `20261021000000_design_version_creator_setnull` — a deleted member's snapshots survive anonymized) |
-| `DesignTemplate` | System-seeded or org-saved templates for the Designer Templates panel | FK → `Organization` (nullable), `DesignTemplateFolder` (nullable `folderId` = unfiled); thumbnail `File` |
+| `DesignShare` | One revocable, expiring client-preview capability per design, with optional comments and first-approval-wins metadata | Unique `designId` and `token`; FK → `Design`, `Organization` (both cascade); has many `DesignShareComment` |
+| `DesignShareComment` | Client feedback attached to a design share | FK → `DesignShare`, `Organization` (both cascade) |
+| `DesignTemplate` | System-seeded or org-saved templates for the Designer Templates panel, optionally associated with a Brand Kit | FK → `Organization` (nullable), `DesignTemplateFolder` (nullable `folderId` = unfiled), `AIBrandProfile` (nullable, `onDelete: SetNull`); thumbnail `File` |
 | `DesignTemplateFolder` | Org-defined folder tree for grouping design templates (system templates are never foldered) | FK → `Organization` (cascade), parent `DesignTemplateFolder`; has many `DesignTemplate` |
+| `DesignerRecentOpen` | Per-user/org gallery history pointing at either a design or a template | FK → `Organization`, `User`, `Design` (nullable), `DesignTemplate` (nullable), all cascade; compound unique per target type |
 | `AiDesignerSession` | Persistent chat thread for the AI Designer (`/media/ai-designer`) | FK → `Organization`, `User`; has many `AiDesignerMessage` |
 | `AiDesignerMessage` | Persisted chat/form/plan/media/progress payloads for an AI Designer session | FK → `AiDesignerSession` |
 | `PopularPosts` | Curated popular post templates (category + topic + content + hook) | Standalone |
@@ -120,12 +124,12 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 |---|---|---|
 | `AIOrgProviderConfig` | Per-org AI provider + encrypted credentials + `defaultModel` and `reasoningModel` | FK → `Organization` |
 | `AISpendLog` | Cost ledger — input/output tokens, cost, provider, model, scope | FK → `Organization` (nullable), `User` (nullable) |
-| `AIBrandProfile` | Brand voice instructions + language + brand kit (`palette`, `fontFamilies`, `logoFileIds`, `enforcement`, `assets[]`). Palette/logo JSON entries may carry optional color/logo roles without changing legacy ordered arrays. Many per org (`name`, `isDefault`, `slug`); one default per org, selectable per-post via `Post.brandId`. | FK → `Organization`; has many `Post` |
+| `AIBrandProfile` | Brand voice instructions + language + brand kit (`palette`, `fontFamilies`, `logoFileIds`, `preferredFormats`, `enforcement`, `assets[]`). Palette/logo JSON entries may carry optional color/logo roles without changing legacy ordered arrays. Many per org (`name`, `isDefault`, `slug`); one default per org, selectable per-post via `Post.brandId`. | FK → `Organization`; has many `Post`, brand-scoped `AIContentIndex`, and associated `DesignTemplate` |
 | `AIPromptTemplate` | Editable prompt templates (org-scoped or global, with key) | FK → `Organization` (nullable) |
 | `AISettingsAudit` | Append-only audit of AI-settings changes | FK → `User` (nullable) |
 | `AIMediaJob` | Media pipeline job — operation, status, artifact URL, provenance, cost. Tracks async media generation (video/audio/avatar/stt) in the media-provider system. | FK → `Organization`, `User` (nullable) |
 | `AIPromptLibraryItem` | User-created reusable prompt library entries | FK → `Organization` |
-| `AIContentIndex` | RAG index — chunk metadata + BM25 text; embeddings in side table | FK → `Organization` |
+| `AIContentIndex` | RAG index — chunk metadata + BM25 text; embeddings in side table. Nullable `brandProfileId` scopes an item to a Brand Kit; NULL means unassigned/org-wide | FK → `Organization`; nullable FK → `AIBrandProfile` (cascade); indexed on `(organizationId, brandProfileId)` |
 | `AISystemSettings` | Live instance-wide AI governance store — fallback providers, guardrails, budget, observability, MCP, RAG, cache, routing, and secret settings | Standalone |
 | `OrgDefaultModel` | Per-org per-domain/category default model/media settings (`domain`, `category`, `providerId`, `version`, `model`, `settings`) | Unique on `(organizationId, domain, category)` |
 
@@ -241,4 +245,9 @@ data rewrite).
 `20261102160000_add_user_preferred_language_and_email_campaigns`; `OrgPortabilityJob` was created by
 `20261108001500_add_org_portability_jobs`. Both are additive.
 
-> Verified against v1.5.0
+The four v1.6.0 migrations are also additive: `20261112020000_brand_studio_knowledge` adds brand/RAG
+columns and associations; `20261119000000_designer_recent_opens` creates `DesignerRecentOpen`;
+`20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
+`20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
+
+> Verified against v1.6.0

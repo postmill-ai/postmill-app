@@ -2,7 +2,7 @@
 
 This page covers running Postmill in production: the published all-in-one image,
 horizontal scaling, health probes, graceful shutdown, fail-fast configuration, the
-collaboration single-instance constraint, and OpenTelemetry tracing.
+collaboration and AI Designer single-instance constraints, and OpenTelemetry tracing.
 
 ## Production image (all-in-one)
 
@@ -59,18 +59,20 @@ caveats:
   worker don't exhaust Postgres connections.
 - **Background jobs** run on Inngest, which handles its own concurrency/idempotency — they
   are not duplicated per replica.
-- **Collaboration websocket** is **not** multi-replica-safe by default — see below.
+- **Collaboration and AI Designer websockets** are **not** multi-replica-safe by default — see below.
 
-## Collaboration single-instance constraint
+## Collaboration and AI Designer single-instance constraint
 
 The real-time collaboration websocket (`/collaboration`) keeps a live Yjs document per room
 **in process memory** with no shared backing store. If two replicas serve clients editing
-the same document, their in-memory copies diverge and edits are silently lost.
+the same document, their in-memory copies diverge and edits are silently lost. The AI Designer
+`/ai-designer` Socket.IO namespace likewise uses the in-memory adapter, and its conductor keeps
+pipeline mutexes, prompt correlation and circuit breakers in process.
 
-Until a shared adapter ships (tracked follow-up below), pick one of:
+Until shared adapters/stores ship, pick one of:
 
-1. **Pin collaboration to a single replica** with sticky sessions (route `/collaboration`
-   to one dedicated backend instance), or
+1. **Pin the stateful websockets to a single replica** with sticky sessions (route `/collaboration`
+   and `/ai-designer` to one dedicated backend instance), or
 2. Run a single backend replica for deployments that don't need horizontal scale.
 
 ### `COLLAB_SINGLE_INSTANCE`
@@ -162,4 +164,4 @@ When enabled, Node auto-instrumentations (HTTP, Express/Nest, Postgres, Redis, u
 are registered and traces are shut down cleanly on `SIGTERM`/`SIGINT` alongside the
 graceful-shutdown path.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

@@ -186,6 +186,15 @@ Base: `/public`
 | GET | `/public/stream` | None | Proxy-stream an external MP4 (SSRF-safe) |
 | GET | `/public/integrations/list` | None | Anonymous integrations catalogue (see below) |
 
+### Token-scoped design previews
+
+Designer client sharing uses a separate capability-token surface, not an API key or OAuth scope:
+`GET /public/design-share/:token` returns only preview metadata;
+`GET /public/design-share/:token/preview/:outputIndex/:pageNumber` returns a no-store rendered PNG;
+`POST /public/design-share/:token/comments` and `/approve` accept bounded feedback and first approval
+when the active, unexpired share permits them. These routes never return the editable DesignerDoc.
+See [Designer](./designer.md) and [Security](../operations-guide/security.md#design-sharing).
+
 ### Integrations catalogue
 
 `GET /public/integrations/list[?domain=<social|comms|ai|media|storage|shortlink|vpn>]` is the
@@ -315,4 +324,4 @@ Common status codes:
 - `410` — Requested provider version has been retired.
 - `429` — Rate limit exceeded.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

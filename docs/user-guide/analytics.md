@@ -5,7 +5,7 @@ snapshots collected from all connected channels and presented in a unified, filt
 
 ## Data Population
 
-Analytics data is collected by a background Inngest function (`analyticsCollection`).
+Analytics data is collected by a background Inngest function (`analytics-collection` and its per-org/per-channel handlers).
 The backend must have `USE_INNGEST=true` and valid Inngest Cloud credentials or a production self-hosted Inngest engine (or
 `INNGEST_DEV=1` for local development). The sweep runs once per day, gathering metrics for all connected channels
 and storing them as `AnalyticsSnapshot` and `PostAnalyticsSnapshot` records.
@@ -160,4 +160,4 @@ Competitor tracking integrates with the analytics dashboard. Watched accounts ar
 the analytics collection sweep, and their follower metrics appear on the **Watchlist** tab, charted
 against your own. See [Watchlist](watchlist.md) for setup and configuration.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

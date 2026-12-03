@@ -51,4 +51,4 @@ Saved files carry `source` and `attribution` metadata, including rasterized SVG 
 
 ---
 
-> Verified against v1.5.0
+> Verified against v1.6.0

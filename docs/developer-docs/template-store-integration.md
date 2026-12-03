@@ -54,3 +54,5 @@ in the Designer (File → Import Design File…, or the start dialog's Import .p
 card). That path needs no federation at all and works for instances unreachable from
 the store backend. Format v2 bundles are self-contained (media + fonts included), so
 a downloaded file imports cleanly into any org.
+
+> Verified against v1.6.0

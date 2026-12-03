@@ -2,7 +2,7 @@
 
 Postmill uses **Vitest** for all tests. The old root `jest.config.ts` has been deleted — do not add Jest-style configuration.
 
-> Verified against v1.5.0
+> Verified against v1.6.0
 
 ---
 

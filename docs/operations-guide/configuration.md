@@ -394,7 +394,7 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 | `DEV_DISABLE_SHORTLINKS` | Skip short-link adapter registration |
 | `DEV_DISABLE_EMAIL` | Skip email-provider adapter registration |
 | `DEV_DISABLE_VIDEO` | Skip video-generation adapter registration |
-| `DEV_DISABLE_AGENT` | Skip agent-graph services |
+| `DEV_DISABLE_AGENT` | Skip the Mastra agent map on the MCP server; does not disable MCP endpoints or the tool union |
 | `DEV_DISABLE_CRON` | Skip `ScheduleModule.forRoot()` |
 | `DEV_DISABLE_SENTRY` | Skip Sentry initialization |
 | `DEV_DISABLE_OPENTELEMETRY` | Skip OpenTelemetry exporter setup |
@@ -466,4 +466,4 @@ See [Video Rendering](./video-rendering.md) for the full list of `VIDEO_RENDER_*
 | `PUPPETEER_EXECUTABLE_PATH` | (bundled Chromium) | Path to a system/distro Chromium binary for design frame capture (used by the render-worker container). Unset = Puppeteer's bundled Chromium |
 | `PUPPETEER_DISABLE_SANDBOX` | `false` | Set to `true` to launch the campaign-report PDF Chromium with `--no-sandbox` (for CI/containers without user namespaces; also disabled automatically when `CI=true`). Production defaults to sandboxed mode |
 
-> Verified against v1.5.0
+> Verified against v1.6.0

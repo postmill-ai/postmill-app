@@ -25,9 +25,9 @@ Each card shows the sticker preview and author credit. Clicking a card opens the
 
 ## Preview actions
 
-- **Save & Post** — because the [Designer](./designer) flattens animation to frame 1, stickers are
-  imported into `/files` and then opened directly in the composer pre-attached to a new post. This
-  preserves the animation through publishing.
+- **Save & Post** — imports the sticker into `/files` and opens it in the composer pre-attached to a
+  new post, preserving animation through publishing. In the [Designer](./designer), video designs can
+  use an animated MP4 fallback; static image designs insert the sticker's still thumbnail instead.
 - **Save to Files** — imports the sticker into `/files` for later use. The dialog lets you rename
   the file and pick or create a destination folder.
 
@@ -42,4 +42,4 @@ when an MP4 fallback is available.
 
 ---
 
-> Verified against v1.5.0
+> Verified against v1.6.0

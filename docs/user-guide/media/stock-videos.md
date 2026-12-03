@@ -51,4 +51,4 @@ current preview.
 
 ---
 
-> Verified against v1.5.0
+> Verified against v1.6.0

@@ -47,4 +47,4 @@ CC-BY attribution is persisted on the saved file.
 
 ---
 
-> Verified against v1.5.0
+> Verified against v1.6.0

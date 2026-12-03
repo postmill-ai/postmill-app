@@ -34,8 +34,8 @@ environment.
 | Docker Hub | `postmillai/postmill-app` | The same image, copied over manually at release time — it may lag GHCR briefly. Anonymous pulls are subject to Docker Hub's rate limits |
 
 ```bash
-docker pull ghcr.io/postmill-ai/postmill-app:v1.5.0   # GitHub Container Registry
-docker pull postmillai/postmill-app:v1.5.0            # Docker Hub
+docker pull ghcr.io/postmill-ai/postmill-app:v1.6.0   # GitHub Container Registry
+docker pull postmillai/postmill-app:v1.6.0            # Docker Hub
 ```
 
 Each release is available on both as `:vX.Y.Z` and `:latest`, built for `linux/amd64` only.
@@ -89,7 +89,7 @@ API_LIMIT: 600
 | `postmill-uploads`   | `/uploads/`               | Uploaded media in local platform mode (the default). With `STORAGE_PROVIDER=s3`, it remains the migration source and rollback target, and nginx still serves legacy `/uploads/...` URLs from it, passing files no longer on disk to the frontend's S3 redirect |
 
 The `:latest` tag shown above is suitable for quick-start only. In production, pin a specific
-version tag (for example, `ghcr.io/postmill-ai/postmill-app:v1.5.0`, or `postmillai/postmill-app:v1.5.0`
+version tag (for example, `ghcr.io/postmill-ai/postmill-app:v1.6.0`, or `postmillai/postmill-app:v1.6.0`
 on Docker Hub) to get a known rollback target.
 
 ### Organization archive spool
@@ -238,4 +238,4 @@ docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
 For local prototyping or reset only, `pnpm run prisma-db-push` is available; never use it against a
 shared or production database.
 
-> Verified against v1.5.0
+> Verified against v1.6.0

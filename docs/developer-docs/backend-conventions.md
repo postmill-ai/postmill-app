@@ -93,7 +93,7 @@ Routes are gated by two independent guards. **Do not merge them.**
 
 ```ts
 @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS]) // 402 if plan lacks it
-@RequirePermission('settings', 'update')                             // 403 if role lacks it
+@RequirePermission('members', 'manage')                              // 403 if role lacks it
 @Post('/team')
 ```
 
@@ -199,7 +199,7 @@ database/prisma/
 ├── brands/            → brands.repository.ts
 ├── campaigns/         → campaigns.repository.ts
 ├── content-packs/     → content-pack config
-├── design/            → designs, versions, templates, template folders
+├── design/            → designs, batches, versions, recent opens, sharing, templates, template folders
 ├── emails/            → email-log.repository.ts
 ├── featured-providers/→ featured-provider.repository.ts
 ├── federation/        → federation.repository.ts
@@ -244,4 +244,4 @@ Resolution is through `ProviderResolutionService` — the kernel is the sole res
 
 See [Architecture](./architecture.md) and [Provider Framework](./provider-framework.md).
 
-> Verified against v1.5.0
+> Verified against v1.6.0

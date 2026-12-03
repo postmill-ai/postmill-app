@@ -2,7 +2,7 @@
 
 Postmill's AI layer supports 31 providers through a pluggable adapter system. Each adapter lives in its own workspace package under `libraries/providers/<id>/` and is registered into the `ProviderKernel` at backend boot.
 
-> Verified against v1.5.0
+> Verified against v1.6.0
 
 ---
 

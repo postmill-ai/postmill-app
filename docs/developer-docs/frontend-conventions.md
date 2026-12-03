@@ -10,7 +10,7 @@ Source: `apps/frontend/src/app/`
 
 | Route group | Path | Purpose |
 |---|---|---|
-| `(app)/(site)/` | `/dashboard`, `/posts`, `/agents`, `/replies`, `/comments`, `/analytics`, `/files`, `/media`, `/campaigns`, `/notifications`, `/billing`, `/settings` | Main application pages |
+| `(app)/(site)/` | `/dashboard`, `/posts`, `/agents`, `/replies`, `/comments`, `/analytics`, `/files`, `/media`, `/brands`, `/campaigns`, `/notifications`, `/billing`, `/settings` | Main application pages |
 | `(app)/(site)/analytics/v2/` | `/analytics/v2` | Legacy redirect to `/analytics` (bookmark back-compat) |
 | `(app)/(site)/agents/[id]/` | `/agents/[id]` | Individual agent detail |
 | `(app)/auth/` | `/auth/login`, `/auth/forgot`, `/auth/activate` | Authentication flows |
@@ -164,7 +164,7 @@ The frontend reads provider capabilities from the `PROVIDER_CAPABILITIES` matrix
 
 `apps/frontend/src/components/layout/top.menu.tsx` defines two menu groups:
 
-**Group 1 — Core features:** Home (`/dashboard`), Posts, Agent, Replies, Analytics, Files, Media, Campaigns
+**Group 1 — Core features:** Home (`/dashboard`), Posts, Agent, Replies, Analytics, Files, Media, Brand Studio (`/brands`), Campaigns
 
 **Group 2 — Account:** Billing, Settings
 
@@ -191,4 +191,4 @@ Reuse the `StudioErrorBoundary` pattern for new canvas tools rather than adding 
 - Modals use `useModals()` (in `apps/frontend/src/components/layout/new-modal`).
 - **No `dangerouslySetInnerHTML` without DOMPurify sanitization.**
 
-> Verified against v1.5.0
+> Verified against v1.6.0
