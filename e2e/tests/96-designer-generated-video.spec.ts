@@ -3905,7 +3905,7 @@ test.describe('Designer KAN-51 and format workflows', () => {
     await generateForBoth();
     expect(mocks.doc.outputs.every((output) => output.children?.length === 4)).toBe(true);
     expect(mocks.directImagePosts.filter((post) => post.path === '/media/inpaint')).toHaveLength(12);
-    expect(mocks.doc.outputs.map((output) =>
+    await expect.poll(() => mocks.doc.outputs.map((output) =>
       output.children!.find((element) => element.name === 'AI product background')?.src
     )).not.toEqual(firstBackgrounds);
     await page.keyboard.press('Control+z');
