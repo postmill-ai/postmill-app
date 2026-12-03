@@ -110,6 +110,29 @@ describe('WatchlistService.probeAndRecord public metrics', () => {
     expect(repo.disableWithError).not.toHaveBeenCalled();
   });
 
+  it('reads followers, not following, from a real Instagram og:description', async () => {
+    await probe(
+      'instagram',
+      '<meta property="og:description" content="104M Followers, 95 Following, 5,037 Posts - See Instagram photos and videos from NASA (&#064;nasa)" />',
+    );
+
+    expect(repo.recordMetric).toHaveBeenCalledWith({
+      watchedAccountId: 'w1',
+      metric: 'followers',
+      value: 104000000,
+    });
+  });
+
+  it('records a whole number for an abbreviated count', async () => {
+    await probe('instagram', '16.1K Followers');
+
+    expect(repo.recordMetric).toHaveBeenCalledWith({
+      watchedAccountId: 'w1',
+      metric: 'followers',
+      value: 16100,
+    });
+  });
+
   it('does not turn a missing TikTok account into a zero-valued metric', async () => {
     await probe('tiktok', '<p>likes, followers</p>');
 

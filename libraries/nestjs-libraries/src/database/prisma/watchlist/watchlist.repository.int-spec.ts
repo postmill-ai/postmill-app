@@ -47,6 +47,13 @@ describe('WatchlistRepository (integration)', () => {
       expect(await repository.findByOrg(organizationId)).toHaveLength(1);
       expect(await prisma.watchedAccount.count({ where: { organizationId } })).toBe(1);
 
+      await service.update(restored.id, organizationId, { enabled: false, displayName: 'Keep me' });
+      const duplicate = await service.add({ organizationId, provider: 'x', handle: 'rival' });
+      expect(duplicate.id).toBe(restored.id);
+      expect(duplicate.enabled).toBe(false);
+      expect(duplicate.displayName).toBe('Keep me');
+      expect(await prisma.watchedAccount.count({ where: { organizationId } })).toBe(1);
+
       const other = await service.add({
         organizationId: otherOrganizationId,
         provider: 'x',
