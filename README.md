@@ -161,7 +161,7 @@ The hub tracks draft, scheduled, and published posts alongside views, likes, rep
 
 Manage distinct voices and visual identities for clients, products, or publications in **Brand Studio**. Set a default brand, choose a brand per post or design, and give each one language- and channel-specific writing instructions so AI-assisted content stays in voice.
 
-Each brand carries a reusable kit of colors, logos, fonts, reference images, preferred formats, associated templates, optional video intros/outros, and brand-scoped Knowledge. Designer has explicit Brand and General modes; AI Designer works from the selected brand's instructions, palette, fonts, assets, and Knowledge.
+Each brand carries a reusable kit of colors, logos, fonts, reference images, preferred formats, associated templates, optional video intros/outros, and brand-scoped Knowledge. Designer has explicit Brand and General modes: in Brand mode it surfaces the selected brand's kit and flags off-brand colors and fonts. AI Designer works from the selected brand's instructions, palette, fonts, assets, and Knowledge.
 
 ## 👥 Teams & access control
 
