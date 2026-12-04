@@ -9357,10 +9357,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Template store
   /template-store/submissions/{id}/retry:
@@ -9375,10 +9371,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Template store
   /template-store/submissions/{id}/cancel:
