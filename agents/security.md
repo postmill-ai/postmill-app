@@ -51,7 +51,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   enforces its own stall timer on that signal (`MediaStreamService`). Without a signal the
   default still applies.
 - `SSRF_ALLOWED_PRIVATE_CIDRS` (comma-separated CIDRs) is the opt-in for self-hosted
-  internal targets; unset = all private ranges blocked (`.env.example:27`).
+  internal targets; unset = all private ranges blocked (`.env.example:27`). Template-store
+  calls additionally pass `allowLoopbackHttp` only when the operator-configured
+  `TEMPLATE_STORE_URL` is itself loopback HTTP; this supports the documented two-repo local
+  acceptance flow without permitting loopback redirects from a public store or relaxing any
+  other `safeFetch` caller. The CIDR allowlist and DNS-pinned dispatcher still apply.
 
 ## Secrets at rest — EncryptionService
 

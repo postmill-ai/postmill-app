@@ -34,6 +34,7 @@ export const TemplateStoreTab = () => {
   const { data, error, isLoading, mutate } = useTemplateStoreStatus();
   const pairing = useTemplateStorePairing();
   const [disconnecting, setDisconnecting] = React.useState(false);
+  const [disconnectError, setDisconnectError] = React.useState('');
   const canManage = !permissions.isResolved || permissions.hasPermission('organization', 'update');
 
   useEffect(() => {
@@ -52,9 +53,13 @@ export const TemplateStoreTab = () => {
     });
     if (!approved) return;
     setDisconnecting(true);
+    setDisconnectError('');
     try {
       const response = await fetch('/template-store/pairing/disconnect', { method: 'POST' });
       if (response.ok) await mutate();
+      else setDisconnectError(t('template_store_disconnect_failed', 'The store could not be disconnected. Check the connection and try again.'));
+    } catch {
+      setDisconnectError(t('template_store_disconnect_failed', 'The store could not be disconnected. Check the connection and try again.'));
     } finally {
       setDisconnecting(false);
     }
@@ -114,7 +119,7 @@ export const TemplateStoreTab = () => {
             <div className="flex flex-wrap items-center gap-[10px]">
               <h2 className="text-[19px] font-[650] tracking-[-0.01em] text-textColor">Postmill Templates</h2>
               <span className={`rounded-full px-[9px] py-[3px] text-[11px] font-[600] ${data.pairing && !repair ? 'bg-positive/10 text-positive' : 'bg-newTableBorder/50 text-newTableText'}`}>
-                {data.pairing && !repair ? t('connected', 'Connected') : repair ? t('template_store_reconnect_required', 'Reconnect required') : t('template_store_not_connected', 'Not connected')}
+                {data.pairing && !repair ? t('template_store_connected_status', 'Connected') : repair ? t('template_store_reconnect_required', 'Reconnect required') : t('template_store_not_connected', 'Not connected')}
               </span>
             </div>
             <p className="mt-[7px] max-w-[65ch] text-[13px] leading-[1.6] text-newTableText">
@@ -164,6 +169,12 @@ export const TemplateStoreTab = () => {
           </div>
         )}
 
+        {disconnectError && (
+          <div role="alert" className="mx-[24px] mb-[20px] rounded-[8px] bg-dangerText/10 p-[14px] text-[13px] text-dangerText">
+            {disconnectError}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-[12px] border-t border-newTableBorder px-[24px] py-[18px]">
           <div className="text-[12px] text-newTableText">
             {!canManage ? t('template_store_admin_required', 'Ask an organization admin to manage this connection.') : t('template_store_review_note', 'Every submitted design is reviewed before it can go on sale.')}
@@ -171,9 +182,13 @@ export const TemplateStoreTab = () => {
           {canManage && (
             <div className="flex gap-[10px]">
               {data.pairing && <Button secondary danger loading={disconnecting} onClick={disconnect}>{t('template_store_disconnect', 'Disconnect')}</Button>}
-              <Button loading={pairing.waiting} disabled={configurationError} onClick={connect}>
-                {data.pairing ? t('template_store_reconnect', 'Reconnect store') : t('template_store_connect', 'Connect Postmill Templates')}
-              </Button>
+              {pairing.waiting ? (
+                <Button secondary onClick={pairing.cancel}>{t('cancel', 'Cancel')}</Button>
+              ) : (
+                <Button disabled={configurationError} onClick={connect}>
+                  {data.pairing ? t('template_store_reconnect', 'Reconnect store') : t('template_store_connect', 'Connect Postmill Templates')}
+                </Button>
+              )}
             </div>
           )}
         </div>

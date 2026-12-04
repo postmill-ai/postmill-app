@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
       mocks.redis.data.delete(key);
       return value;
     }),
+    get: vi.fn(async (key: string) => mocks.redis.data.get(key) || null),
+    del: vi.fn(async (key: string) => { mocks.redis.data.delete(key); return 1; }),
   },
 }));
 
@@ -47,6 +49,7 @@ const registration = {
 };
 const pairing = {
   organizationId: org.id,
+  storeOrigin: 'https://templates.postmill.ai',
   storeAccountId: 'store-org-1',
   storeAccountName: 'Acme Store',
   scopes: 'profile:read templates:publish',
@@ -141,6 +144,33 @@ describe('TemplateStoreService pairing', () => {
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
   });
 
+  it('omits the optional client URI for a loopback install and scopes HTTP to the configured store', async () => {
+    const { service, repository } = makeService();
+    repository.findRegistration.mockResolvedValue(null);
+    process.env.FRONTEND_URL = 'http://localhost:4300';
+    process.env.TEMPLATE_STORE_URL = 'http://localhost:4200';
+    mocks.fetch
+      .mockResolvedValueOnce(response({
+        issuer: registration.issuer,
+        authorization_endpoint: registration.authorizationEndpoint,
+        token_endpoint: registration.tokenEndpoint,
+        revocation_endpoint: registration.revocationEndpoint,
+        registration_endpoint: registration.registrationEndpoint,
+      }))
+      .mockResolvedValueOnce(response({ resource: registration.apiBase }))
+      .mockResolvedValueOnce(response({
+        client_id: registration.clientId,
+        client_secret: 'client-secret',
+        registration_access_token: 'registration-token',
+        registration_client_uri: registration.registrationClientUri,
+      }));
+
+    await (service as any).register('http://localhost:4200');
+    const metadata = JSON.parse(mocks.fetch.mock.calls[2][1].body);
+    expect(metadata.client_uri).toBeUndefined();
+    for (const call of mocks.fetch.mock.calls) expect(call[1].allowLoopbackHttp).toBe(true);
+  });
+
   it('makes concurrent first registration single-winner in one process', async () => {
     const { service, repository } = makeService();
     repository.findRegistration.mockResolvedValue(null);
@@ -208,10 +238,12 @@ describe('TemplateStoreService pairing', () => {
 
   it('keeps OAuth return targets on the install origin', async () => {
     const { service } = makeService();
-    const started = await service.start(org, user, 'https://attacker.example/steal');
-    const state = new URL(started.url).searchParams.get('state')!;
-    const stored = JSON.parse([...mocks.redis.data.entries()].find(([key]) => key.endsWith(state))![1]);
-    expect(stored.returnTo).toBe('/settings/templates');
+    for (const input of ['https://attacker.example/steal', '/.//evil.example.com/x', '/..//evil.example.com', '/media/designer?id=1#x']) {
+      const started = await service.start(org, user, input);
+      const state = new URL(started.url).searchParams.get('state')!;
+      const stored = JSON.parse([...mocks.redis.data.entries()].find(([key]) => key.endsWith(state))![1]);
+      expect(stored.returnTo).toBe(input === '/media/designer?id=1#x' ? input : '/settings/templates');
+    }
   });
 
   it('does not expose encrypted pairing fields in status', async () => {
@@ -222,6 +254,47 @@ describe('TemplateStoreService pairing', () => {
     expect(serialized).not.toContain('accessTokenEnc');
     expect(serialized).not.toContain('refreshTokenEnc');
     expect(serialized).not.toContain('v2:access');
+  });
+
+  it('releases a failed registration lock for an immediate retry', async () => {
+    const { service, repository } = makeService();
+    repository.findRegistration.mockResolvedValue(null);
+    mocks.fetch.mockImplementation(async () => response({}, false, 502));
+
+    await expect(service.start(org, user)).rejects.toThrow('discovery documents');
+    await expect(service.start(org, user)).rejects.toThrow('discovery documents');
+    expect(mocks.fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not report or send a pairing to a different store origin', async () => {
+    const { service } = makeService();
+    process.env.TEMPLATE_STORE_URL = 'https://other-store.example.com';
+    expect((await service.status(org)).pairing).toBeNull();
+    await expect(service.request(org.id, '/templates/terms')).rejects.toMatchObject({ response: { error: 'pairing_repair_required' } });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [429, null],
+    [502, 'refresh_unknown'],
+    [503, 'refresh_unknown'],
+  ])('classifies refresh HTTP %s without destroying a healthy grant', async (status, repair) => {
+    const { service, repository } = makeService();
+    repository.findPairing.mockResolvedValue({ ...pairing, accessTokenExpiresAt: new Date(Date.now() - 1000) });
+    mocks.fetch.mockResolvedValue(response({ error: 'temporarily_unavailable' }, false, status));
+
+    await expect(service.request(org.id, '/templates/terms')).rejects.toThrow();
+    if (repair) expect(repository.markRepair).toHaveBeenCalledWith(org.id, repair);
+    else expect(repository.markRepair).not.toHaveBeenCalled();
+  });
+
+  it('marks only a definitive invalid grant as invalid_grant', async () => {
+    const { service, repository } = makeService();
+    repository.findPairing.mockResolvedValue({ ...pairing, accessTokenExpiresAt: new Date(Date.now() - 1000) });
+    mocks.fetch.mockResolvedValue(response({ error: 'invalid_grant' }, false, 400));
+
+    await expect(service.request(org.id, '/templates/terms')).rejects.toMatchObject({ response: { error: 'pairing_repair_required' } });
+    expect(repository.markRepair).toHaveBeenCalledWith(org.id, 'invalid_grant');
   });
 
   it('marks an unread refresh outcome as needing repair rather than retrying', async () => {

@@ -102,6 +102,7 @@ export function webhookSignature(rawBody: string): string {
 type SafeFetchInit = RequestInit & {
   timeoutMs?: number;
   ipFamily?: SafeFetchIpFamily;
+  allowLoopbackHttp?: boolean;
 };
 
 export async function safeFetch(
@@ -137,13 +138,14 @@ export async function safeFetch(
   let currentInit: SafeFetchInit | undefined = init;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!(await isSafePublicHttpsUrl(currentUrl))) {
+    if (!(await isSafePublicHttpsUrl(currentUrl, { allowLoopbackHttp: init?.allowLoopbackHttp }))) {
       throw new Error('Blocked URL');
     }
 
     const {
       timeoutMs: _timeoutMs,
       ipFamily: _ipFamily,
+      allowLoopbackHttp: _allowLoopbackHttp,
       ...requestInit
     } = currentInit || {};
     try {

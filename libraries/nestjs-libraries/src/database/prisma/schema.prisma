@@ -1336,6 +1336,7 @@ model TemplateStoreRegistration {
 model TemplateStorePairing {
   id                  String       @id @default(uuid())
   organizationId      String       @unique
+  storeOrigin         String
   storeAccountId      String
   storeAccountName    String
   scopes              String
@@ -1349,7 +1350,7 @@ model TemplateStorePairing {
   updatedAt           DateTime     @updatedAt
   organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  @@index([organizationId, needsRepair])
+
 }
 
 // ── v3.8.10: 1:1 profile split from User ──

@@ -145,7 +145,10 @@ export function isBlockedIp(ip: string): boolean {
   return true;
 }
 
-export async function isSafePublicHttpsUrl(value: unknown): Promise<boolean> {
+export async function isSafePublicHttpsUrl(
+  value: unknown,
+  options: { allowLoopbackHttp?: boolean } = {},
+): Promise<boolean> {
   if (typeof value !== 'string' || !value.trim()) {
     return false;
   }
@@ -157,7 +160,11 @@ export async function isSafePublicHttpsUrl(value: unknown): Promise<boolean> {
     return false;
   }
 
-  if (parsed.protocol !== 'https:') {
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const loopback = ['localhost', '127.0.0.1', '::1', 'host.docker.internal'].includes(hostname);
+  const allowedLoopbackHttp = options.allowLoopbackHttp && parsed.protocol === 'http:' && loopback;
+
+  if (parsed.protocol !== 'https:' && !allowedLoopbackHttp) {
     return false;
   }
 
@@ -165,9 +172,7 @@ export async function isSafePublicHttpsUrl(value: unknown): Promise<boolean> {
     return false;
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-
-  if (hostname === 'localhost') {
+  if (hostname === 'localhost' && !allowedLoopbackHttp) {
     return false;
   }
 

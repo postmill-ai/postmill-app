@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { isAllowedPrivateIp, isBlockedIp } from './webhook.url.validator';
+import { isAllowedPrivateIp, isBlockedIp, isSafePublicHttpsUrl } from './webhook.url.validator';
 
 describe('SSRF IP blocking', () => {
   const original = process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
@@ -84,6 +84,13 @@ describe('SSRF IP blocking', () => {
     expect(() => isBlockedIp('fd00::1')).toThrow(
       /invalid prefix length \(must be 0-128/
     );
+  });
+
+  it('allows loopback HTTP only through the explicit per-request store option', async () => {
+    await expect(isSafePublicHttpsUrl('http://127.0.0.1:4200/api')).resolves.toBe(false);
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '127.0.0.0/8';
+    await expect(isSafePublicHttpsUrl('http://127.0.0.1:4200/api', { allowLoopbackHttp: true })).resolves.toBe(true);
+    await expect(isSafePublicHttpsUrl('http://example.com/api', { allowLoopbackHttp: true })).resolves.toBe(false);
   });
 
   it('accepts a bare address and a /8 CIDR', () => {

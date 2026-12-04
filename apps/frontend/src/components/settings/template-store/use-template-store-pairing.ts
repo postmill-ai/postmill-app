@@ -124,5 +124,16 @@ export function useTemplateStorePairing() {
     window.addEventListener('message', onMessage);
   }, [fetch]);
 
-  return { start, waiting, error, result, clearResult: () => setResult(null) };
+  return {
+    start,
+    waiting,
+    error,
+    result,
+    cancel: useCallback(() => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      setWaiting(false);
+    }, []),
+    clearResult: () => setResult(null),
+  };
 }

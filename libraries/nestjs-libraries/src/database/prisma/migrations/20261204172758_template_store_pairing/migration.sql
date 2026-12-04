@@ -25,6 +25,7 @@ CREATE TABLE "TemplateStoreRegistration" (
 CREATE TABLE "TemplateStorePairing" (
     "id" TEXT NOT NULL,
     "organizationId" TEXT NOT NULL,
+    "storeOrigin" TEXT NOT NULL,
     "storeAccountId" TEXT NOT NULL,
     "storeAccountName" TEXT NOT NULL,
     "scopes" TEXT NOT NULL,
@@ -48,9 +49,6 @@ CREATE UNIQUE INDEX "TemplateStoreRegistration_clientId_key" ON "TemplateStoreRe
 
 -- CreateIndex
 CREATE UNIQUE INDEX "TemplateStorePairing_organizationId_key" ON "TemplateStorePairing"("organizationId");
-
--- CreateIndex
-CREATE INDEX "TemplateStorePairing_organizationId_needsRepair_idx" ON "TemplateStorePairing"("organizationId", "needsRepair");
 
 -- AddForeignKey
 ALTER TABLE "TemplateStorePairing" ADD CONSTRAINT "TemplateStorePairing_organizationId_fkey" FOREIGN KEY ("organizationId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE;

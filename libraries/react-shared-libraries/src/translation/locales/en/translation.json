@@ -5236,5 +5236,7 @@
   "template_store_callback_wrong_org": "Sign out of the store, return to this Postmill workspace, and start Connect again. The store has no organization switcher; the workspace used at Postmill ID sign-in decides the store organization.",
   "template_store_return_settings": "Return to connection settings",
   "template_store_callback_failed": "Could not finish the connection",
-  "template_store_callback_failed_description": "The authorization code or one-time state may have expired. Return to settings and start Connect again."
+  "template_store_callback_failed_description": "The authorization code or one-time state may have expired. Return to settings and start Connect again.",
+  "template_store_connected_status": "Connected",
+  "template_store_disconnect_failed": "The store could not be disconnected. Check the connection and try again."
 }

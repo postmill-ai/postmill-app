@@ -76,6 +76,13 @@ describe('safeFetch IP family selection', () => {
     expect(mocks.fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('forwards the loopback-store option only to URL validation', async () => {
+    await safeFetch('http://127.0.0.1:4200/api', { allowLoopbackHttp: true });
+
+    expect(mocks.isSafeUrl).toHaveBeenCalledWith('http://127.0.0.1:4200/api', { allowLoopbackHttp: true });
+    expect(mocks.fetch.mock.calls[0][1]).not.toHaveProperty('allowLoopbackHttp');
+  });
+
   it('still blocks unsafe URLs before dispatching a family-selected request', async () => {
     mocks.isSafeUrl.mockResolvedValue(false);
 

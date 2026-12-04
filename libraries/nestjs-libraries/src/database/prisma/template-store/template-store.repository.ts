@@ -61,6 +61,7 @@ export class TemplateStoreRepository {
 
   upsertPairing(data: {
     organizationId: string;
+    storeOrigin: string;
     storeAccountId: string;
     storeAccountName: string;
     scopes: string;

@@ -5,7 +5,10 @@ import { TemplateStoreTab } from './template-store.tab';
 
 const mocks = vi.hoisted(() => ({
   status: { data: null as any, error: null as any, isLoading: false, mutate: vi.fn() },
-  pairing: { start: vi.fn(), waiting: false, error: '', result: null as any, clearResult: vi.fn() },
+  pairing: { start: vi.fn(), cancel: vi.fn(), waiting: false, error: '', result: null as any, clearResult: vi.fn() },
+  fetch: vi.fn(),
+  translate: vi.fn((_key: string, fallback: string, params?: Record<string, unknown>) =>
+    Object.entries(params || {}).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), fallback)),
   canManage: true,
 }));
 
@@ -20,10 +23,9 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: vi.fn(async () => true) }),
 }));
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.fn() }));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mocks.fetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
-    Object.entries(params || {}).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), fallback),
+  useT: () => mocks.translate,
 }));
 
 const baseStatus = {
@@ -67,6 +69,7 @@ describe('TemplateStoreTab', () => {
     };
     render(<TemplateStoreTab />);
     expect(screen.getByText(/Selling as Acme Store/)).toBeTruthy();
+    expect(mocks.translate).toHaveBeenCalledWith('template_store_connected_status', 'Connected');
     expect(screen.getByRole('link', { name: 'Selling dashboard' }).getAttribute('href')).toBe('https://templates.postmill.ai/selling');
     expect(screen.getByRole('link', { name: 'Store connections' }).getAttribute('href')).toBe('https://templates.postmill.ai/user/me/connections');
   });
@@ -92,6 +95,24 @@ describe('TemplateStoreTab', () => {
     render(<TemplateStoreTab />);
     expect(screen.getByText(/FEDERATION_TRUSTED_REDIRECT_URIS/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Connect Postmill Templates' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('cancels a closed pairing popup without leaving Connect loading', () => {
+    mocks.pairing.waiting = true;
+    render(<TemplateStoreTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.pairing.cancel).toHaveBeenCalled();
+  });
+
+  it('shows a failed disconnect instead of silently closing the modal', async () => {
+    mocks.fetch.mockResolvedValue({ ok: false });
+    mocks.status.data = {
+      ...baseStatus,
+      pairing: { accountId: 'store-org-1', accountName: 'Acme Store', scopes: [], needsRepair: false },
+    };
+    render(<TemplateStoreTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('The store could not be disconnected');
   });
 
   it('explains admin-only connection management without restricting media creators from an existing pairing', () => {

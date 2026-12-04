@@ -12,7 +12,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
-import { acquireLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
+import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { FederationService } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.service';
 import { TemplateStoreRepository } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.repository';
 import type { Organization, User } from '@prisma/client';
@@ -136,9 +136,11 @@ export class TemplateStoreService {
   }
 
   async status(org: Organization) {
-    const pairing = await this._repository.findPairing(org.id);
+    const origin = this.storeOrigin();
+    const stored = await this._repository.findPairing(org.id);
+    const pairing = stored?.storeOrigin === origin ? stored : null;
     return {
-      storeOrigin: this.storeOrigin(),
+      storeOrigin: origin,
       organization: { id: org.id, name: org.name },
       configuration: this.configuration(),
       pairing: pairing
@@ -154,11 +156,19 @@ export class TemplateStoreService {
     };
   }
 
+  private storeFetch(url: string, init: Parameters<typeof safeFetch>[1] = {}) {
+    const configured = new URL(this.storeOrigin());
+    return safeFetch(url, {
+      ...init,
+      allowLoopbackHttp: configured.protocol === 'http:' && loopbackHostname(configured.hostname),
+    });
+  }
+
   private async discover(): Promise<Discovery> {
     const origin = this.storeOrigin();
     const [authResponse, resourceResponse] = await Promise.all([
-      safeFetch(`${origin}/api/.well-known/oauth-authorization-server`),
-      safeFetch(`${origin}/api/.well-known/oauth-protected-resource`),
+      this.storeFetch(`${origin}/api/.well-known/oauth-authorization-server`),
+      this.storeFetch(`${origin}/api/.well-known/oauth-protected-resource`),
     ]);
     if (!authResponse.ok || !resourceResponse.ok) {
       throw new BadGatewayException('The template store discovery documents could not be loaded');
@@ -197,7 +207,8 @@ export class TemplateStoreService {
 
   private async register(origin: string) {
     const lockKey = `template-store:register:${createHash('sha256').update(origin).digest('hex').slice(0, 24)}`;
-    if (!(await acquireLock(lockKey, 120))) {
+    const lock = await acquireLockWithOwner(lockKey, 120);
+    if (!lock) {
       for (let attempt = 0; attempt < 20; attempt++) {
         await new Promise((resolveWait) => setTimeout(resolveWait, 250));
         const winner = await this._repository.findRegistration(origin);
@@ -205,45 +216,49 @@ export class TemplateStoreService {
       }
       throw new ServiceUnavailableException('Store registration is already in progress');
     }
-    const raced = await this._repository.findRegistration(origin);
-    if (raced) return raced;
-    const discovery = await this.discover();
-    const redirectUri = this.callbackUrl();
-    const frontend = process.env.FRONTEND_URL!.replace(/\/+$/, '');
-    const response = await safeFetch(discovery.registrationEndpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        client_name: `Postmill @ ${new URL(frontend).hostname}`,
-        client_uri: frontend,
-        redirect_uris: [redirectUri],
-        software_id: 'postmill-app',
-        software_version: this.softwareVersion(),
-        scope: TEMPLATE_STORE_REGISTRATION_SCOPES.join(' '),
-      }),
-    });
-    if (!response.ok) throw new BadGatewayException('The install could not be registered with the store');
-    const body = await response.json() as Record<string, unknown>;
-    const values = {
-      clientId: requiredString(body.client_id),
-      clientSecret: requiredString(body.client_secret),
-      registrationToken: requiredString(body.registration_access_token),
-      registrationClientUri: requiredString(body.registration_client_uri),
-    };
-    if (Object.values(values).some((value) => !value)) {
-      throw new BadGatewayException('The store returned an incomplete client registration');
+    try {
+      const raced = await this._repository.findRegistration(origin);
+      if (raced) return raced;
+      const discovery = await this.discover();
+      const redirectUri = this.callbackUrl();
+      const frontend = process.env.FRONTEND_URL!.replace(/\/+$/, '');
+      const response = await this.storeFetch(discovery.registrationEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_name: `Postmill @ ${new URL(frontend).hostname}`,
+          ...(loopbackHostname(new URL(frontend).hostname) ? {} : { client_uri: frontend }),
+          redirect_uris: [redirectUri],
+          software_id: 'postmill-app',
+          software_version: this.softwareVersion(),
+          scope: TEMPLATE_STORE_REGISTRATION_SCOPES.join(' '),
+        }),
+      });
+      if (!response.ok) throw new BadGatewayException('The install could not be registered with the store');
+      const body = await response.json() as Record<string, unknown>;
+      const values = {
+        clientId: requiredString(body.client_id),
+        clientSecret: requiredString(body.client_secret),
+        registrationToken: requiredString(body.registration_access_token),
+        registrationClientUri: requiredString(body.registration_client_uri),
+      };
+      if (Object.values(values).some((value) => !value)) {
+        throw new BadGatewayException('The store returned an incomplete client registration');
+      }
+      return await this._repository.createRegistration({
+        ...discovery,
+        storeOrigin: origin,
+        clientId: values.clientId!,
+        clientSecretEnc: AuthService.fixedEncryption(values.clientSecret!),
+        registrationTokenEnc: AuthService.fixedEncryption(values.registrationToken!),
+        registrationClientUri: values.registrationClientUri!,
+        redirectUri,
+        scopes: TEMPLATE_STORE_REGISTRATION_SCOPES.join(' '),
+        softwareVersion: this.softwareVersion(),
+      });
+    } finally {
+      await releaseLock(lockKey, lock);
     }
-    return this._repository.createRegistration({
-      ...discovery,
-      storeOrigin: origin,
-      clientId: values.clientId!,
-      clientSecretEnc: AuthService.fixedEncryption(values.clientSecret!),
-      registrationTokenEnc: AuthService.fixedEncryption(values.registrationToken!),
-      registrationClientUri: values.registrationClientUri!,
-      redirectUri,
-      scopes: TEMPLATE_STORE_REGISTRATION_SCOPES.join(' '),
-      softwareVersion: this.softwareVersion(),
-    });
   }
 
   private async refreshRegistration(
@@ -257,7 +272,7 @@ export class TemplateStoreService {
     ) {
       return registration;
     }
-    const response = await safeFetch(registration.registrationClientUri, {
+    const response = await this.storeFetch(registration.registrationClientUri, {
       method: 'PUT',
       headers: {
         authorization: `Bearer ${AuthService.fixedDecryption(registration.registrationTokenEnc)}`,
@@ -265,7 +280,7 @@ export class TemplateStoreService {
       },
       body: JSON.stringify({
         client_name: `Postmill @ ${new URL(process.env.FRONTEND_URL!).hostname}`,
-        client_uri: process.env.FRONTEND_URL!.replace(/\/+$/, ''),
+        ...(loopbackHostname(new URL(process.env.FRONTEND_URL!).hostname) ? {} : { client_uri: process.env.FRONTEND_URL!.replace(/\/+$/, '') }),
         redirect_uris: [redirectUri],
         software_version: softwareVersion,
       }),
@@ -297,6 +312,7 @@ export class TemplateStoreService {
       returnTo = destination.origin === frontend.origin
         ? `${destination.pathname}${destination.search}${destination.hash}`
         : '/settings/templates';
+      if (!returnTo.startsWith('/') || returnTo.startsWith('//')) returnTo = '/settings/templates';
     } catch {
       returnTo = '/settings/templates';
     }
@@ -358,7 +374,7 @@ export class TemplateStoreService {
     if (!input.code) throw new BadRequestException('The store returned no authorization code');
     const registration = await this.ensureRegistration();
     if (!registration) throw new ServiceUnavailableException('Store registration is unavailable');
-    const response = await safeFetch(registration.tokenEndpoint, {
+    const response = await this.storeFetch(registration.tokenEndpoint, {
       method: 'POST',
       headers: {
         authorization: `Basic ${Buffer.from(`${registration.clientId}:${AuthService.fixedDecryption(registration.clientSecretEnc)}`).toString('base64')}`,
@@ -380,7 +396,7 @@ export class TemplateStoreService {
     if (!accessToken || !refreshToken || !Number.isFinite(expiresIn) || !scopes.includes('templates:publish')) {
       throw new BadRequestException('The store returned an incomplete publishing grant');
     }
-    const meResponse = await safeFetch(`${registration.apiBase}/me`, {
+    const meResponse = await this.storeFetch(`${registration.apiBase}/me`, {
       headers: { authorization: `Bearer ${accessToken}` },
     });
     if (!meResponse.ok) throw new BadGatewayException('The new store connection could not be verified');
@@ -393,6 +409,7 @@ export class TemplateStoreService {
     }
     await this._repository.upsertPairing({
       organizationId: org.id,
+      storeOrigin: registration.storeOrigin,
       storeAccountId: accountId,
       storeAccountName: accountName,
       scopes: scopes.join(' '),
@@ -410,13 +427,15 @@ export class TemplateStoreService {
   }
 
   async disconnect(org: Organization) {
-    const [pairing, registration] = await Promise.all([
+    const origin = this.storeOrigin();
+    const [stored, registration] = await Promise.all([
       this._repository.findPairing(org.id),
-      this._repository.findRegistration(this.storeOrigin()),
+      this._repository.findRegistration(origin),
     ]);
+    const pairing = stored?.storeOrigin === origin ? stored : null;
     try {
       if (pairing && registration) {
-        await safeFetch(registration.revocationEndpoint, {
+        await this.storeFetch(registration.revocationEndpoint, {
           method: 'POST',
           headers: {
             authorization: `Basic ${Buffer.from(`${registration.clientId}:${AuthService.fixedDecryption(registration.clientSecretEnc)}`).toString('base64')}`,
@@ -435,7 +454,7 @@ export class TemplateStoreService {
 
   private async validAccessToken(orgId: string) {
     const pairing = await this._repository.findPairing(orgId);
-    if (!pairing || pairing.needsRepair) {
+    if (!pairing || pairing.needsRepair || pairing.storeOrigin !== this.storeOrigin()) {
       throw new BadRequestException({ error: 'pairing_repair_required' });
     }
     if (pairing.accessTokenExpiresAt.getTime() > Date.now() + 60_000) {
@@ -453,58 +472,73 @@ export class TemplateStoreService {
   }
 
   private async refreshPairing(orgId: string, expectedVersion: number): Promise<string> {
-    if (!(await acquireLock(`template-store:refresh:${orgId}`, 60))) {
-      throw new ServiceUnavailableException('Store token refresh is already in progress');
-    }
-    const [pairing, registration] = await Promise.all([
-      this._repository.findPairing(orgId),
-      this._repository.findRegistration(this.storeOrigin()),
-    ]);
-    if (!pairing || !registration || pairing.rotationVersion !== expectedVersion) {
-      throw new BadRequestException({ error: 'pairing_repair_required' });
-    }
-    let response: Awaited<ReturnType<typeof safeFetch>>;
+    const lockKey = `template-store:refresh:${orgId}`;
+    const lock = await acquireLockWithOwner(lockKey, 60);
+    if (!lock) throw new ServiceUnavailableException('Store token refresh is already in progress');
     try {
-      response = await safeFetch(registration.tokenEndpoint, {
-        method: 'POST',
-        headers: {
-          authorization: `Basic ${Buffer.from(`${registration.clientId}:${AuthService.fixedDecryption(registration.clientSecretEnc)}`).toString('base64')}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          grant_type: 'refresh_token',
-          refresh_token: this._encryption.decrypt(pairing.refreshTokenEnc),
-        }),
+      const [pairing, registration] = await Promise.all([
+        this._repository.findPairing(orgId),
+        this._repository.findRegistration(this.storeOrigin()),
+      ]);
+      if (!pairing || !registration || pairing.storeOrigin !== registration.storeOrigin || pairing.rotationVersion !== expectedVersion) {
+        throw new BadRequestException({ error: 'pairing_repair_required' });
+      }
+      let response: Awaited<ReturnType<typeof safeFetch>>;
+      try {
+        response = await this.storeFetch(registration.tokenEndpoint, {
+          method: 'POST',
+          headers: {
+            authorization: `Basic ${Buffer.from(`${registration.clientId}:${AuthService.fixedDecryption(registration.clientSecretEnc)}`).toString('base64')}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            grant_type: 'refresh_token',
+            refresh_token: this._encryption.decrypt(pairing.refreshTokenEnc),
+          }),
+        });
+      } catch {
+        await this._repository.markRepair(orgId, 'refresh_unknown');
+        throw new ServiceUnavailableException('Store token refresh had an unknown outcome; reconnect is required');
+      }
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({})) as Record<string, unknown>;
+        if (response.status === 429) {
+          throw new ServiceUnavailableException('Store token refresh is throttled; retry shortly');
+        }
+        if (response.status >= 500) {
+          await this._repository.markRepair(orgId, 'refresh_unknown');
+          throw new BadGatewayException('Store token refresh had an unknown outcome; reconnect is required');
+        }
+        if ((response.status === 400 && error.error === 'invalid_grant') || (response.status === 401 && error.error === 'invalid_client')) {
+          await this._repository.markRepair(orgId, 'invalid_grant');
+          throw new BadRequestException({ error: 'pairing_repair_required' });
+        }
+        throw new BadGatewayException('Store token refresh failed');
+      }
+      const body = await response.json() as Record<string, unknown>;
+      const accessToken = requiredString(body.access_token);
+      const refreshToken = requiredString(body.refresh_token);
+      const expiresIn = Number(body.expires_in);
+      if (!accessToken || !refreshToken || !Number.isFinite(expiresIn)) {
+        await this._repository.markRepair(orgId, 'refresh_unknown');
+        throw new BadGatewayException('The store returned an incomplete refreshed grant');
+      }
+      const rotated = await this._repository.rotateTokens({
+        orgId,
+        expectedVersion,
+        scopes: requiredString(body.scope) || pairing.scopes,
+        accessTokenEnc: this._encryption.encrypt(accessToken),
+        refreshTokenEnc: this._encryption.encrypt(refreshToken),
+        accessTokenExpiresAt: new Date(Date.now() + expiresIn * 1000),
       });
-    } catch {
-      await this._repository.markRepair(orgId, 'refresh_unknown');
-      throw new ServiceUnavailableException('Store token refresh had an unknown outcome; reconnect is required');
+      if (!rotated.count) {
+        await this._repository.markRepair(orgId, 'refresh_race');
+        throw new BadRequestException({ error: 'pairing_repair_required' });
+      }
+      return accessToken;
+    } finally {
+      await releaseLock(lockKey, lock);
     }
-    if (!response.ok) {
-      await this._repository.markRepair(orgId, 'invalid_grant');
-      throw new BadRequestException({ error: 'pairing_repair_required' });
-    }
-    const body = await response.json() as Record<string, unknown>;
-    const accessToken = requiredString(body.access_token);
-    const refreshToken = requiredString(body.refresh_token);
-    const expiresIn = Number(body.expires_in);
-    if (!accessToken || !refreshToken || !Number.isFinite(expiresIn)) {
-      await this._repository.markRepair(orgId, 'refresh_unknown');
-      throw new BadGatewayException('The store returned an incomplete refreshed grant');
-    }
-    const rotated = await this._repository.rotateTokens({
-      orgId,
-      expectedVersion,
-      scopes: requiredString(body.scope) || pairing.scopes,
-      accessTokenEnc: this._encryption.encrypt(accessToken),
-      refreshTokenEnc: this._encryption.encrypt(refreshToken),
-      accessTokenExpiresAt: new Date(Date.now() + expiresIn * 1000),
-    });
-    if (!rotated.count) {
-      await this._repository.markRepair(orgId, 'refresh_race');
-      throw new BadRequestException({ error: 'pairing_repair_required' });
-    }
-    return accessToken;
   }
 
   async request(orgId: string, path: string, init: Parameters<typeof safeFetch>[1] = {}) {
@@ -514,7 +548,7 @@ export class TemplateStoreService {
       this.ensureRegistration(),
     ]);
     if (!registration) throw new ServiceUnavailableException('Store registration is unavailable');
-    const response = await safeFetch(`${registration.apiBase}${path}`, {
+    const response = await this.storeFetch(`${registration.apiBase}${path}`, {
       ...init,
       headers: { ...(init.headers || {}), authorization: `Bearer ${accessToken}` },
     });
