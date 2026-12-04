@@ -9331,6 +9331,20 @@ paths:
           description: ""
       tags:
         - Template store
+  /template-store/designs/{designId}/preflight:
+    get:
+      operationId: TemplateStoreController_preflight
+      parameters:
+        - name: designId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Template store
   /template-store/designs/{designId}/latest:
     get:
       operationId: TemplateStoreController_latest
