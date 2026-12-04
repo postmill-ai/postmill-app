@@ -99,6 +99,11 @@ export type InngestEvents = {
       jobId: string;
     };
   };
+  'template-store/submit': {
+    data: {
+      submissionId: string;
+    };
+  };
   'org/portability.export': {
     data: {
       jobId: string;
@@ -194,6 +199,9 @@ export const mediaRenderEvent = eventType('media/render', {
 });
 export const mediaDesignExportEvent = eventType('media/design-export', {
   schema: staticSchema<InngestEvents['media/design-export']['data']>(),
+});
+export const templateStoreSubmitEvent = eventType('template-store/submit', {
+  schema: staticSchema<InngestEvents['template-store/submit']['data']>(),
 });
 export const mediaVideoThumbnailGenerateEvent = eventType(
   'media/video-thumbnail.generate',

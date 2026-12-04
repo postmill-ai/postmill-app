@@ -451,6 +451,7 @@ export class MediaJobLifecycleService {
         folderId,
         metadata: {
           ...metadata,
+          mediaJobId: current.id,
           provider: metadata?.provider || current.provider,
           mime,
           source: 'ai-media',
@@ -898,7 +899,7 @@ export class MediaJobLifecycleService {
       type: mediaType,
       folderId,
       fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime },
+      metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
     });
 
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };

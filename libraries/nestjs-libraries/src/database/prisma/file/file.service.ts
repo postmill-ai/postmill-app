@@ -144,6 +144,14 @@ export class FileService {
     return this._fileRepository.getByIds(org, ids);
   }
 
+  getSubmissionFileByJob(org: string, jobId: string) {
+    return this._fileRepository.findSubmissionFileByJob(org, jobId);
+  }
+
+  hardDeleteFileRecord(org: string, id: string) {
+    return this._fileRepository.hardDelete(org, id);
+  }
+
   findVideosWithoutThumbnail(org: string, limit: number) {
     return this._fileRepository.findVideosWithoutThumbnail(org, limit);
   }
@@ -238,7 +246,7 @@ export class FileService {
     folderId?: string,
     fileSize?: number,
     options?: {
-      internal?: 'design-preview' | 'design-asset';
+      internal?: 'design-preview' | 'design-asset' | 'design-submission';
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';

@@ -980,6 +980,28 @@ deduped `addCustomFont`, then runs the stage-1 pipeline: validate → `stripIds`
 `assignIdsAndNormalize` → create a NEW design. **v1 files (no `assets` key) still import exactly
 as stage 1** — references verbatim; same-org round-trips resolve, cross-org media shows broken.
 
+## Designer: template-store submissions
+
+Selling reuses `DesignExportService.buildBundleForDoc` and `VideoRenderService`, but is a separate durable
+submission intent—not a browser download/re-upload. The `.pdesign` archive is a path on the submission row
+in org local storage (no File row). The manifest contains `exportedAt`, so a retry must never rebuild it:
+store the archive, ordered renders, exact metadata JSON, idempotency key and SHA-256 values before the
+first upload, then reread and hash-check those same objects after an uncertain response.
+
+Submission video renders complete through the existing `completeJobWithBuffer` path with
+`metadata.internal: 'design-submission'`, `notify: false`, and no thumbnail/poster. They keep the media
+lifecycle's provider-bound storage/standard-folder routing, count toward pending storage usage, and are
+excluded from library lists/search/folder and child counts/trash/pickers, thumbnail backfill and org
+portability exports. Ordinary Designer video exports remain visible Files. Replay and cleanup resolve the
+current File by id and hash its bytes; if folder deletion or migration makes that location unavailable,
+they try the provider/path recorded at completion. Only two misses count as absent.
+
+After the store id is committed locally, and on definitive refusal, cancellation or expiry, cleanup removes
+bytes through the owning adapter and calls `FileRepository.hardDelete`—never soft delete/trash. Active
+artifacts are never cleaned. Uncertain uploads retain exact artifacts for seven days; `awaiting_credits`
+retains them for up to 35 days. The existing `media-jobs-poll` is the only recovery driver: event-enabled
+sweeps only redispatch; event-disabled sweeps advance inline with a five-minute upload cap.
+
 ## Designer: Bulk Create
 
 `bulk-create-dialog.tsx` is opened from File ▸ Bulk Create for static designs. The shared CSV parser

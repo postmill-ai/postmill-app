@@ -253,7 +253,16 @@ export class OrgPortabilityRepository {
 
   files(orgId: string) {
     return this._prisma.file.findMany({
-      where: { organizationId: orgId, deletedAt: null },
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        AND: [{
+          OR: [
+            { metadata: { path: ['internal'], equals: Prisma.AnyNull } },
+            { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+          ],
+        }],
+      },
       orderBy: { id: 'asc' },
     });
   }

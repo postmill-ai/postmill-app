@@ -1,0 +1,601 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  PayloadTooLargeException,
+} from '@nestjs/common';
+import { createHash, randomUUID } from 'crypto';
+import FormData from 'form-data';
+import type { Organization, User } from '@prisma/client';
+import { TemplateStoreRepository } from './template-store.repository';
+import { TemplateStoreService } from './template-store.service';
+import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import { DesignExportService } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
+import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
+import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
+import { collectDocFileIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
+import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
+import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+
+export const TEMPLATE_STORE_SUBMIT_EVENT = 'template-store/submit';
+export const TEMPLATE_STORE_MAX_PART_BYTES = 200 * 1024 * 1024;
+export const TEMPLATE_STORE_MAX_SUBMISSION_BYTES = 600 * 1024 * 1024;
+
+interface RenderArtifact {
+  outputId: string;
+  jobId?: string;
+  fileId?: string;
+  status: 'pending' | 'rendering' | 'completed' | 'deleted';
+  sha256?: string;
+  bytes?: number;
+  mime?: string;
+  storageProviderId?: string | null;
+  storagePath?: string;
+}
+
+const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const metadataOf = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+const errorBody = async (response: Awaited<ReturnType<TemplateStoreService['request']>>) => {
+  const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+  return {
+    code: typeof body.error === 'string' ? body.error : `http_${response.status}`,
+    message: typeof body.error_description === 'string'
+      ? body.error_description
+      : 'The store refused this submission',
+  };
+};
+
+@Injectable()
+export class TemplateStoreSubmissionService {
+  private readonly _logger = new Logger(TemplateStoreSubmissionService.name);
+  private readonly _active = new Set<string>();
+
+  constructor(
+    private readonly _repository: TemplateStoreRepository,
+    private readonly _store: TemplateStoreService,
+    private readonly _designs: DesignService,
+    private readonly _designerDocs: DesignerDocService,
+    private readonly _files: FileService,
+    private readonly _storage: StorageService,
+    private readonly _exports: DesignExportService,
+    private readonly _video: VideoRenderService
+  ) {}
+
+  private limits() {
+    const part = Number(process.env.TEMPLATE_STORE_MAX_PART_BYTES) || TEMPLATE_STORE_MAX_PART_BYTES;
+    const total = Number(process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES) || TEMPLATE_STORE_MAX_SUBMISSION_BYTES;
+    return { part, total };
+  }
+
+  async options(org: Organization, language?: string) {
+    const headers = language ? { 'accept-language': language } : undefined;
+    const [termsResponse, categoriesResponse] = await Promise.all([
+      this._store.request(org.id, '/templates/terms', { headers }),
+      this._store.request(org.id, '/templates/categories', { headers }),
+    ]);
+    if (!termsResponse.ok || !categoriesResponse.ok) throw new BadRequestException('Store listing options are unavailable');
+    return { terms: await termsResponse.json(), categories: await categoriesResponse.json() };
+  }
+
+  async tags(org: Organization, query = '') {
+    const response = await this._store.request(org.id, `/templates/tags?q=${encodeURIComponent(query.slice(0, 100))}`);
+    if (!response.ok) throw new BadRequestException('Store tag suggestions are unavailable');
+    return response.json();
+  }
+
+  async create(
+    org: Organization,
+    user: User,
+    body: CreateTemplateStoreSubmissionDto,
+    expectedMode: 'image' | 'video',
+    ensureVideoAllowance?: () => Promise<void>
+  ) {
+    const pairing = await this._repository.findPairing(org.id);
+    if (!pairing || pairing.needsRepair || !pairing.scopes.split(/\s+/).includes('templates:publish')) {
+      throw new BadRequestException({ error: 'pairing_repair_required' });
+    }
+    const design = await this._designs.getDesign(org.id, body.designId);
+    if (!design) throw new NotFoundException('Design not found');
+    const doc = this._designerDocs.validate(design.doc);
+    if (doc.mode !== expectedMode) throw new BadRequestException(`This design requires the ${doc.mode} submission route`);
+    const termsResponse = await this._store.request(org.id, '/templates/terms');
+    if (!termsResponse.ok) throw new BadRequestException('Store terms are unavailable');
+    const terms = await termsResponse.json() as any;
+    if (terms.sellerAgreement?.version !== body.sellerAgreementVersion) {
+      throw new BadRequestException({ error: 'invalid_terms', error_description: 'Accept the current Seller Agreement before submitting' });
+    }
+
+    const { part, total } = this.limits();
+    let sourceBytes = Buffer.byteLength(JSON.stringify(doc));
+    for (const fileId of collectDocFileIds(doc)) {
+      const file = await this._files.getFileById(org.id, fileId);
+      if (!file) throw new BadRequestException({ error: 'asset_missing', error_description: 'A referenced media file is missing' });
+      sourceBytes += file.fileSize || 0;
+      if ((file.fileSize || 0) > part) throw new PayloadTooLargeException('A source media file exceeds the store part limit');
+    }
+    if (sourceBytes > total) throw new PayloadTooLargeException('The design assets exceed the store submission limit');
+
+    const outputs = doc.outputs || [];
+    const projected = outputs.reduce((sum, output: any) => {
+      if (doc.mode !== 'video') return sum;
+      const seconds = Math.max(1, Number(output.durationMs || 10000) / 1000);
+      const bitrate = Number(output.bitrateKbps || 8000);
+      return sum + Math.ceil(seconds * bitrate * 1000 / 8 * 1.08);
+    }, 0);
+    if (doc.mode === 'video' && (sourceBytes + projected > total || outputs.some((output: any) => {
+      const seconds = Math.max(1, Number(output.durationMs || 10000) / 1000);
+      return Math.ceil(seconds * Number(output.bitrateKbps || 8000) * 1000 / 8 * 1.08) > part;
+    }))) {
+      throw new PayloadTooLargeException('The projected video exports exceed the store size limits');
+    }
+    const activeArtifacts = await this._repository.activeArtifactSubmissions(org.id);
+    const activeBytes = activeArtifacts.reduce((sum, item) => {
+      const renderBytes = (item.renders as unknown as RenderArtifact[]).reduce((renderSum, render) => renderSum + (render.bytes || 0), 0);
+      return sum + item.archiveBytes + renderBytes;
+    }, 0);
+    if (activeBytes + sourceBytes + projected > total) {
+      throw new PayloadTooLargeException('Another active submission is using this organization’s temporary artifact allowance');
+    }
+
+    const metadata = {
+      sellerAgreementVersion: body.sellerAgreementVersion,
+      name: body.name,
+      ...(body.description === undefined ? {} : { description: body.description }),
+      categories: body.categories,
+      ...(body.tags === undefined ? {} : { tags: body.tags }),
+      offers: body.offers,
+      submitter: { sub: user.id },
+    };
+    const renders: RenderArtifact[] = doc.mode === 'video'
+      ? outputs.map((output: any) => ({ outputId: output.id, status: 'pending' }))
+      : [];
+    const submission = await this._repository.createSubmission({
+      organizationId: org.id,
+      designId: design.id,
+      submittedByUserId: user.id,
+      sourceName: design.name,
+      sourceDoc: doc as object,
+      metadataJson: JSON.stringify(metadata),
+      sellerAgreementVersion: body.sellerAgreementVersion,
+      idempotencyKey: randomUUID(),
+      mode: doc.mode,
+      renders: renders as object[],
+      expiresAt: new Date(Date.now() + (doc.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+    });
+    if (doc.mode === 'video') await this.reserveRenders(submission, ensureVideoAllowance);
+    await this.dispatch(submission.id);
+    const current = await this._repository.findSubmission(org.id, submission.id);
+    return this.present(current || submission, org);
+  }
+
+  private async dispatch(id: string) {
+    if (isInngestEnabled()) {
+      await inngest.send({
+        name: TEMPLATE_STORE_SUBMIT_EVENT,
+        data: { submissionId: id },
+        id: `template-store-submit-${id}-${Math.floor(Date.now() / 60_000)}`,
+      });
+    }
+  }
+
+  async processPending() {
+    for (const cleanup of await this._repository.cleanupPendingSubmissions()) {
+      await this.cleanup(cleanup.organizationId, cleanup.id, cleanup.status);
+    }
+    for (const expired of await this._repository.expiredSubmissions()) {
+      await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
+    }
+    const pending = await this._repository.pendingSubmissions();
+    if (isInngestEnabled()) {
+      for (const submission of pending) await this.dispatch(submission.id);
+      return { dispatched: pending.length, processed: 0 };
+    }
+    let processed = 0;
+    for (const submission of pending) {
+      await this.processOne(submission.id, true);
+      processed++;
+    }
+    return { dispatched: 0, processed };
+  }
+
+  async processOne(id: string, inline = false) {
+    if (this._active.has(id)) return;
+    this._active.add(id);
+    const key = `template-store:submission-run:${id}`;
+    const token = randomUUID();
+    const claimed = await ioRedis.set(key, token, 'EX', inline ? 600 : 1900, 'NX');
+    if (claimed !== 'OK') {
+      this._active.delete(id);
+      return;
+    }
+    try {
+      await this.advanceOne(id, inline);
+    } finally {
+      this._active.delete(id);
+      if (await ioRedis.get(key) === token) await ioRedis.del(key);
+    }
+  }
+
+  private async advanceOne(id: string, inline: boolean) {
+    const current = await this._repository.pendingSubmissions(100);
+    const summary = current.find((item) => item.id === id);
+    const submission = summary || await this.findById(id);
+    if (!submission || submission.storeTemplateId) return;
+    if (['queued', 'rendering', 'awaiting_credits'].includes(submission.status) && submission.mode === 'video') {
+      await this.reconcileRenders(submission);
+      return;
+    }
+    if (submission.status === 'queued' || submission.status === 'packaging') {
+      await this.package(submission);
+      return;
+    }
+    if (['ready', 'uncertain', 'uploading'].includes(submission.status)) {
+      await this.upload(submission, inline);
+    }
+  }
+
+  private async findById(id: string) {
+    const rows = await this._repository.pendingSubmissions(100);
+    return rows.find((row) => row.id === id) || null;
+  }
+
+  private async reserveRenders(submission: any, ensureAllowance?: () => Promise<void>) {
+    const doc = submission.sourceDoc as DesignerDoc;
+    let renders = submission.renders as RenderArtifact[];
+    for (const [index, render] of renders.entries()) {
+      if (render.jobId) continue;
+      try {
+        if (!ensureAllowance) throw new Error('Video-export allowance must be rechecked');
+        await ensureAllowance();
+        const output = doc.outputs.find((candidate: any) => candidate.id === render.outputId);
+        if (!output) throw new Error('A video output is missing');
+        const job = await this._video.enqueueRender(submission.organizationId, {
+          composition: output,
+          outputIndex: doc.outputs.indexOf(output),
+          format: 'mp4',
+          scale: 1,
+          templateStoreSubmissionId: submission.id,
+        });
+        renders = renders.map((item, itemIndex) => itemIndex === index ? { ...item, jobId: job.id, status: 'rendering' } : item);
+        await this._repository.updateSubmission(submission.organizationId, submission.id, { status: 'rendering', renders });
+      } catch {
+        await this._repository.updateSubmission(submission.organizationId, submission.id, {
+          status: 'awaiting_credits',
+          errorCode: 'video_export_allowance',
+          errorMessage: 'Video-export allowance is unavailable. Resume after renewing the allowance.',
+        });
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async reconcileRenders(submission: any) {
+    let renders = submission.renders as RenderArtifact[];
+    if (renders.some((render) => !render.jobId && render.status !== 'deleted')) {
+      await this._repository.updateSubmission(submission.organizationId, submission.id, {
+        status: 'awaiting_credits',
+        errorCode: 'video_export_allowance',
+        errorMessage: 'Resume from the selling flow to recheck video-export allowance before rendering missing outputs.',
+      });
+      return;
+    }
+    const { part, total } = this.limits();
+    let completedBytes = 0;
+    for (const [index, render] of renders.entries()) {
+      if (!render.jobId || render.status === 'pending' || render.status === 'rendering') {
+        if (!render.jobId) return;
+        const job = await this._video.getJob(submission.organizationId, render.jobId);
+        if (!job) return this.fail(submission, 'render_missing', 'A video render job is missing');
+        if (job.status === 'failed') {
+          await this._repository.updateSubmission(submission.organizationId, submission.id, {
+            status: 'awaiting_credits', errorCode: 'render_failed', errorMessage: job.error || 'A video render failed',
+          });
+          return;
+        }
+        if (job.status !== 'completed') return;
+        const file = await this._files.getSubmissionFileByJob(submission.organizationId, render.jobId);
+        if (!file) throw new BadRequestException('The completed submission render is missing');
+        const metadata = metadataOf(file.metadata);
+        const loaded = await this.readRender(submission.organizationId, {
+          ...render,
+          fileId: file.id,
+          storageProviderId: typeof metadata.storageProviderId === 'string' ? metadata.storageProviderId : null,
+          storagePath: file.path,
+        });
+        const next: RenderArtifact = {
+          ...render,
+          fileId: file.id,
+          status: 'completed',
+          sha256: hash(loaded.bytes),
+          bytes: loaded.bytes.length,
+          mime: 'video/mp4',
+          storageProviderId: typeof metadata.storageProviderId === 'string' ? metadata.storageProviderId : null,
+          storagePath: file.path,
+        };
+        if (next.bytes! > part || completedBytes + next.bytes! > total) {
+          return this.fail(submission, 'submission_too_large', 'A finished video render exceeds the store size limits');
+        }
+        completedBytes += next.bytes!;
+        renders = renders.map((item, itemIndex) => itemIndex === index ? next : item);
+        await this._repository.updateSubmission(submission.organizationId, submission.id, { renders });
+      } else if (render.status === 'completed') {
+        completedBytes += render.bytes || 0;
+      }
+    }
+    if (renders.every((render) => render.status === 'completed')) await this.package({ ...submission, renders });
+  }
+
+  private async package(submission: any) {
+    const claim = await this._repository.claimSubmission(
+      submission.organizationId,
+      submission.id,
+      ['queued', 'rendering', 'packaging'],
+      'packaging'
+    );
+    if (!claim.count && submission.status !== 'packaging') return;
+    try {
+      const built = await this._exports.buildBundleForDoc(
+        submission.organizationId,
+        submission.id,
+        submission.sourceName,
+        submission.sourceDoc as DesignerDoc
+      );
+      const renders = submission.renders as RenderArtifact[];
+      const renderBytes = renders.reduce((sum, render) => sum + (render.bytes || 0), 0);
+      const { part, total } = this.limits();
+      if (built.bytes.length > part || built.bytes.length + renderBytes > total) {
+        return this.fail(submission, 'submission_too_large', 'The design package exceeds the store size limits');
+      }
+      const adapter = await this._storage.getLocalAdapterForOrg(submission.organizationId, true);
+      const path = await adapter.writeBuffer(built.bytes, 'application/zip');
+      await this._repository.updateSubmission(submission.organizationId, submission.id, {
+        status: 'ready', archivePath: path, archiveSha256: hash(built.bytes), archiveBytes: built.bytes.length,
+      });
+      if (isInngestEnabled()) await this.dispatch(submission.id);
+    } catch (error) {
+      await this.fail(submission, 'packaging_failed', (error as Error).message || 'Could not build the design package');
+    }
+  }
+
+  private async readRender(orgId: string, render: RenderArtifact) {
+    if (!render.fileId) throw new BadRequestException('A submission render has no File id');
+    const file = await this._files.getFileById(orgId, render.fileId);
+    if (!file || metadataOf(file.metadata).internal !== 'design-submission') {
+      throw new NotFoundException('Submission render not found');
+    }
+    const candidates: Array<{ adapter: any; path: string }> = [];
+    const current = await this._storage.resolveAdapterForFolder(file.folderId, orgId);
+    candidates.push({ adapter: current, path: file.path });
+    if (render.storageProviderId) {
+      const recorded = await this._storage.getAdapter(render.storageProviderId, orgId);
+      candidates.push({ adapter: recorded, path: render.storagePath || file.path });
+    }
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const key = `${candidate.adapter.type}:${candidate.path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const bytes = await candidate.adapter.readFile(candidate.path);
+        if (render.sha256 && hash(bytes) !== render.sha256) throw new BadRequestException('A submission render changed after it was frozen');
+        return { ...candidate, bytes, file };
+      } catch (error) {
+        if (error instanceof BadRequestException) throw error;
+      }
+    }
+    throw new NotFoundException('Submission render bytes are unavailable in current and recorded storage');
+  }
+
+  private async upload(submission: any, inline: boolean) {
+    if (submission.status === 'uploading' && Date.now() - submission.updatedAt.getTime() < 5 * 60_000) return;
+    const claim = await this._repository.claimSubmission(
+      submission.organizationId,
+      submission.id,
+      ['ready', 'uncertain', 'uploading'],
+      'uploading'
+    );
+    if (!claim.count) return;
+    const controller = new AbortController();
+    const configuredTimeout = Number(inline ? process.env.TEMPLATE_STORE_INLINE_UPLOAD_TIMEOUT_MS : process.env.TEMPLATE_STORE_UPLOAD_TIMEOUT_MS);
+    const timeoutMs = inline
+      ? Math.min(5 * 60_000, configuredTimeout > 0 ? configuredTimeout : 5 * 60_000)
+      : configuredTimeout > 0 ? configuredTimeout : 30 * 60_000;
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const archiveAdapter = await this._storage.getLocalAdapterForOrg(submission.organizationId, true);
+      const archive = await archiveAdapter.readFile(submission.archivePath);
+      if (hash(archive) !== submission.archiveSha256) throw new BadRequestException('The design archive changed after it was frozen');
+      const renders: Array<{ render: RenderArtifact; bytes: Buffer }> = [];
+      for (const render of submission.renders as RenderArtifact[]) {
+        renders.push({ render, bytes: (await this.readRender(submission.organizationId, render)).bytes });
+      }
+      const form = new FormData();
+      form.append('metadata', submission.metadataJson, { contentType: 'application/json' });
+      form.append('file', archive, { filename: `${submission.sourceName}.pdesign`, contentType: 'application/zip', knownLength: archive.length });
+      for (const { render, bytes } of renders) {
+        form.append('renders', bytes, { filename: `${render.outputId}.mp4`, contentType: 'video/mp4', knownLength: bytes.length });
+      }
+      const response = await this._store.request(submission.organizationId, '/templates', {
+        method: 'POST',
+        headers: { ...form.getHeaders(), 'idempotency-key': submission.idempotencyKey },
+        body: form as any,
+        timeoutMs: 0,
+        signal: controller.signal,
+      });
+      if (response.status === 202) {
+        const body = await response.json() as any;
+        await this._repository.updateSubmission(submission.organizationId, submission.id, {
+          storeTemplateId: body.id,
+          status: body.status || 'submitted',
+          errorCode: null,
+          errorMessage: body.processingError || null,
+          nextAttemptAt: null,
+        });
+        await this.cleanup(submission.organizationId, submission.id, body.status || 'submitted');
+        return;
+      }
+      if (response.status === 401 || response.status === 403) {
+        await this._repository.updateSubmission(submission.organizationId, submission.id, {
+          status: 'ready', errorCode: 'pairing_repair_required', errorMessage: 'Reconnect the store and retry this submission',
+        });
+        return;
+      }
+      const refusal = await errorBody(response);
+      await this.fail(submission, refusal.code, refusal.message);
+    } catch (error) {
+      if (error instanceof BadRequestException || error instanceof NotFoundException) {
+        await this.fail(submission, 'artifact_invalid', (error as Error).message);
+        return;
+      }
+      const delay = Math.min(60, 2 ** Math.min(submission.attempts, 6));
+      await this._repository.updateSubmission(submission.organizationId, submission.id, {
+        status: 'uncertain',
+        errorCode: 'upload_outcome_unknown',
+        errorMessage: 'The upload outcome is unknown. Retry will send the exact same files and idempotency key.',
+        nextAttemptAt: new Date(Date.now() + delay * 1000),
+        expiresAt: new Date(Date.now() + 7 * 24 * 3600 * 1000),
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private async fail(submission: any, code: string, message: string) {
+    await this._repository.updateSubmission(submission.organizationId, submission.id, {
+      status: 'failed', errorCode: code, errorMessage: message.slice(0, 1000), nextAttemptAt: null,
+    });
+    await this.cleanup(submission.organizationId, submission.id, 'failed');
+  }
+
+  private async cleanup(orgId: string, id: string, status: string) {
+    const submission = await this._repository.findSubmission(orgId, id);
+    if (!submission) return;
+    try {
+      if (submission.archivePath) {
+        const adapter = await this._storage.getLocalAdapterForOrg(orgId, true);
+        await adapter.removeFile(submission.archivePath);
+      }
+      const retained = submission.renders as unknown as RenderArtifact[];
+      for (const render of retained) {
+        if (!render.fileId || render.status === 'deleted') continue;
+        let deleted = false;
+        try {
+          const loaded = await this.readRender(orgId, render);
+          await loaded.adapter.removeFile(loaded.path);
+          deleted = true;
+        } catch (error) {
+          if (error instanceof NotFoundException) deleted = true;
+        }
+        if (deleted) {
+          try {
+            await this._files.hardDeleteFileRecord(orgId, render.fileId);
+            render.status = 'deleted';
+          } catch {
+            deleted = false;
+          }
+        }
+      }
+      await this._repository.updateSubmission(orgId, id, {
+        status,
+        archivePath: null,
+        archiveSha256: null,
+        archiveBytes: 0,
+        renders: retained,
+        errorCode: retained.some((render) => render.fileId && render.status !== 'deleted')
+          ? 'cleanup_pending'
+          : status === 'failed' ? submission.errorCode : null,
+      });
+    } catch (error) {
+      this._logger.warn(`Submission ${id} cleanup will be retried: ${(error as Error).message}`);
+      await this._repository.updateSubmission(orgId, id, { errorCode: 'cleanup_pending' });
+    }
+  }
+
+  private present(submission: any, org: Organization) {
+    return {
+      id: submission.id,
+      designId: submission.designId,
+      name: JSON.parse(submission.metadataJson).name,
+      metadata: JSON.parse(submission.metadataJson),
+      mode: submission.mode,
+      status: submission.status,
+      renders: (submission.renders as unknown as RenderArtifact[]).map((render) => ({
+        outputId: render.outputId,
+        status: render.status,
+        bytes: render.bytes || 0,
+      })),
+      storeTemplateId: submission.storeTemplateId,
+      processingError: submission.errorMessage,
+      errorCode: submission.errorCode,
+      attempts: submission.attempts,
+      createdAt: submission.createdAt,
+      storeOrigin: this._store.storeOrigin(),
+      organizationId: org.id,
+    };
+  }
+
+  async get(org: Organization, id: string, enrich = true) {
+    let submission = await this._repository.findSubmission(org.id, id);
+    if (!submission) throw new NotFoundException('Submission not found');
+    if (enrich && submission.storeTemplateId) {
+      const response = await this._store.request(org.id, `/templates/${submission.storeTemplateId}`);
+      if (response.ok) {
+        const state = await response.json() as any;
+        submission = await this._repository.updateSubmission(org.id, id, {
+          status: state.status,
+          errorMessage: state.processingError || null,
+        });
+      }
+      if (['rejected', 'suspended', 'delisted', 'deleted', 'live'].includes(submission.status)) {
+        for (let page = 0; page <= 400; page++) {
+          const listResponse = await this._store.request(org.id, `/templates?page=${page}`);
+          if (!listResponse.ok) break;
+          const list = await listResponse.json() as any;
+          const found = (list.items || []).find((item: any) => item.id === submission.storeTemplateId);
+          if (found) return { ...this.present(submission, org), listing: found };
+          if (!list.hasMore) break;
+        }
+      }
+    }
+    return this.present(submission, org);
+  }
+
+  async latest(org: Organization, designId: string) {
+    const submission = await this._repository.latestSubmission(org.id, designId);
+    if (!submission) return null;
+    return this.get(org, submission.id);
+  }
+
+  async retry(org: Organization, id: string, ensureVideoAllowance?: () => Promise<void>) {
+    const submission = await this._repository.findSubmission(org.id, id);
+    if (!submission) throw new NotFoundException('Submission not found');
+    if (submission.status === 'uncertain') {
+      await this._repository.updateSubmission(org.id, id, { status: 'ready', nextAttemptAt: null, expiresAt: new Date(Date.now() + 7 * 86400_000) });
+    } else if (submission.status === 'awaiting_credits') {
+      await this._repository.updateSubmission(org.id, id, { status: 'rendering', nextAttemptAt: null, expiresAt: new Date(Date.now() + 35 * 86400_000) });
+      const resumed = await this._repository.findSubmission(org.id, id);
+      await this.reserveRenders(resumed, ensureVideoAllowance);
+    } else {
+      throw new BadRequestException('Create a new intent after a terminal refusal');
+    }
+    await this.dispatch(id);
+    return this.get(org, id, false);
+  }
+
+  async cancel(org: Organization, id: string) {
+    const submission = await this._repository.findSubmission(org.id, id);
+    if (!submission) throw new NotFoundException('Submission not found');
+    if (submission.storeTemplateId) throw new BadRequestException('An accepted store submission cannot be cancelled locally');
+    await this.cleanup(org.id, id, 'cancelled');
+    return { cancelled: true };
+  }
+}

@@ -5,7 +5,8 @@ import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/
 export class TemplateStoreRepository {
   constructor(
     private _registration: PrismaRepository<'templateStoreRegistration'>,
-    private _pairing: PrismaRepository<'templateStorePairing'>
+    private _pairing: PrismaRepository<'templateStorePairing'>,
+    private _submission: PrismaRepository<'templateStoreSubmission'>
   ) {}
 
   findRegistration(storeOrigin: string) {
@@ -113,6 +114,90 @@ export class TemplateStoreRepository {
   deletePairing(orgId: string) {
     return this._pairing.model.templateStorePairing.deleteMany({
       where: { organizationId: orgId },
+    });
+  }
+
+  createSubmission(data: {
+    organizationId: string;
+    designId: string;
+    submittedByUserId: string;
+    sourceName: string;
+    sourceDoc: object;
+    metadataJson: string;
+    sellerAgreementVersion: string;
+    idempotencyKey: string;
+    mode: string;
+    renders: object[];
+    expiresAt: Date;
+  }) {
+    return this._submission.model.templateStoreSubmission.create({
+      data: { ...data, sourceDoc: data.sourceDoc as any, renders: data.renders as any },
+    });
+  }
+
+  findSubmission(orgId: string, id: string) {
+    return this._submission.model.templateStoreSubmission.findFirst({
+      where: { id, organizationId: orgId },
+    });
+  }
+
+  latestSubmission(orgId: string, designId: string) {
+    return this._submission.model.templateStoreSubmission.findFirst({
+      where: { organizationId: orgId, designId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  activeArtifactSubmissions(orgId: string) {
+    return this._submission.model.templateStoreSubmission.findMany({
+      where: {
+        organizationId: orgId,
+        storeTemplateId: null,
+        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
+      },
+      select: { archiveBytes: true, renders: true },
+    });
+  }
+
+  pendingSubmissions(limit = 20) {
+    return this._submission.model.templateStoreSubmission.findMany({
+      where: {
+        status: { in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'] },
+        OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }],
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  expiredSubmissions(now = new Date()) {
+    return this._submission.model.templateStoreSubmission.findMany({
+      where: {
+        status: { in: ['uncertain', 'awaiting_credits'] },
+        expiresAt: { not: null, lte: now },
+      },
+      take: 50,
+    });
+  }
+
+  cleanupPendingSubmissions() {
+    return this._submission.model.templateStoreSubmission.findMany({
+      where: { errorCode: 'cleanup_pending' },
+      take: 50,
+    });
+  }
+
+  updateSubmission(orgId: string, id: string, data: Record<string, unknown>) {
+    return this._submission.model.templateStoreSubmission.update({
+      where: { id, organizationId: orgId },
+      data: data as any,
+    });
+  }
+
+  claimSubmission(orgId: string, id: string, expected: string[], next: string) {
+    return this._submission.model.templateStoreSubmission.updateMany({
+      where: { id, organizationId: orgId, status: { in: expected } },
+      data: { status: next, attempts: { increment: 1 }, errorCode: null, errorMessage: null },
     });
   }
 }

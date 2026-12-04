@@ -164,3 +164,24 @@ describe('OrgImportRepository completion', () => {
     expect((updateMany.mock.calls[0] as any[])[0].where).toEqual({ id: 'job-1', kind: 'import', status: 'processing' });
   });
 });
+
+describe('OrgPortabilityRepository template-store artifacts', () => {
+  it('excludes submission renders from organization export File rows and assets', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({ file: { findMany } } as any);
+    await repository.files('org-1');
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [{
+          OR: [
+            { metadata: { path: ['internal'], equals: expect.anything() } },
+            { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+          ],
+        }],
+      },
+      orderBy: { id: 'asc' },
+    });
+  });
+});

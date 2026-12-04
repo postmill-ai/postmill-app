@@ -31,7 +31,7 @@ describe('TemplateStoreController', () => {
       complete: vi.fn(async () => ({ paired: true })),
       disconnect: vi.fn(async () => ({ disconnected: true })),
     };
-    const controller = new TemplateStoreController(service as any);
+    const controller = new TemplateStoreController(service as any, {} as any, {} as any);
     const org = { id: 'org-1', name: 'Acme' } as any;
     const user = { id: 'user-1' } as any;
 

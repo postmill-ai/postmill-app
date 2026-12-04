@@ -208,6 +208,7 @@ export class VideoRenderService {
       posterUrl?: string;
       posterTimeMs?: number;
       folderId?: string;
+      templateStoreSubmissionId?: string;
     },
   ) {
     const composition = body.composition || {};
@@ -258,6 +259,7 @@ export class VideoRenderService {
       posterUrl: body.posterUrl,
       posterTimeMs: body.posterTimeMs,
       folderId: body.folderId,
+      templateStoreSubmissionId: body.templateStoreSubmissionId,
       enqueuedAt: new Date().toISOString(),
     };
 
@@ -563,6 +565,8 @@ export class VideoRenderService {
       // background render it never asked for. A plain export files the
       // artifact into the folder the user picked in the export dialog.
       const isTemplatePreview = typeof input.templateId === 'string' && !!input.templateId;
+      const isStoreSubmission = typeof input.templateStoreSubmissionId === 'string' && !!input.templateStoreSubmissionId;
+      const isInternal = isTemplatePreview || isStoreSubmission;
       const metadata = {
         width: Math.round((renderComposition.width || 0) * scale),
         height: Math.round((renderComposition.height || 0) * scale),
@@ -571,19 +575,19 @@ export class VideoRenderService {
         provider: 'chromium-ffmpeg',
       };
 
-      if (!isTemplatePreview && input.posterUrl) {
+      if (!isInternal && input.posterUrl) {
         const poster = await this._fileService.getFileByPath(orgId, input.posterUrl);
         if (!poster || poster.type !== 'image') {
           throw new Error('Custom poster File is no longer available');
         }
       }
 
-      const ok = isTemplatePreview
+      const ok = isInternal
         ? await this._lifecycle.completeJobWithBuffer(
             job,
             videoBuffer,
             mimeType,
-            { ...metadata, internal: 'design-preview' },
+            { ...metadata, internal: isStoreSubmission ? 'design-submission' : 'design-preview' },
             undefined,
             undefined,
             { notify: false },

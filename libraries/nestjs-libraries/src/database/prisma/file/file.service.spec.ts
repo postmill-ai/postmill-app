@@ -288,7 +288,14 @@ describe('FileService — deleteFolder', () => {
     await service.deleteFolder('org-1', 'f1');
 
     expect(model.file.count).toHaveBeenCalledWith({
-      where: { folderId: 'f1', organizationId: 'org-1', deletedAt: null },
+      where: {
+        folderId: 'f1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: expect.arrayContaining([
+          { NOT: { metadata: { path: ['internal'], not: expect.anything() } } },
+        ]),
+      },
     });
     expect(model.fileFolder.delete).toHaveBeenCalled();
   });
