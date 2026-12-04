@@ -759,15 +759,22 @@ const DesignerContent: FC<
     }
   }, [toaster, store, getBrandViolationsNow, translate, designAutosave]);
 
+  const sellDesignDirtyRef = useRef(false);
+  const onSellDesignDirtyChange = useCallback((dirty: boolean) => {
+    sellDesignDirtyRef.current = dirty;
+  }, []);
   const openSellDesign = useCallback(() => {
     const preview = captureStageThumbnail(900);
+    sellDesignDirtyRef.current = false;
     modals.openModal({
       removeLayout: true,
+      askClose: () => sellDesignDirtyRef.current,
       children: (close: () => void) => (
         <SellDesignDialog
           store={store}
           initialPreview={preview}
           onClose={close}
+          onDirtyChange={onSellDesignDirtyChange}
           saveDesign={async () => {
             await handleSave();
             const current = store.getState();
@@ -776,7 +783,7 @@ const DesignerContent: FC<
         />
       ),
     });
-  }, [handleSave, modals, store]);
+  }, [handleSave, modals, onSellDesignDirtyChange, store]);
 
   const handleSaveAsTemplate = useCallback(async () => {
     const s = store.getState();

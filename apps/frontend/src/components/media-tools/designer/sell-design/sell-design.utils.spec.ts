@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { categoryBreadcrumbs, sellerNetCents, toggleCategory, validateOfferDrafts, type StoreTerms } from './sell-design.utils';
+import { categoryBreadcrumbs, sellerNetCents, sellPreflightIssue, toggleCategory, validateOfferDrafts, type SellDesignPreflight, type StoreTerms } from './sell-design.utils';
 
 const categories = [
   { slug: 'industries', name: 'Industries', parent: null, depth: 0 },
@@ -60,5 +60,29 @@ describe('sell design offers', () => {
   it('calculates seller earnings in integer cents', () => {
     expect(sellerNetCents(1200, 2000)).toBe(960);
     expect(sellerNetCents(0, 2000)).toBe(0);
+  });
+});
+
+describe('sell design preflight', () => {
+  const ready: SellDesignPreflight = {
+    jobReady: true,
+    docVersion: 17,
+    mode: 'video',
+    outputs: [{ id: 'output-1', width: 1080, height: 1920, pageCount: 1 }],
+    rights: { stock: false, customFonts: false, fontFamilies: [], externalHosts: [] },
+    missingAssets: [],
+    videoExports: { required: 1, available: null },
+  };
+
+  it('allows an unknown allowance but rejects a known shortfall', () => {
+    expect(sellPreflightIssue(ready)).toBeNull();
+    expect(sellPreflightIssue({ ...ready, videoExports: { required: 1, available: 1 } })).toBeNull();
+    expect(sellPreflightIssue({ ...ready, videoExports: { required: 2, available: 1 } })).toBe('video_allowance');
+  });
+
+  it('rejects unfinished jobs and missing assets in every mode', () => {
+    expect(sellPreflightIssue({ ...ready, jobReady: false })).toBe('job_not_ready');
+    expect(sellPreflightIssue({ ...ready, missingAssets: ['hero.png'] })).toBe('missing_assets');
+    expect(sellPreflightIssue({ ...ready, mode: 'image', videoExports: { required: 1, available: 0 } })).toBeNull();
   });
 });

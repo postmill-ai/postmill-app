@@ -30,6 +30,40 @@ export interface OfferDraft {
   editionLimit: string;
 }
 
+export interface SellDesignPreflight {
+  jobReady: boolean;
+  jobError?: string;
+  docVersion: number;
+  mode: 'image' | 'video';
+  outputs: Array<{
+    id: string;
+    name?: string;
+    formatId?: string;
+    width: number;
+    height: number;
+    pageCount: number;
+  }>;
+  rights: {
+    stock: boolean;
+    customFonts: boolean;
+    fontFamilies: string[];
+    externalHosts: string[];
+  };
+  missingAssets: string[];
+  videoExports: { required: number; available: number | null };
+}
+
+export const sellPreflightIssue = (preflight: SellDesignPreflight) => {
+  if (!preflight.jobReady) return 'job_not_ready';
+  if (preflight.missingAssets.length > 0) return 'missing_assets';
+  if (
+    preflight.mode === 'video' &&
+    preflight.videoExports.available !== null &&
+    preflight.videoExports.available < preflight.videoExports.required
+  ) return 'video_allowance';
+  return null;
+};
+
 export const categoryBreadcrumbs = (categories: StoreCategory[]) => {
   const bySlug = new Map(categories.map((category) => [category.slug, category]));
   const labels = new Map<string, string>();

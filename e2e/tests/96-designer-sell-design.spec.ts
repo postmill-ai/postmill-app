@@ -20,11 +20,34 @@ const doc = {
     children: [{ id: 'text-1', type: 'text', text: 'Summer Sale', x: 40, y: 40, width: 300, height: 100, rotation: 0, opacity: 1, locked: false, hidden: false, fontFamily: 'Arial', fontSize: 32, fill: '#111111' }],
   }],
 };
+const preflight = {
+  jobReady: true,
+  docVersion: 13,
+  mode: 'image',
+  outputs: [{ id: 'output-instagram', formatId: 'ig-post', name: 'Instagram', width: 400, height: 400, pageCount: 1 }],
+  rights: { stock: false, customFonts: false, fontFamilies: [], externalHosts: [] },
+  missingAssets: [],
+  videoExports: { required: 0, available: null },
+};
+const makeSubmission = (status: string, name = 'Summer Sale') => ({
+  id: 'submission-1', status, name, storeOrigin: 'https://templates.postmill.ai',
+  ...(status === 'pending_review' ? { storeTemplateId: 'store-template-1' } : {}), renders: [],
+});
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-async function installMocks(page: Page) {
-  const state = { submission: null as any };
+async function installMocks(page: Page, options: {
+  latest?: ReturnType<typeof makeSubmission> | null;
+  followLatest?: boolean;
+  beforeSubmitResponse?: () => Promise<void>;
+} = {}) {
+  const state = {
+    submission: null as any,
+    submissions: [] as any[],
+    latest: options.latest === undefined ? null : options.latest,
+    submissionReads: 0,
+    preflightReads: 0,
+  };
   await page.route('**/*', async (route) => {
     const request = route.request();
     const method = request.method();
@@ -59,12 +82,26 @@ async function installMocks(page: Page) {
       },
       categories: { categories: [{ slug: 'industries', name: 'Industries', parent: null, depth: 0 }, { slug: 'coffee', name: 'Coffee Shops', parent: 'industries', depth: 1 }], limits: { perTree: 5 } },
     });
-    if (method === 'GET' && pathname === `/template-store/designs/${DESIGN_ID}/latest`) return route.fulfill({ status: 200, body: '' });
+    if (method === 'GET' && pathname === `/template-store/designs/${DESIGN_ID}/preflight`) {
+      state.preflightReads += 1;
+      return json(route, preflight);
+    }
+    if (method === 'GET' && pathname === `/template-store/designs/${DESIGN_ID}/latest`) {
+      return state.latest ? json(route, state.latest) : route.fulfill({ status: 200, body: '' });
+    }
     if (method === 'POST' && pathname === '/template-store/submissions/image') {
       state.submission = request.postDataJSON();
-      return json(route, { id: 'submission-1', status: 'queued', name: state.submission.name, storeOrigin: 'https://templates.postmill.ai', renders: [] });
+      state.submissions.push(state.submission);
+      await options.beforeSubmitResponse?.();
+      state.latest = { ...makeSubmission('queued'), name: state.submission.name };
+      return json(route, state.latest);
     }
-    if (method === 'GET' && pathname === '/template-store/submissions/submission-1') return json(route, { id: 'submission-1', status: 'pending_review', name: state.submission?.name, storeOrigin: 'https://templates.postmill.ai', storeTemplateId: 'store-template-1', renders: [] });
+    if (method === 'GET' && pathname === '/template-store/submissions/submission-1') {
+      state.submissionReads += 1;
+      const status = options.followLatest && state.latest ? state.latest.status : 'pending_review';
+      state.latest = { ...makeSubmission(status), name: state.submission?.name || state.latest?.name || 'Summer Sale' };
+      return json(route, state.latest);
+    }
     if (url.origin === 'https://api.postmill.ai' || url.pathname.startsWith('/api/')) {
       return method === 'GET' ? json(route, {}) : json(route, { message: 'Unexpected API mutation blocked' }, 503);
     }
@@ -74,9 +111,7 @@ async function installMocks(page: Page) {
   return state;
 }
 
-test('production Designer sells a design through the complete intake and reaches pending review', async ({ page }) => {
-  test.skip(test.info().project.name !== 'chromium-production', 'Runs only in the production-build CI project');
-  const state = await installMocks(page);
+async function openDesigner(page: Page) {
   await page.context().addCookies([
     { name: 'auth', value: 'e2e-local-session', url: APP_ORIGIN },
     { name: 'mode', value: process.env.SELL_DESIGN_MODE || 'dark', url: APP_ORIGIN },
@@ -84,12 +119,38 @@ test('production Designer sells a design through the complete intake and reaches
   await page.goto(`/media/designer?designId=${DESIGN_ID}`);
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Summer Sale');
   await expect(page.locator('.konva-stage').first()).toBeVisible();
+}
+
+async function openSellDesign(page: Page) {
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Sell Design' }).click();
+}
+
+async function acceptAgreement(page: Page) {
+  await page.getByText(/I have read and accept the Seller Agreement/).locator('xpath=preceding-sibling::div[1]').click();
+}
+
+async function completeIntake(page: Page) {
+  await expect(page.getByRole('heading', { name: 'Tell shoppers what this design is for' })).toBeVisible();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Industries › Coffee Shops' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByPlaceholder('0.00').fill('12.00');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await acceptAgreement(page);
+}
+
+test('production Designer sells a design through the complete intake and reaches pending review', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-production', 'Runs only in the production-build CI project');
+  const state = await installMocks(page);
+  await openDesigner(page);
 
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await expect(page.getByRole('menuitem').last()).toHaveText('Sell Design');
   await capture(page, '01-export-menu');
   await page.getByRole('menuitem', { name: 'Sell Design' }).click();
   await expect(page.getByRole('heading', { name: 'Tell shoppers what this design is for' })).toBeVisible();
+  expect(state.preflightReads).toBeGreaterThan(0);
   await capture(page, '02-details');
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByRole('button', { name: 'Industries › Coffee Shops' }).click();
@@ -100,7 +161,7 @@ test('production Designer sells a design through the complete intake and reaches
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByText('Standard licence $12.00')).toBeVisible();
   await capture(page, '05-review');
-  await page.getByRole('button', { name: /I have read and accept/ }).click();
+  await acceptAgreement(page);
   await page.getByRole('button', { name: 'Submit for review' }).click();
 
   await expect(page.getByRole('heading', { name: 'Your design is pending review' })).toBeVisible();
@@ -110,4 +171,70 @@ test('production Designer sells a design through the complete intake and reaches
     designId: DESIGN_ID, name: 'Summer Sale', categories: ['coffee'], sellerAgreementVersion: 'a1',
     offers: [{ licenseType: 'non_exclusive', priceCents: 1200 }],
   });
+});
+
+test('production Designer prevents double-submit while the first request is pending', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-production', 'Runs only in the production-build CI project');
+  const state = await installMocks(page, {
+    beforeSubmitResponse: () => new Promise((resolve) => setTimeout(resolve, 1000)),
+  });
+  await openDesigner(page);
+  await openSellDesign(page);
+  await completeIntake(page);
+
+  const submit = page.getByRole('button', { name: 'Submit for review' });
+  await submit.dblclick();
+  await expect(submit).toBeDisabled();
+  await expect.poll(() => state.submissions.length).toBe(1);
+  await expect(page.getByRole('heading', { name: 'Your design is pending review' })).toBeVisible();
+  expect(state.submissions).toHaveLength(1);
+});
+
+test('production Designer resumes the latest pending submission after close and reopen', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-production', 'Runs only in the production-build CI project');
+  const state = await installMocks(page, { latest: makeSubmission('queued'), followLatest: true });
+  await openDesigner(page);
+  await openSellDesign(page);
+  await expect(page.getByRole('heading', { name: 'Preparing your design for review' })).toBeVisible();
+  await expect.poll(() => state.submissionReads).toBeGreaterThan(0);
+
+  await page.getByRole('button', { name: 'Close and continue in background' }).click();
+  state.latest = makeSubmission('pending_review');
+  await openSellDesign(page);
+  await expect(page.getByRole('heading', { name: 'Your design is pending review' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'View selling dashboard' })).toHaveAttribute('href', 'https://templates.postmill.ai/selling');
+  expect(state.submissions).toHaveLength(0);
+
+  const reads = state.submissionReads;
+  await page.waitForTimeout(2200);
+  expect(state.submissionReads).toBe(reads);
+});
+
+test('production Designer shows an unknown latest status without polling forever', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-production', 'Runs only in the production-build CI project');
+  const state = await installMocks(page, { latest: makeSubmission('archived') });
+  await openDesigner(page);
+  await openSellDesign(page);
+
+  await expect(page.getByRole('heading', { name: 'This listing has a new store status' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'View selling dashboard' })).toHaveAttribute('href', 'https://templates.postmill.ai/selling');
+  await page.waitForTimeout(2200);
+  expect(state.submissionReads).toBe(0);
+  expect(state.submissions).toHaveLength(0);
+});
+
+test('production Designer allows a new submission after cancellation without polling the old intent', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-production', 'Runs only in the production-build CI project');
+  const state = await installMocks(page, { latest: makeSubmission('cancelled') });
+  await openDesigner(page);
+  await openSellDesign(page);
+
+  const restart = page.getByRole('button', { name: 'Start a new submission' });
+  await expect(restart).toBeVisible();
+  await page.waitForTimeout(2200);
+  expect(state.submissionReads).toBe(0);
+  await restart.click();
+  await expect(page.getByRole('heading', { name: 'Tell shoppers what this design is for' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Listing name' })).toHaveValue('Summer Sale');
+  expect(state.submissions).toHaveLength(0);
 });
