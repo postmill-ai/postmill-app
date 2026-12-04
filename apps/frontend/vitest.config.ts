@@ -51,6 +51,7 @@ export default defineConfig({
       'src/components/settings/shortlinks/**/*.spec.{ts,tsx}',
       'src/components/settings/brand/**/*.spec.{ts,tsx}',
       'src/components/settings/comms/**/*.spec.{ts,tsx}',
+      'src/components/settings/template-store/**/*.spec.{ts,tsx}',
       'src/components/settings/ai/**/*.spec.{ts,tsx}',
       'src/components/settings/shared/kit/*.spec.{ts,tsx}',
       'src/components/settings/shared/kit/descriptors/**/*.spec.{ts,tsx}',

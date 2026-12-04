@@ -19,6 +19,12 @@ class MockRedis {
     return 1;
   }
 
+  async getdel(key: string) {
+    const value = this.data.get(key);
+    this.data.delete(key);
+    return value ?? null;
+  }
+
   async exists(key: string) {
     return this.data.has(key) ? 1 : 0;
   }

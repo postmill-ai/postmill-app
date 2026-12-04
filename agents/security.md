@@ -132,6 +132,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   configured issuer. `FEDERATION_ISSUER` remains the explicit override, followed by
   `NEXT_PUBLIC_OVERRIDE_BACKEND_URL`, `BACKEND_URL`, then `NEXT_PUBLIC_BACKEND_URL`.
 
+## Template store OAuth client
+
+- `TemplateStoreService` is the only pairing/token path. Registration covers all seven store scopes, while selling consent requests only `profile:read templates:publish`; registration eligibility never implies grant consent.
+- Instance registration secrets use `AuthService.fixedEncryption`; organization access/refresh tokens use `EncryptionService`. Neither route may return credentials to the browser. Redis OAuth state is CSPRNG-generated, PKCE-S256-bound, org/user-bound, one-time and ten-minute-lived.
+- Refresh uses a per-grant lock and conditional persisted rotation. Never retry an unread refresh outcome; mark the pairing for explicit repair. Store API 401/403 responses likewise surface repair rather than leaking tokens or retrying indefinitely.
+- `TEMPLATE_STORE_URL` and the effective federation trusted redirect list must agree on the exact store Postmill ID callback. `/settings/templates/callback` must retain its explicit pre-login proxy rule so a store code is never sent to the GitHub/Generic login exchange.
+
 ## Public design-share capabilities
 
 - Client preview URLs carry a `randomBytes(32)` token in `/share/design/<token>` and

@@ -116,6 +116,13 @@ export async function proxy(request: NextRequest) {
     );
   }
 
+  if (nextUrl.pathname === '/settings/templates/callback' && !authCookie) {
+    const target = nextUrl.pathname + nextUrl.search;
+    return NextResponse.redirect(
+      new URL(`/auth/login?returnUrl=${encodeURIComponent(target)}`, nextUrl.href)
+    );
+  }
+
   if (!nextUrl.pathname.startsWith('/auth') && !authCookie) {
     // Explicit pathname → login-provider map for OAuth callbacks carrying
     // state=login (channel-connect callbacks without state=login returned

@@ -9215,6 +9215,59 @@ paths:
           description: ""
       tags:
         - Organization portability
+  /template-store/status:
+    get:
+      operationId: TemplateStoreController_status
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      summary: Read the sanitized template-store connection for this organization
+      tags:
+        - Template store
+  /template-store/pairing/start:
+    post:
+      operationId: TemplateStoreController_start
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartTemplateStorePairingDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Template store
+  /template-store/pairing/complete:
+    post:
+      operationId: TemplateStoreController_complete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteTemplateStorePairingDto"
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Template store
+  /template-store/pairing/disconnect:
+    post:
+      operationId: TemplateStoreController_disconnect
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Template store
   /public/v1/upload:
     post:
       operationId: PublicIntegrationsController_uploadSimple
@@ -13791,6 +13844,29 @@ components:
           maxLength: 256
       required:
         - passphrase
+    StartTemplateStorePairingDto:
+      type: object
+      properties:
+        returnTo:
+          type: string
+          maxLength: 512
+    CompleteTemplateStorePairingDto:
+      type: object
+      properties:
+        state:
+          type: string
+          maxLength: 128
+        code:
+          type: string
+          maxLength: 2048
+        error:
+          type: string
+          maxLength: 128
+        errorDescription:
+          type: string
+          maxLength: 512
+      required:
+        - state
     UploadDto:
       type: object
       properties:
