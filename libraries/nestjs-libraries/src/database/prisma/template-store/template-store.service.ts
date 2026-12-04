@@ -480,7 +480,13 @@ export class TemplateStoreService {
         this._repository.findPairing(orgId),
         this._repository.findRegistration(this.storeOrigin()),
       ]);
-      if (!pairing || !registration || pairing.storeOrigin !== registration.storeOrigin || pairing.rotationVersion !== expectedVersion) {
+      if (!pairing || !registration || pairing.storeOrigin !== registration.storeOrigin) {
+        throw new BadRequestException({ error: 'pairing_repair_required' });
+      }
+      if (pairing.rotationVersion !== expectedVersion) {
+        if (!pairing.needsRepair && pairing.accessTokenExpiresAt.getTime() > Date.now() + 60_000) {
+          return this._encryption.decrypt(pairing.accessTokenEnc);
+        }
         throw new BadRequestException({ error: 'pairing_repair_required' });
       }
       let response: Awaited<ReturnType<typeof safeFetch>>;

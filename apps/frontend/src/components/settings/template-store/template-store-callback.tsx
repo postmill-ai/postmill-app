@@ -66,7 +66,7 @@ export const TemplateStoreCallback = () => {
         )}
         {result?.paired && (
           <>
-            <div className="mx-auto w-[42px] h-[42px] rounded-full bg-positive/10 text-positive flex items-center justify-center text-[22px]" aria-hidden="true">✓</div>
+            <div className="mx-auto w-[42px] h-[42px] rounded-full bg-positive/10 text-(--positive) flex items-center justify-center text-[22px]" aria-hidden="true">✓</div>
             <h1 className="mt-[18px] text-[22px] font-[650] text-textColor">{t('template_store_callback_success', 'Store connected')}</h1>
             <p className="mt-[8px] text-[13px] text-newTableText">{t('template_store_callback_success_description', '{{account}} can now receive design submissions from this workspace.', { account: result.accountName })}</p>
           </>

@@ -1349,8 +1349,6 @@ model TemplateStorePairing {
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
   organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-
-
 }
 
 // ── v3.8.10: 1:1 profile split from User ──

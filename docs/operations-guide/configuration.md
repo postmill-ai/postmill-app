@@ -255,8 +255,23 @@ Settings → Template Store pairs one organization with a Postmill Templates org
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `TEMPLATE_STORE_URL` | `https://templates.postmill.ai` | Public store origin. Runtime discovery determines the OAuth endpoints and versioned paired-API base; no API version is configured here |
+| `ALLOW_LOOPBACK_PUBLIC_URL` | `false` | Set to `true` only for production-mode loopback testing with an HTTP `TEMPLATE_STORE_URL`; public HTTP origins remain rejected |
 
 The exact `<TEMPLATE_STORE_URL>/auth/callback/postmill` must also appear in `FEDERATION_TRUSTED_REDIRECT_URIS`, or store sign-in cannot return to the store. The store must be able to reach `<FRONTEND_URL>/.well-known/postmill-identity`: a private or localhost install cannot pair with the public hosted store. Two local deployments may pair over loopback when their explicit loopback/SSRF settings permit it. The settings readiness screen reports both configuration requirements before opening consent.
+
+For a local store addressed as `http://localhost:<port>`, allow both IPv4 and IPv6 loopback because `localhost` may resolve to either:
+
+```dotenv
+SSRF_ALLOWED_PRIVATE_CIDRS=127.0.0.0/8,::1/128
+```
+
+For a local store addressed as `http://127.0.0.1:<port>`, allow only IPv4 loopback:
+
+```dotenv
+SSRF_ALLOWED_PRIVATE_CIDRS=127.0.0.0/8
+```
+
+When deliberately running this loopback-only acceptance setup with `NODE_ENV=production`, also set `ALLOW_LOOPBACK_PUBLIC_URL=true`. This permits HTTP only for the configured loopback store origin; it does not permit public HTTP origins or bypass the CIDR allowlist.
 
 ## Postmill ID federation
 

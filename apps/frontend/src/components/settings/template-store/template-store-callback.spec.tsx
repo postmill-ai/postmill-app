@@ -43,6 +43,8 @@ describe('TemplateStoreCallback', () => {
     expect(url).toBe('/template-store/pairing/complete');
     expect(JSON.parse(init.body)).toEqual({ state: 'store-state', code: 'store-code' });
     expect(await screen.findByText('Store connected')).toBeTruthy();
+    expect(screen.getByText('✓').classList.contains('text-(--positive)')).toBe(true);
+    expect(screen.getByText('✓').classList.contains('text-positive')).toBe(false);
   });
 
   it('forwards denial details and renders the dedicated wrong-organization recovery', async () => {

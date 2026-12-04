@@ -4,7 +4,8 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   redis: {
     data: new Map<string, string>(),
-    set: vi.fn(async (key: string, value: string) => {
+    set: vi.fn(async (key: string, value: string, ...args: (string | number)[]) => {
+      if (args.includes('NX') && mocks.redis.data.has(key)) return null;
       mocks.redis.data.set(key, value);
       return 'OK';
     }),
@@ -171,6 +172,18 @@ describe('TemplateStoreService pairing', () => {
     for (const call of mocks.fetch.mock.calls) expect(call[1].allowLoopbackHttp).toBe(true);
   });
 
+  it('does not enable loopback HTTP for the public store', async () => {
+    const { service } = makeService();
+    mocks.fetch.mockResolvedValue(response({ terms: [] }));
+
+    await service.request(org.id, '/templates/terms');
+
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      'https://templates.postmill.ai/api/v1/templates/terms',
+      expect.objectContaining({ allowLoopbackHttp: false })
+    );
+  });
+
   it('makes concurrent first registration single-winner in one process', async () => {
     const { service, repository } = makeService();
     repository.findRegistration.mockResolvedValue(null);
@@ -305,6 +318,53 @@ describe('TemplateStoreService pairing', () => {
     await expect(service.request(org.id, '/templates/terms')).rejects.toThrow('unknown outcome');
     expect(repository.markRepair).toHaveBeenCalledWith(org.id, 'refresh_unknown');
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a fresh healthy token persisted by another refresh worker', async () => {
+    const { service, repository, encryption } = makeService();
+    repository.findPairing
+      .mockResolvedValueOnce({ ...pairing, accessTokenExpiresAt: new Date(Date.now() - 1000) })
+      .mockResolvedValueOnce({
+        ...pairing,
+        accessTokenEnc: 'v2:winning-access',
+        refreshTokenEnc: 'v2:winning-refresh',
+        rotationVersion: pairing.rotationVersion + 1,
+      });
+    mocks.fetch.mockResolvedValue(response({ terms: [] }));
+
+    const result = await service.request(org.id, '/templates/terms');
+
+    expect(result.status).toBe(200);
+    expect(encryption.decrypt).toHaveBeenCalledWith('v2:winning-access');
+    expect(repository.rotateTokens).not.toHaveBeenCalled();
+    expect(repository.markRepair).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      'https://templates.postmill.ai/api/v1/templates/terms',
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer winning-access' }),
+      })
+    );
+  });
+
+  it.each([
+    ['expired', { accessTokenExpiresAt: new Date(Date.now() - 1000) }],
+    ['marked for repair', { needsRepair: true, repairReason: 'refresh_race' }],
+  ])('requires repair when the rotated pairing is %s', async (_state, changes) => {
+    const { service, repository } = makeService();
+    repository.findPairing
+      .mockResolvedValueOnce({ ...pairing, accessTokenExpiresAt: new Date(Date.now() - 1000) })
+      .mockResolvedValueOnce({
+        ...pairing,
+        ...changes,
+        rotationVersion: pairing.rotationVersion + 1,
+      });
+
+    await expect(service.request(org.id, '/templates/terms')).rejects.toMatchObject({
+      response: { error: 'pairing_repair_required' },
+    });
+    expect(repository.rotateTokens).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it('persists a rotated refresh token with the expected version', async () => {

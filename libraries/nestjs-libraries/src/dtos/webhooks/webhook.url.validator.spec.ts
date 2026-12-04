@@ -86,8 +86,9 @@ describe('SSRF IP blocking', () => {
     );
   });
 
-  it('allows loopback HTTP only through the explicit per-request store option', async () => {
+  it('allows loopback HTTP only with the explicit store option and a CIDR allowlist', async () => {
     await expect(isSafePublicHttpsUrl('http://127.0.0.1:4200/api')).resolves.toBe(false);
+    await expect(isSafePublicHttpsUrl('http://127.0.0.1:4200/api', { allowLoopbackHttp: true })).resolves.toBe(false);
     process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '127.0.0.0/8';
     await expect(isSafePublicHttpsUrl('http://127.0.0.1:4200/api', { allowLoopbackHttp: true })).resolves.toBe(true);
     await expect(isSafePublicHttpsUrl('http://example.com/api', { allowLoopbackHttp: true })).resolves.toBe(false);
