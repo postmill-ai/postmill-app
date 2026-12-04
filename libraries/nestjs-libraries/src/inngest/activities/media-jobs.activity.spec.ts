@@ -73,17 +73,6 @@ describe('MediaJobsActivity', () => {
     redisMock.get.mockReset().mockResolvedValue(null);
   });
 
-  it('runs the Nest fallback sweep only when Inngest is disabled', async () => {
-    const { activity, lifecycle } = makeActivity({ pending: [] });
-
-    await activity.processPendingMediaJobsInline();
-    expect(lifecycle.reclaimStaleLandingJobs).not.toHaveBeenCalled();
-
-    h.enabled = false;
-    await activity.processPendingMediaJobsInline();
-    expect(lifecycle.reclaimStaleLandingJobs).toHaveBeenCalledTimes(1);
-  });
-
   it('reclaims stale landing jobs at the start of the sweep', async () => {
     const { activity, lifecycle } = makeActivity({ pending: [] });
 

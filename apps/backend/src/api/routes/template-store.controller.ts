@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Param, Post, Query, ServiceUnavailableException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Organization, User } from '@prisma/client';
@@ -10,6 +10,7 @@ import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/da
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
+import { HealthService } from '@postmill-ai/backend/services/health.service';
 import { CreateTemplateStoreSubmissionDto, TemplateStoreTagQueryDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
 import {
   CompleteTemplateStorePairingDto,
@@ -22,17 +23,30 @@ export class TemplateStoreController {
   constructor(
     private readonly _templateStore: TemplateStoreService,
     private readonly _submissions: TemplateStoreSubmissionService,
-    private readonly _permissions: PermissionsService
+    private readonly _permissions: PermissionsService,
+    private readonly _health: HealthService
   ) {}
 
-  private async assertVideoExportAllowance(org: Organization) {
-    const ability = await this._permissions.check(
-      org.id,
-      org.createdAt,
-      'ADMIN',
-      [[AuthorizationActions.Create, Sections.VIDEO_EXPORTS]]
-    );
-    if (!ability.can(AuthorizationActions.Create, Sections.VIDEO_EXPORTS)) {
+  private async jobReadiness() {
+    try {
+      const { inngest } = await this._health.getHealth();
+      if (!inngest.useInngest) return { jobReady: false, jobError: 'Selling requires Inngest' };
+      if (!inngest.healthy) return { jobReady: false, jobError: 'Inngest is not ready' };
+      if (!inngest.eventApiReachable) return { jobReady: false, jobError: 'Inngest event API is unreachable' };
+      return { jobReady: true };
+    } catch {
+      return { jobReady: false, jobError: 'Inngest health is unavailable' };
+    }
+  }
+
+  private async assertJobsReady() {
+    const readiness = await this.jobReadiness();
+    if (!readiness.jobReady) throw new ServiceUnavailableException(readiness.jobError);
+  }
+
+  private async assertVideoExportAllowance(org: Organization, required = 1) {
+    const { available } = await this._permissions.getVideoExportAllowance(org.id, org.createdAt);
+    if (available !== null && available < required) {
       throw new BadRequestException('Video-export allowance exhausted');
     }
   }
@@ -89,7 +103,7 @@ export class TemplateStoreController {
   @RequirePermission('media', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   submitImage(@GetOrgFromRequest() org: Organization, @GetUserFromRequest() user: User, @Body() body: CreateTemplateStoreSubmissionDto) {
-    return this._submissions.create(org, user, body, 'image');
+    return this._submissions.create(org, user, body, 'image', undefined, () => this.assertJobsReady());
   }
 
   @Post('/submissions/video')
@@ -99,7 +113,24 @@ export class TemplateStoreController {
     [AuthorizationActions.Create, Sections.VIDEO_EXPORTS]
   )
   submitVideo(@GetOrgFromRequest() org: Organization, @GetUserFromRequest() user: User, @Body() body: CreateTemplateStoreSubmissionDto) {
-    return this._submissions.create(org, user, body, 'video', () => this.assertVideoExportAllowance(org));
+    return this._submissions.create(
+      org,
+      user,
+      body,
+      'video',
+      (required?: number) => this.assertVideoExportAllowance(org, required),
+      () => this.assertJobsReady()
+    );
+  }
+
+  @Get('/designs/:designId/preflight')
+  @RequirePermission('media', 'read')
+  async preflight(@GetOrgFromRequest() org: Organization, @Param('designId') designId: string) {
+    const readiness = await this.jobReadiness();
+    return this._submissions.preflight(org, designId, readiness, async () => {
+      const { available } = await this._permissions.getVideoExportAllowance(org.id, org.createdAt);
+      return available;
+    });
   }
 
   @Get('/designs/:designId/latest')

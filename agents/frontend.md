@@ -999,8 +999,13 @@ they try the provider/path recorded at completion. Only two misses count as abse
 After the store id is committed locally, and on definitive refusal, cancellation or expiry, cleanup removes
 bytes through the owning adapter and calls `FileRepository.hardDelete`—never soft delete/trash. Active
 artifacts are never cleaned. Uncertain uploads retain exact artifacts for seven days; `awaiting_credits`
-retains them for up to 35 days. The existing `media-jobs-poll` is the only recovery driver: event-enabled
-sweeps only redispatch; event-disabled sweeps advance inline with a five-minute upload cap.
+retains them for up to 35 days. Selling requires working Inngest (`USE_INNGEST=true` and an engine that
+can reach `/api/inngest`): the existing `media-jobs-poll` is the only recovery driver and only redispatches
+`template-store/submit`; there is no Nest inline cron fallback. Render reconciliation checks each job's
+readiness before packaging. A failed render is terminal and requires a new submission intent. Uploads stop
+after eight attempts with stable expiry and exponential backoff spanning about two hours. The buffered
+uploader holds the archive and renders in memory under a 600 MiB per-submission artifact cap at concurrency
+two, plus transient Undici Blob copies, so the cap is not a process-memory bound.
 
 ## Designer: Bulk Create
 

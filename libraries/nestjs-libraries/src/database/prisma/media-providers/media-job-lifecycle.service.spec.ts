@@ -438,7 +438,31 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       });
 
       expect(await service.processJob('job-1')).toBe('completed');
+      expect(mediaRepository.getFileById).toHaveBeenCalledWith('org-1', 'media-1');
       expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['ordinary', {}],
+      ['design-preview', { internal: 'design-preview' }],
+    ])('enqueues a thumbnail for the %s video', async (_label, metadata) => {
+      const { service, jobs, pollJob, mediaRepository, videoThumbnailService } = makeService();
+      jobs.set('job-1', makeJob());
+      mediaRepository.getFileById.mockResolvedValue({ metadata });
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+        metadata: {},
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(mediaRepository.getFileById).toHaveBeenCalledWith('org-1', 'media-1');
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
     });
 
     it('does not enqueue a video thumbnail for non-video operations', async () => {

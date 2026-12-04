@@ -1,5 +1,4 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { VideoRenderService, NO_CREDIT, computeRenderTimeoutMs } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
@@ -20,7 +19,7 @@ import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurre
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 
-// Polling fallback for async media generations (§11.2): the sweep selects pending
+// Inngest sweep for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
 // re-enqueued to the concurrency-capped `media/render` function. Never throws — a
 // sweep failure must not crash the workflow.
@@ -173,11 +172,6 @@ export class MediaJobsActivity {
     if (after.creditType !== NO_CREDIT) {
       await this._subscriptionService.recordCredit(org, 'video_export');
     }
-  }
-
-  @Cron('* * * * *', { name: 'media-jobs-poll-inline', timeZone: 'UTC' })
-  async processPendingMediaJobsInline() {
-    if (!isInngestEnabled()) await this.processPendingMediaJobs();
   }
 
   async processPendingMediaJobs(): Promise<{ processed: number; completed: number; failed: number }> {

@@ -4,6 +4,18 @@ import { createHash } from 'crypto';
 import { FormData } from 'undici';
 import { TemplateStoreSubmissionService } from './template-store-submission.service';
 
+const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: vi.fn(async (key: string) => {
+    if (lockState.held.has(key)) return null;
+    lockState.held.set(key, key);
+    return key;
+  }),
+  releaseLock: vi.fn(async (key: string, owner: string) => {
+    if (lockState.held.get(key) === owner) lockState.held.delete(key);
+  }),
+}));
+
 const archive = Buffer.from('exact-archive-bytes');
 const renderBytes = Buffer.from('exact-render-bytes');
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -77,6 +89,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const storage = {
     getLocalAdapterForOrg: vi.fn(async () => local),
     resolveAdapterForFolder: vi.fn(async () => local),
+    resolveAdapterForFolderWithConfigId: vi.fn(async () => ({ adapter: local, configId: null })),
     getAdapter: vi.fn(async () => bound),
   };
   const files = {
@@ -93,8 +106,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
   };
   const exports = { buildBundleForDoc: vi.fn(async () => ({ bytes: archive })) };
   const video = { enqueueRender: vi.fn(), getJob: vi.fn() };
+  const brands = { getCustomFonts: vi.fn(async () => []) };
   const designs = { getDesign: vi.fn() };
   const designerDocs = { validate: vi.fn((doc) => doc) };
+  const jobsReady = vi.fn(async () => undefined);
   const service = new TemplateStoreSubmissionService(
     repository as any,
     store as any,
@@ -103,12 +118,14 @@ function fixture(overrides: Record<string, unknown> = {}) {
     files as any,
     storage as any,
     exports as any,
-    video as any
+    video as any,
+    brands as any
   );
-  return { service, submission, repository, local, bound, storage, files, store, exports, video, designs, designerDocs };
+  return { service, submission, repository, local, bound, storage, files, store, exports, video, brands, designs, designerDocs, jobsReady };
 }
 
 beforeEach(() => {
+  lockState.held.clear();
   delete process.env.TEMPLATE_STORE_MAX_PART_BYTES;
   delete process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES;
 });
@@ -186,7 +203,7 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
     await expect(f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
       designId: 'design-1', name: 'Video', categories: ['coffee'], offers: [{ licenseType: 'non_exclusive', priceCents: 100 }],
       sellerAgreementVersion: 'agreement-1',
-    }, 'video')).rejects.toThrow('store submission limit');
+    }, 'video', undefined, f.jobsReady)).rejects.toThrow('store submission limit');
     expect(f.repository.createSubmission).not.toHaveBeenCalled();
     expect(f.video.enqueueRender).not.toHaveBeenCalled();
   });
@@ -212,9 +229,10 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
     await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
       designId: 'design-1', name: 'Video', categories: ['coffee'],
       offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
-    }, 'video', allowance);
+    }, 'video', allowance, f.jobsReady);
 
-    expect(allowance).toHaveBeenCalledTimes(2);
+    expect(allowance).toHaveBeenCalledTimes(3);
+    expect(allowance).toHaveBeenNthCalledWith(1, 2);
     expect(f.video.enqueueRender).toHaveBeenCalledTimes(2);
     expect(f.video.enqueueRender).toHaveBeenNthCalledWith(2, 'org-1', expect.objectContaining({
       outputIndex: 1,
@@ -298,6 +316,7 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     f.files.getSubmissionFileByJob
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ id: 'file-1', folderId: null, path: 'current.mp4', metadata: { internal: 'design-submission' } });
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'processing' });
 
     await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
     expect(f.submission.status).toBe('cancelled');
@@ -384,9 +403,265 @@ describe('TemplateStoreSubmissionService enqueue classification', () => {
 
     await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
       designId: 'design-1', name: 'Video', categories: ['coffee'], offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
-    } as any, 'video', vi.fn().mockResolvedValue(undefined));
+    } as any, 'video', vi.fn().mockResolvedValue(undefined), f.jobsReady);
 
     expect(f.submission.status).toBe('failed');
     expect(f.submission.errorCode).toBe('render_enqueue_failed');
+  });
+});
+
+
+describe('TemplateStoreSubmissionService reviewer regressions', () => {
+  it('removes render bytes from the recorded provider even when the current adapter reports success', async () => {
+    const f = fixture({
+      mode: 'video', status: 'ready',
+      renders: [{
+        outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes),
+        bytes: renderBytes.length, mime: 'video/mp4', storageProviderId: 'bound-provider', storagePath: 'bound.mp4',
+      }],
+    });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+    expect(f.local.removeFile).toHaveBeenCalledWith('missing-current.mp4');
+    expect(f.bound.removeFile).toHaveBeenCalledWith('bound.mp4');
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+  });
+
+  it('deduplicates by configuration id when same-type providers use the same path', async () => {
+    const f = fixture({
+      mode: 'video', status: 'ready', archivePath: null,
+      renders: [{
+        outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes),
+        bytes: renderBytes.length, mime: 'video/mp4', storageProviderId: 'bound-provider', storagePath: 'shared.mp4',
+      }],
+    });
+    f.local.type = 'S3';
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: 'folder-current', path: 'shared.mp4', fileSize: renderBytes.length,
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+    f.storage.resolveAdapterForFolderWithConfigId.mockResolvedValue({ adapter: f.local, configId: 'current-provider' });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+    expect(f.local.removeFile).toHaveBeenCalledWith('shared.mp4');
+    expect(f.bound.removeFile).toHaveBeenCalledWith('shared.mp4');
+    expect(f.storage.getAdapter).toHaveBeenCalledWith('bound-provider', 'org-1');
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+  });
+
+  it.each(['failed', null])('finishes cleanup when a late render job is %s', async (jobStatus) => {
+    const f = fixture({
+      mode: 'video', status: 'rendering', archivePath: null,
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+    });
+    f.video.getJob.mockResolvedValue(jobStatus === null ? null : { id: 'job-1', status: jobStatus });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.renders[0].status).toBe('deleted');
+  });
+
+  it('does not revive an intent that expired while its upload was in flight', async () => {
+    const f = fixture();
+    f.store.request.mockImplementation(async () => {
+      await f.repository.transitionSubmission('org-1', 'sub-1', ['uploading'], {
+        status: 'needs_reconciliation', errorCode: 'submission_expired', nextAttemptAt: null,
+      });
+      return response(503, {});
+    });
+
+    await f.service.processOne(f.submission.id, false);
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.submission.errorCode).toBe('submission_expired');
+  });
+
+  it('creates one intent for two concurrent submits of one design', async () => {
+    const f = fixture();
+    const created: any[] = [];
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: { version: 17, mode: 'image', outputs: [] } });
+    f.repository.activeSubmissionForDesign.mockImplementation(async () => created[0] || null);
+    f.repository.createSubmission.mockImplementation(async (data: any) => {
+      const row = { ...f.submission, ...data, id: `sub-${created.length + 1}`, status: 'queued' };
+      created.push(row);
+      return row;
+    });
+    f.repository.findSubmission.mockImplementation(async (_org: string, id: string) => created.find((row) => row.id === id));
+    f.store.request.mockImplementation(async () => {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      return response(200, { sellerAgreement: { version: 'agreement-1' } });
+    });
+    const body = {
+      designId: 'design-1', name: 'Launch', categories: ['coffee'],
+      offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any;
+
+    const [first, second] = await Promise.all([
+      f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, body, 'image', undefined, f.jobsReady),
+      f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, body, 'image', undefined, f.jobsReady),
+    ]);
+    expect(created).toHaveLength(1);
+    expect(second.id).toBe(first.id);
+  });
+
+  it('returns 409 when the creation-lock winner does not insert within the bounded wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      lockState.held.set('template-store:create:org-1:design-1', 'another-owner');
+      f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: { version: 17, mode: 'image', outputs: [] } });
+      const pending = f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
+        designId: 'design-1', name: 'Launch', categories: ['coffee'],
+        offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+      } as any, 'image', undefined, f.jobsReady);
+      const assertion = expect(pending).rejects.toThrow('already being created');
+      await vi.advanceTimersByTimeAsync(5000);
+      await assertion;
+      expect(f.repository.activeSubmissionForDesign).toHaveBeenCalledTimes(20);
+      expect(f.repository.createSubmission).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not revive an ended intent through a manual uncertain-upload retry', async () => {
+    const f = fixture({ status: 'uncertain' });
+    f.repository.transitionSubmission.mockImplementationOnce(async () => {
+      f.submission.status = 'needs_reconciliation';
+      return { count: 0 };
+    });
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id)).rejects.toThrow('no longer be retried');
+    expect(f.submission.status).toBe('needs_reconciliation');
+  });
+
+  it('rejects an insufficient whole-batch video allowance before intent or render creation', async () => {
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'video',
+      outputs: [
+        { id: 'output-1', durationMs: 1000, tracks: [] },
+        { id: 'output-2', durationMs: 1000, tracks: [] },
+      ],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Video', doc });
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+    const allowance = vi.fn().mockRejectedValue(new BadRequestException('Video-export allowance exhausted'));
+
+    await expect(f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
+      designId: 'design-1', name: 'Video', categories: ['coffee'],
+      offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any, 'video', allowance, f.jobsReady)).rejects.toThrow('Video-export allowance exhausted');
+    expect(allowance).toHaveBeenCalledOnce();
+    expect(allowance).toHaveBeenCalledWith(2);
+    expect(f.repository.createSubmission).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+  });
+
+  it('repeats job and asset checks before creating an intent', async () => {
+    const jobsDown = fixture();
+    jobsDown.jobsReady.mockRejectedValue(new Error('Inngest is not ready'));
+    jobsDown.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: { version: 17, mode: 'image', outputs: [] } });
+    const body = {
+      designId: 'design-1', name: 'Launch', categories: ['coffee'],
+      offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any;
+    await expect(jobsDown.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, body, 'image', undefined, jobsDown.jobsReady)).rejects.toThrow('Inngest is not ready');
+    expect(jobsDown.repository.createSubmission).not.toHaveBeenCalled();
+    expect(jobsDown.store.request).not.toHaveBeenCalled();
+
+    const missing = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{ id: 'output-1', width: 1080, height: 1080, children: [{ fileId: 'missing-asset' }] }],
+    };
+    missing.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+    missing.files.getFileById.mockResolvedValue(null);
+    missing.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+    await expect(missing.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, body, 'image', undefined, missing.jobsReady)).rejects.toThrow(BadRequestException);
+    expect(missing.repository.createSubmission).not.toHaveBeenCalled();
+  });
+});
+
+describe('TemplateStoreSubmissionService preflight', () => {
+  it('returns output geometry, page counts, rights signals, external hosts and missing assets', async () => {
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      brandProfileId: 'brand-1',
+      outputs: [{
+        id: 'output-1', name: 'Story', formatId: 'story', width: 1080, height: 1920,
+        children: [
+          { fileId: 'file-1', src: 'https://cdn.stock.example/photo.jpg', fontFamily: 'Custom Sans' },
+          { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/local.png' },
+        ],
+        pages: [{ children: [] }, { children: [] }],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+    f.files.getFileById.mockImplementation(async (_org: string, id: string) => id === 'file-1' ? {
+      id, folderId: null, path: 'photo.jpg', fileSize: 100,
+      metadata: { source: 'unsplash', attribution: { author: 'Photographer' } },
+    } : null);
+    f.brands.getCustomFonts.mockResolvedValue([
+      { family: 'Custom Sans', fileId: 'font-1' },
+      { family: 'Unused Sans', fileId: 'font-2' },
+    ]);
+    const allowance = vi.fn(async () => null);
+
+    const result = await f.service.preflight(
+      { id: 'org-1' } as any,
+      'design-1',
+      { jobReady: false, jobError: 'Selling requires Inngest' },
+      allowance
+    );
+    expect(result).toEqual({
+      jobReady: false,
+      jobError: 'Selling requires Inngest',
+      docVersion: 17,
+      mode: 'image',
+      outputs: [{ id: 'output-1', name: 'Story', formatId: 'story', width: 1080, height: 1920, pageCount: 3 }],
+      rights: {
+        stock: true,
+        customFonts: true,
+        fontFamilies: ['Custom Sans'],
+        externalHosts: ['cdn.stock.example'],
+      },
+      missingAssets: ['missing-2'],
+      videoExports: { required: 0, available: 0 },
+    });
+    expect(allowance).not.toHaveBeenCalled();
+    expect(f.brands.getCustomFonts).toHaveBeenCalledWith('org-1', 'brand-1');
+  });
+
+  it('reports one required export per video output and preserves unlimited availability', async () => {
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'video',
+      outputs: [
+        { id: 'output-1', width: 1080, height: 1920, tracks: [] },
+        { id: 'output-2', width: 1920, height: 1080, tracks: [] },
+      ],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Video', doc });
+    const allowance = vi.fn(async () => null);
+
+    const result = await f.service.preflight(
+      { id: 'org-1' } as any,
+      'design-1',
+      { jobReady: true },
+      allowance
+    );
+    expect(result.jobReady).toBe(true);
+    expect(result.outputs).toEqual([
+      { id: 'output-1', width: 1080, height: 1920, pageCount: 1 },
+      { id: 'output-2', width: 1920, height: 1080, pageCount: 1 },
+    ]);
+    expect(result.videoExports).toEqual({ required: 2, available: null });
+    expect(allowance).toHaveBeenCalledOnce();
   });
 });

@@ -86,7 +86,11 @@ export class DataExportService {
     // File library metadata (never the bytes or internal rendering artifacts; `path` is included so the user can
     // correlate, but credentials/tokens are not stored on File).
     const files = await this._prisma.file.findMany({
-      where: { organizationId: orgId, deletedAt: null, metadata: { path: ['internal'], equals: Prisma.AnyNull } },
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        NOT: { metadata: { path: ['internal'], not: Prisma.AnyNull } },
+      },
       select: {
         id: true,
         name: true,

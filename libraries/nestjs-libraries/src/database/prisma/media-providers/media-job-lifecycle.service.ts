@@ -587,11 +587,13 @@ export class MediaJobLifecycleService {
     });
 
     if (stored.mediaType === 'video') {
-      const file = await this._fileService.getFileById?.(job.organizationId, stored.mediaId);
+      const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
       const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
         ? file.metadata as Record<string, unknown>
         : {};
-      if (!metadata.internal) this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      if (metadata.internal !== 'design-submission') {
+        this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      }
     }
 
     // §6.2: siblings (extra takes) pass notify:false — the primary already told the

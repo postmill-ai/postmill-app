@@ -150,7 +150,7 @@ export class TemplateStoreRepository {
       where: {
         organizationId: orgId,
         designId,
-        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation', 'rejected'] },
+        status: { in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'] },
       },
       orderBy: { createdAt: 'desc' },
     });

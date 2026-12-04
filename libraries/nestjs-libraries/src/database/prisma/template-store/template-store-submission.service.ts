@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
   PayloadTooLargeException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { Blob } from 'buffer';
@@ -17,7 +19,9 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { DesignExportService } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
 import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
-import { collectDocFileIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
+import { collectDocFileIds, collectDocFontFamilies } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
@@ -39,6 +43,41 @@ interface RenderArtifact {
   storageProviderId?: string | null;
   storagePath?: string;
 }
+
+export interface TemplateStoreJobReadiness {
+  jobReady: boolean;
+  jobError?: string;
+}
+
+const STOCK_SOURCES = new Set([
+  'stock', 'unsplash', 'pexels', 'pixabay', 'giphy', 'jamendo', 'iconify',
+  'adobe-stock', 'vecteezy', 'envato', 'magnific',
+]);
+
+const externalHosts = (doc: unknown) => {
+  const hosts = new Set<string>();
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    for (const entry of Object.values(value)) {
+      if (typeof entry === 'string' && /^https?:\/\//i.test(entry)) {
+        try {
+          const url = new URL(entry);
+          if (!/^\/(?:api\/)?uploads\//.test(url.pathname)) hosts.add(url.host);
+        } catch {
+          continue;
+        }
+      } else {
+        walk(entry);
+      }
+    }
+  };
+  walk(doc);
+  return [...hosts].sort();
+};
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const metadataOf = (value: unknown): Record<string, unknown> =>
@@ -81,13 +120,39 @@ export class TemplateStoreSubmissionService {
     private readonly _files: FileService,
     private readonly _storage: StorageService,
     private readonly _exports: DesignExportService,
-    private readonly _video: VideoRenderService
+    private readonly _video: VideoRenderService,
+    private readonly _brands: BrandsService
   ) {}
 
   private limits() {
     const part = Number(process.env.TEMPLATE_STORE_MAX_PART_BYTES) || TEMPLATE_STORE_MAX_PART_BYTES;
     const total = Number(process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES) || TEMPLATE_STORE_MAX_SUBMISSION_BYTES;
     return { part, total };
+  }
+
+  private async inspectAssets(orgId: string, doc: DesignerDoc) {
+    const { part } = this.limits();
+    const missingAssets: string[] = [];
+    let sourceBytes = Buffer.byteLength(JSON.stringify(doc));
+    let stock = !!doc.attribution;
+    for (const fileId of collectDocFileIds(doc)) {
+      const file = await this._files.getFileById(orgId, fileId);
+      if (!file) {
+        missingAssets.push(fileId);
+        continue;
+      }
+      sourceBytes += file.fileSize || 0;
+      if ((file.fileSize || 0) > part) throw new PayloadTooLargeException('A source media file exceeds the store part limit');
+      const metadata = metadataOf(file.metadata);
+      const source = typeof metadata.source === 'string' ? metadata.source.toLowerCase() : '';
+      stock ||= STOCK_SOURCES.has(source) || Object.keys(metadataOf(metadata.attribution)).length > 0;
+    }
+    return { sourceBytes, missingAssets, stock };
+  }
+
+  private async assertJobsReady(ensureJobsReady?: () => Promise<void>) {
+    if (ensureJobsReady) return ensureJobsReady();
+    if (!isInngestEnabled()) throw new ServiceUnavailableException('Selling requires Inngest');
   }
 
   async options(org: Organization, language?: string) {
@@ -111,7 +176,8 @@ export class TemplateStoreSubmissionService {
     user: User,
     body: CreateTemplateStoreSubmissionDto,
     expectedMode: 'image' | 'video',
-    ensureVideoAllowance?: () => Promise<void>
+    ensureVideoAllowance?: (required?: number) => Promise<void>,
+    ensureJobsReady?: () => Promise<void>
   ) {
     const pairing = await this._repository.findPairing(org.id);
     if (!pairing || pairing.needsRepair || pairing.storeOrigin !== this._store.storeOrigin() || !pairing.scopes.split(/\s+/).includes('templates:publish')) {
@@ -120,9 +186,46 @@ export class TemplateStoreSubmissionService {
     const design = await this._designs.getDesign(org.id, body.designId);
     if (!design) throw new NotFoundException('Design not found');
     const doc = this._designerDocs.validate(design.doc);
+    const lockKey = `template-store:create:${org.id}:${design.id}`;
+    const owner = await acquireLockWithOwner(lockKey, 120);
+    if (!owner) {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+        const winner = await this._repository.activeSubmissionForDesign(org.id, design.id);
+        if (winner) return this.present(winner, org);
+      }
+      throw new ConflictException('A template-store submission is already being created for this design');
+    }
+    try {
+      return await this.createLocked(
+        org,
+        user,
+        body,
+        expectedMode,
+        design,
+        doc,
+        ensureVideoAllowance,
+        ensureJobsReady
+      );
+    } finally {
+      await releaseLock(lockKey, owner);
+    }
+  }
+
+  private async createLocked(
+    org: Organization,
+    user: User,
+    body: CreateTemplateStoreSubmissionDto,
+    expectedMode: 'image' | 'video',
+    design: any,
+    doc: DesignerDoc,
+    ensureVideoAllowance?: (required?: number) => Promise<void>,
+    ensureJobsReady?: () => Promise<void>
+  ) {
     const active = await this._repository.activeSubmissionForDesign(org.id, design.id);
     if (active) return this.present(active, org);
     if (doc.mode !== expectedMode) throw new BadRequestException(`This design requires the ${doc.mode} submission route`);
+    await this.assertJobsReady(ensureJobsReady);
     const termsResponse = await this._store.request(org.id, '/templates/terms');
     if (!termsResponse.ok) throw new BadRequestException('Store terms are unavailable');
     const terms = await termsResponse.json() as any;
@@ -131,12 +234,9 @@ export class TemplateStoreSubmissionService {
     }
 
     const { part, total } = this.limits();
-    let sourceBytes = Buffer.byteLength(JSON.stringify(doc));
-    for (const fileId of collectDocFileIds(doc)) {
-      const file = await this._files.getFileById(org.id, fileId);
-      if (!file) throw new BadRequestException({ error: 'asset_missing', error_description: 'A referenced media file is missing' });
-      sourceBytes += file.fileSize || 0;
-      if ((file.fileSize || 0) > part) throw new PayloadTooLargeException('A source media file exceeds the store part limit');
+    const { sourceBytes, missingAssets } = await this.inspectAssets(org.id, doc);
+    if (missingAssets.length) {
+      throw new BadRequestException({ error: 'asset_missing', error_description: 'A referenced media file is missing' });
     }
     if (sourceBytes > total) throw new PayloadTooLargeException('The design assets exceed the store submission limit');
 
@@ -160,6 +260,10 @@ export class TemplateStoreSubmissionService {
     }, 0);
     if (activeBytes + sourceBytes + projected > total) {
       throw new PayloadTooLargeException('Another active submission is using this organization’s temporary artifact allowance');
+    }
+    if (doc.mode === 'video') {
+      if (!ensureVideoAllowance) throw new BadRequestException('Video-export allowance must be rechecked');
+      await ensureVideoAllowance(outputs.length);
     }
 
     const metadata = {
@@ -321,12 +425,6 @@ export class TemplateStoreSubmissionService {
     let completedBytes = 0;
     for (const [index, render] of renders.entries()) {
       if (!render.jobId || render.status === 'pending' || render.status === 'rendering') {
-      if (!render.jobId) {
-        await this._repository.updateSubmission(submission.organizationId, submission.id, {
-          nextAttemptAt: new Date(Date.now() + 15_000),
-        });
-        return;
-      }
         const job = await this._video.getJob(submission.organizationId, render.jobId);
         if (!job) return this.fail(submission, 'render_missing', 'A video render job is missing');
         if (job.status === 'failed') {
@@ -415,16 +513,16 @@ export class TemplateStoreSubmissionService {
     if (!file || metadataOf(file.metadata).internal !== 'design-submission') {
       throw new NotFoundException('Submission render not found');
     }
-    const candidates: Array<{ adapter: any; path: string }> = [];
-    const current = await this._storage.resolveAdapterForFolder(file.folderId, orgId);
-    candidates.push({ adapter: current, path: file.path });
+    const candidates: Array<{ adapter: any; path: string; configId: string | null }> = [];
+    const current = await this._storage.resolveAdapterForFolderWithConfigId(file.folderId, orgId);
+    candidates.push({ adapter: current.adapter, path: file.path, configId: current.configId });
     if (render.storageProviderId) {
       const recorded = await this._storage.getAdapter(render.storageProviderId, orgId);
-      candidates.push({ adapter: recorded, path: render.storagePath || file.path });
+      candidates.push({ adapter: recorded, path: render.storagePath || file.path, configId: render.storageProviderId });
     }
     const seen = new Set<string>();
     for (const candidate of candidates) {
-      const key = `${candidate.adapter.type}:${candidate.path}`;
+      const key = `${candidate.configId ?? `base:${candidate.adapter.type}`}:${candidate.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
       try {
@@ -444,39 +542,49 @@ export class TemplateStoreSubmissionService {
     const file = await this._files.getFileById(orgId, render.fileId);
     if (!file) return;
     if (metadataOf(file.metadata).internal !== 'design-submission') throw new NotFoundException('Submission render not found');
-    const candidates: Array<{ adapter: any; path: string }> = [
-      { adapter: await this._storage.resolveAdapterForFolder(file.folderId, orgId), path: file.path },
+    const current = await this._storage.resolveAdapterForFolderWithConfigId(file.folderId, orgId);
+    const candidates: Array<{ adapter: any; path: string; configId: string | null }> = [
+      { adapter: current.adapter, path: file.path, configId: current.configId },
     ];
     if (render.storageProviderId) {
       candidates.push({
         adapter: await this._storage.getAdapter(render.storageProviderId, orgId),
         path: render.storagePath || file.path,
+        configId: render.storageProviderId,
       });
     }
     const seen = new Set<string>();
     for (const candidate of candidates) {
-      const key = `${candidate.adapter.type}:${candidate.path}`;
+      const key = `${candidate.configId ?? `base:${candidate.adapter.type}`}:${candidate.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
       try {
         await candidate.adapter.removeFile(candidate.path);
-        return;
       } catch (error) {
         if (!storageMissing(error)) throw error;
       }
     }
   }
 
+  private park(submission: any, data: Record<string, unknown>) {
+    return this._repository.transitionSubmission(
+      submission.organizationId,
+      submission.id,
+      ['ready', 'uncertain', 'uploading'],
+      data
+    );
+  }
+
   private async deferUpload(submission: any, code: string, message: string) {
     if (submission.attempts >= TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS) {
-      await this._repository.updateSubmission(submission.organizationId, submission.id, {
+      const ended = await this.park(submission, {
         status: 'needs_reconciliation', errorCode: code, errorMessage: message, nextAttemptAt: null,
       });
-      await this.cleanup(submission.organizationId, submission.id, 'needs_reconciliation');
+      if (ended.count) await this.cleanup(submission.organizationId, submission.id, 'needs_reconciliation');
       return;
     }
     const delay = Math.min(3600, 30 * 2 ** Math.min(submission.attempts, 7));
-    await this._repository.updateSubmission(submission.organizationId, submission.id, {
+    await this.park(submission, {
       status: 'uncertain',
       errorCode: code,
       errorMessage: message,
@@ -489,7 +597,7 @@ export class TemplateStoreSubmissionService {
     if (submission.status === 'uploading' && Date.now() - submission.updatedAt.getTime() < 5 * 60_000) return;
     const pairing = await this._repository.findPairing(submission.organizationId);
     if (!pairing || pairing.needsRepair || pairing.storeOrigin !== this._store.storeOrigin()) {
-      await this._repository.updateSubmission(submission.organizationId, submission.id, {
+      await this.park(submission, {
         status: 'ready', errorCode: 'pairing_repair_required', errorMessage: 'Reconnect the store and retry this submission', nextAttemptAt: null,
       });
       return;
@@ -552,7 +660,7 @@ export class TemplateStoreSubmissionService {
         return;
       }
       if (response.status === 401 || response.status === 403) {
-        await this._repository.updateSubmission(submission.organizationId, submission.id, {
+        await this.park(submission, {
           status: 'ready', errorCode: 'pairing_repair_required', errorMessage: 'Reconnect the store and retry this submission', nextAttemptAt: null,
         });
         return;
@@ -569,7 +677,7 @@ export class TemplateStoreSubmissionService {
       await this.fail(submission, refusal.code, refusal.message);
     } catch (error) {
       if (pairingRepairRequired(error)) {
-        await this._repository.updateSubmission(submission.organizationId, submission.id, {
+        await this.park(submission, {
           status: 'ready', errorCode: 'pairing_repair_required', errorMessage: 'Reconnect the store and retry this submission', nextAttemptAt: null,
         });
         return;
@@ -618,7 +726,9 @@ export class TemplateStoreSubmissionService {
             render.storagePath = file.path;
             render.storageProviderId = typeof metadata.storageProviderId === 'string' ? metadata.storageProviderId : null;
           } else {
-            cleanupPending = true;
+            const job = await this._video.getJob(orgId, render.jobId);
+            if (!job || job.status === 'failed') render.status = 'deleted';
+            else cleanupPending = true;
             continue;
           }
         }
@@ -641,6 +751,46 @@ export class TemplateStoreSubmissionService {
       this._logger.warn(`Submission ${id} cleanup will be retried: ${(error as Error).message}`);
       await this._repository.updateSubmission(orgId, id, { status, errorCode: 'cleanup_pending' });
     }
+  }
+
+  async preflight(
+    org: Organization,
+    designId: string,
+    job: TemplateStoreJobReadiness,
+    getVideoExportAllowance: () => Promise<number | null>
+  ) {
+    const design = await this._designs.getDesign(org.id, designId);
+    if (!design) throw new NotFoundException('Design not found');
+    const doc = this._designerDocs.validate(design.doc);
+    const fontFamilies = [...collectDocFontFamilies(doc)].sort();
+    const families = new Set(fontFamilies);
+    const required = doc.mode === 'video' ? doc.outputs.length : 0;
+    const [assets, customFonts, available] = await Promise.all([
+      this.inspectAssets(org.id, doc),
+      this._brands.getCustomFonts(org.id, doc.brandProfileId),
+      doc.mode === 'video' ? getVideoExportAllowance() : Promise.resolve(0),
+    ]);
+    return {
+      ...job,
+      docVersion: doc.version,
+      mode: doc.mode,
+      outputs: doc.outputs.map((output: any) => ({
+        id: output.id,
+        ...(output.name === undefined ? {} : { name: output.name }),
+        ...(output.formatId === undefined ? {} : { formatId: output.formatId }),
+        width: output.width,
+        height: output.height,
+        pageCount: doc.mode === 'image' ? 1 + (output.pages?.length || 0) : 1,
+      })),
+      rights: {
+        stock: assets.stock,
+        customFonts: customFonts.some((font: any) => families.has(font?.family)),
+        fontFamilies,
+        externalHosts: externalHosts(doc),
+      },
+      missingAssets: assets.missingAssets,
+      videoExports: { required, available },
+    };
   }
 
   private present(submission: any, org: Organization) {
@@ -710,17 +860,20 @@ export class TemplateStoreSubmissionService {
     const submission = await this._repository.findSubmission(org.id, id);
     if (!submission) throw new NotFoundException('Submission not found');
     if (submission.status === 'uncertain') {
-      await this._repository.updateSubmission(org.id, id, { status: 'ready', nextAttemptAt: null });
+      const resumed = await this._repository.transitionSubmission(org.id, id, ['uncertain'], { status: 'ready', nextAttemptAt: null });
+      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else if (submission.status === 'awaiting_credits') {
-      await this._repository.updateSubmission(org.id, id, { status: 'rendering', nextAttemptAt: null });
-      const resumed = await this._repository.findSubmission(org.id, id);
-      await this.reserveRenders(resumed, ensureVideoAllowance);
+      const resumed = await this._repository.transitionSubmission(org.id, id, ['awaiting_credits'], { status: 'rendering', nextAttemptAt: null });
+      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
+      const current = await this._repository.findSubmission(org.id, id);
+      await this.reserveRenders(current, ensureVideoAllowance);
     } else if (submission.status === 'ready' && submission.errorCode === 'pairing_repair_required') {
       const pairing = await this._repository.findPairing(org.id);
       if (!pairing || pairing.needsRepair || pairing.storeOrigin !== this._store.storeOrigin()) {
         throw new BadRequestException({ error: 'pairing_repair_required' });
       }
-      await this._repository.updateSubmission(org.id, id, { nextAttemptAt: null });
+      const resumed = await this._repository.transitionSubmission(org.id, id, ['ready'], { nextAttemptAt: null });
+      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else {
       throw new BadRequestException('Create a new intent after a terminal refusal');
     }
