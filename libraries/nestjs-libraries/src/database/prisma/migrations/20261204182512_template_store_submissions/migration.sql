@@ -15,6 +15,8 @@ CREATE TABLE "TemplateStoreSubmission" (
     "archivePath" TEXT,
     "archiveSha256" TEXT,
     "archiveBytes" INTEGER NOT NULL DEFAULT 0,
+    "listingJson" JSONB,
+    "listingEnrichedAt" TIMESTAMP(3),
     "renders" JSONB NOT NULL DEFAULT '[]',
     "errorCode" TEXT,
     "errorMessage" TEXT,

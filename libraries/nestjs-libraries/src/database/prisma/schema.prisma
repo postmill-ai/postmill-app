@@ -1330,6 +1330,8 @@ model TemplateStoreSubmission {
   archivePath           String?
   archiveSha256         String?
   archiveBytes          Int          @default(0)
+  listingJson           Json?
+  listingEnrichedAt     DateTime?
   renders               Json         @default("[]")
   errorCode             String?
   errorMessage          String?

@@ -124,6 +124,7 @@ function makeService() {
 
   const mediaRepository = {
     saveGeneratedMedia: vi.fn().mockResolvedValue({ id: 'media-1', path: '/uploads/org-1/artifact.mp4' }),
+    getFileById: vi.fn().mockResolvedValue({ metadata: {} }),
     saveMediaInformation: vi.fn().mockResolvedValue(undefined),
     saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
     // 1.3 (orchestrator): _writeToTenantStorage validates a client folderId's ownership;
@@ -423,6 +424,21 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
       // URL-landed video artifact → async thumbnail generation enqueued
       expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+    });
+
+    it('does not enqueue a thumbnail for an internal design-submission video', async () => {
+      const { service, jobs, pollJob, mediaRepository, videoThumbnailService } = makeService();
+      jobs.set('job-1', makeJob());
+      mediaRepository.getFileById.mockResolvedValue({ metadata: { internal: 'design-submission' } });
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4', metadata: {} });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
     });
 
     it('does not enqueue a video thumbnail for non-video operations', async () => {

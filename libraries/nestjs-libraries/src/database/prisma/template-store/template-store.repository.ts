@@ -141,6 +141,21 @@ export class TemplateStoreRepository {
     });
   }
 
+  findSubmissionById(id: string) {
+    return this._submission.model.templateStoreSubmission.findUnique({ where: { id } });
+  }
+
+  activeSubmissionForDesign(orgId: string, designId: string) {
+    return this._submission.model.templateStoreSubmission.findFirst({
+      where: {
+        organizationId: orgId,
+        designId,
+        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation', 'rejected'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
   latestSubmission(orgId: string, designId: string) {
     return this._submission.model.templateStoreSubmission.findFirst({
       where: { organizationId: orgId, designId },
@@ -163,7 +178,10 @@ export class TemplateStoreRepository {
     return this._submission.model.templateStoreSubmission.findMany({
       where: {
         status: { in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'] },
-        OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }],
+        AND: [
+          { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] },
+          { OR: [{ status: { not: 'uploading' } }, { updatedAt: { lte: new Date(Date.now() - 5 * 60_000) } }] },
+        ],
       },
       orderBy: { updatedAt: 'asc' },
       take: limit,
@@ -173,7 +191,7 @@ export class TemplateStoreRepository {
   expiredSubmissions(now = new Date()) {
     return this._submission.model.templateStoreSubmission.findMany({
       where: {
-        status: { in: ['uncertain', 'awaiting_credits'] },
+        status: { in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'] },
         expiresAt: { not: null, lte: now },
       },
       take: 50,
@@ -194,10 +212,17 @@ export class TemplateStoreRepository {
     });
   }
 
-  claimSubmission(orgId: string, id: string, expected: string[], next: string) {
+  transitionSubmission(orgId: string, id: string, expected: string[], data: Record<string, unknown>) {
     return this._submission.model.templateStoreSubmission.updateMany({
       where: { id, organizationId: orgId, status: { in: expected } },
-      data: { status: next, attempts: { increment: 1 }, errorCode: null, errorMessage: null },
+      data: data as any,
+    });
+  }
+
+  claimSubmission(orgId: string, id: string, expected: string[], next: string, countAttempt = false) {
+    return this._submission.model.templateStoreSubmission.updateMany({
+      where: { id, organizationId: orgId, status: { in: expected } },
+      data: { status: next, ...(countAttempt ? { attempts: { increment: 1 } } : {}), errorCode: null, errorMessage: null },
     });
   }
 }

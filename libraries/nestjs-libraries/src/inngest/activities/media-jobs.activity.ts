@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { VideoRenderService, NO_CREDIT, computeRenderTimeoutMs } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
@@ -172,6 +173,11 @@ export class MediaJobsActivity {
     if (after.creditType !== NO_CREDIT) {
       await this._subscriptionService.recordCredit(org, 'video_export');
     }
+  }
+
+  @Cron('* * * * *', { name: 'media-jobs-poll-inline', timeZone: 'UTC' })
+  async processPendingMediaJobsInline() {
+    if (!isInngestEnabled()) await this.processPendingMediaJobs();
   }
 
   async processPendingMediaJobs(): Promise<{ processed: number; completed: number; failed: number }> {
