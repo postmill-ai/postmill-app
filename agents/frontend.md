@@ -983,7 +983,16 @@ as stage 1** — references verbatim; same-org round-trips resolve, cross-org me
 ## Designer: template-store submissions
 
 Selling reuses `DesignExportService.buildBundleForDoc` and `VideoRenderService`, but is a separate durable
-submission intent—not a browser download/re-upload. The `.pdesign` archive is a path on the submission row
+submission intent—not a browser download/re-upload. **Export → Sell Design is the final dropdown item**,
+separated from ordinary exports and optimistically gated on `media:create`. It opens a bespoke four-step
+modal (`designer/sell-design/`): a persistent real stage thumbnail, listing details, live taxonomy/tags,
+data-driven licence/pricing, then rights/agreement review. Unsaved designs save before intake; unpaired
+organizations use the settings pairing handshake, while members with `media:create` may submit through an
+existing pairing. Closing active work leaves it running and latest-by-design resumes it. Pending review,
+live, rejected, failed, suspended, delisted, deleted, needs-reconciliation and unknown future statuses all
+have explicit UI; no store callback or second seller dashboard is invented.
+
+The `.pdesign` archive is a path on the submission row
 in org local storage (no File row). The manifest contains `exportedAt`, so a retry must never rebuild it:
 store the archive, ordered renders, exact metadata JSON, idempotency key and SHA-256 values before the
 first upload, then reread and hash-check those same objects after an uncertain response.

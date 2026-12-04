@@ -7,7 +7,7 @@ if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: ['**/96-designer-export.spec.ts'],
+  testMatch: ['**/96-designer-export.spec.ts', '**/96-designer-sell-design.spec.ts'],
   timeout: 180_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

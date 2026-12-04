@@ -87,6 +87,8 @@ import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useMediaQuery } from '@mantine/hooks';
+import { SellDesignDialog } from './sell-design/sell-design-dialog';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 // 4.4: hoisted so the memoized onPeerTimeline callback has no changing closure dep.
 const PEER_COLORS = ['#f43f5e', '#8b5cf6', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899'];
@@ -235,6 +237,7 @@ const DesignerContent: FC<
   const translate = useT();
   const modals = useModals();
   const decision = useDecisionModal();
+  const permissions = usePermissions();
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [showRulers, setShowRulers] = useState(true);
   const [touchpadMode, setTouchpadMode] = useState(false);
@@ -755,6 +758,25 @@ const DesignerContent: FC<
       toaster.show(translate('save_failed', 'Failed to save'), 'warning');
     }
   }, [toaster, store, getBrandViolationsNow, translate, designAutosave]);
+
+  const openSellDesign = useCallback(() => {
+    const preview = captureStageThumbnail(900);
+    modals.openModal({
+      removeLayout: true,
+      children: (close: () => void) => (
+        <SellDesignDialog
+          store={store}
+          initialPreview={preview}
+          onClose={close}
+          saveDesign={async () => {
+            await handleSave();
+            const current = store.getState();
+            return !!current.designId && !current.isDirty;
+          }}
+        />
+      ),
+    });
+  }, [handleSave, modals, store]);
 
   const handleSaveAsTemplate = useCallback(async () => {
     const s = store.getState();
@@ -1709,6 +1731,13 @@ const DesignerContent: FC<
                 label: translate('designer_create_post', 'Create Post'),
                 onClick: handleCreatePost,
               },
+              ...((!permissions.isResolved || permissions.hasPermission('media', 'create')) ? [
+                { divider: true as const },
+                {
+                  label: translate('sell_design', 'Sell Design'),
+                  onClick: openSellDesign,
+                },
+              ] : []),
             ]}
           />
           {setMedia && (
