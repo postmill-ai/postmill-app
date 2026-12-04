@@ -5337,5 +5337,6 @@
   "sell_price_floor": "A paid offer is below the store minimum. Use 0 for a free offer.",
   "sell_free_unavailable": "Free offers are not available.",
   "sell_edition_invalid": "Enter an edition size within the allowed range.",
-  "sell_buyout_price": "An exclusive buyout must cost more than every other offer."
+  "sell_buyout_price": "An exclusive buyout must cost more than every other offer.",
+  "sell_repair_title": "Reconnect the store to continue"
 }

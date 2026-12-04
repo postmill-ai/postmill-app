@@ -228,7 +228,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose }:
                 </div>
               )}
               <div className="mt-[22px] flex items-center gap-[12px]">
-                {canManage ? <Button loading={pairing.waiting} disabled={!!configurationError} onClick={() => pairing.start(window.location.pathname + window.location.search)}>{t('template_store_connect', 'Connect Postmill Templates')}</Button> : <p className="text-[13px] text-newTableText">{t('sell_admin_connect', 'Ask an organization admin to connect the store. You can submit through an existing pairing once it is connected.')}</p>}
+                {canManage ? pairing.waiting ? <Button secondary onClick={pairing.cancel}>{t('cancel', 'Cancel')}</Button> : <Button disabled={!!configurationError} onClick={() => pairing.start(window.location.pathname + window.location.search)}>{t('template_store_connect', 'Connect Postmill Templates')}</Button> : <p className="text-[13px] text-newTableText">{t('sell_admin_connect', 'Ask an organization admin to connect the store. You can submit through an existing pairing once it is connected.')}</p>}
               </div>
             </div>
           )}
@@ -252,17 +252,17 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose }:
             <div className="min-h-[390px] flex flex-col justify-center max-w-[540px]">
               <div className="text-[12px] font-[650] text-btnPrimaryAccent">{t('sell_progress_step', 'Submission in progress')}</div>
               <h2 className="mt-[10px] text-[25px] font-[700] tracking-[-0.02em] text-textColor">
-                {submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
+                {submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
               </h2>
               <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', 'You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.')}</p>
               <div className="mt-[22px] flex flex-col gap-[10px]">
                 {(submission.renders || []).map((render) => (
                   <div key={render.outputId} className="flex items-center justify-between gap-[12px] border-b border-newTableBorder pb-[8px] text-[12px]"><span className="text-textColor">{render.outputId}</span><span className="text-newTableText">{render.status}</span></div>
                 ))}
-                {!['awaiting_credits', 'uncertain'].includes(submission.status) && <div className="h-[4px] rounded-full bg-newTableBorder/50 overflow-hidden"><div className="h-full w-1/3 bg-btnPrimary animate-pulse" /></div>}
+                {!['awaiting_credits', 'uncertain'].includes(submission.status) && submission.errorCode !== 'pairing_repair_required' && <div className="h-[4px] rounded-full bg-newTableBorder/50 overflow-hidden"><div className="h-full w-1/3 bg-btnPrimary animate-pulse" /></div>}
               </div>
               <div className="mt-[22px] flex gap-[10px]">
-                {['awaiting_credits', 'uncertain'].includes(submission.status) && <Button onClick={retry}>{t('sell_resume', 'Resume submission')}</Button>}
+                {(['awaiting_credits', 'uncertain'].includes(submission.status) || submission.errorCode === 'pairing_repair_required') && <Button onClick={retry}>{t('sell_resume', 'Resume submission')}</Button>}
                 <Button secondary onClick={onClose}>{t('sell_close_continue', 'Close and continue in background')}</Button>
               </div>
             </div>

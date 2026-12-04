@@ -1000,21 +1000,20 @@ first upload, then reread and hash-check those same objects after an uncertain r
 Submission video renders complete through the existing `completeJobWithBuffer` path with
 `metadata.internal: 'design-submission'`, `notify: false`, and no thumbnail/poster. They keep the media
 lifecycle's provider-bound storage/standard-folder routing, count toward pending storage usage, and are
-excluded from library lists/search/folder and child counts/trash/pickers, thumbnail backfill and org
-portability exports. Ordinary Designer video exports remain visible Files. Replay and cleanup resolve the
-current File by id and hash its bytes; if folder deletion or migration makes that location unavailable,
-they try the provider/path recorded at completion. Only two misses count as absent.
+excluded from library lists/search/folder and child counts/trash/pickers, thumbnail backfill, user data exports and org
+portability exports. Ordinary Designer video exports remain visible Files. Replay resolves the current File by id and
+hashes its bytes; if folder deletion or migration makes that location unavailable, it tries the provider/path recorded
+at completion. Only two genuine not-found results count as absent; outages remain retryable.
 
-After the store id is committed locally, and on definitive refusal, cancellation or expiry, cleanup removes
-bytes through the owning adapter and calls `FileRepository.hardDelete`—never soft delete/trash. Active
-artifacts are never cleaned. Uncertain uploads retain exact artifacts for seven days; `awaiting_credits`
-retains them for up to 35 days. Selling requires working Inngest (`USE_INNGEST=true` and an engine that
-can reach `/api/inngest`): the existing `media-jobs-poll` is the only recovery driver and only redispatches
-`template-store/submit`; there is no Nest inline cron fallback. Render reconciliation checks each job's
-readiness before packaging. A failed render is terminal and requires a new submission intent. Uploads stop
-after eight attempts with stable expiry and exponential backoff spanning about two hours. The buffered
-uploader holds the archive and renders in memory under a 600 MiB per-submission artifact cap at concurrency
-two, plus transient Undici Blob copies, so the cap is not a process-memory bound.
+After the store id is committed locally, and on definitive refusal, cancellation or expiry, cleanup removes bytes
+through the owning adapter and calls `FileRepository.hardDelete`—never soft delete/trash. Cancelling an active render
+leaves a cleanup-pending marker keyed by job id so a later completion or failure is resolved too. Selling requires
+working Inngest (`USE_INNGEST=true` and an engine that can reach `/api/inngest`): the existing `media-jobs-poll` only
+redispatches `template-store/submit`; there is no Nest inline cron fallback. A failed render is terminal and requires
+a new intent. Uploads stop after eight attempts with stable expiry and exponential backoff spanning about two hours;
+`awaiting_credits` retains artifacts for up to 35 days. The buffered uploader holds the archive and renders in memory
+under a 600 MiB per-submission artifact cap at concurrency two, plus transient Undici Blob copies, so the cap is not a
+process-memory bound.
 
 ## Designer: Bulk Create
 
