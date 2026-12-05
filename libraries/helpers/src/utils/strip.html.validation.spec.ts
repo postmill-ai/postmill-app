@@ -126,6 +126,53 @@ describe('stripHtmlValidation', () => {
     ).toHaveLength(3);
   });
 
+  it.each([
+    ['bold', '<strong>', '</strong>', '𝗦𝗮𝗹𝗲'],
+    ['italic', '<em>', '</em>', '𝘚𝘢𝘭𝘦'],
+    ['bold italic', '<strong><em>', '</em></strong>', '𝙎𝙖𝙡𝙚'],
+    ['script', '<span data-text-style="script">', '</span>', '𝒮𝒶𝓁ℯ'],
+    ['small caps', '<span data-text-style="small-caps">', '</span>', 'Sᴀʟᴇ'],
+    ['monospace', '<code>', '</code>', '𝚂𝚊𝚕𝚎'],
+    ['underline', '<u>', '</u>', 'S̲a̲l̲e̲'],
+    ['strikethrough', '<s>', '</s>', 'S̶a̶l̶e̶'],
+  ])(
+    'preserves URLs, hashtags, and mentions inside %s text',
+    (_name, openingTag, closingTag, styledSale) => {
+      expect(
+        stripHtmlValidation(
+          'normal',
+          `<p>${openingTag}Sale https://example.com/a?b=1 #sale @postmill${closingTag}</p>`,
+          true
+        )
+      ).toBe(
+        `${styledSale} https://example.com/a?b=1 #sale @postmill`
+      );
+    }
+  );
+
+  it('preserves functional text inside nested styles', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><strong><u>Sale https://example.com/shop #sale @postmill</u></strong></p>',
+        true
+      )
+    ).toBe('𝗦̲𝗮̲𝗹̲𝗲̲ https://example.com/shop #sale @postmill');
+  });
+
+  it('keeps styled mention spans intact for mention conversion', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><strong><span data-mention-id="u-1">@user</span></strong></p>',
+        true,
+        false,
+        false,
+        (id, name) => `${name} (id:${id})`
+      )
+    ).toBe('@user (id:u-1)');
+  });
+
   it('ignores unknown custom text-style values', () => {
     expect(
       stripHtmlValidation(

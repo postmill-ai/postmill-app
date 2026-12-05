@@ -477,17 +477,29 @@ const convertStyledCharacter = (char: string, styles: Set<string>): string => {
   return converted;
 };
 
-const convertStyledText = (value: string, styles: Set<string>): string =>
-  value
-    .split(/(&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi)
-    .map((part) =>
-      part.startsWith('&')
-        ? part
-        : Array.from(part, (char) => convertStyledCharacter(char, styles)).join(
-            ''
-          )
-    )
-    .join('');
+const UNCONVERTED_TEXT_TOKENS =
+  /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}_@])@[\p{L}\p{N}._-]+|(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+/giu;
+
+const convertStyledCharacters = (value: string, styles: Set<string>): string =>
+  Array.from(value, (char) => convertStyledCharacter(char, styles)).join('');
+
+const convertStyledText = (value: string, styles: Set<string>): string => {
+  let converted = '';
+  let lastIndex = 0;
+
+  for (const match of value.matchAll(UNCONVERTED_TEXT_TOKENS)) {
+    converted += convertStyledCharacters(
+      value.slice(lastIndex, match.index),
+      styles
+    );
+    converted += match[0];
+    lastIndex = match.index + match[0].length;
+  }
+
+  return (
+    converted + convertStyledCharacters(value.slice(lastIndex), styles)
+  );
+};
 
 export const convertToAscii = (value: string): string => {
   const activeMarks: ActiveTextMark[] = [];

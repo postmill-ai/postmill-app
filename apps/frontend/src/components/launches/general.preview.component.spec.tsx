@@ -6,6 +6,10 @@ import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { GeneralPreviewComponent } from './general.preview.component';
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
   useMediaDirectory: () => ({ set: (path: string) => path }),
 }));
