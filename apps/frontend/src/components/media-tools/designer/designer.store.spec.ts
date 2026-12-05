@@ -426,6 +426,33 @@ describe('Designer smoke: multi-format linked editing', () => {
     expect(legal.x).not.toBe(0);
   });
 
+  it('seeds the tenth batched format exactly like the same format added alone', () => {
+    const targets = Array.from({ length: 10 }, (_, index) => ({
+      formatId: `custom-${index}`, name: `Custom ${index}`,
+      width: 900 + index * 50, height: 300 + index * 25,
+    }));
+    const makeStore = () => {
+      const store = createDesignerStore();
+      store.getState().addElement({
+        id: 'headline', originId: 'headline', type: 'text', text: 'Headline',
+        x: 100, y: 100, width: 500, height: 100, fontSize: 64,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      });
+      return store;
+    };
+    const geometry = (store: ReturnType<typeof makeStore>, index: number) =>
+      store.getState().doc.outputs[index].children.map((el) => ({
+        originId: el.originId, x: el.x, y: el.y, width: el.width, height: el.height,
+        fontSize: el.fontSize, anchor: el.anchor,
+      }));
+    const batched = makeStore();
+    for (const target of targets) batched.getState().addOutput(target);
+    const single = makeStore();
+    single.getState().addOutput(targets[9]);
+
+    expect(geometry(batched, 10)).toEqual(geometry(single, 1));
+  });
+
   it('adds text and image across two tabs, undo removes from both', () => {
     const store = createDesignerStore(1080, 1080);
     const { result } = renderHook(() => store());
@@ -825,7 +852,7 @@ describe('format-local element insertion', () => {
     expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([1, 0]);
   });
 
-  it('keeps a linked copy made from an independent copy in that independent link group', () => {
+  it('keeps a linked copy in the primary group when an independent secondary is active', () => {
     const store = createDesignerStore();
     store.getState().addElement({
       id: 'source', type: 'text', x: 0, y: 0, width: 300, height: 60,
@@ -838,15 +865,13 @@ describe('format-local element insertion', () => {
     store.getState().addOutput({ formatId: 'linkedin-post', name: 'Linked D', width: 1200, height: 627 });
 
     const initialGroups = store.getState().doc.outputs.map((out) => out.contentLinkGroup);
-    expect(initialGroups[1]).toBe(initialGroups[2]);
+    expect(initialGroups[0]).toBe(initialGroups[2]);
     expect(initialGroups[0]).not.toBe(initialGroups[1]);
     store.getState().setCurrentOutput(0);
     const independentBefore = store.getState().doc.outputs[1];
-    const linkedBefore = store.getState().doc.outputs[2];
     store.getState().addElement(makeElement('shape', 'first-format-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1, 1]);
+    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1, 2]);
     expect(store.getState().doc.outputs[1]).toBe(independentBefore);
-    expect(store.getState().doc.outputs[2]).toBe(linkedBefore);
 
     store.getState().setCurrentOutput(1);
     const firstBefore = store.getState().doc.outputs[0];
@@ -854,7 +879,7 @@ describe('format-local element insertion', () => {
     const outputs = store.getState().doc.outputs;
     expect(outputs.map((out) => out.children.length)).toEqual([2, 2, 2]);
     expect(outputs[0]).toBe(firstBefore);
-    expect(outputs[2].children[1].originId).toBe(outputs[1].children[1].originId);
+    expect(outputs[2].children[1].originId).not.toBe(outputs[1].children[1].originId);
   });
 
   it('does not mix a legacy independent copy with a new linked group', () => {
@@ -1016,7 +1041,7 @@ describe('format-local element insertion', () => {
 });
 
 describe('grouped output cloning', () => {
-  it('clones every page from a non-first active source with target-local parents and one Undo', () => {
+  it('clones primary pages while a non-first source is active, with target-local parents and one Undo', () => {
     const store = createDesignerStore(400, 400);
     const mixed = [
       { id: 'background', type: 'shape', x: 0, y: 0, width: 400, height: 400, fill: '#fff' },
@@ -1035,13 +1060,14 @@ describe('grouped output cloning', () => {
       rotation: 0, opacity: 1, locked: false, hidden: false, text: 'Page two',
     });
     store.getState().addOutput({ formatId: 'x-post', name: 'Source', width: 600, height: 300 });
-    store.getState().setCurrentOutput(1);
+    store.getState().setCurrentOutput(0);
     store.getState().setCurrentPage(0);
-    store.getState().groupSelection(store.getState().doc.outputs[1].children.map((el) => el.id));
+    store.getState().groupSelection(store.getState().doc.outputs[0].children.map((el) => el.id));
     store.getState().setCurrentPage(1);
-    store.getState().groupSelection(store.getState().doc.outputs[1].pages![0].children.map((el) => el.id));
+    store.getState().groupSelection(store.getState().doc.outputs[0].pages![0].children.map((el) => el.id));
     const before = store.getState().doc;
     const historyBefore = store.getState().history.length;
+    store.getState().setCurrentOutput(1);
 
     expect(store.getState().addOutput(
       { formatId: 'ig-story', name: 'Independent carousel', width: 300, height: 500 },
@@ -1061,7 +1087,7 @@ describe('grouped output cloning', () => {
         if (el.parentId) expect(ids.has(el.parentId)).toBe(true);
       }
     }
-    const sourceLogo = before.outputs[1].children.find((el) => el.type === 'image' && el.src === '/logo.png');
+    const sourceLogo = before.outputs[0].children.find((el) => el.type === 'image' && el.src === '/logo.png');
     const clonedLogo = cloned.children.find((el) => el.type === 'image' && el.src === '/logo.png');
     expect(clonedLogo?.crop).toEqual(sourceLogo?.crop);
 
@@ -1080,9 +1106,10 @@ describe('grouped output cloning', () => {
       rotation: 0, opacity: 1, locked: false, hidden: false,
     });
     store.getState().addOutput({ formatId: 'x-post', name: 'Source', width: 600, height: 300 });
+    store.getState().setCurrentOutput(0);
     const beforeGroup = store.getState().doc;
     const groupHistory = store.getState().history.length;
-    store.getState().groupSelection(beforeGroup.outputs[1].children.map((el) => el.id));
+    store.getState().groupSelection(beforeGroup.outputs[0].children.map((el) => el.id));
     const grouped = store.getState().doc;
     expect(store.getState().history).toHaveLength(groupHistory + 1);
     store.getState().undo();
@@ -1091,8 +1118,9 @@ describe('grouped output cloning', () => {
     expect(store.getState().doc).toEqual(grouped);
 
     const cloneHistory = store.getState().history.length;
+    store.getState().setCurrentOutput(1);
     store.getState().addOutput({ formatId: 'ig-story', name: 'Linked clone', width: 300, height: 500 });
-    const source = store.getState().doc.outputs[1];
+    const source = store.getState().doc.outputs[0];
     const cloned = store.getState().doc.outputs[2];
     const clonedIds = new Set(cloned.children.map((el) => el.id));
     expect(store.getState().history).toHaveLength(cloneHistory + 1);
@@ -3236,7 +3264,7 @@ describe('freeze review regressions', () => {
     expect(store.getState().doc.outputs).toHaveLength(2);
   });
 
-  it('seeds Add format from the active non-first frozen output, including its pages', () => {
+  it('seeds Add format from the primary while a non-first frozen output is active', () => {
     const store = createDesignerStore();
     addTextEl(store, 'Primary');
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
@@ -3245,13 +3273,15 @@ describe('freeze review regressions', () => {
     store.getState().updateElement(secondId, { text: 'Secondary' });
     store.getState().pushHistory();
     store.getState().setEditFormatOnly(false);
+    store.getState().setCurrentOutput(0);
     for (let page = 1; page < 5; page++) store.getState().addPage(`Slide ${page + 1}`);
+    store.getState().setCurrentOutput(1);
     store.getState().setOutputFrozen(1, true);
 
     expect(store.getState().addOutput({ formatId: 'ig-story', name: 'Story', width: 1080, height: 1920 })).toBe(true);
 
     expect(store.getState().doc.outputs).toHaveLength(3);
-    expect(store.getState().doc.outputs[2].children[0].text).toBe('Secondary');
+    expect(store.getState().doc.outputs[2].children[0].text).toBe('Primary');
     expect(store.getState().doc.outputs[0].children[0].text).toBe('Primary');
     expect(store.getState().doc.outputs[2].pages).toHaveLength(4);
   });

@@ -440,16 +440,15 @@ export class DesignRepository {
   }
 
   // Preview-regen maintenance scan. Org-owned templates plus system templates:
-  // system rows are shared, but the regen only ever ADDS a missing thumbnail
-  // (or re-renders a video-mode one) — it never touches name/category/doc, so
-  // letting any org's maintenance run repair them is safe and fixes the dark
-  // empty tiles every org sees in the Templates tab.
+  // System rows are shared. An untargeted regen only adds a missing thumbnail
+  // (or re-renders a video-mode one); an explicitly targeted maintenance run may
+  // refresh an existing thumbnail. Neither path touches name/category/doc.
   findTemplatesForPreviewRegen(orgId: string, ids?: string[]) {
     return this._designTemplate.model.designTemplate.findMany({
       where: {
         deletedAt: null,
         ...(ids
-          ? { id: { in: ids }, organizationId: orgId }
+          ? { id: { in: ids }, OR: [{ organizationId: orgId }, { isSystem: true }] }
           : { OR: [{ organizationId: orgId }, { isSystem: true }] }),
       },
       select: { id: true, organizationId: true, doc: true, thumbnailFileId: true },

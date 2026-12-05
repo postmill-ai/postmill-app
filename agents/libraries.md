@@ -150,7 +150,9 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   <preview|test|send|status>` — one-time owner email campaign, deduped per recipient by
   `EmailLog.campaignId`), `storage-migration.ts` (`storage:local-to-s3
   <inventory|copy|verify|copy-back>` — copies platform objects between local disk and the
-  operator S3 base without deleting either side). The command module imports the same `@Global` module set
+  operator S3 base without deleting either side), and `reseed-template-formats.ts`
+  (`templates:reseed-formats <name> <org> [dry-run]` — exact-name static template variants rebuilt
+  from the unchanged primary, with targeted previews and no Design writes). The command module imports the same `@Global` module set
   as the backend app module (minus `ChatModule`) plus `ProvidersBootstrap` — without those,
   `DatabaseModule` services and kernel resolution (`storage/local@v1`, …) fail standalone.
   **Run a command against the COMPILED dist with the path register** — the kernel and provider

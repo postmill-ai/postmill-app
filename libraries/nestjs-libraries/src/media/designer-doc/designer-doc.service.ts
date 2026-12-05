@@ -292,7 +292,7 @@ export class DesignerDocService {
         let contentLinkGroup = linkContent && primary && isImageOutput(primary)
           ? primary.contentLinkGroup
           : undefined;
-        if (linkContent && primary && isImageOutput(primary) && !contentLinkGroup) {
+        if (linkContent && primary && isImageOutput(primary)) {
           if (!isOutputFrozen(primary)) legacyLinkedIndexes.add(0);
           for (let index = 0; index < doc.outputs.length; index++) {
             const output = doc.outputs[index];

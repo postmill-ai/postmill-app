@@ -367,4 +367,43 @@ describe('analyzeDesignerPreflight', () => {
     const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
     expect(result.findings).toEqual([]);
   });
+
+  it('detects measured static text overlap and ignores disjoint or same-group text', () => {
+    const overlapping = analyze(doc([output([text('one'), text('two')])]));
+    expect(overlapping.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overlap', elementId: 'two' }),
+    ]));
+
+    const disjoint = analyze(doc([output([text('one'), text('two', { y: 300 })])]));
+    expect(disjoint.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+
+    const sameGroup = analyze(doc([output([
+      text('one', { groupId: 'label' }), text('two', { groupId: 'label' }),
+    ])]));
+    expect(sameGroup.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('detects measured video text overlap with its clip target', () => {
+    const clip = (id: string) => ({
+      id, text: 'Hello', x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one')] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two')] },
+        ],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap', clip: { trackId: 'track-two', clipId: 'clip-two' },
+      }),
+    ]));
+  });
 });

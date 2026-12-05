@@ -8,6 +8,13 @@ import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/soci
 
 const toasterShow = vi.hoisted(() => vi.fn());
 const promptOpen = vi.hoisted(() => vi.fn());
+const preflightFindings = vi.hoisted<any[]>(() => []);
+vi.mock('./design-preflight', () => ({
+  analyzeDesignerPreflight: () => ({
+    findings: preflightFindings,
+    unassessed: { contrast: 0, text: 0, geometry: 0 },
+  }),
+}));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: toasterShow }),
 }));
@@ -18,6 +25,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 beforeEach(() => {
   toasterShow.mockClear();
   promptOpen.mockReset();
+  preflightFindings.splice(0);
 });
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -850,5 +858,44 @@ describe('OutputTabs More formats list', () => {
 
     const menu = screen.getByRole('button', { name: 'Duplicate linked' }).closest<HTMLElement>('[style]')!;
     await waitFor(() => expect(menu.style.left).toBe('500px'));
+  });
+});
+
+
+describe('OutputTabs text-layout warnings', () => {
+  beforeAll(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it('marks only formats with text overlap, overflow, or safe-zone findings and clears after correction', () => {
+    const store = createDesignerStore();
+    store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
+    const outputId = store.getState().doc.outputs[1].id;
+    preflightFindings.push({ rule: 'low-contrast', outputIndex: 1 });
+    const { rerender } = render(<OutputTabs store={store} />);
+    expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull();
+
+    preflightFindings.splice(0, 1, { rule: 'text-overlap', outputIndex: 1 });
+    act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
+    rerender(<OutputTabs store={store} />);
+    const card = document.querySelector(`[data-format-card="${outputId}"]`)!;
+    expect(within(card as HTMLElement).getByRole('img', { name: 'Needs a check' })).toBeTruthy();
+
+    preflightFindings.splice(0);
+    act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
+    rerender(<OutputTabs store={store} />);
+    expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull();
+  });
+
+  it('shows the warning on both the inline card and its More formats row', () => {
+    const store = createDesignerStore();
+    ['A', 'B', 'C', 'D', 'E', 'F'].forEach((name, index) =>
+      store.getState().addOutput({ formatId: `custom-${index}`, name, width: 1000 + index, height: 1000 }));
+    preflightFindings.push({ rule: 'text-overflow', outputIndex: 6 });
+    render(<OutputTabs store={store} />);
+
+    expect(screen.getByRole('img', { name: 'Needs a check' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'More formats' }));
+    expect(screen.getAllByRole('img', { name: 'Needs a check' })).toHaveLength(2);
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -12,6 +12,7 @@ import {
 import { pageChildren, pageCount } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { FormatThumbnail } from './format-thumbnail';
+import { analyzeDesignerPreflight } from './design-preflight';
 
 interface OutputTabsProps {
   store: any;
@@ -199,6 +200,18 @@ const PortalPopover: React.FC<PortalPopoverProps> = ({
   );
 };
 
+const useFormatsNeedingCheck = (doc: any) => useMemo(() => {
+  const result = analyzeDesignerPreflight(doc, doc.outputs.map((output: any, outputIndex: number) => ({
+    outputIndex,
+    pages: Array.isArray(output.children)
+      ? Array.from({ length: pageCount(output) }, (_, pageNumber) => pageNumber)
+      : [0],
+  })));
+  return new Set(result.findings
+    .filter((finding) => ['text-overlap', 'text-overflow', 'safe-zone'].includes(finding.rule))
+    .map((finding) => finding.outputIndex));
+}, [doc]);
+
 export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContentAdded }: OutputTabsProps) {
   const t = useT();
   const toaster = useToaster();
@@ -212,6 +225,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const editFormatOnly = store((s: any) => s.editFormatOnly);
   const outputs: any[] = doc.outputs;
   const mode: 'image' | 'video' = doc.mode || 'image';
+  const formatsNeedingCheck = useFormatsNeedingCheck(doc);
 
   const activeOriginIds = new Set(
     (pageChildren(outputs[currentOutput], currentPage) || []).filter((c: any) => c?.originId).map((c: any) => c.originId)
@@ -241,7 +255,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const selectedCompatibleCount = compatibleIds.filter((id) => pendingFormats.has(id)).length;
   const allCompatibleSelected = compatibleIds.length > 0 && selectedCompatibleCount === compatibleIds.length;
   const someCompatibleSelected = selectedCompatibleCount > 0 && !allCompatibleSelected;
-  const sourceOutput = outputs[currentOutput];
+  const sourceOutput = outputs[0];
   const sourceHasProductScene = !!sourceOutput?.children?.some((element: any) => element.productSceneProductId) ||
     !!sourceOutput?.pages?.some((page: any) => page.children?.some((element: any) => element.productSceneProductId));
 
@@ -379,7 +393,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
       toaster.show(t('designer_format_limit', 'Format limit reached'), 'warning');
       return;
     }
-    const source = s.doc.outputs[s.currentOutput] as any;
+    const source = s.doc.outputs[0] as any;
     const sourceItems = source?.children ?? source?.tracks?.flatMap((track: any) => track.clips) ?? [];
     if (linkContent && source?.frozen && sourceItems.some((item: any) => !item.originId)) {
       toaster.show(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'), 'warning');
@@ -399,7 +413,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           applied.forEach((addedId) => next.delete(addedId));
           return next;
         });
-        const sourceFrozen = !!s.doc.outputs[s.currentOutput]?.frozen;
+        const sourceFrozen = !!s.doc.outputs[0]?.frozen;
         toaster.show(
           sourceFrozen
             ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
@@ -428,7 +442,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
       if (!added) {
         const state = store.getState();
         toaster.show(
-          state.doc.outputs[state.currentOutput]?.frozen
+          state.doc.outputs[0]?.frozen
             ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
             : t('something_went_wrong', 'Something went wrong'),
           'warning'
@@ -481,6 +495,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const formatActionsOutput = formatActionsIndex === null
     ? null
     : outputs[formatActionsIndex];
+  const needsCheckText = t('designer_needs_a_check', 'Needs a check');
 
   return (
     <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 border-t border-studioBorder bg-newBgColorInner">
@@ -567,6 +582,15 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                   >
                     {pageCount(output)}p
                   </span>
+                )}
+                {formatsNeedingCheck.has(i) && (
+                  <span
+                    role="img"
+                    aria-label={needsCheckText}
+                    data-tooltip-id="tooltip"
+                    data-tooltip-content={needsCheckText}
+                    className="h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
+                  />
                 )}
               </div>
             </button>
@@ -685,6 +709,15 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                         <span className="ms-1 rounded-sm bg-studioBorder/20 px-1 py-0.5 text-[9px] text-textColor/60">
                           {t('designer_frozen_label', 'Frozen')}
                         </span>
+                      )}
+                      {formatsNeedingCheck.has(i) && (
+                        <span
+                          role="img"
+                          aria-label={needsCheckText}
+                          data-tooltip-id="tooltip"
+                          data-tooltip-content={needsCheckText}
+                          className="ms-1 inline-block h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
+                        />
                       )}
                     </button>
                     <button

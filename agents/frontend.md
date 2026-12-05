@@ -314,8 +314,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Linked static duplication shares page-one origins only; independent duplication removes origins and
   receives a fresh `contentLinkGroup`. Each copy inserts after its source with one Undo. The
   store and headless `addOutput` op both accept `linkContent: false`; omitting it preserves linked
-  behavior, and Undo adds/removes the whole format. The store seeds from the ACTIVE output (including
-  its pages); a frozen source is allowed unless linked copying would need to backfill its missing
+  behavior, and Undo adds/removes the whole format. The store seeds from the PRIMARY output (output 0,
+  including its pages), even when another format is active; a frozen source is allowed unless linked copying would need to backfill its missing
   `originId`s, in which case the popover stays open with a warning and independent copies remain
   available. Each output card contains its Freeze, actions, and Remove controls; Remove appears on
   the selected or hovered card and offers an Undo message while the removal is still the latest edit.
@@ -341,6 +341,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
+  same-column text packs as whole units with their explicit/implicit backdrops, overcrowded stacks
+  shrink within auto-fit floors, and overcrowded >2:1 formats split leading title copy left from body
+  copy right. Icons, paths, and grouped leaves receive safe-area bounds without inflating zero-sized
+  group containers or moving full-bleed artwork. Existing outputs and ordinary resizes do not run this pass.
   Newly seeded shape/text-masked photos use cover geometry and a nested source window recalculated inside the
   original crop, preserving its centre and zoom instead of letterboxing the mask or exposing cropped pixels;
   this applies whether the masked photo is grouped or ungrouped. Ungrouped, unmasked cover crops use the same
@@ -899,8 +904,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Safe zones are scaled, editor-only obstruction guides.** `designer-doc/safe-zones.ts` resolves the reference-space `ChannelPreset.safeZones` onto the active output with independent x/y scaling; the canvas, export preflight, reflow insets, and AI vision-critic context must all use that resolver. Preset zones are approximate platform UI that may cover artwork, so every obstruction is shaded and the generic custom/unknown-format fallback is an unshaded 5%-inset title-safe outline. `safeZoneLayout: 'guide-only'` draws feed regions only on the canvas, while layout, preflight, and the vision critic treat the format as zone-less; `'preserve-generic-margins'` retains 5% on unobstructed sides of newly zoned real overlays and checks preflight against both generic margins and obstructions, while existing edge-to-edge presets retain their prior default. Labels and the `Shaded = may be covered · Platform UI is approximate` legend are zoom-compensated and non-listening. Overlays never enter the document or PNG, PDF, SVG, poster, or video renderers.
 - **Export preflight is scoped, conservative, and non-blocking.** `design-preflight.ts` audits only
   the selected outputs/pages and returns stable element/clip targets for low solid-background
-  contrast, unsafe-zone text, structurally missing media, and measured text overflow. Static text
-  uses `fit-text.ts`; video text uses `layoutVideoText`. Safe-zone checks use the measured line
+  contrast, unsafe-zone text, structurally missing media, measured text overflow, and measured
+  text-on-text overlap. Static text uses `fit-text.ts`; video text uses `layoutVideoText`. The
+  format strip derives a non-blocking **Needs a check** marker from text overlap, overflow, and
+  safe-zone findings across every output/page. Safe-zone checks use the measured line
   extents, including alignment and static vertical alignment, rather than the full text box. Hidden
   layers are skipped; rotated bounds and solid-shape backdrops are assessed directly, while
   image/gradient/obscured backgrounds and unavailable measurements remain unassessed rather than
