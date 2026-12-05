@@ -16,6 +16,12 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
   }),
 }));
 
+const inngestState = vi.hoisted(() => ({ enabled: false, sent: [] as Array<{ name: string; data: { submissionId: string } }> }));
+vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
+  inngest: { send: vi.fn(async (event: any) => { inngestState.sent.push(event); }) },
+  isInngestEnabled: () => inngestState.enabled,
+}));
+
 const archive = Buffer.from('exact-archive-bytes');
 const renderBytes = Buffer.from('exact-render-bytes');
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -60,7 +66,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     activeSubmissionForDesign: vi.fn(async () => null),
     latestSubmission: vi.fn(async () => submission),
     activeArtifactSubmissions: vi.fn(async () => []),
-    createSubmission: vi.fn(async (data) => ({ ...submission, ...data })),
+    createSubmission: vi.fn(async (data) => Object.assign(submission, { status: 'queued', ...data })),
     updateSubmission: vi.fn(async (_org, _id, data) => {
       Object.assign(submission, data);
       return submission;
@@ -126,6 +132,8 @@ function fixture(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   lockState.held.clear();
+  inngestState.enabled = false;
+  inngestState.sent.length = 0;
   delete process.env.TEMPLATE_STORE_MAX_PART_BYTES;
   delete process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES;
 });
@@ -585,6 +593,131 @@ describe('TemplateStoreSubmissionService reviewer regressions', () => {
   });
 });
 
+describe('TemplateStoreSubmissionService cancellation interleavings', () => {
+  const videoDoc = {
+    version: 17,
+    mode: 'video',
+    outputs: [{ id: 'output-1', durationMs: 1000, tracks: [] }],
+  };
+
+  it('records and cleans a render job enqueued concurrently with cancellation instead of reviving the intent', async () => {
+    inngestState.enabled = true;
+    const f = fixture();
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Video', doc: videoDoc });
+    f.designerDocs.validate.mockReturnValue(videoDoc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+    f.repository.createSubmission.mockImplementation(async (data: any) =>
+      Object.assign(f.submission, { ...data, status: 'queued' }));
+    f.video.enqueueRender.mockImplementation(async () => {
+      // The cancel lands after the render job was enqueued but before the reservation write.
+      f.submission.status = 'cancelled';
+      return { id: 'job-late' };
+    });
+    f.files.getSubmissionFileByJob.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'missing-current.mp4',
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+
+    const result = await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
+      designId: 'design-1', name: 'Video', categories: ['coffee'],
+      offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any, 'video', vi.fn(async () => undefined), f.jobsReady);
+
+    expect(result.status).toBe('cancelled');
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.renders[0]).toMatchObject({ outputId: 'output-1', jobId: 'job-late', status: 'deleted' });
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(f.repository.updateSubmission.mock.calls.every(
+      ([, , data]: any[]) => !('status' in data) || data.status === 'cancelled'
+    )).toBe(true);
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('stops a retry whose reservation loses the race with cancellation and keeps the late job cleanup-pending', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'awaiting_credits',
+      archivePath: null,
+      sourceDoc: videoDoc,
+      renders: [{ outputId: 'output-1', status: 'pending' }],
+    });
+    f.video.enqueueRender.mockImplementation(async () => {
+      // The cancel lands while the retry is re-reserving the missing render.
+      f.submission.status = 'cancelled';
+      return { id: 'job-late' };
+    });
+    f.video.getJob.mockResolvedValue({ id: 'job-late', status: 'processing' });
+
+    await expect(
+      f.service.retry({ id: 'org-1' } as any, f.submission.id, vi.fn(async () => undefined))
+    ).rejects.toThrow('no longer be retried');
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.renders[0]).toMatchObject({ outputId: 'output-1', jobId: 'job-late' });
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('does not move a cancelled intent back to awaiting credits during reconciliation', async () => {
+    const f = fixture({
+      mode: 'video', status: 'rendering', archivePath: null,
+      renders: [{ outputId: 'output-1', status: 'pending' }],
+    });
+    const transition = f.repository.transitionSubmission.getMockImplementation()!;
+    f.repository.transitionSubmission.mockImplementation(async (org: string, id: string, expected: string[], data: any) => {
+      // The cancel lands before the reconciliation write.
+      f.submission.status = 'cancelled';
+      return transition(org, id, expected, data);
+    });
+
+    await f.service.processOne(f.submission.id, false);
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).not.toBe('video_export_allowance');
+  });
+
+  it('stops reconciling without packaging when cancellation lands during a completion write', async () => {
+    const f = fixture({
+      mode: 'video', status: 'rendering', archivePath: null,
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+    });
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'completed' });
+    f.files.getSubmissionFileByJob.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'render.mp4', metadata: { internal: 'design-submission' },
+    });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'render.mp4', fileSize: renderBytes.length,
+      metadata: { internal: 'design-submission' },
+    });
+    const transition = f.repository.transitionSubmission.getMockImplementation()!;
+    f.repository.transitionSubmission.mockImplementation(async (org: string, id: string, expected: string[], data: any) => {
+      // The cancel lands before the completed-render write.
+      f.submission.status = 'cancelled';
+      return transition(org, id, expected, data);
+    });
+
+    await f.service.processOne(f.submission.id, false);
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.renders[0].status).toBe('rendering');
+    expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
+  });
+
+  it('still dispatches active intents when jobs are enabled', async () => {
+    inngestState.enabled = true;
+    const f = fixture();
+    const doc = { version: 17, mode: 'image', outputs: [{ id: 'output-1', width: 1080, height: 1080, children: [] }] };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+    f.designerDocs.validate.mockReturnValue(doc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
+      designId: 'design-1', name: 'Launch', categories: ['coffee'],
+      offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any, 'image', undefined, f.jobsReady);
+
+    expect(inngestState.sent.map((event) => event.data.submissionId)).toEqual(['sub-1']);
+  });
+});
+
 describe('TemplateStoreSubmissionService preflight', () => {
   it('returns output geometry, page counts, rights signals, external hosts and missing assets', async () => {
     const f = fixture();
@@ -597,6 +730,7 @@ describe('TemplateStoreSubmissionService preflight', () => {
         children: [
           { fileId: 'file-1', src: 'https://cdn.stock.example/photo.jpg', fontFamily: 'Custom Sans' },
           { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/local.png' },
+          { fontFamily: 'System Serif' },
         ],
         pages: [{ children: [] }, { children: [] }],
       }],
@@ -635,6 +769,28 @@ describe('TemplateStoreSubmissionService preflight', () => {
     });
     expect(allowance).not.toHaveBeenCalled();
     expect(f.brands.getCustomFonts).toHaveBeenCalledWith('org-1', 'brand-1');
+  });
+
+  it('limits rights.fontFamilies to bundled custom fonts even when the document uses other families', async () => {
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [{ fontFamily: 'Arial' }, { fontFamily: 'Brand Serif' }],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+    f.brands.getCustomFonts.mockResolvedValue([{ family: 'Brand Serif', fileId: 'font-1' }]);
+
+    const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
+    expect(result.rights).toEqual({
+      stock: false,
+      customFonts: true,
+      fontFamilies: ['Brand Serif'],
+      externalHosts: [],
+    });
   });
 
   it('reports one required export per video output and preserves unlimited availability', async () => {

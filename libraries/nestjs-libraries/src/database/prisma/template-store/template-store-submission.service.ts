@@ -32,6 +32,9 @@ export const TEMPLATE_STORE_MAX_PART_BYTES = 200 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_SUBMISSION_BYTES = 600 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS = 8;
 
+const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
+const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
+
 interface RenderArtifact {
   outputId: string;
   jobId?: string;
@@ -298,13 +301,14 @@ export class TemplateStoreSubmissionService {
   }
 
   private async dispatch(id: string, stage = 'queued') {
-    if (isInngestEnabled()) {
-      await inngest.send({
-        name: TEMPLATE_STORE_SUBMIT_EVENT,
-        data: { submissionId: id },
-        id: `template-store-submit-${id}-${stage}-${Math.floor(Date.now() / 60_000)}`,
-      });
-    }
+    if (!isInngestEnabled()) return;
+    const submission = await this._repository.findSubmissionById(id);
+    if (!submission || submission.storeTemplateId || !ACTIVE_SUBMISSION_STATUSES.includes(submission.status)) return;
+    await inngest.send({
+      name: TEMPLATE_STORE_SUBMIT_EVENT,
+      data: { submissionId: id },
+      id: `template-store-submit-${id}-${stage}-${Math.floor(Date.now() / 60_000)}`,
+    });
   }
 
   async processPending() {
@@ -384,7 +388,7 @@ export class TemplateStoreSubmissionService {
         if (!ensureAllowance) throw new Error('Video-export allowance must be rechecked');
         await ensureAllowance();
       } catch {
-        await this._repository.updateSubmission(submission.organizationId, submission.id, {
+        await this._repository.transitionSubmission(submission.organizationId, submission.id, RENDER_RESERVATION_STATUSES, {
           status: 'awaiting_credits',
           errorCode: 'video_export_allowance',
           errorMessage: 'Video-export allowance is unavailable. Resume after renewing the allowance.',
@@ -401,8 +405,18 @@ export class TemplateStoreSubmissionService {
           scale: 1,
           templateStoreSubmissionId: submission.id,
         });
-        renders = renders.map((item, itemIndex) => itemIndex === index ? { ...item, jobId: job.id, status: 'rendering' } : item);
-        await this._repository.updateSubmission(submission.organizationId, submission.id, { status: 'rendering', renders });
+        const reserved = renders.map((item, itemIndex) => itemIndex === index ? { ...item, jobId: job.id, status: 'rendering' as const } : item);
+        const written = await this._repository.transitionSubmission(
+          submission.organizationId,
+          submission.id,
+          RENDER_RESERVATION_STATUSES,
+          { status: 'rendering', renders: reserved }
+        );
+        if (!written.count) {
+          await this.resolveLateReservation(submission, render.outputId, job.id);
+          return false;
+        }
+        renders = reserved;
       } catch (error) {
         await this.fail(submission, 'render_enqueue_failed', (error as Error).message || 'A video render could not be queued');
         return false;
@@ -411,14 +425,31 @@ export class TemplateStoreSubmissionService {
     return true;
   }
 
+  private async resolveLateReservation(submission: any, outputId: string, jobId: string) {
+    const latest = await this._repository.findSubmission(submission.organizationId, submission.id);
+    if (!latest) return;
+    const renders = (latest.renders as unknown as RenderArtifact[]).map((item) =>
+      item.outputId === outputId && !item.jobId ? { ...item, jobId, status: 'rendering' as const } : item
+    );
+    await this._repository.updateSubmission(submission.organizationId, submission.id, { renders });
+    if (!ACTIVE_SUBMISSION_STATUSES.includes(latest.status)) {
+      await this.cleanup(submission.organizationId, submission.id, latest.status);
+    }
+  }
+
   private async reconcileRenders(submission: any) {
     let renders = submission.renders as RenderArtifact[];
     if (renders.some((render) => !render.jobId && render.status !== 'deleted')) {
-      await this._repository.updateSubmission(submission.organizationId, submission.id, {
-        status: 'awaiting_credits',
-        errorCode: 'video_export_allowance',
-        errorMessage: 'Resume from the selling flow to recheck video-export allowance before rendering missing outputs.',
-      });
+      await this._repository.transitionSubmission(
+        submission.organizationId,
+        submission.id,
+        [...RENDER_RESERVATION_STATUSES, 'awaiting_credits'],
+        {
+          status: 'awaiting_credits',
+          errorCode: 'video_export_allowance',
+          errorMessage: 'Resume from the selling flow to recheck video-export allowance before rendering missing outputs.',
+        }
+      );
       return;
     }
     const { part, total } = this.limits();
@@ -431,9 +462,12 @@ export class TemplateStoreSubmissionService {
           return this.fail(submission, 'render_failed', job.error || 'A video render failed');
         }
         if (job.status !== 'completed') {
-          await this._repository.updateSubmission(submission.organizationId, submission.id, {
-            nextAttemptAt: new Date(Date.now() + 15_000),
-          });
+          await this._repository.transitionSubmission(
+            submission.organizationId,
+            submission.id,
+            [...RENDER_RESERVATION_STATUSES, 'awaiting_credits'],
+            { nextAttemptAt: new Date(Date.now() + 15_000) }
+          );
           return;
         }
         const file = await this._files.getSubmissionFileByJob(submission.organizationId, render.jobId);
@@ -459,8 +493,15 @@ export class TemplateStoreSubmissionService {
           return this.fail(submission, 'submission_too_large', 'A finished video render exceeds the store size limits');
         }
         completedBytes += next.bytes!;
-        renders = renders.map((item, itemIndex) => itemIndex === index ? next : item);
-        await this._repository.updateSubmission(submission.organizationId, submission.id, { renders });
+        const recorded = renders.map((item, itemIndex) => itemIndex === index ? next : item);
+        const written = await this._repository.transitionSubmission(
+          submission.organizationId,
+          submission.id,
+          [...RENDER_RESERVATION_STATUSES, 'awaiting_credits'],
+          { renders: recorded }
+        );
+        if (!written.count) return;
+        renders = recorded;
       } else if (render.status === 'completed') {
         completedBytes += render.bytes || 0;
       }
@@ -762,14 +803,18 @@ export class TemplateStoreSubmissionService {
     const design = await this._designs.getDesign(org.id, designId);
     if (!design) throw new NotFoundException('Design not found');
     const doc = this._designerDocs.validate(design.doc);
-    const fontFamilies = [...collectDocFontFamilies(doc)].sort();
-    const families = new Set(fontFamilies);
+    const documentFontFamilies = new Set(collectDocFontFamilies(doc));
     const required = doc.mode === 'video' ? doc.outputs.length : 0;
     const [assets, customFonts, available] = await Promise.all([
       this.inspectAssets(org.id, doc),
       this._brands.getCustomFonts(org.id, doc.brandProfileId),
       doc.mode === 'video' ? getVideoExportAllowance() : Promise.resolve(0),
     ]);
+    const bundledFontFamilies = [...new Set(
+      customFonts
+        .map((font: any) => font?.family)
+        .filter((family: unknown): family is string => typeof family === 'string' && documentFontFamilies.has(family))
+    )].sort();
     return {
       ...job,
       docVersion: doc.version,
@@ -784,8 +829,8 @@ export class TemplateStoreSubmissionService {
       })),
       rights: {
         stock: assets.stock,
-        customFonts: customFonts.some((font: any) => families.has(font?.family)),
-        fontFamilies,
+        customFonts: bundledFontFamilies.length > 0,
+        fontFamilies: bundledFontFamilies,
         externalHosts: externalHosts(doc),
       },
       missingAssets: assets.missingAssets,
@@ -866,7 +911,13 @@ export class TemplateStoreSubmissionService {
       const resumed = await this._repository.transitionSubmission(org.id, id, ['awaiting_credits'], { status: 'rendering', nextAttemptAt: null });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
       const current = await this._repository.findSubmission(org.id, id);
-      await this.reserveRenders(current, ensureVideoAllowance);
+      const reserved = await this.reserveRenders(current, ensureVideoAllowance);
+      if (!reserved) {
+        const latest = await this._repository.findSubmission(org.id, id);
+        if (!latest || !ACTIVE_SUBMISSION_STATUSES.includes(latest.status)) {
+          throw new BadRequestException('This submission can no longer be retried');
+        }
+      }
     } else if (submission.status === 'ready' && submission.errorCode === 'pairing_repair_required') {
       const pairing = await this._repository.findPairing(org.id);
       if (!pairing || pairing.needsRepair || pairing.storeOrigin !== this._store.storeOrigin()) {

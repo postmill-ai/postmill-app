@@ -100,6 +100,21 @@ describe('TemplateStoreController preflight and creation checks', () => {
     await expect(imageArgs[5]()).rejects.toThrow('Selling requires Inngest');
   });
 
+  it('returns the preflight rights facts from the submission service untouched', async () => {
+    const rights = { stock: true, customFonts: true, fontFamilies: ['Custom Sans'], externalHosts: [] };
+    const submissions = {
+      preflight: vi.fn(async () => ({ jobReady: true, rights })),
+    };
+    const health = {
+      getHealth: vi.fn(async () => ({ inngest: { useInngest: true, healthy: true, eventApiReachable: true } })),
+    };
+    const controller = new TemplateStoreController({} as any, submissions as any, {} as any, health as any);
+    const org = { id: 'org-1', createdAt: new Date() } as any;
+
+    await expect(controller.preflight(org, 'design-1')).resolves.toEqual({ jobReady: true, rights });
+    expect(submissions.preflight).toHaveBeenCalledWith(org, 'design-1', { jobReady: true }, expect.any(Function));
+  });
+
   it.each([
     { mode: 'Cloud', devMode: false },
     { mode: 'dev', devMode: true },
