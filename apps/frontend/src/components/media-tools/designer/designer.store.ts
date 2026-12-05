@@ -35,6 +35,7 @@ import {
   computeContainerBoxes,
   computeGroupBoxes,
   computeTextStackBoxes,
+  reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
@@ -365,7 +366,7 @@ export interface DesignerActions {
   setCurrentOutput: (index: number) => void;
   addOutput: (
     preset: { formatId: string; name: string; width: number; height: number },
-    opts?: { linkContent?: boolean }
+    opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
@@ -1679,8 +1680,9 @@ export const createDesignerStore = (
         const linkContent = opts?.linkContent ?? true;
         const name = uniqueOutputName(doc.outputs, preset.name);
         const namedPreset = { ...preset, name };
+        const sourceIndex = opts?.sourceIndex ?? currentOutput;
         if (isVideoMode()) {
-          const source = doc.outputs[currentOutput] as VideoOutput;
+          const source = doc.outputs[sourceIndex] as VideoOutput;
           if (!source || !('tracks' in source)) return false;
           if (
             linkContent && isOutputFrozen(source) &&
@@ -1694,7 +1696,7 @@ export const createDesignerStore = (
             }));
           }
           const outs = doc.outputs.map((o, i) =>
-            i === currentOutput
+            i === sourceIndex
               ? { ...(o as VideoOutput), tracks: linkContent ? sourceTracks : source.tracks }
               : o
           );
@@ -1712,7 +1714,7 @@ export const createDesignerStore = (
           get().pushHistory('Add format');
           return true;
         }
-        const source = doc.outputs[currentOutput] as DesignerOutput;
+        const source = doc.outputs[sourceIndex] as DesignerOutput;
         if (!source || !('children' in source)) return false;
         if (linkContent && isOutputFrozen(source) && source.children.some((el) => !el.originId)) {
           return false;
@@ -1740,7 +1742,7 @@ export const createDesignerStore = (
         const legacyLinkedIndexes = new Set<number>();
         let contentLinkGroup = linkContent ? source.contentLinkGroup : undefined;
         if (linkContent && !contentLinkGroup) {
-          if (!isOutputFrozen(source)) legacyLinkedIndexes.add(currentOutput);
+          if (!isOutputFrozen(source)) legacyLinkedIndexes.add(sourceIndex);
           for (let index = 0; index < doc.outputs.length; index++) {
             const output = doc.outputs[index] as DesignerOutput;
             if (outputsLinkedForInsertion(source, output)) {
@@ -1753,13 +1755,14 @@ export const createDesignerStore = (
         const newOutput: DesignerOutput = {
           id: genId(), formatId: namedPreset.formatId, name: namedPreset.name,
           width: namedPreset.width, height: namedPreset.height,
-          background: source.background, bg: source.bg, contentLinkGroup, children,
+          background: source.background, bg: reflowBackground(source.bg, namedPreset), contentLinkGroup,
+          typeBudget: source.typeBudget, children,
           ...(pages?.length ? { pages } : {}),
         };
         const outs = doc.outputs.map((o, i) => ({
           ...o,
           ...(legacyLinkedIndexes.has(i) ? { contentLinkGroup } : {}),
-          ...(i === currentOutput ? { children: sourceChildren } : {}),
+          ...(i === sourceIndex ? { children: sourceChildren } : {}),
         })) as DesignerOutput[];
         outs.push(newOutput);
         const accepted = mutate({ doc: { ...doc, outputs: outs }, currentOutput: outs.length - 1, selectedIds: [], isDirty: true });

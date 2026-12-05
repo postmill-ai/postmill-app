@@ -13,7 +13,7 @@ import { getContrastRatio } from './contrast';
 import { measureForElement, measureForRichText } from './measure-text';
 
 export type DesignerPreflightFinding = {
-  rule: 'low-contrast' | 'safe-zone' | 'missing-media' | 'text-overflow';
+  rule: 'low-contrast' | 'safe-zone' | 'missing-media' | 'text-overflow' | 'text-overlap';
   key: string;
   vars: Record<string, string | number>;
   outputIndex: number;
@@ -122,6 +122,41 @@ export const analyzeDesignerPreflight = (
     for (const zone of zones) {
       if (zone.kind === 'obstruction' && intersects(box, zone)) {
         add('safe-zone', 'designer_preflight_safe_zone', { zone: zone.label, target }, outputIndex, pageNumber, elementId, clip);
+      }
+    }
+  };
+
+  type TextTarget = {
+    box: Box;
+    rotation?: number;
+    elementId?: string;
+    clip?: DesignerPreflightFinding['clip'];
+    groupId?: string;
+    originId?: string;
+    text?: string;
+  };
+
+  const addTextOverlaps = (
+    targets: TextTarget[],
+    output: DesignerOutput | VideoOutput,
+    outputIndex: number,
+    pageNumber: number,
+  ) => {
+    const measured = targets.map((target) => ({
+      ...target,
+      box: target.rotation ? rotatedBox(target.box, target.rotation) : target.box,
+    }));
+    for (let first = 0; first < measured.length; first++) {
+      for (let second = first + 1; second < measured.length; second++) {
+        const a = measured[first];
+        const b = measured[second];
+        if ((a.groupId && a.groupId === b.groupId) ||
+            (a.originId && a.originId === b.originId) ||
+            (a.text !== undefined && a.text === b.text) ||
+            !intersects(a.box, b.box)) continue;
+        add('text-overlap', 'designer_preflight_text_overlap', {
+          target: targetName(output, pageNumber),
+        }, outputIndex, pageNumber, b.elementId, b.clip);
       }
     }
   };
@@ -299,6 +334,7 @@ export const analyzeDesignerPreflight = (
         if (bg?.type === 'image' && !bg.src && !bg.fileId) {
           add('missing-media', 'designer_preflight_missing_media', { target: targetName(output, pageNumber) }, outputIndex, pageNumber);
         }
+        const textTargets: TextTarget[] = [];
         children.forEach((element, index) => {
           if (element.hidden || (element.opacity ?? 1) <= 0) return;
           if (element.type === 'image' && !element.src && !element.fileId) {
@@ -307,6 +343,14 @@ export const analyzeDesignerPreflight = (
           if (element.type !== 'text') return;
           if (!element.text?.trim() && !element.richText?.length) return;
           const layout = staticTextLayout(element);
+          if (layout) textTargets.push({
+            box: layout.box,
+            rotation: element.rotation,
+            elementId: element.id,
+            groupId: element.groupId,
+            originId: element.originId,
+            text: element.text ?? element.richText?.map((run) => run.text).join(''),
+          });
           safeZone(output, layout?.box || null, element.rotation, outputIndex, pageNumber, element.id);
           const center = { x: element.x + element.width / 2, y: element.y + element.height / 2 };
           const backdrop = children.slice(0, index).reverse().find((candidate) =>
@@ -335,6 +379,7 @@ export const analyzeDesignerPreflight = (
           if (!layout) unassess('text', 'designer_preflight_unassessed_text_measurement', output, outputIndex, pageNumber, element.id);
           else if (layout.overflow) add('text-overflow', 'designer_preflight_text_overflow', { target: targetName(output, pageNumber) }, outputIndex, pageNumber, element.id);
         });
+        addTextOverlaps(textTargets, output, outputIndex, pageNumber);
       }
       return;
     }
@@ -345,6 +390,7 @@ export const analyzeDesignerPreflight = (
     const visualMedia = output.tracks.some((track) =>
       !track.hidden && ['video', 'image', 'sticker', 'raster'].includes(track.type) &&
       track.clips.some((clip) => (clip.opacity ?? 1) > 0));
+    const textTargets: TextTarget[] = [];
     output.tracks.forEach((track) => {
       if (track.hidden) return;
       track.clips.forEach((clip) => {
@@ -357,6 +403,14 @@ export const analyzeDesignerPreflight = (
         if (!['text', 'caption'].includes(track.type) || !clip.text?.trim()) return;
         const layout = videoTextLayout(clip);
         const clipTarget = { trackId: track.id, clipId: clip.id };
+        if (layout) textTargets.push({
+          box: layout.box,
+          rotation: clip.rotation,
+          clip: clipTarget,
+          groupId: clip.groupId,
+          originId: clip.originId,
+          text: clip.text,
+        });
         safeZone(output, layout?.box || null, clip.rotation, outputIndex, 0, undefined, clipTarget);
         if (visualMedia) unassess('contrast', 'designer_preflight_unassessed_contrast_image', output, outputIndex, 0, undefined, clipTarget);
         else contrast(output, 0, outputIndex, { id: clip.id, fill: clip.fill }, clipTarget);
@@ -364,6 +418,7 @@ export const analyzeDesignerPreflight = (
         else if (layout.overflow) add('text-overflow', 'designer_preflight_text_overflow', { target: output.name }, outputIndex, 0, undefined, clipTarget);
       });
     });
+    addTextOverlaps(textTargets, output, outputIndex, 0);
   });
 
   return { findings, unassessed, unassessedItems };

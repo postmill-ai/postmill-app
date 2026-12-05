@@ -426,6 +426,33 @@ describe('Designer smoke: multi-format linked editing', () => {
     expect(legal.x).not.toBe(0);
   });
 
+  it('seeds the tenth batched format exactly like the same format added alone', () => {
+    const targets = Array.from({ length: 10 }, (_, index) => ({
+      formatId: `custom-${index}`, name: `Custom ${index}`,
+      width: 900 + index * 50, height: 300 + index * 25,
+    }));
+    const makeStore = () => {
+      const store = createDesignerStore();
+      store.getState().addElement({
+        id: 'headline', originId: 'headline', type: 'text', text: 'Headline',
+        x: 100, y: 100, width: 500, height: 100, fontSize: 64,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      });
+      return store;
+    };
+    const geometry = (store: ReturnType<typeof makeStore>, index: number) =>
+      store.getState().doc.outputs[index].children.map((el) => ({
+        originId: el.originId, x: el.x, y: el.y, width: el.width, height: el.height,
+        fontSize: el.fontSize, anchor: el.anchor,
+      }));
+    const batched = makeStore();
+    for (const target of targets) batched.getState().addOutput(target, { sourceIndex: 0 });
+    const single = makeStore();
+    single.getState().addOutput(targets[9]);
+
+    expect(geometry(batched, 10)).toEqual(geometry(single, 1));
+  });
+
   it('adds text and image across two tabs, undo removes from both', () => {
     const store = createDesignerStore(1080, 1080);
     const { result } = renderHook(() => store());
