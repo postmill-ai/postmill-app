@@ -1009,7 +1009,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             posterUrl: posterUrl || undefined,
             posterTimeMs,
             folderId: selectedFolderId || undefined,
-            sourceDesignName: store.getState().designName.trim() || undefined,
+            sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
           }),
         });
         if (!res.ok) {
@@ -1303,7 +1303,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       // they were never stored anyway. The Unsplash download obligation is
       // discharged separately by pingDownload().
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
-      const sourceDesignName = store.getState().designName.trim();
+      const sourceDesignName = store.getState().designName.trim().slice(0, 200);
       if (sourceDesignName) formData.append('sourceDesignName', sourceDesignName);
 
       // upload-simple is capped at 10 MB; fall back to the server-side endpoint for larger files.

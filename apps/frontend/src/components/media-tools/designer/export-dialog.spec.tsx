@@ -457,11 +457,13 @@ describe('ExportDialog static export recovery', () => {
 
 
 describe('ExportDialog source design provenance', () => {
-  it('sends the design name with static uploads', async () => {
+  it('sends a trimmed, bounded design name with static uploads', async () => {
+    const store = makeSingleOutputStore();
+    store.getState().setDesignName(`  ${'D'.repeat(201)}  `);
     mocks.upload.mockResolvedValue({ id: 'file-a', path: '/files/a.jpg' });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-        <ExportDialog store={makeSingleOutputStore()} initialAction="save" onClose={vi.fn()} />
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
       </SWRConfig>,
     );
 
@@ -472,7 +474,7 @@ describe('ExportDialog source design provenance', () => {
 
     expect(await screen.findByText('Saved to /files')).toBeTruthy();
     const [, formData] = mocks.upload.mock.calls[0];
-    expect(formData.get('sourceDesignName')).toBe('Test');
+    expect(formData.get('sourceDesignName')).toBe('D'.repeat(200));
   });
 
   it('sends the design name when enqueueing video renders', async () => {
