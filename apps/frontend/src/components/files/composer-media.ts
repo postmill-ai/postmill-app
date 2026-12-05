@@ -1,3 +1,5 @@
+import type { FileItem } from './file-manager';
+
 export interface ComposerMediaItem {
   id: string;
   path: string;
@@ -15,6 +17,36 @@ export const normalizeComposerMedia = (
   thumbnail: media.thumbnail,
   thumbnailTimestamp: media.thumbnailTimestamp,
 });
+
+export const composerMediaFile = (media: ComposerMediaItem): FileItem => ({
+  id: media.id,
+  name: media.path.split(/[?#]/)[0].split('/').pop() || media.path,
+  originalName: null,
+  path: media.path,
+  thumbnail: media.thumbnail || null,
+  alt: media.alt || null,
+  thumbnailTimestamp: media.thumbnailTimestamp ?? null,
+  fileSize: 0,
+  type: '',
+  tags: null,
+  description: null,
+  folderId: null,
+  createdAt: '',
+  metadata: null,
+});
+
+export const composerMediaDropIndex = (
+  container: HTMLElement,
+  dragged: HTMLElement,
+  related: HTMLElement,
+  willInsertAfter = false
+) => {
+  const siblings = Array.from(
+    container.querySelectorAll<HTMLElement>(':scope > [data-media-index]')
+  ).filter((item) => item !== dragged);
+  const relatedIndex = siblings.indexOf(related);
+  return relatedIndex < 0 ? null : relatedIndex + (willInsertAfter ? 1 : 0);
+};
 
 export const moveComposerMedia = (
   media: ComposerMediaItem[],

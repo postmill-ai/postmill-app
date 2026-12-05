@@ -137,7 +137,7 @@ export const ComposerMediaViewer: FC<{
     },
   });
 
-  const selectPhoto = useCallback(
+  const selectMedia = useCallback(
     (index: number) => {
       setCurrentIndex(Math.max(0, Math.min(index, items.length - 1)));
     },
@@ -162,7 +162,9 @@ export const ComposerMediaViewer: FC<{
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
-      if (!viewerRef.current?.contains(target)) return;
+      const scope =
+        viewerRef.current?.closest('[role="dialog"]') ?? viewerRef.current;
+      if (!scope?.contains(target)) return;
       if (
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         target.isContentEditable
@@ -171,15 +173,15 @@ export const ComposerMediaViewer: FC<{
       }
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        selectPhoto(currentIndex - 1);
+        selectMedia(currentIndex - 1);
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
-        selectPhoto(currentIndex + 1);
+        selectMedia(currentIndex + 1);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [currentIndex, selectPhoto]);
+  }, [currentIndex, selectMedia]);
 
   return (
     <div
@@ -190,7 +192,7 @@ export const ComposerMediaViewer: FC<{
       <div className="flex items-start justify-between gap-[16px] border-b border-white/15 px-[20px] py-[16px]">
         <div className="min-w-0">
           <div className="text-[16px] font-[600]">
-            {t('photo_n_of_n', 'Photo {{current}} of {{total}}', {
+            {t('photo_n_of_n', 'Media {{current}} of {{total}}', {
               current: currentIndex + 1,
               total: items.length,
             })}
@@ -215,8 +217,8 @@ export const ComposerMediaViewer: FC<{
         {currentIndex > 0 && (
           <button
             type="button"
-            onClick={() => selectPhoto(currentIndex - 1)}
-            aria-label={t('previous_photo', 'Previous photo')}
+            onClick={() => selectMedia(currentIndex - 1)}
+            aria-label={t('previous_photo', 'Previous media')}
             className="absolute inset-s-[16px] top-1/2 z-10 flex h-[40px] w-[40px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white hover:bg-white/20"
           >
             <ChevronLeftIcon size={24} />
@@ -247,8 +249,8 @@ export const ComposerMediaViewer: FC<{
         {currentIndex < items.length - 1 && (
           <button
             type="button"
-            onClick={() => selectPhoto(currentIndex + 1)}
-            aria-label={t('next_photo', 'Next photo')}
+            onClick={() => selectMedia(currentIndex + 1)}
+            aria-label={t('next_photo', 'Next media')}
             className="absolute inset-e-[16px] top-1/2 z-10 flex h-[40px] w-[40px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white hover:bg-white/20"
           >
             <ChevronRightIcon size={24} />
@@ -281,7 +283,7 @@ export const ComposerMediaViewer: FC<{
 
       <div
         className="flex gap-[8px] overflow-x-auto border-t border-white/15 px-[20px] py-[12px]"
-        aria-label={t('carousel_photos', 'Carousel photos')}
+        aria-label={t('carousel_photos', 'Carousel media')}
       >
         {items.map((item, index) => {
           const itemSrc = mediaDirectory.set(item.thumbnail || item.path);
@@ -291,8 +293,8 @@ export const ComposerMediaViewer: FC<{
             <button
               type="button"
               key={item.id}
-              onClick={() => selectPhoto(index)}
-              aria-label={t('view_photo_number', 'View photo {{number}}', { number: index + 1 })}
+              onClick={() => selectMedia(index)}
+              aria-label={t('view_photo_number', 'View media {{number}}', { number: index + 1 })}
               aria-current={index === currentIndex ? 'true' : undefined}
               className={`relative h-[56px] w-[56px] shrink-0 cursor-pointer overflow-hidden rounded-[6px] border-2 ${index === currentIndex ? 'border-white' : 'border-transparent opacity-65 hover:opacity-100'}`}
             >

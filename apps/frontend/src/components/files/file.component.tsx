@@ -50,12 +50,13 @@ import {
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { useComposerImportFolder } from '@postmill-ai/frontend/components/composer/use-composer-import-folder';
-import { useRouter } from 'next/navigation';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
-import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
 import { ComposerMediaViewer } from './composer-media-viewer';
+import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import {
   ComposerMediaItem,
+  composerMediaDropIndex,
+  composerMediaFile,
   moveComposerMedia,
   normalizeComposerMedia,
 } from './composer-media';
@@ -227,7 +228,7 @@ export const MultiFileComponent: FC<{
   const user = useUser();
   const modals = useModals();
   const decision = useDecisionModal();
-  const router = useRouter();
+  const { openFile: openFileInDesigner } = useOpenFileInDesigner();
   const t = useT();
   const toaster = useToaster();
   const fetch = useFetch();
@@ -452,24 +453,13 @@ export const MultiFileComponent: FC<{
         cancelLabel: t('cancel', 'Cancel'),
       });
       if (!confirmed) return;
-      const isVideo = hasExtension(media.path, 'mp4', 'mov', 'webm', 'm4v');
-      const isAudio = hasExtension(media.path, 'mp3', 'wav', 'ogg', 'm4a');
-      modals.closeAll();
-      openInDesigner(
-        {
-          operation: isVideo ? 'video' : isAudio ? 'audio' : 'image',
-          artifactUrl: mediaDirectory.set(media.path),
-          fileId: media.id,
-          source: 'composer',
-          thumbUrl: media.thumbnail
-            ? mediaDirectory.set(media.thumbnail)
-            : undefined,
-          initialTool,
-        },
-        router.push
+      await openFileInDesigner(
+        composerMediaFile(media),
+        modals.closeAll,
+        { source: 'composer', initialTool }
       );
     },
-    [decision, mediaDirectory, modals, router.push, t]
+    [decision, modals, openFileInDesigner, t]
   );
 
   const openMediaSettings = useCallback(
@@ -559,10 +549,10 @@ export const MultiFileComponent: FC<{
   return (
     <>
       <div className="b1 flex flex-col gap-[8px] rounded-bl-[8px] select-none w-full">
-        {carousel && !!value?.length && (
+        {carousel && (value?.length || 0) > 1 && (
           <div className="flex flex-wrap items-center gap-[8px] px-[12px] pt-[10px] text-[12px] text-newTableText">
             <span>
-              {t('carousel_photo_count', '{{count}} photos · Carousel', { count: value.length })}
+              {t('carousel_photo_count', '{{count}} media items · Carousel', { count: value!.length })}
               {' · '}
               {t(
                 'carousel_reorder_cover_hint',
@@ -590,8 +580,13 @@ export const MultiFileComponent: FC<{
               }}
               onMove={(event) => {
                 const from = Number(event.dragged.getAttribute('data-media-index'));
-                const to = Number(event.related.getAttribute('data-media-index'));
-                if (Number.isFinite(from) && Number.isFinite(to)) {
+                const to = composerMediaDropIndex(
+                  event.to,
+                  event.dragged,
+                  event.related,
+                  event.willInsertAfter
+                );
+                if (Number.isFinite(from) && to !== null) {
                   setDragging({ from, to });
                 }
                 return true;
@@ -610,7 +605,7 @@ export const MultiFileComponent: FC<{
                       data-composer-media-view
                       onClick={(event) => openViewer(index, event.currentTarget)}
                       className="h-full w-full cursor-pointer"
-                      aria-label={t('view_photo_number', 'View photo {{number}}', { number: index + 1 })}
+                      aria-label={t('view_photo_number', 'View media {{number}}', { number: index + 1 })}
                     >
                       {hasExtension(media?.path, 'mp4', 'mov', 'webm', 'm4v') ? (
                         <VideoFrame url={mediaDirectory.set(media?.path)} />
@@ -645,19 +640,19 @@ export const MultiFileComponent: FC<{
                   <div className="drop-here absolute inset-0 hidden items-center justify-center text-center text-[10px] font-[600] text-newTableText group-[.sortable-ghost]/media:flex">
                     {t('drop_here', 'Drop here')}
                   </div>
-                  <DragHandleIcon className="dragging absolute inset-s-[-9px] top-[-9px] z-20 cursor-move rounded-full bg-newBgColorInner p-[2px] opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100" />
+                  <DragHandleIcon className="dragging absolute inset-s-[-9px] top-[-9px] z-20 cursor-move rounded-full bg-newBgColorInner p-[2px] opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100" />
                   <button
                     type="button"
                     onClick={() => removeMedia(media.id)}
-                    aria-label={t('remove_photo_number', 'Remove photo {{number}}', { number: index + 1 })}
-                    className="absolute inset-e-[-9px] top-[-9px] z-20 cursor-pointer rounded-full bg-newBgColorInner opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100"
+                    aria-label={t('remove_photo_number', 'Remove media {{number}}', { number: index + 1 })}
+                    className="absolute inset-e-[-9px] top-[-9px] z-20 cursor-pointer rounded-full bg-newBgColorInner opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     <CloseCircleIcon />
                   </button>
                   <KebabMenu
                     insideLink
-                    ariaLabel={t('photo_actions_number', 'Photo {{number}} actions', { number: index + 1 })}
-                    className="absolute bottom-[-5px] end-[-5px] z-30 opacity-0 transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100"
+                    ariaLabel={t('photo_actions_number', 'Media {{number}} actions', { number: index + 1 })}
+                    className="absolute bottom-[-5px] end-[-5px] z-30 opacity-0 transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                     triggerClassName="bg-newBgColorInner text-textColor shadow-menu"
                     items={[
                       ...(index > 0
@@ -699,7 +694,7 @@ export const MultiFileComponent: FC<{
         </div>
         {dragging && (
           <div className="px-[12px] text-[12px] text-newTableText" aria-live="polite">
-            {t('moving_photo_to_position', 'Moving photo {{from}} to position {{to}}', {
+            {t('moving_photo_to_position', 'Moving media {{from}} to position {{to}}', {
               from: dragging.from + 1,
               to: dragging.to + 1,
             })}
@@ -707,7 +702,7 @@ export const MultiFileComponent: FC<{
         )}
         {removedMedia && (
           <div className="mx-[12px] mb-[8px] flex items-center justify-between rounded-[6px] bg-newSettings px-[10px] py-[7px] text-[12px] text-textColor" role="status">
-            <span>{t('photo_removed', 'Photo removed')}</span>
+            <span>{t('photo_removed', 'Media removed')}</span>
             <Button secondary onClick={undoRemove}>
               {t('undo', 'Undo')}
             </Button>
