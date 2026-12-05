@@ -78,6 +78,13 @@ import {
   DelayIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { SocialTextDecoration } from '@postmill-ai/frontend/components/composer/social-text/social-text-decoration.extension';
+import { AiHashtags } from '@postmill-ai/frontend/components/launches/ai.hashtags';
+import {
+  appendHashtagsToComment,
+  insertHashtagsAtEnd,
+  moveTrailingHashtagsToComment,
+} from '@postmill-ai/frontend/components/composer/social-text/hashtag-actions';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 
@@ -191,6 +198,33 @@ export const EditorWrapper: FC<{
 
   const existingData = useExistingData();
   const [mountKey, setMountKey] = useState(0);
+  const firstCommentTargets = useMemo(
+    () =>
+      current === 'global'
+        ? selectedIntegration
+        : selectedIntegration.filter((item) => item.integration.id === current),
+    [current, selectedIntegration]
+  );
+  const moveDisabledReason = useMemo(() => {
+    if (!firstCommentTargets.length) {
+      return t(
+        'select_channel_for_first_comment',
+        'Select a channel that supports first comments to use this action.'
+      );
+    }
+    const unsupported = firstCommentTargets.filter(
+      (item) =>
+        !PROVIDER_CAPABILITIES[item.integration.identifier]?.firstComment
+    );
+    if (unsupported.length) {
+      return t(
+        'first_comment_unsupported_channels',
+        'First comments are not supported for: {{channels}}',
+        { channels: unsupported.map((item) => item.integration.name).join(', ') }
+      );
+    }
+    return undefined;
+  }, [firstCommentTargets, t]);
 
   const canEdit = useMemo(() => {
     return current === 'global' || !!internal;
@@ -452,6 +486,8 @@ export const EditorWrapper: FC<{
                 dummy={dummy}
                 selectedIntegration={selectedIntegration}
                 chars={chars}
+                firstCommentTargets={firstCommentTargets}
+                moveDisabledReason={moveDisabledReason}
                 childButton={
                   <>
                     {(canEdit && items.length - 1 === index) || !comments ? (
@@ -545,6 +581,8 @@ export const Editor: FC<{
   selectedIntegration: SelectedIntegrations[];
   dummy: boolean;
   chars: Record<string, number>;
+  firstCommentTargets?: SelectedIntegrations[];
+  moveDisabledReason?: string;
   childButton?: React.ReactNode;
 }> = (props) => {
   const {
@@ -716,6 +754,40 @@ export const Editor: FC<{
     [editorInstance]
   );
 
+  const moveHashtags = useCallback(() => {
+    const firstCommentTargets = props.firstCommentTargets || [];
+    const targets = firstCommentTargets
+      .map((target) => target.ref?.current)
+      .filter(Boolean);
+    if (
+      !editorInstance ||
+      targets.length !== firstCommentTargets.length ||
+      !targets.length
+    ) {
+      return false;
+    }
+
+    const existingComments = targets.map((target) =>
+      String(target.getFirstComment?.() || '')
+    );
+    const result = moveTrailingHashtagsToComment(editorInstance);
+    if (!result) {
+      toaster.show(
+        t('no_trailing_hashtags', 'There are no trailing hashtags to move.'),
+        'warning'
+      );
+      return false;
+    }
+
+    targets.forEach((target, index) => {
+      target.setFirstComment(
+        appendHashtagsToComment(existingComments[index], result.hashtags)
+      );
+    });
+    toaster.show(t('hashtags_moved', 'Hashtags moved to first comment'), 'success');
+    return true;
+  }, [editorInstance, props.firstCommentTargets, t, toaster]);
+
   return (
     <Fragment key={editorType}>
       <div className="flex flex-col gap-[20px] flex-1 min-w-0">
@@ -807,6 +879,13 @@ export const Editor: FC<{
                       <SignatureBox
                         editor={editorInstance}
                         appendImages={appendImages}
+                      />
+                      <AiHashtags
+                        content={valueWithoutHtml}
+                        platform={identifier}
+                        onSelect={(tags) => insertHashtagsAtEnd(editorInstance, tags)}
+                        onMoveToFirstComment={props.firstCommentTargets ? moveHashtags : undefined}
+                        moveDisabledReason={props.moveDisabledReason}
                       />
                       {editorType !== 'none' && (
                         <ToolbarDropdown
@@ -1074,6 +1153,7 @@ export const OnlyEditor = forwardRef<
       // extension order, so the @-suggestion popup keeps Escape and the arrow
       // keys while it is open.
       GhostCompletion,
+      SocialTextDecoration,
       ...(editorType === 'html' || editorType === 'markdown'
         ? [
             Heading.configure({

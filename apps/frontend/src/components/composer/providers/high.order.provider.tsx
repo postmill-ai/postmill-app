@@ -243,6 +243,13 @@ export const withProvider = function <T extends object>(params: {
             },
           };
         },
+        getFirstComment: () => String(form.getValues('firstComment') || ''),
+        setFirstComment: (firstComment: string) => {
+          form.setValue('firstComment', firstComment, {
+            shouldDirty: true,
+            shouldTouch: true,
+          });
+        },
         getValues: () => {
           return {
             id: props.id,

@@ -202,7 +202,10 @@ Invariants:
 
 ## Brand Kits and Knowledge
 
-- `AIBrandProfile` is the only Brand Kit store. `BrandsService` and `brands/brand-kit.ts`
+- `AIBrandProfile` is the Brand Kit store. Named reusable hashtag sets live separately in
+  `BrandHashtagSet` and are managed through `/brands/:id/hashtag-sets` with `brands` RBAC. Every
+  read/write is scoped by both organization and brand; deleting a brand cascades to its sets.
+  `BrandsService` and `brands/brand-kit.ts`
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve
   explicit ids strictly by organization. Palette and logo entries may carry optional semantic roles
   (`primary`/`accent`/`background`/`text` and `main`/`icon`/`dark`) inside their existing JSON columns.

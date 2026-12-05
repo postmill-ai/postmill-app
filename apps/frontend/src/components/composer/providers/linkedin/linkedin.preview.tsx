@@ -6,7 +6,7 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -326,7 +326,7 @@ export const LinkedinPreview: FC<{
           </div>
         </div>
       </div>
-      <SafeContent
+      <SocialTextContent
         className="text-[14px] font-[400] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />
@@ -461,7 +461,7 @@ export const LinkedinPreview: FC<{
                       {t('founder', 'Founder')}
                     </div>
                   </div>
-                  <SafeContent
+                  <SocialTextContent
                     className="whitespace-pre-line text-[14px] font-[400]"
                     content={value.text}
                   />

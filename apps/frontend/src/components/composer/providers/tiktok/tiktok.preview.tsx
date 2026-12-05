@@ -8,7 +8,7 @@ import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC, ReactNode } from 'react';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const TikTokItem: FC<{ icon: ReactNode; num: string }> = ({ icon, num }) => {
@@ -82,7 +82,7 @@ export const TiktokPreview: FC<{
         />
         <div className="absolute pointer-events-none w-full h-full start-0 top-0 px-[12px] py-[25px] justify-end items-start text-white flex flex-col">
           <div className="text-[14px] font-[500]">@{integration?.name}</div>
-          <SafeContent
+          <SocialTextContent
             className="text-[13px] font-[400] whitespace-pre-line line-clamp-6 w-full"
             content={renderContent?.[0]?.text || ''}
           />

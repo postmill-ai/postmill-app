@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { normalizeHashtags } from '@postmill-ai/helpers/utils/hashtags';
 import { BrandsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/brands/brands.repository';
 import {
   BrandCustomFont,
@@ -95,6 +96,57 @@ export class BrandsService {
     if (!brand) return null;
     const updated = await this._repository.setBrandAsDefault(orgId, brandId);
     return updated ? normalizeBrandProfile(updated) : null;
+  }
+
+  private normalizeHashtagSet(data: { name: string; hashtags: string[] }) {
+    const name = data.name.trim();
+    const hashtags = normalizeHashtags(data.hashtags);
+    if (!name || !hashtags.length) {
+      throw new BadRequestException('A name and at least one valid hashtag are required');
+    }
+    return { name, hashtags };
+  }
+
+  async listHashtagSets(orgId: string, brandId: string) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    return this._repository.listHashtagSets(orgId, brandId);
+  }
+
+  async createHashtagSet(
+    orgId: string,
+    brandId: string,
+    data: { name: string; hashtags: string[] }
+  ) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    return this._repository.createHashtagSet(
+      orgId,
+      brandId,
+      this.normalizeHashtagSet(data)
+    );
+  }
+
+  async updateHashtagSet(
+    orgId: string,
+    brandId: string,
+    id: string,
+    data: { name: string; hashtags: string[] }
+  ) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    const updated = await this._repository.updateHashtagSet(
+      orgId,
+      brandId,
+      id,
+      this.normalizeHashtagSet(data)
+    );
+    if (!updated) throw new NotFoundException('Hashtag set not found');
+    return updated;
+  }
+
+  async deleteHashtagSet(orgId: string, brandId: string, id: string) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    const deleted = await this._repository.deleteHashtagSet(orgId, brandId, id);
+    if (!deleted) throw new NotFoundException('Hashtag set not found');
+    return { success: true };
   }
 
   getCustomFonts(orgId: string, brandId?: string | null) {

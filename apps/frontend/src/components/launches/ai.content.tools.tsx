@@ -9,10 +9,9 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { AiErrorDisplay } from '@postmill-ai/frontend/components/ai/ai-error-display';
-import { AiHashtags } from './ai.hashtags';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 
-const tabs = ['Repurpose', 'Translate', 'A/B Variants', 'Hashtags'] as const;
+const tabs = ['Repurpose', 'Translate', 'A/B Variants'] as const;
 type Tab = (typeof tabs)[number];
 
 // The labels were hardcoded English; in an overflow menu that is conspicuous.
@@ -20,7 +19,6 @@ const TAB_LABEL_KEYS: Record<Tab, string> = {
   Repurpose: 'ai_tool_repurpose',
   Translate: 'ai_tool_translate',
   'A/B Variants': 'ai_tool_ab_variants',
-  Hashtags: 'ai_tool_hashtags',
 };
 
 const platforms = [
@@ -260,10 +258,6 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
             ))}
           </div>
         </div>
-      )}
-
-      {activeTab === 'Hashtags' && (
-        <AiHashtags />
       )}
 
       <div className="flex">

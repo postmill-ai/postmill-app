@@ -81,4 +81,14 @@ describe('withProvider selection lifecycle', () => {
     expect(container.firstChild).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('writes first comments through the real provider form and sanitized settings', () => {
+    const ref = React.createRef<any>();
+    render(<TestProvider ref={ref} id={channel.id} />);
+
+    act(() => ref.current.setFirstComment('#launch #product'));
+
+    expect(ref.current.getFirstComment()).toBe('#launch #product');
+    expect(ref.current.getValues().settings.firstComment).toBe('#launch #product');
+  });
 });
