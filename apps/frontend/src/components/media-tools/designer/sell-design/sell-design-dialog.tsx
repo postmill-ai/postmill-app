@@ -76,7 +76,6 @@ const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT
 const jobReadinessCopy = (jobError: string | undefined, t: ReturnType<typeof useT>) => ({
   'Selling requires Inngest': t('sell_job_error_inngest_required', 'Selling needs the background job system (Inngest), which is disabled on this install. Ask an administrator to enable it, then retry.'),
   'Inngest is not ready': t('sell_job_error_inngest_not_ready', 'The background job system (Inngest) is not ready yet. Wait a moment and retry.'),
-  'Inngest event API is unreachable': t('sell_job_error_inngest_event_api', 'Postmill cannot reach the background job system (Inngest). Check the connection and retry.'),
   'Inngest health is unavailable': t('sell_job_error_inngest_health', 'The background job system (Inngest) health could not be checked. Retry, and ask an administrator to review it if this repeats.'),
 } as Record<string, string>)[jobError || ''] || t('sell_job_error_unknown', 'The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.');
 
@@ -176,7 +175,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   const statusData = statusQuery.data;
   const mutateStatus = statusQuery.mutate;
   const connected = !!statusData?.pairing && !statusData.pairing.needsRepair;
-  const resourceEnabled = connected && !!designId && !isDirty;
+  const resourceEnabled = connected && !!designId;
   const optionsQuery = useSellDesignOptions(resourceEnabled);
   const latestQuery = useSellDesignLatest(designId, resourceEnabled && !startedNew);
   const preflightQuery = useSellDesignPreflight(designId, resourceEnabled);
@@ -191,6 +190,13 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   useEffect(() => {
     if (pairing.result?.paired) void mutateStatus();
   }, [pairing.result?.paired, mutateStatus]);
+
+  const latestSubmission = !startedNew ? latestQuery.data : null;
+  useEffect(() => {
+    // The latest read is the server's current state; a status cached by an earlier
+    // open of this dialog must not win over it.
+    if (latestSubmission) void replaceSubmission(latestSubmission);
+  }, [latestSubmission, replaceSubmission]);
 
   const adopt = useCallback((next: SellDesignSubmission) => {
     setSelectedSubmission(next);
@@ -229,7 +235,11 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
       }
       adopt(body as SellDesignSubmission);
     } catch (cause) {
-      setActionError((cause as Error).message || t('sell_resume_error', 'The submission could not be resumed. Check the connection and try again.'));
+      const current = await fetch(`/template-store/submissions/${submission.id}`)
+        .then((latest) => (latest.ok ? latest.json() : null))
+        .catch(() => null);
+      if (current && current.status !== submission.status) adopt(current as SellDesignSubmission);
+      else setActionError((cause as Error).message || t('sell_resume_error', 'The submission could not be resumed. Check the connection and try again.'));
     } finally {
       setActionPending(null);
     }
@@ -282,10 +292,13 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   let screen: 'loading' | 'connect' | 'save' | 'form' | 'progress' | 'result' | 'error' = 'loading';
   if (!statusQuery.isLoading && (statusQuery.error || !statusData)) screen = 'error';
   else if (!statusQuery.isLoading && statusData && !connected) screen = 'connect';
+  else if (connected && submission) screen = isActionableSubmission(submission) || waitingForUser ? 'progress' : 'result';
   else if (connected && (!designId || isDirty)) screen = 'save';
-  else if (submission) screen = isActionableSubmission(submission) || waitingForUser ? 'progress' : 'result';
   else if (resourceError) screen = 'error';
   else if (connected && !resourcesLoading && optionsQuery.data && preflightQuery.data) screen = 'form';
+  // Keep an entered form mounted (hidden) under the Save screen so a dirty
+  // design never discards listing entries; saving is still required to submit.
+  const showForm = screen === 'form' || (screen === 'save' && !!designId);
 
   const loadError = statusQuery.error
     ? t('sell_status_error', 'The store connection could not be read. Try again from the Export menu.')
@@ -373,8 +386,8 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               <Button className="mt-[22px] self-start" loading={saving} onClick={save}>{t('sell_save_continue', 'Save and continue')}</Button>
             </div>
           )}
-          {screen === 'form' && optionsQuery.data && preflightQuery.data && (
-            <div>
+          {showForm && optionsQuery.data && preflightQuery.data && (
+            <div className={screen === 'save' ? 'hidden' : undefined}>
               <div role={preflightQuery.data.jobReady ? 'status' : 'alert'} className={`mb-[16px] rounded-[8px] border px-[12px] py-[10px] text-[12px] leading-[1.6] ${preflightQuery.data.jobReady ? 'border-(--positive)/40 text-newTableText' : 'border-priorityMedium/40 bg-priorityMedium/5 text-newTableText'}`}>
                 <strong className="font-[600] text-textColor">{preflightQuery.data.jobReady ? t('sell_job_ready', 'Design check passed. The submission job is ready.') : t('sell_job_not_ready', 'This design is not ready to submit yet.')}</strong>
                 {!preflightQuery.data.jobReady && <div className="mt-[3px]">{preflightQuery.data.jobError ? jobReadinessCopy(preflightQuery.data.jobError, t) : t('sell_job_not_ready_description', 'Review the design issues below before submitting.')}</div>}

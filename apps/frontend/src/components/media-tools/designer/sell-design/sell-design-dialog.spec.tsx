@@ -39,17 +39,22 @@ vi.mock('@postmill-ai/frontend/components/settings/template-store/use-template-s
 vi.mock('@postmill-ai/frontend/components/settings/template-store/use-template-store-pairing', () => ({
   useTemplateStorePairing: () => mocks.pairing,
 }));
-vi.mock('./sell-design-form', () => ({
-  SellDesignForm: (props: any) => {
-    mocks.captureForm(props);
-    return (
-      <div>
-        <span>Mock listing form</span>
-        <button onClick={() => props.onSubmitted({ id: 'submission-new', status: 'queued', name: 'Summer Sale', storeOrigin: 'https://templates.postmill.ai' })}>Complete mock submission</button>
-      </div>
-    );
-  },
-}));
+vi.mock('./sell-design-form', async () => {
+  const React = await import('react');
+  return {
+    SellDesignForm: (props: any) => {
+      mocks.captureForm(props);
+      const [entry, setEntry] = React.useState('');
+      return (
+        <div>
+          <span>Mock listing form</span>
+          <input aria-label="Mock entry" value={entry} onChange={(event) => setEntry(event.target.value)} />
+          <button onClick={() => props.onSubmitted({ id: 'submission-new', status: 'queued', name: 'Summer Sale', storeOrigin: 'https://templates.postmill.ai' })}>Complete mock submission</button>
+        </div>
+      );
+    },
+  };
+});
 
 const response = (body: any, ok = true, status = 200) => ({
   ok,
@@ -132,8 +137,9 @@ const routeFetch = (url: string, init?: any) => {
 
 const renderDialog = (props: Record<string, unknown> = {}) => {
   const onDirtyChange = vi.fn();
-  const result = render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+  const swrValue = { provider: () => new Map(), dedupingInterval: 0 };
+  const tree = () => (
+    <SWRConfig value={swrValue}>
       <SellDesignDialog
         store={store}
         saveDesign={vi.fn().mockResolvedValue(true)}
@@ -143,7 +149,8 @@ const renderDialog = (props: Record<string, unknown> = {}) => {
       />
     </SWRConfig>
   );
-  return { ...result, onDirtyChange };
+  const result = render(tree());
+  return { ...result, onDirtyChange, rerenderDialog: () => result.rerender(tree()) };
 };
 
 const advance = async (ms: number) => {
@@ -495,7 +502,7 @@ describe('SellDesignDialog recovery and intake', () => {
     renderDialog({ saveDesign });
     fireEvent.click(await screen.findByRole('button', { name: 'Save and continue' }));
     expect(await screen.findByText(/The design could not be saved/)).toBeTruthy();
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.fetch.mock.calls.some(([, init]: any[]) => init?.method === 'POST')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
     expect(await screen.findByText('Mock listing form')).toBeTruthy();
     expect(saveDesign).toHaveBeenCalledTimes(2);
@@ -522,7 +529,6 @@ describe('SellDesignDialog recovery and intake', () => {
   it.each([
     ['Selling requires Inngest', /background job system \(Inngest\), which is disabled on this install/],
     ['Inngest is not ready', /background job system \(Inngest\) is not ready yet/],
-    ['Inngest event API is unreachable', /cannot reach the background job system \(Inngest\)/],
     ['Inngest health is unavailable', /background job system \(Inngest\) health could not be checked/],
   ])('localizes the known job-readiness error %s', async (jobError, localized) => {
     mocks.preflight = { ...makePreflight(), jobReady: false, jobError };
@@ -552,6 +558,73 @@ describe('SellDesignDialog recovery and intake', () => {
     mocks.pairing.error = 'cancelled';
     renderDialog();
     expect(await screen.findByText(/The store connection was not approved or the pairing window closed/)).toBeTruthy();
+  });
+});
+
+describe('SellDesignDialog server state', () => {
+  it('shows the server status when reopened after a submission created in this dialog moved on', async () => {
+    vi.useFakeTimers();
+    const cache = new Map();
+    const open = () => render(
+      <SWRConfig value={{ provider: () => cache }}>
+        <SellDesignDialog store={store} saveDesign={vi.fn().mockResolvedValue(true)} onClose={vi.fn()} />
+      </SWRConfig>
+    );
+    mocks.submission = makeSubmission('processing');
+    const first = open();
+    await advance(50);
+    await act(async () => { mocks.captureForm.mock.calls.at(-1)![0].onSubmitted(makeSubmission('queued')); });
+    await advance(2500);
+    expect(screen.getByText('Preparing your design for review')).toBeTruthy();
+    first.unmount();
+
+    mocks.latest = makeSubmission('pending_review');
+    mocks.submission = makeSubmission('pending_review');
+    open();
+    await advance(5000);
+    expect(screen.getByText('Your design is pending review')).toBeTruthy();
+  });
+
+  it('shows the current state when a resume is refused because the submission already moved on', async () => {
+    mocks.latest = makeSubmission('uncertain', { errorCode: 'upload_outcome_unknown' });
+    mocks.submission = makeSubmission('pending_review');
+    mocks.resumeResponse = response({ message: 'Create a new intent after a terminal refusal' }, false, 400);
+    renderDialog();
+    fireEvent.click(await screen.findByText('Resume submission'));
+    expect(await screen.findByText('Your design is pending review')).toBeTruthy();
+    expect(screen.queryByText('Create a new intent after a terminal refusal')).toBeNull();
+  });
+
+  it('keeps showing the refusal when the submission has not moved on', async () => {
+    mocks.latest = makeSubmission('uncertain', { errorCode: 'upload_outcome_unknown' });
+    mocks.submission = makeSubmission('uncertain', { errorCode: 'upload_outcome_unknown' });
+    mocks.resumeResponse = response({ message: 'Upload already in flight' }, false, 400);
+    renderDialog();
+    fireEvent.click(await screen.findByText('Resume submission'));
+    expect(await screen.findByText('Upload already in flight')).toBeTruthy();
+    expect(screen.getByText('The upload outcome is uncertain')).toBeTruthy();
+  });
+
+  it('keeps form entries when the design becomes dirty and clean again', async () => {
+    const { rerenderDialog } = renderDialog();
+    fireEvent.change(await screen.findByLabelText('Mock entry'), { target: { value: 'Summer launch' } });
+    state.isDirty = true;
+    rerenderDialog();
+    expect(screen.getByText('Save this version before selling')).toBeTruthy();
+    expect((screen.getByLabelText('Mock entry') as HTMLInputElement).value).toBe('Summer launch');
+    state.isDirty = false;
+    rerenderDialog();
+    expect(screen.queryByText('Save this version before selling')).toBeNull();
+    expect((screen.getByLabelText('Mock entry') as HTMLInputElement).value).toBe('Summer launch');
+  });
+
+  it('shows an existing submission instead of the save screen while the design is dirty', async () => {
+    state.isDirty = true;
+    mocks.latest = makeSubmission('pending_review');
+    mocks.submission = mocks.latest;
+    renderDialog();
+    expect(await screen.findByText('Your design is pending review')).toBeTruthy();
+    expect(screen.queryByText('Save this version before selling')).toBeNull();
   });
 });
 

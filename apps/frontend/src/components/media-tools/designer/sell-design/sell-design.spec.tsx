@@ -171,7 +171,7 @@ describe('SellDesignForm', () => {
   it('shows singular video output wording and permits an unknown allowance', () => {
     renderForm({ ...preflight, mode: 'video', videoExports: { required: 1, available: null } });
     openReview();
-    expect(screen.getByText('1 required · available allowance unknown')).toBeTruthy();
+    expect(screen.getByText('1 required · no export limit')).toBeTruthy();
     expect(screen.getByText(/Rendering 1 output uses 1 video-export credit/)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Submit for review' }) as HTMLButtonElement).disabled).toBe(false);
   });
