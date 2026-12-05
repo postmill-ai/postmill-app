@@ -45,6 +45,8 @@ describe('TemplateStoreCallback', () => {
     expect(await screen.findByText('Store connected')).toBeTruthy();
     expect(screen.getByText('✓').classList.contains('text-(--positive)')).toBe(true);
     expect(screen.getByText('✓').classList.contains('text-positive')).toBe(false);
+    expect(screen.getByText('✓').classList.contains('bg-(--positive)/10')).toBe(true);
+    expect(screen.getByText('✓').classList.contains('bg-positive/10')).toBe(false);
   });
 
   it('forwards denial details and renders the dedicated wrong-organization recovery', async () => {

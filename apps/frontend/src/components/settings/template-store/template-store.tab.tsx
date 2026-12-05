@@ -21,7 +21,7 @@ const StoreMark = () => (
 
 const Scope = ({ label }: { label: string }) => (
   <span className="inline-flex items-center gap-[7px] text-[13px] text-newTableText">
-    <span className="w-[5px] h-[5px] rounded-full bg-positive shrink-0" aria-hidden="true" />
+    <span className="w-[5px] h-[5px] rounded-full bg-(--positive) shrink-0" aria-hidden="true" />
     {label}
   </span>
 );
@@ -118,7 +118,7 @@ export const TemplateStoreTab = () => {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-[10px]">
               <h2 className="text-[19px] font-[650] tracking-[-0.01em] text-textColor">Postmill Templates</h2>
-              <span className={`rounded-full px-[9px] py-[3px] text-[11px] font-[600] ${data.pairing && !repair ? 'bg-positive/10 text-(--positive)' : 'bg-newTableBorder/50 text-newTableText'}`}>
+              <span className={`rounded-full px-[9px] py-[3px] text-[11px] font-[600] ${data.pairing && !repair ? 'bg-(--positive)/10 text-(--positive)' : 'bg-newTableBorder/50 text-newTableText'}`}>
                 {data.pairing && !repair ? t('template_store_connected_status', 'Connected') : repair ? t('template_store_reconnect_required', 'Reconnect required') : t('template_store_not_connected', 'Not connected')}
               </span>
             </div>

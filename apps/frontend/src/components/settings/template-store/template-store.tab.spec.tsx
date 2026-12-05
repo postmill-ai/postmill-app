@@ -72,6 +72,8 @@ describe('TemplateStoreTab', () => {
     expect(mocks.translate).toHaveBeenCalledWith('template_store_connected_status', 'Connected');
     expect(screen.getByText('Connected').classList.contains('text-(--positive)')).toBe(true);
     expect(screen.getByText('Connected').classList.contains('text-positive')).toBe(false);
+    expect(screen.getByText('Connected').classList.contains('bg-(--positive)/10')).toBe(true);
+    expect(screen.getByText('Connected').classList.contains('bg-positive/10')).toBe(false);
     expect(screen.getByRole('link', { name: 'Selling dashboard' }).getAttribute('href')).toBe('https://templates.postmill.ai/selling');
     expect(screen.getByRole('link', { name: 'Store connections' }).getAttribute('href')).toBe('https://templates.postmill.ai/user/me/connections');
   });
