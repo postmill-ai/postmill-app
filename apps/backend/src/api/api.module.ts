@@ -113,6 +113,7 @@ import {
   OrgPortabilityDownloadController,
 } from './routes/org-portability.controller';
 import { OrgImportController } from './routes/org-import.controller';
+import { TemplateStoreController } from './routes/template-store.controller';
 
 // Exported so tests can prove a controller is registered for
 // AuthMiddleware/CsrfMiddleware (an unregistered controller serves unauthenticated).
@@ -177,6 +178,7 @@ export const authenticatedController = [
   ProvidersController,
   OrgPortabilityController,
   OrgImportController,
+  TemplateStoreController,
 ];
 @Module({
   imports: [UploadModule, InngestModule, ReplicateStudioModule, HeyGenModule, MediaStudioModule, DesignerAssistantModule, DeepgramModule, AiDesignerModule],

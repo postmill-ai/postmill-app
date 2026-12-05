@@ -64,6 +64,8 @@ import { OAuthRepository } from '@postmill-ai/nestjs-libraries/database/prisma/o
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { FederationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.repository';
 import { FederationService } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.service';
+import { TemplateStoreRepository } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.repository';
+import { TemplateStoreService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.service';
 import { AnnouncementsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/announcements/announcements.repository';
 import { AnnouncementsService } from '@postmill-ai/nestjs-libraries/database/prisma/announcements/announcements.service';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
@@ -195,6 +197,8 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     OAuthService,
     FederationRepository,
     FederationService,
+    TemplateStoreRepository,
+    TemplateStoreService,
     AnnouncementsRepository,
     AnnouncementsService,
     FeaturedProviderRepository,

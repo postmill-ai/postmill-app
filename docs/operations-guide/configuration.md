@@ -248,6 +248,31 @@ See [OAuth / SSO](./oauth-sso.md) for a complete setup walkthrough.
 | `NEXT_PUBLIC_POSTMILL_OAUTH_DISPLAY_NAME` | — | Name shown on the login button |
 | `NEXT_PUBLIC_POSTMILL_OAUTH_LOGO_URL` | — | Logo URL shown on the login button |
 
+## Template Store pairing
+
+Settings → Template Store pairs one organization with a Postmill Templates organization using dynamic client registration, authorization-code OAuth and PKCE. The install registers for the seven scopes the in-app store may use, but this selling flow asks consent for only `profile:read templates:publish`. Registration credentials are instance-scoped and encrypted; organization grant tokens are encrypted separately in the pairing row. Redis is required for multi-replica one-time OAuth state and refresh coordination.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `TEMPLATE_STORE_URL` | `https://templates.postmill.ai` | Public store origin. Runtime discovery determines the OAuth endpoints and versioned paired-API base; no API version is configured here |
+| `ALLOW_LOOPBACK_PUBLIC_URL` | `false` | Set to `true` only for production-mode loopback testing with an HTTP `TEMPLATE_STORE_URL`; public HTTP origins remain rejected |
+
+The exact `<TEMPLATE_STORE_URL>/auth/callback/postmill` must also appear in `FEDERATION_TRUSTED_REDIRECT_URIS`, or store sign-in cannot return to the store. The store must be able to reach `<FRONTEND_URL>/.well-known/postmill-identity`: a private or localhost install cannot pair with the public hosted store. Two local deployments may pair over loopback when their explicit loopback/SSRF settings permit it. The settings readiness screen reports both configuration requirements before opening consent.
+
+For a local store addressed as `http://localhost:<port>`, allow both IPv4 and IPv6 loopback because `localhost` may resolve to either:
+
+```dotenv
+SSRF_ALLOWED_PRIVATE_CIDRS=127.0.0.0/8,::1/128
+```
+
+For a local store addressed as `http://127.0.0.1:<port>`, allow only IPv4 loopback:
+
+```dotenv
+SSRF_ALLOWED_PRIVATE_CIDRS=127.0.0.0/8
+```
+
+When deliberately running this loopback-only acceptance setup with `NODE_ENV=production`, also set `ALLOW_LOOPBACK_PUBLIC_URL=true`. This permits HTTP only for the configured loopback store origin; it does not permit public HTTP origins or bypass the CIDR allowlist.
+
 ## Postmill ID federation
 
 "Sign in with Postmill" lets a pinned first-party relying party (the template store) authenticate users of this instance. There is no client registration or secret, and the signing key is generated on first use — nothing needs configuring unless you change the defaults below. `FRONTEND_URL` must be set: it is the published `authorization_endpoint` and the root discovery URL (`<FRONTEND_URL>/.well-known/postmill-identity`). The frontend rewrites that exact discovery path to `BACKEND_INTERNAL_URL`; bundled nginx routes it directly to the backend. The standard deployment advertises federation API endpoints under `<NEXT_PUBLIC_BACKEND_URL>/federation/*`, normally `/api/federation/*` on the same hostname. A separate API host remains supported and advertises its configured public issuer. No federation enablement flag is required.

@@ -124,6 +124,18 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
     ),
   },
   {
+    key: 'template-store',
+    href: '/settings/templates',
+    labelKey: 'template_store',
+    labelDefault: 'Template Store',
+    descKey: 'template_store_nav_description',
+    descDefault: 'Connect your workspace to sell Designer templates and follow their review status.',
+    section: 'Workspace',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9v10a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9"/><path d="M3 9l2-5h14l2 5c0 1.7-1.3 3-3 3a3 3 0 0 1-3-3 3 3 0 0 1-6 0 3 3 0 0 1-6 0Z"/><path d="M9 20v-5h6v5"/></svg>
+    ),
+  },
+  {
     key: 'comms',
     href: '/settings/comms',
     labelKey: 'comms',

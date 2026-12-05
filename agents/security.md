@@ -51,7 +51,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   enforces its own stall timer on that signal (`MediaStreamService`). Without a signal the
   default still applies.
 - `SSRF_ALLOWED_PRIVATE_CIDRS` (comma-separated CIDRs) is the opt-in for self-hosted
-  internal targets; unset = all private ranges blocked (`.env.example:27`).
+  internal targets; unset = all private ranges blocked (`.env.example:27`). Template-store
+  calls additionally pass `allowLoopbackHttp` only when the operator-configured
+  `TEMPLATE_STORE_URL` is itself loopback HTTP; this supports the documented two-repo local
+  acceptance flow without permitting loopback redirects from a public store or relaxing any
+  other `safeFetch` caller. The CIDR allowlist and DNS-pinned dispatcher still apply.
 
 ## Secrets at rest — EncryptionService
 
@@ -131,6 +135,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   instances need no API subdomain; separate API hosts remain supported and advertise their
   configured issuer. `FEDERATION_ISSUER` remains the explicit override, followed by
   `NEXT_PUBLIC_OVERRIDE_BACKEND_URL`, `BACKEND_URL`, then `NEXT_PUBLIC_BACKEND_URL`.
+
+## Template store OAuth client
+
+- `TemplateStoreService` is the only pairing/token path. Registration covers all seven store scopes, while selling consent requests only `profile:read templates:publish`; registration eligibility never implies grant consent.
+- Instance registration secrets use `AuthService.fixedEncryption`; organization access/refresh tokens use `EncryptionService`. Neither route may return credentials to the browser. Redis OAuth state is CSPRNG-generated, PKCE-S256-bound, org/user-bound, one-time and ten-minute-lived.
+- Refresh uses a per-grant lock and conditional persisted rotation. Never retry an unread refresh outcome; mark the pairing for explicit repair. Store API 401/403 responses likewise surface repair rather than leaking tokens or retrying indefinitely.
+- `TEMPLATE_STORE_URL` and the effective federation trusted redirect list must agree on the exact store Postmill ID callback. `/settings/templates/callback` must retain its explicit pre-login proxy rule so a store code is never sent to the GitHub/Generic login exchange.
 
 ## Public design-share capabilities
 

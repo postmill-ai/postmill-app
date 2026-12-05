@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { ioRedis } from './redis.service';
 
 // Single-shot distributed lock for `@Cron` jobs that must run once per cluster (not once
@@ -7,11 +8,18 @@ import { ioRedis } from './redis.service';
 //
 // On MockRedis / no real Redis (no `REDIS_URL`) we are single-instance dev, so always grant
 // the lock — the MockRedis stub ignores the NX/EX args anyway.
-export async function acquireLock(key: string, ttlSec: number): Promise<boolean> {
-  if (!process.env.REDIS_URL) {
-    return true;
-  }
+export async function acquireLockWithOwner(key: string, ttlSec: number): Promise<string | null> {
+  const token = randomUUID();
+  if (!process.env.REDIS_URL) return token;
+  const result = await ioRedis.set(key, token, 'EX', ttlSec, 'NX');
+  return result === 'OK' ? token : null;
+}
 
-  const result = await ioRedis.set(key, '1', 'EX', ttlSec, 'NX');
-  return result === 'OK';
+export async function releaseLock(key: string, token: string): Promise<void> {
+  if (!process.env.REDIS_URL) return;
+  if (await ioRedis.get(key) === token) await ioRedis.del(key);
+}
+
+export async function acquireLock(key: string, ttlSec: number): Promise<boolean> {
+  return !!(await acquireLockWithOwner(key, ttlSec));
 }

@@ -41,6 +41,14 @@ curl -X POST https://instance.example.com/api/federation/install-template \
 }
 ```
 
+## Outbound store pairing (Settings → Template Store)
+
+The flow above is inbound installation: the store calls this install. Selling uses the opposite direction—the install is the OAuth client and the store is the authorization server. Settings → Template Store dynamically registers the install, then sends the operator to store consent with PKCE S256, the current organization’s required `org_id` and `org_name`, and only `profile:read templates:publish`. The client registration includes all seven store scopes so a future in-app buying flow does not force a new registration and re-pairing; consent still grants only the scopes shown on that screen.
+
+The app resolves both well-known documents at runtime and learns the paired API base from the protected resource’s `resource` value. Instance registration secrets and per-organization access/refresh tokens are encrypted at rest and never returned to the browser. Redis holds a ten-minute, one-time state bound to the initiating user and organization. Refresh tokens rotate under a per-grant lock; an invalid grant, replay, revocation, or unread refresh outcome requires explicit reconnection rather than an unsafe automatic retry.
+
+`TEMPLATE_STORE_URL` and `FEDERATION_TRUSTED_REDIRECT_URIS` must agree on the exact store Postmill ID callback. The store must also reach this install’s `/.well-known/postmill-identity` endpoint. `/settings/templates/callback` has an explicit frontend proxy rule: signed-out returns go through local login with a `returnUrl`, never through the GitHub/Generic OAuth callback exchange.
+
 ## Errors
 
 | Status | Body | Meaning |
