@@ -31,6 +31,7 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { capitalize } from 'lodash';
 import { CopilotChat } from '@copilotkit/react-ui';
+import { Input as AssistantInput } from '@postmill-ai/frontend/components/agents/agent.input';
 import { createPortal } from 'react-dom';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { DummyCodeComponent } from '@postmill-ai/frontend/components/composer/dummy.code.component';
@@ -1255,16 +1256,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               >
                 <CopilotChat
                   className="h-full"
+                  Input={AssistantInput}
                   instructions={`
-You are an assistant that help the user to schedule their social media posts,
-Here are the things you can do:
-- Add a new comment / post to the list of posts
-- Delete a comment / post from the list of posts
-- Add content to the comment / post
-- Activate or deactivate the comment / post
+You are an assistant that helps the user refine and schedule social media posts.
+Use the setPosts action with the complete ordered array of post content strings when applying requested text changes. Keep unrelated post content unchanged.
 
-Post content can be added using the addPostContentFor{num} function.
-After using the addPostFor{num} it will create a new addPostContentFor{num+ 1} function.
+"Current content of posts" contains post text in order. "Attached media metadata for each post" contains the matching 1-based postNumber and its attached media. Use available file names, media types, dimensions, duration, alt text, descriptions, source design names, and post text to inform your suggestions. Never claim that you have watched a video, listened to audio, or seen on-screen text or pixels.
+
+When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes.
 `}
                   labels={{
                     title: t('your_assistant', 'Your Assistant'),
