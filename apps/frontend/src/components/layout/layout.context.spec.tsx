@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
+import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
@@ -9,7 +10,7 @@ const mockDeleteDialog = vi.fn();
 // with synthetic responses instead of standing up a real fetch.
 let capturedAfterRequest: (
   url: string,
-  options: RequestInit,
+  options: FetchRequestInit,
   response: any
 ) => Promise<boolean>;
 
@@ -248,5 +249,40 @@ describe('LayoutContext afterRequest — auth headers vs the sign-in popup', () 
     await capturedAfterRequest('/auth/register', {}, makeResponse(200, { onboarding: 'true' }));
 
     expect(ssoMock.completeSsoPopup).toHaveBeenCalledWith({ action: 'onboarding' });
+  });
+});
+
+
+describe('LayoutContext afterRequest — background preflight billing', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockReset();
+    mockDeleteDialog.mockResolvedValue(false);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  it('keeps an opted-in background 402 quiet', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      { suppressPaymentDialog: true },
+      makeResponse(402, {}, { message: 'Limit reached' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).not.toHaveBeenCalled();
+  });
+
+  it('preserves the payment dialog for an explicit preflight request', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      {},
+      makeResponse(402, {}, { message: 'Limit reached' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
   });
 });

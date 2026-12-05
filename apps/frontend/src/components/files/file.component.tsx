@@ -449,6 +449,7 @@ export const MultiFileComponent: FC<{
                         }}
                         className="absolute top-[50%] left-[50%] translate-x-[-50%] translate-y-[-50%] bg-black/80 rounded-[10px] opacity-0 group-hover:opacity-100 transition-opacity z-9 p-0 border-0"
                         aria-label={t('media_settings', 'Media Settings')}
+                        data-composer-media-settings
                       >
                         <MediaSettingsIcon className="cursor-pointer relative z-200" />
                       </button>
@@ -501,6 +502,7 @@ export const MultiFileComponent: FC<{
                 type="button"
                 onClick={mediaPicker.open}
                 aria-label={t('insert_media', 'Insert Media')}
+                data-composer-media-picker
                 className="cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]"
               >
                 <div className="flex gap-[8px] items-center">

@@ -3,6 +3,7 @@
 import { ReactNode, useCallback } from 'react';
 import { SWRConfig } from 'swr';
 import { FetchWrapperComponent } from '@postmill-ai/helpers/utils/custom.fetch';
+import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
@@ -129,6 +130,9 @@ function LayoutContextInner(params: { children: ReactNode }) {
       }
 
       if (response.status === 402) {
+        if ((options as FetchRequestInit).suppressPaymentDialog) {
+          return true;
+        }
         const paymentMessage = (await response.json()).message;
         if (
           await deleteDialog(

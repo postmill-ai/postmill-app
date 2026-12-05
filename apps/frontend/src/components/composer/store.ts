@@ -140,6 +140,8 @@ interface StoreState {
     integrationId: string,
     validation: ProviderValidation
   ) => void;
+  settingsRevision: number;
+  bumpSettingsRevision: () => void;
   setComments: (comments: boolean | 'no-media') => void;
   firstComment: string;
   setFirstComment: (firstComment: string) => void;
@@ -169,6 +171,7 @@ const initialState = {
   internal: [] as Internal[],
   chars: {},
   providerValidation: {} as Record<string, ProviderValidation>,
+  settingsRevision: 0,
   firstComment: '',
   campaignId: null as string | null,
   brandId: null as string | null,
@@ -176,6 +179,8 @@ const initialState = {
 
 export const useLaunchStore = create<StoreState>()((set) => ({
   ...initialState,
+  bumpSettingsRevision: () =>
+    set((state) => ({ settingsRevision: state.settingsRevision + 1 })),
   setCurrent: (current: string) =>
     set((state) => ({
       current: current,

@@ -130,6 +130,7 @@ export const withProvider = function <T extends object>(params: {
       setChars,
       setComments,
       setProviderValidation,
+      bumpSettingsRevision,
     } = useLaunchStore(
       useShallow((state) => ({
         date: state.date,
@@ -149,6 +150,7 @@ export const withProvider = function <T extends object>(params: {
         setEditor: state.setEditor,
         setChars: state.setChars,
         setProviderValidation: state.setProviderValidation,
+        bumpSettingsRevision: state.bumpSettingsRevision,
       }))
     );
 
@@ -263,9 +265,31 @@ export const withProvider = function <T extends object>(params: {
       });
     }, [errors, isValid, props.id, setProviderValidation, validationReady]);
 
+    useEffect(() => {
+      const subscription = form.watch(() => bumpSettingsRevision());
+      return () => subscription.unsubscribe();
+    }, [form, bumpSettingsRevision]);
+
+    const fix = useCallback(
+      (field?: string) => {
+        setCurrent(props.id);
+        if (field && field !== 'settings') {
+          setTimeout(() => {
+            form.setFocus(field, { shouldSelect: true });
+          }, 0);
+        }
+      },
+      [form, props.id, setCurrent]
+    );
+    const preview = useCallback(() => {
+      setCurrent(props.id);
+    }, [props.id, setCurrent]);
+
     useImperativeHandle(
       ref,
       () => ({
+        fix,
+        preview,
         isValid: async () => {
           const settings = form.getValues();
           return {
@@ -284,12 +308,8 @@ export const withProvider = function <T extends object>(params: {
                       selectedIntegration.integration.additionalSettings || '[]'
                     )
                   ),
-            fix: () => {
-              setCurrent(props.id);
-            },
-            preview: () => {
-              setCurrent(props.id);
-            },
+            fix,
+            preview,
           };
         },
         getValues: () => {
@@ -310,7 +330,7 @@ export const withProvider = function <T extends object>(params: {
           return form.trigger();
         },
       }),
-      [value, form, props.id, selectedIntegration, setCurrent]
+      [value, form, props.id, selectedIntegration, fix, preview]
     );
 
     return (
