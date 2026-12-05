@@ -405,6 +405,35 @@ describe('DesignerCanvas effect selection bounds', () => {
     expectTransformerAuthoringBox(stage, element);
   });
 
+  it('keeps every glyph of curved text inside a cached group buffer', async () => {
+    const store = createDesignerStore(600, 500);
+    const text = (id: string, over: Partial<DesignerElement> = {}) => ({
+      id, type: 'text', text: 'Effect bounds curved', x: 80, y: 200, width: 300, height: 60,
+      fontSize: 48, fontFamily: 'Arial', rotation: 0, opacity: 1, locked: false, hidden: false, ...over,
+    }) as DesignerElement;
+    store.getState().addElement(text('curved', { curve: 80 }));
+    store.getState().addElement(text('plain', { y: 330, text: 'Plain' }));
+    const ids = store.getState().doc.outputs[0].children.map((el) => el.id);
+    store.getState().groupSelection(ids);
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { opacity: 0.5 });
+    const stage = await renderCanvas(store);
+
+    const curved = stage.findOne('#' + ids[0]) as Konva.TextPath;
+    const glyphs = Konva.TextPath.prototype.getSelfRect.call(curved);
+    let buffer: { x: number; y: number } | undefined;
+    for (let node = curved.getParent(); node && !buffer; node = node.getParent()) {
+      buffer = (node as any)._cache?.get?.('canvas');
+    }
+    expect(buffer).toBeTruthy();
+    expect(buffer!.y).toBeLessThanOrEqual(curved.y() + glyphs.y);
+    expect(buffer!.x).toBeLessThanOrEqual(curved.x() + glyphs.x);
+
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    transformer.forceUpdate();
+    expect(curved.getSelfRect()).toEqual(glyphs);
+  });
+
   it('does not let a native text shadow move the selection box', async () => {
     const store = effectTextStore({
       textShadow: { color: '#00000080', blur: 18, offsetX: 16, offsetY: 12 },
@@ -430,6 +459,17 @@ describe('DesignerCanvas effect selection bounds', () => {
       store.getState().setZoom(0.65);
       store.getState().setViewport(18, 24);
     });
+    expectTransformerAuthoringBox(stage, element);
+  });
+
+  it('does not let a thick shape stroke expand the selection box', async () => {
+    const store = shapeStore();
+    store.getState().updateElement('moving', { stroke: '#000000', strokeWidth: 24 });
+    const element = store.getState().doc.outputs[0].children[0];
+    const stage = await renderCanvas(store);
+    const shape = stage.findOne('#moving')!;
+
+    expect(shape.getClientRect({ skipTransform: true, skipShadow: true }).x).toBeLessThan(0);
     expectTransformerAuthoringBox(stage, element);
   });
 

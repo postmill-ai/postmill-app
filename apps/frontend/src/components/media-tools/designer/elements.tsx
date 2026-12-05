@@ -74,16 +74,6 @@ export const fullBoxHitProps = (width: number, height: number) => ({
   },
 });
 
-const authoringTextPathRef = (node: Konva.TextPath | null) => {
-  if (!node) return;
-  node.getSelfRect = () => ({
-    x: 0,
-    y: 0,
-    width: node.width(),
-    height: node.height(),
-  });
-};
-
 export const projectElementPreview = (
   elements: DesignerElement[],
   patches?: Record<string, Partial<DesignerElement>> | null
@@ -108,8 +98,6 @@ interface ElementsProps {
    * press before the tool's handler ever saw it.
    */
   interactive?: boolean;
-  /** Use document boxes rather than glyph bounds for the interactive Transformer. */
-  authoringBounds?: boolean;
   /**
    * The artboard background, folded in as the bottom-most layer.
    *
@@ -1134,7 +1122,6 @@ export const CanvasElements: FC<ElementsProps> = ({
   onSelect,
   onContextMenu,
   interactive = true,
-  authoringBounds = false,
   backdrop,
   backdropKey,
   editingTextId,
@@ -1253,7 +1240,6 @@ export const CanvasElements: FC<ElementsProps> = ({
                 return (
                   <TextPath
                     key={el.id}
-                    ref={authoringBounds ? authoringTextPathRef : undefined}
                     {...commonProps}
                     {...fullBoxHitProps(el.width, el.height)}
                     data={textPathData}
@@ -1347,7 +1333,6 @@ export const CanvasElements: FC<ElementsProps> = ({
               return (
                 <TextPath
                   key={el.id}
-                  ref={authoringBounds ? authoringTextPathRef : undefined}
                   {...commonProps}
                   {...fullBoxHitProps(el.width, el.height)}
                   data={textPathData}
