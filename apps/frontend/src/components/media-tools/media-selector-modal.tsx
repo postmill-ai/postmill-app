@@ -12,8 +12,12 @@ import { FileManager } from '@postmill-ai/frontend/components/files/file-manager
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  useT,
+  useTranslationSettings,
+} from '@postmill-ai/react/translation/get.transation.service.client';
 import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
+import { getMediaPickerUppyLocale } from './media-picker-uppy-locale';
 import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { Dashboard } from '@uppy/react';
@@ -200,6 +204,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   importName,
 }) => {
   const t = useT();
+  const i18next = useTranslationSettings();
+  const uppyLocale = getMediaPickerUppyLocale(i18next.resolvedLanguage);
   const fetch = useFetch();
   const toaster = useToaster();
   const importStockMedia = useImportStockMedia();
@@ -560,7 +566,9 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
                     ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
                     : t('uploading_to_all_files', 'Uploading to All Files')}
                   locale={{
+                    ...uppyLocale,
                     strings: {
+                      ...uppyLocale.strings,
                       dashboardTitle: t('upload_media', 'Upload media'),
                       dropPasteFiles: t(
                         'drop_files_browse',

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 
 const mockToast = vi.fn();
+const mockSetLocked = vi.fn();
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
@@ -22,8 +23,8 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: () => void }) => unknown) =>
-    selector({ setLocked: vi.fn() }),
+  useLaunchStore: (selector: (state: { setLocked: (locked: boolean) => void }) => unknown) =>
+    selector({ setLocked: mockSetLocked }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -94,6 +95,13 @@ class FakeXMLHttpRequest {
     this.responseText = JSON.stringify(body);
     await this.onload();
   }
+
+  networkFail() {
+    this.status = 0;
+    this.statusText = '';
+    this.responseText = '';
+    this.onerror();
+  }
 }
 
 const limits = {
@@ -157,6 +165,7 @@ const setup = (props: Record<string, unknown> = {}) => {
 beforeEach(() => {
   FakeXMLHttpRequest.requests = [];
   mockToast.mockClear();
+  mockSetLocked.mockClear();
   mockFetch.mockReset();
   mockFetch.mockResolvedValue({ ok: true, json: async () => limits });
   vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
@@ -187,12 +196,56 @@ describe('useUppyUploader', () => {
     expect(FakeXMLHttpRequest.requests).toHaveLength(0);
   });
 
+  it('uses the composer allowlist instead of claiming MOV and WebM are supported', async () => {
+    const { uppy } = setup({
+      validateBeforeAdd: true,
+      allowedFileTypes: 'image/*,video/mp4',
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    for (const [name, type] of [
+      ['clip.mov', 'video/quicktime'],
+      ['clip.webm', 'video/webm'],
+    ] as const) {
+      expect(() => uppy.addFile(makeFile(name, type))).toThrow();
+      expect(mockToast).toHaveBeenCalledWith(
+        `File type "${type}" is not allowed for file "${name}". Allowed types: image/*,video/mp4`,
+        'warning'
+      );
+    }
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('Only MP4, WebM and MOV'),
+      'warning'
+    );
+    expect(FakeXMLHttpRequest.requests).toHaveLength(0);
+  });
+
+  it('reports globally unsupported types as type errors, not size errors', async () => {
+    const { uppy } = setup({
+      validateBeforeAdd: true,
+      allowedFileTypes: 'image/*',
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    expect(() => uppy.addFile(makeFile('legacy.jpg', 'image/jpg'))).toThrow();
+    expect(mockToast).toHaveBeenCalledWith(
+      'File type "image/jpg" is not allowed for file "legacy.jpg". Allowed types: image/*',
+      'warning'
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('limit is'),
+      'warning'
+    );
+    expect(FakeXMLHttpRequest.requests).toHaveLength(0);
+  });
+
   it('reports real XHR progress and aborts only the cancelled file', async () => {
     const { uppy, onFileUploadSuccess } = setup({
       validateBeforeAdd: true,
       preserveFilesOnError: true,
     });
     const id = uppy.addFile(makeFile('large.mp4', 'video/mp4', 200 * 1024 ** 2));
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
 
     act(() => FakeXMLHttpRequest.requests[0].progress(50 * 1024 ** 2, 200 * 1024 ** 2));
@@ -202,6 +255,7 @@ describe('useUppyUploader', () => {
     expect(uppy.getState().files[id]).toBeUndefined();
     expect(FakeXMLHttpRequest.requests[0].aborted).toBe(true);
     expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
   });
 
   it('keeps a readable failed file for retry while other files finish independently', async () => {
@@ -230,6 +284,7 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
     await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
     await waitFor(() => expect(onFileUploadSuccess).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
     expect(uppy.getFile(failedId).error).toBe('Storage is full');
     expect(onFileUploadError.mock.calls[0][1]).toBe('Storage is full');
     expect(JSON.stringify(uppy.getState().info)).not.toContain('{"message"');
@@ -248,7 +303,69 @@ describe('useUppyUploader', () => {
       expect.objectContaining({ id: 'saved-2' }),
       expect.objectContaining({ id: failedId })
     );
-    expect(uppy.getState().files[failedId]).toBeUndefined();
+    await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
+  });
+
+  it('keeps successful files available to thumbnail generation until the batch completes', async () => {
+    const { uppy, onFileUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('first.png', 'image/png'));
+    const onUploadSuccessEvent = vi.fn(() => {
+      expect(uppy.getFile(id)).toBeDefined();
+    });
+    uppy.on('upload-success', onUploadSuccessEvent);
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-1', 'first.png'));
+    });
+    expect(onUploadSuccessEvent).toHaveBeenCalled();
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'saved-1' }),
+      expect.objectContaining({ id })
+    );
+    expect(uppy.getState().files[id]).toBeUndefined();
+  });
+
+  it('does not automatically retry a 4xx and unlocks after failure and removal', async () => {
+    const { uppy, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('rejected.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Upload rejected' });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(FakeXMLHttpRequest.requests).toHaveLength(1);
+    expect(uppy.getFile(id).error).toBe('Upload rejected');
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+
+    act(() => uppy.removeFile(id));
+    expect(uppy.getState().files[id]).toBeUndefined();
+    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(['network', 500] as const)('retries a transient %s failure', async (failure) => {
+    const { uppy } = setup({ validateBeforeAdd: true, preserveFilesOnError: true });
+    uppy.addFile(makeFile('transient.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      if (failure === 'network') {
+        FakeXMLHttpRequest.requests[0].networkFail();
+      } else {
+        await FakeXMLHttpRequest.requests[0].fail(failure, { message: 'Temporary failure' });
+      }
+    });
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
   });
 
   it('retains the existing clear-on-error behavior by default', async () => {
@@ -260,5 +377,6 @@ describe('useUppyUploader', () => {
       await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Upload rejected' });
     });
     await waitFor(() => expect(uppy.getFiles()).toHaveLength(0));
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
   });
 });

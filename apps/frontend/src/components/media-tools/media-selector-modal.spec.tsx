@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 
-const { mockUppy, mockUploaderProps } = vi.hoisted(() => {
+const { mockUppy, mockUploaderProps, mockDashboardProps, mockLanguage } = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const uppy = {
     files: [] as any[],
@@ -43,7 +43,12 @@ const { mockUppy, mockUploaderProps } = vi.hoisted(() => {
       uppy.emit();
     },
   };
-  return { mockUppy: uppy, mockUploaderProps: { current: null as any } };
+  return {
+    mockUppy: uppy,
+    mockUploaderProps: { current: null as any },
+    mockDashboardProps: { current: null as any },
+    mockLanguage: { current: 'en' },
+  };
 });
 
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
@@ -54,7 +59,8 @@ vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => {
+  Dashboard: (props: any) => {
+    mockDashboardProps.current = props;
     const files = React.useSyncExternalStore(
       (listener) => {
         mockUppy.listeners.add(listener);
@@ -96,6 +102,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     vars
       ? Object.entries(vars).reduce((s, [k, v]) => s.replace(`{{${k}}}`, String(v)), fallback)
       : fallback,
+  useTranslationSettings: () => ({ resolvedLanguage: mockLanguage.current }),
 }));
 
 const mockToast = vi.fn();
@@ -174,6 +181,8 @@ beforeEach(() => {
     }),
   });
   mockUploaderProps.current = null;
+  mockDashboardProps.current = null;
+  mockLanguage.current = 'en';
   mockUppy.reset();
 });
 afterEach(() => {
@@ -192,6 +201,19 @@ describe('MediaSelectorModal chrome', () => {
     expect(labelledBy).toBeTruthy();
     expect(document.getElementById(labelledBy!)!.textContent).toBe('Select media');
     expect(dialog.getAttribute('aria-label')).toBeNull();
+  });
+
+  it('loads Uppy-owned strings for the active language and keeps custom overrides', () => {
+    mockLanguage.current = 'fr-FR';
+    render(<MediaSelectorModal open onClose={noop} />);
+
+    const locale = mockDashboardProps.current.locale;
+    expect(locale.strings.done).toBe('Terminé');
+    expect(locale.strings.uploading).toBe('Téléversement en cours');
+    expect(locale.strings.filesUploadedOfTotal[0]).toContain('fichier');
+    expect(locale.pluralize(2)).toBe(1);
+    expect(locale.strings.dashboardTitle).toBe('Upload media');
+    expect(locale.strings.dropPasteFiles).toBe('Drop files here or %{browseFiles}');
   });
 
   it('takes a contextual title from the caller', () => {

@@ -1040,6 +1040,9 @@ importers:
       '@uppy/dashboard':
         specifier: ^4.3.4
         version: 4.4.3(@uppy/core@4.5.3)
+      '@uppy/locales':
+        specifier: ^4.8.4
+        version: 4.8.4
       '@uppy/react':
         specifier: ^4.3.0
         version: 4.5.2(@uppy/core@4.5.3)(@uppy/dashboard@4.4.3(@uppy/core@4.5.3))(@uppy/drag-drop@4.2.2(@uppy/core@4.5.3))(@uppy/file-input@4.2.2(@uppy/core@4.5.3))(@uppy/progress-bar@4.3.2(@uppy/core@4.5.3))(@uppy/screen-capture@4.4.2(@uppy/core@4.5.3))(@uppy/status-bar@4.2.3(@uppy/core@4.5.3))(@uppy/webcam@4.3.2(@uppy/core@4.5.3))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -12520,6 +12523,9 @@ packages:
     resolution: {integrity: sha512-LHGroKn8uRcRs94v6DM8SPXIMWubZb/aZr5B4FP7TvTzf3vnGaKE63oOen1yAoCEYbsJfSdo2p974qHbSdPEbw==}
     peerDependencies:
       '@uppy/core': ^4.5.2
+
+  '@uppy/locales@4.8.4':
+    resolution: {integrity: sha512-v0hjFaNSkWPcUjoHeOCcL3h3MC0ZhX/T0K1Li4rX6WiEIfZst/qThM/DHHwr8vpbBBV5kr7VBrB2SXuu4ywO3w==}
 
   '@uppy/onedrive@4.3.2':
     resolution: {integrity: sha512-dfJAl9qsoQsL1LdIrDPKEKmAj82VNA63BInsJ80nF8bx3tf67AvlMz4O1I9fDW2zctfgOiFlGz47kamz01eSPQ==}
@@ -37328,6 +37334,12 @@ snapshots:
       '@uppy/provider-views': 4.5.3(@uppy/core@4.5.3)
       '@uppy/utils': 6.2.2
       preact: 10.29.8
+    transitivePeerDependencies:
+      - preact-render-to-string
+
+  '@uppy/locales@4.8.4':
+    dependencies:
+      '@uppy/utils': 6.2.2
     transitivePeerDependencies:
       - preact-render-to-string
 

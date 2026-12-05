@@ -14,6 +14,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { uniqBy } from 'lodash';
 import {
   checkUploadLimit,
+  UPLOAD_ALLOWED_MIME_TYPES,
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -87,8 +88,17 @@ const uploadValidationError = (
       : fileType === allowedType
   );
 
-  if (!isAllowed) {
-    if (fileType.startsWith('video/') || /\.avi$/i.test(fileName)) {
+  if (!isAllowed || !UPLOAD_ALLOWED_MIME_TYPES.has(fileType)) {
+    const supportsStandardVideoTypes = [
+      'video/mp4',
+      'video/webm',
+      'video/quicktime',
+    ].every((type) => expandedTypes.includes(type));
+    if (
+      !isAllowed &&
+      supportsStandardVideoTypes &&
+      (fileType.startsWith('video/') || /\.avi$/i.test(fileName))
+    ) {
       return t(
         'only_video_formats_supported',
         '{{fileName}}: Only MP4, WebM and MOV videos are supported.',
@@ -98,7 +108,12 @@ const uploadValidationError = (
     return t(
       'file_type_not_allowed_for_file',
       'File type "{{fileType}}" is not allowed for file "{{fileName}}". Allowed types: {{allowedTypes}}',
-      { fileType, fileName, allowedTypes: allowedFileTypes }
+      {
+        fileType,
+        fileName,
+        allowedTypes: allowedFileTypes,
+        interpolation: { escapeValue: false },
+      }
     );
   }
 
@@ -117,7 +132,13 @@ const uploadValidationError = (
           fileType.startsWith('text/')
         ? 'document'
         : 'audio';
-  const categoryLabel = t(`upload_category_${category}`, category);
+  const categoryLabels = {
+    image: t('upload_category_image', 'image'),
+    video: t('upload_category_video', 'video'),
+    audio: t('upload_category_audio', 'audio'),
+    document: t('upload_category_document', 'document'),
+  };
+  const categoryLabel = categoryLabels[category];
   return t(
     'file_upload_limit_exceeded_detailed',
     '{{fileName}} is {{fileSize}}; the {{category}} limit is {{maxSize}}.',
@@ -260,6 +281,7 @@ export function useUppyUploader(props: {
   if (!uppyRef.current) {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
+    const retryingFileIds = new Set<string>();
 
     const uppy = new Uppy({
       autoProceed: true,
@@ -282,6 +304,25 @@ export function useUppyUploader(props: {
         return false;
       },
     });
+
+    const removeSuccessfulFiles = (fileIds: string[]) => {
+      const remove = () => {
+        for (const fileId of fileIds) uppy.removeFile(fileId);
+      };
+      let thumbnailsPending = false;
+      uppy.iteratePlugins((plugin) => {
+        if (plugin.id.endsWith('ThumbnailGenerator')) {
+          thumbnailsPending ||= Boolean(
+            (plugin as unknown as { queueProcessing?: boolean }).queueProcessing
+          );
+        }
+      });
+      if (!thumbnailsPending) {
+        remove();
+        return;
+      }
+      uppy.once('thumbnail:all-generated' as any, remove);
+    };
 
     uppy.addPreProcessor((fileIDs) => {
       return new Promise<void>((resolve, reject) => {
@@ -345,6 +386,9 @@ export function useUppyUploader(props: {
     uppy.on('upload-start', () => {
       callbacksRef.current.onStart();
     });
+    uppy.on('upload-retry', (file) => {
+      retryingFileIds.add(file.id);
+    });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
       const fallback = tRef.current(
@@ -367,9 +411,7 @@ export function useUppyUploader(props: {
       callbacksRef.current.onFileUploadError?.(file, message);
     });
     uppy.on('complete', async (result) => {
-      for (const file of [...result.successful]) {
-        uppy.removeFile(file.id);
-      }
+      removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
       callbacksRef.current.onEnd();
       // Sort results by original add order to maintain file sequence
@@ -442,7 +484,10 @@ export function useUppyUploader(props: {
       });
       if (transloaditRef.current.length === 0) {
         callbacksRef.current.onFileUploadSuccess?.(response.body, file);
-        if (preserveFilesOnErrorRef.current) uppy.removeFile(file.id);
+        // Uppy's single-file retryUpload does not emit `complete`.
+        if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
+          removeSuccessfulFiles([file.id]);
+        }
       }
     });
     uppyRef.current = uppy;
