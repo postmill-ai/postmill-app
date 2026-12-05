@@ -38,6 +38,7 @@ export default defineConfig({
       'src/components/launches/tags.component.spec.{ts,tsx}',
       'src/components/launches/separate.post.spec.{ts,tsx}',
       'src/components/launches/merge.post.spec.{ts,tsx}',
+      'src/components/launches/general.preview.component.spec.{ts,tsx}',
       'src/components/launches/import-debug-post.modal.spec.{ts,tsx}',
       'src/components/launches/time.table.spec.{ts,tsx}',
       'src/components/launches/helpers/*.spec.{ts,tsx}',
