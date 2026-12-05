@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   submission: null as any,
   preflight: null as any,
   statusFailures: false,
+  optionsFailures: false,
+  latestFailures: false,
+  preflightFailures: false,
   resumeResponse: null as any,
   emptyLatest: false,
   statusTimes: [] as number[],
@@ -91,25 +94,32 @@ const connectedStatus = () => ({
   },
 });
 
+const defaultDoc = () => ({
+  mode: 'video',
+  outputs: [{ id: 'output-1', name: 'Canvas output', width: 1080, height: 1920, children: [] }],
+});
+
 const state = {
   designName: 'Summer Sale',
   designId: 'design-1' as string | null,
   isDirty: false,
-  doc: {
-    mode: 'video',
-    outputs: [{ id: 'output-1', name: 'Canvas output', width: 1080, height: 1920, children: [] }],
-  },
+  doc: defaultDoc(),
 };
 const store = (selector: any) => selector(state);
 
 const routeFetch = (url: string, init?: any) => {
-  if (url === '/template-store/options') return Promise.resolve(response({ terms: {}, categories: {} }));
+  if (url === '/template-store/options') {
+    return Promise.resolve(mocks.optionsFailures ? response({ message: 'Unavailable' }, false, 500) : response({ terms: {}, categories: {} }));
+  }
   if (url === '/template-store/designs/design-1/latest') {
+    if (mocks.latestFailures) return Promise.resolve(response({ message: 'Unavailable' }, false, 500));
     const latestResponse = response(mocks.latest);
     if (mocks.emptyLatest) latestResponse.text.mockResolvedValue('');
     return Promise.resolve(latestResponse);
   }
-  if (url === '/template-store/designs/design-1/preflight') return Promise.resolve(response(mocks.preflight));
+  if (url === '/template-store/designs/design-1/preflight') {
+    return Promise.resolve(mocks.preflightFailures ? response({ message: 'Unavailable' }, false, 500) : response(mocks.preflight));
+  }
   if (url === '/template-store/submissions/submission-1/retry' && init?.method === 'POST') {
     return Promise.resolve(mocks.resumeResponse || response(makeSubmission('queued')));
   }
@@ -149,10 +159,14 @@ beforeEach(() => {
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   state.designId = 'design-1';
   state.isDirty = false;
+  state.doc = defaultDoc();
   mocks.latest = null;
   mocks.submission = makeSubmission('queued');
   mocks.preflight = makePreflight();
   mocks.statusFailures = false;
+  mocks.optionsFailures = false;
+  mocks.latestFailures = false;
+  mocks.preflightFailures = false;
   mocks.resumeResponse = null;
   mocks.emptyLatest = false;
   mocks.statusTimes = [];
@@ -199,6 +213,15 @@ describe('SellDesignDialog review states', () => {
     renderDialog();
     expect(await screen.findByText(title)).toBeTruthy();
     expect(statusCalls()).toHaveLength(0);
+  });
+
+  it('uses a localized fallback label for unknown statuses instead of the raw status', async () => {
+    mocks.latest = makeSubmission('future_state');
+    mocks.submission = mocks.latest;
+    renderDialog();
+    expect(await screen.findByText('This listing has a new store status')).toBeTruthy();
+    expect(screen.getByText('Unknown status')).toBeTruthy();
+    expect(screen.queryByText('future state')).toBeNull();
   });
 
   it.each([
@@ -329,6 +352,79 @@ describe('SellDesignDialog polling and progress', () => {
     expect(statusCalls()).toHaveLength(count);
   });
 
+  it('defers an error retry that fires while hidden until the tab becomes visible again', async () => {
+    vi.useFakeTimers();
+    mocks.latest = makeSubmission('queued');
+    mocks.submission = mocks.latest;
+    mocks.statusFailures = true;
+    renderDialog();
+    await advance(0);
+    await advance(2_000);
+    expect(statusCalls()).toHaveLength(1);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await advance(30_000);
+    expect(statusCalls()).toHaveLength(1);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(statusCalls()).toHaveLength(2);
+  });
+
+  it('resumes polling after a deferred hidden retry succeeds on visibility restoration', async () => {
+    vi.useFakeTimers();
+    mocks.latest = makeSubmission('queued');
+    mocks.submission = mocks.latest;
+    mocks.statusFailures = true;
+    renderDialog();
+    await advance(0);
+    await advance(2_000);
+    expect(statusCalls()).toHaveLength(1);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await advance(5_000);
+    expect(statusCalls()).toHaveLength(1);
+    mocks.statusFailures = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(statusCalls()).toHaveLength(2);
+    await advance(2_000);
+    expect(statusCalls()).toHaveLength(3);
+    mocks.submission = makeSubmission('cancelled');
+    await advance(2_000);
+    expect(screen.getByText('The submission was cancelled')).toBeTruthy();
+  });
+
+  it('still stops after repeated failures when retries were deferred while hidden', async () => {
+    vi.useFakeTimers();
+    mocks.latest = makeSubmission('queued');
+    mocks.submission = mocks.latest;
+    mocks.statusFailures = true;
+    renderDialog();
+    await advance(0);
+    await advance(2_000);
+    expect(statusCalls()).toHaveLength(1);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await advance(10_000);
+    expect(statusCalls()).toHaveLength(1);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(statusCalls()).toHaveLength(2);
+    await advance(2_000);
+    expect(statusCalls()).toHaveLength(3);
+    expect(screen.getByText(/Automatic status updates stopped after repeated failures/)).toBeTruthy();
+    await advance(20_000);
+    expect(statusCalls()).toHaveLength(3);
+    mocks.statusFailures = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry status' }));
+    await advance(0);
+    expect(statusCalls()).toHaveLength(4);
+    expect(screen.queryByText(/Automatic status updates stopped/)).toBeNull();
+  });
+
   it('shows polling errors, stops after three failures, and retries successfully', async () => {
     vi.useFakeTimers();
     mocks.latest = makeSubmission('queued');
@@ -413,13 +509,33 @@ describe('SellDesignDialog recovery and intake', () => {
   });
 
   it('passes the shared preflight and dirty callback unchanged and shows job readiness', async () => {
-    mocks.preflight = { ...makePreflight(), jobReady: false, jobError: 'A linked image is missing.' };
+    mocks.preflight = { ...makePreflight(), jobReady: false, jobError: 'Selling requires Inngest' };
     const { onDirtyChange } = renderDialog();
     expect(await screen.findByText('This design is not ready to submit yet.')).toBeTruthy();
-    expect(screen.getByText('A linked image is missing.')).toBeTruthy();
+    expect(screen.getByText(/background job system \(Inngest\), which is disabled/)).toBeTruthy();
+    expect(screen.queryByText('Selling requires Inngest')).toBeNull();
     const props = mocks.captureForm.mock.calls.at(-1)?.[0];
     expect(props.preflight).toEqual(mocks.preflight);
     expect(props.onDirtyChange).toBe(onDirtyChange);
+  });
+
+  it.each([
+    ['Selling requires Inngest', /background job system \(Inngest\), which is disabled on this install/],
+    ['Inngest is not ready', /background job system \(Inngest\) is not ready yet/],
+    ['Inngest event API is unreachable', /cannot reach the background job system \(Inngest\)/],
+    ['Inngest health is unavailable', /background job system \(Inngest\) health could not be checked/],
+  ])('localizes the known job-readiness error %s', async (jobError, localized) => {
+    mocks.preflight = { ...makePreflight(), jobReady: false, jobError };
+    renderDialog();
+    expect(await screen.findByText(localized)).toBeTruthy();
+    expect(screen.queryByText(jobError)).toBeNull();
+  });
+
+  it('uses a localized fallback for unknown job-readiness errors', async () => {
+    mocks.preflight = { ...makePreflight(), jobReady: false, jobError: 'A linked image is missing.' };
+    renderDialog();
+    expect(await screen.findByText(/readiness check reported a problem/)).toBeTruthy();
+    expect(screen.queryByText('A linked image is missing.')).toBeNull();
   });
 
   it('shows pairing errors and starts pairing from the real dialog', async () => {
@@ -436,5 +552,56 @@ describe('SellDesignDialog recovery and intake', () => {
     mocks.pairing.error = 'cancelled';
     renderDialog();
     expect(await screen.findByText(/The store connection was not approved or the pairing window closed/)).toBeTruthy();
+  });
+});
+
+describe('SellDesignDialog initial load failures', () => {
+  it.each([
+    ['options', 'The store listing options could not be loaded. Check the connection and try again.'],
+    ['latest', 'The latest submission could not be loaded. Retry to avoid missing an existing attempt.'],
+    ['preflight', 'The design readiness check could not be loaded. Retry before creating a submission.'],
+  ])('shows the initial %s failure and recovers through Try again', async (resource, message) => {
+    (mocks as any)[`${resource}Failures`] = true;
+    renderDialog();
+    expect(await screen.findByText('Selling is unavailable right now')).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText('Mock listing form')).toBeNull();
+    (mocks as any)[`${resource}Failures`] = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+    expect(screen.queryByText('Selling is unavailable right now')).toBeNull();
+  });
+
+  it('shows the initial status failure and recovers through Try again', async () => {
+    mocks.status.error = new Error('down');
+    mocks.status.data = undefined;
+    renderDialog();
+    expect(await screen.findByText('The store connection could not be read. Try again from the Export menu.')).toBeTruthy();
+    mocks.status.error = null;
+    mocks.status.data = connectedStatus();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(mocks.status.mutate).toHaveBeenCalled());
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+  });
+});
+
+describe('SellDesignDialog preview localization', () => {
+  it('localizes the preview placeholder, video mode, and singular format', async () => {
+    renderDialog();
+    expect(await screen.findByText('Design preview')).toBeTruthy();
+    expect(screen.getByText('Video design · 1 format')).toBeTruthy();
+  });
+
+  it('localizes image mode and plural formats', async () => {
+    state.doc = {
+      mode: 'image',
+      outputs: [
+        { id: 'output-1', name: 'Square', width: 1080, height: 1080, children: [] },
+        { id: 'output-2', name: 'Portrait', width: 1080, height: 1350, children: [] },
+      ],
+    };
+    renderDialog();
+    expect(await screen.findByText('Design preview')).toBeTruthy();
+    expect(screen.getByText('Image design · 2 formats')).toBeTruthy();
   });
 });

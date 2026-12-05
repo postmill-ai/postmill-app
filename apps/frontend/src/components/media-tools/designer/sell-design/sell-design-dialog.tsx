@@ -49,7 +49,7 @@ const statusLabel = (status: string, t: ReturnType<typeof useT>) => ({
   needs_reconciliation: t('sell_status_reconciliation', 'Needs reconciliation'),
   awaiting_credits: t('sell_status_awaiting_credits', 'Waiting for allowance'),
   uncertain: t('sell_status_uncertain', 'Upload outcome uncertain'),
-} as Record<string, string>)[status] || status.replace(/_/g, ' ');
+} as Record<string, string>)[status] || t('sell_status_unknown', 'Unknown status');
 
 const renderStatusLabel = (status: string, t: ReturnType<typeof useT>) => ({
   pending: t('sell_render_pending', 'Queued'),
@@ -73,19 +73,29 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
   specificFailureCopy(submission.errorCode, t) || submission.processingError || t('sell_failed_description', 'Review the file issue and start a new attempt.');
 
-const Preview = ({ src, name, outputs, mode }: { src?: string; name: string; outputs: number; mode: string }) => (
+const jobReadinessCopy = (jobError: string | undefined, t: ReturnType<typeof useT>) => ({
+  'Selling requires Inngest': t('sell_job_error_inngest_required', 'Selling needs the background job system (Inngest), which is disabled on this install. Ask an administrator to enable it, then retry.'),
+  'Inngest is not ready': t('sell_job_error_inngest_not_ready', 'The background job system (Inngest) is not ready yet. Wait a moment and retry.'),
+  'Inngest event API is unreachable': t('sell_job_error_inngest_event_api', 'Postmill cannot reach the background job system (Inngest). Check the connection and retry.'),
+  'Inngest health is unavailable': t('sell_job_error_inngest_health', 'The background job system (Inngest) health could not be checked. Retry, and ask an administrator to review it if this repeats.'),
+} as Record<string, string>)[jobError || ''] || t('sell_job_error_unknown', 'The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.');
+
+const Preview = ({ src, name, outputs, mode }: { src?: string; name: string; outputs: number; mode: string }) => {
+  const t = useT();
+  return (
   <aside className="sell-design-preview bg-designerCanvas/45 flex flex-col justify-between gap-[18px] p-[24px] mobile:flex-row mobile:items-center mobile:gap-[14px] mobile:p-[16px] mobile:border-b mobile:border-studioBorder/50">
     <div className="mobile:w-[92px] mobile:shrink-0">
       <div className="aspect-[4/3] max-h-[310px] mobile:max-h-[76px] w-full rounded-[8px] border border-studioBorder/50 bg-designerCanvas overflow-hidden flex items-center justify-center shadow-previewShadow">
-        {src ? <SafeImage src={src} alt={name} className="w-full h-full object-contain" /> : <div className="text-[13px] text-newTableText">Design preview</div>}
+        {src ? <SafeImage src={src} alt={name} className="w-full h-full object-contain" /> : <div className="text-[13px] text-newTableText">{t('sell_design_preview', 'Design preview')}</div>}
       </div>
     </div>
     <div className="border-t border-studioBorder/50 pt-[16px] mobile:border-t-0 mobile:pt-0 mobile:min-w-0">
       <div className="text-[17px] font-[650] leading-[1.35] text-textColor break-words">{name}</div>
-      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? 'Video design' : 'Image design'} · {outputs} {outputs === 1 ? 'format' : 'formats'}</div>
+      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {outputs === 1 ? t('sell_format_one', 'format') : t('sell_format_other', 'formats')}</div>
     </div>
   </aside>
-);
+  );
+};
 
 export const ResultView = ({
   submission,
@@ -367,7 +377,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
             <div>
               <div role={preflightQuery.data.jobReady ? 'status' : 'alert'} className={`mb-[16px] rounded-[8px] border px-[12px] py-[10px] text-[12px] leading-[1.6] ${preflightQuery.data.jobReady ? 'border-(--positive)/40 text-newTableText' : 'border-priorityMedium/40 bg-priorityMedium/5 text-newTableText'}`}>
                 <strong className="font-[600] text-textColor">{preflightQuery.data.jobReady ? t('sell_job_ready', 'Design check passed. The submission job is ready.') : t('sell_job_not_ready', 'This design is not ready to submit yet.')}</strong>
-                {!preflightQuery.data.jobReady && <div className="mt-[3px]">{preflightQuery.data.jobError || t('sell_job_not_ready_description', 'Review the design issues below before submitting.')}</div>}
+                {!preflightQuery.data.jobReady && <div className="mt-[3px]">{preflightQuery.data.jobError ? jobReadinessCopy(preflightQuery.data.jobError, t) : t('sell_job_not_ready_description', 'Review the design issues below before submitting.')}</div>}
               </div>
               <SellDesignForm
                 store={store}

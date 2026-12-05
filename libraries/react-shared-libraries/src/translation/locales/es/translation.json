@@ -5426,5 +5426,16 @@
   "sell_page_count_one": "1 página",
   "sell_page_count": "{{count}} páginas",
   "sell_missing_assets": "Resuelve los recursos faltantes antes de enviar: {{assets}}",
-  "sell_video_allowance_shortfall": "Este envío necesita {{required}} exportaciones de video, pero solo hay {{available}} disponibles. Libera cuota de exportación o elimina formatos antes de enviarlo."
+  "sell_video_allowance_shortfall": "Este envío necesita {{required}} exportaciones de video, pero solo hay {{available}} disponibles. Libera cuota de exportación o elimina formatos antes de enviarlo.",
+  "sell_design_preview": "Design preview",
+  "sell_format_one": "format",
+  "sell_format_other": "formats",
+  "sell_job_error_inngest_event_api": "Postmill cannot reach the background job system (Inngest). Check the connection and retry.",
+  "sell_job_error_inngest_health": "The background job system (Inngest) health could not be checked. Retry, and ask an administrator to review it if this repeats.",
+  "sell_job_error_inngest_not_ready": "The background job system (Inngest) is not ready yet. Wait a moment and retry.",
+  "sell_job_error_inngest_required": "Selling needs the background job system (Inngest), which is disabled on this install. Ask an administrator to enable it, then retry.",
+  "sell_job_error_unknown": "The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.",
+  "sell_mode_image": "Image design",
+  "sell_mode_video": "Video design",
+  "sell_status_unknown": "Unknown status"
 }

@@ -64,8 +64,7 @@ const openReview = () => {
 };
 
 const acceptAgreement = () => {
-  const label = screen.getByText(/I have read and accept/);
-  fireEvent.click(label.previousElementSibling!);
+  fireEvent.click(screen.getByRole('checkbox', { name: /I have read and accept/ }));
 };
 
 beforeEach(() => {
@@ -175,6 +174,71 @@ describe('SellDesignForm', () => {
     expect(screen.getByText('1 required · available allowance unknown')).toBeTruthy();
     expect(screen.getByText(/Rendering 1 output uses 1 video-export credit/)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Submit for review' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('names the listing input for assistive technology', () => {
+    renderForm();
+    expect((screen.getByRole('textbox', { name: 'Listing name' }) as HTMLInputElement).value).toBe('Summer Sale');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(screen.getByRole('textbox', { name: 'Search categories' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Tags (optional)' })).toBeTruthy();
+  });
+
+  it('exposes the seller agreement consent as an operable checkbox', () => {
+    renderForm();
+    openReview();
+    const consent = screen.getByRole('checkbox', { name: /I have read and accept the Seller Agreement/ });
+    expect(consent.getAttribute('aria-checked')).toBe('false');
+    expect(consent.getAttribute('tabindex')).toBe('0');
+    fireEvent.keyDown(consent, { key: ' ' });
+    expect(consent.getAttribute('aria-checked')).toBe('true');
+    fireEvent.keyDown(consent, { key: 'Enter' });
+    expect(consent.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByText(/I have read and accept the Seller Agreement/));
+    expect(consent.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('refuses to submit without consent', () => {
+    renderForm();
+    openReview();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(screen.getByRole('alert').textContent).toBe('Read and accept the Seller Agreement and rights confirmation.');
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('ignores repeated activations while a submission is in flight', async () => {
+    let resolvePost: (value: unknown) => void = () => {};
+    mocks.fetch.mockImplementation(() => new Promise((resolve) => { resolvePost = resolve; }));
+    const onSubmitted = renderForm();
+    openReview();
+    acceptAgreement();
+    const submit = screen.getByRole('button', { name: 'Submit for review' }) as HTMLButtonElement;
+    // A keyboard user holding Enter and a pointer double-click both arrive as
+    // repeated click events before the first request settles.
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    fireEvent.keyDown(submit, { key: 'Enter' });
+    fireEvent.click(submit);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(submit.disabled).toBe(true);
+    resolvePost({ ok: true, json: async () => ({ id: 'submission-1', status: 'queued' }) });
+    await waitFor(() => expect(onSubmitted).toHaveBeenCalledTimes(1));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a retry after a failed submission', async () => {
+    mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'Store unavailable' }) });
+    const onSubmitted = renderForm();
+    openReview();
+    acceptAgreement();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Store unavailable'));
+    expect(onSubmitted).not.toHaveBeenCalled();
+    const submit = screen.getByRole('button', { name: 'Submit for review' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(onSubmitted).toHaveBeenCalledTimes(1));
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 });
 

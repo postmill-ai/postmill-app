@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 
@@ -91,6 +91,14 @@ export function useSellDesignSubmission(submission: SellDesignSubmission | null,
   const startedAt = useRef<{ id?: string; at: number | null }>({ id, at: null });
   const failureCount = failureState.id === id ? failureState.count : 0;
   const stopped = failureState.id === id && failureState.stopped;
+  const pendingVisibleRetry = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    if (pendingVisibleRetry.current) {
+      document.removeEventListener('visibilitychange', pendingVisibleRetry.current);
+      pendingVisibleRetry.current = null;
+    }
+  }, []);
 
   const pollingDelay = () => {
     if (startedAt.current.id !== id) startedAt.current = { id, at: null };
@@ -115,7 +123,21 @@ export function useSellDesignSubmission(submission: SellDesignSubmission | null,
       onErrorRetry: (_error, _key, _config, revalidate, { retryCount }) => {
         if (!poll || stopped || retryCount >= 3 || !isActionableSubmission(submission)) return;
         window.setTimeout(() => {
-          if (!document.hidden) void revalidate({ retryCount });
+          if (!document.hidden) {
+            void revalidate({ retryCount });
+            return;
+          }
+          // The retry fired while the tab is hidden — do not drop it; run it
+          // once the tab becomes visible again.
+          if (pendingVisibleRetry.current) return;
+          const onVisible = () => {
+            if (document.hidden) return;
+            document.removeEventListener('visibilitychange', onVisible);
+            pendingVisibleRetry.current = null;
+            void revalidate({ retryCount });
+          };
+          pendingVisibleRetry.current = onVisible;
+          document.addEventListener('visibilitychange', onVisible);
         }, pollingDelay());
       },
       isPaused: () => document.hidden,

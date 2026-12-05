@@ -40,6 +40,7 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
   const [suggestions, setSuggestions] = useState<Array<{ slug: string; label: string }>>([]);
   const [agreement, setAgreement] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
   const terms = options.terms;
@@ -126,12 +127,14 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
     setStep((current) => Math.min(3, current + 1));
   };
   const submit = async () => {
+    if (submittingRef.current) return;
     if (currentPreflightError) return setError(currentPreflightError);
     if (!agreement) return setError(t('sell_agreement_required', 'Read and accept the Seller Agreement and rights confirmation.'));
     if (typeof selectedOffers === 'string') {
       setStep(2);
       return setError(offerError(selectedOffers, t));
     }
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     try {
@@ -155,6 +158,7 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -175,7 +179,7 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
               <h2 className="text-[22px] font-[700] tracking-[-0.02em] text-textColor">{t('sell_details_title', 'Tell shoppers what this design is for')}</h2>
               <p className="mt-[7px] mb-[20px] max-w-[60ch] text-[13px] leading-[1.6] text-newTableText">{t('sell_details_description', 'The listing name and description are public. They do not rename your saved design.')}</p>
               <div className="flex flex-col gap-[16px]">
-                <Input name="name" label={t('sell_listing_name', 'Listing name')} placeholder={t('sell_listing_name_placeholder', 'Summer coffee promotion')} />
+                <Input name="name" label={t('sell_listing_name', 'Listing name')} aria-label={t('sell_listing_name', 'Listing name')} placeholder={t('sell_listing_name_placeholder', 'Summer coffee promotion')} />
                 <div>
                   <Textarea name="description" maxLength={2000} label={t('sell_description_label', 'Description (optional)')} placeholder={t('sell_description_placeholder', 'Describe the content, editable formats and intended use.')} />
                   <div className="mt-[4px] text-end text-[11px] text-newTableText">{(watchedDescription || '').length}/2000</div>
@@ -193,7 +197,7 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
             <section>
               <h2 className="text-[22px] font-[700] tracking-[-0.02em] text-textColor">{t('sell_categories_title', 'Help the right shoppers find it')}</h2>
               <p className="mt-[7px] mb-[16px] text-[13px] leading-[1.6] text-newTableText">{t('sell_categories_description', 'Choose the most specific true categories. Each tree answers a different question; breadcrumbs distinguish duplicate names.')}</p>
-              <Input disableForm name="categorySearch" label={t('sell_category_search', 'Search categories')} value={categorySearch} onChange={(event) => setCategorySearch(event.target.value)} />
+              <Input disableForm name="categorySearch" label={t('sell_category_search', 'Search categories')} aria-label={t('sell_category_search', 'Search categories')} value={categorySearch} onChange={(event) => setCategorySearch(event.target.value)} />
               {categories.length > 0 && <div className="mt-[10px] flex flex-wrap gap-[6px]">{categories.map((slug) => <Button key={slug} secondary className="h-[30px] px-[10px] text-[11px]" onClick={() => chooseCategory(slug)}>{breadcrumb(slug)} ×</Button>)}</div>}
               <div className="mt-[12px] max-h-[230px] overflow-y-auto border-y border-newTableBorder py-[6px]" role="group" aria-label={t('sell_category_options', 'Category options')}>
                 {categoryResults.items.map((category) => {
@@ -207,7 +211,7 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
               </div>
               {categoryResults.total > 100 && <div className="mt-[6px] text-[11px] text-newTableText">{t('sell_category_search_hint', 'Showing the first 100 matches. Search to narrow the list.')}</div>}
               <div className="mt-[18px]">
-                <Input disableForm name="tags" label={t('sell_tags_label', 'Tags (optional)')} placeholder={t('sell_tags_placeholder', 'Type a tag and press Enter')} value={tagInput} onChange={(event) => setTagInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTag(tagInput); } }} />
+                <Input disableForm name="tags" label={t('sell_tags_label', 'Tags (optional)')} aria-label={t('sell_tags_label', 'Tags (optional)')} placeholder={t('sell_tags_placeholder', 'Type a tag and press Enter')} value={tagInput} onChange={(event) => setTagInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTag(tagInput); } }} />
                 <div className="mt-[8px] flex flex-wrap gap-[6px]">
                   {tags.map((tag) => <Button key={tag} secondary className="h-[29px] px-[10px] text-[11px]" onClick={() => setTags(tags.filter((item) => item !== tag))}>{tag} ×</Button>)}
                   {tagInput && suggestions.filter((item) => !tags.includes(item.label)).slice(0, 5).map((item) => <Button key={item.slug} secondary className="h-[29px] px-[10px] text-[11px]" onClick={() => addTag(item.label)}>+ {item.label}</Button>)}
@@ -233,8 +237,8 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
                       </div>
                       {draft.selected && (
                         <div className="mt-[12px] grid grid-cols-2 mobile:grid-cols-1 gap-[12px]">
-                          <Input disableForm name={`price-${type.type}`} label={t('sell_price_currency', 'Price ({{currency}})', { currency: terms.currency.toUpperCase() })} placeholder="0.00" value={draft.price} onChange={(event) => setDrafts({ ...drafts, [type.type]: { ...draft, price: event.target.value } })} />
-                          {type.editionLimit && <Input disableForm name={`edition-${type.type}`} label={t('sell_edition_limit', 'Number of copies')} value={draft.editionLimit} onChange={(event) => setDrafts({ ...drafts, [type.type]: { ...draft, editionLimit: event.target.value } })} />}
+                          <Input disableForm name={`price-${type.type}`} label={t('sell_price_currency', 'Price ({{currency}})', { currency: terms.currency.toUpperCase() })} aria-label={t('sell_price_currency', 'Price ({{currency}})', { currency: terms.currency.toUpperCase() })} placeholder="0.00" value={draft.price} onChange={(event) => setDrafts({ ...drafts, [type.type]: { ...draft, price: event.target.value } })} />
+                          {type.editionLimit && <Input disableForm name={`edition-${type.type}`} label={t('sell_edition_limit', 'Number of copies')} aria-label={t('sell_edition_limit', 'Number of copies')} value={draft.editionLimit} onChange={(event) => setDrafts({ ...drafts, [type.type]: { ...draft, editionLimit: event.target.value } })} />}
                           <div className="col-span-2 mobile:col-span-1 text-[12px] text-newTableText">{t('sell_earnings', 'Buyer pays {{price}} · Store commission {{commission}}% · You earn approximately {{net}}', { price: money(priceCents, terms.currency), commission: terms.commissionBps / 100, net: money(sellerNetCents(priceCents, terms.commissionBps), terms.currency) })}</div>
                           <details className="col-span-2 mobile:col-span-1 text-[12px] text-newTableText"><summary className="cursor-pointer text-btnPrimaryAccent">{t('sell_read_license', 'Read the full licence')}</summary><div lang="en" dir="ltr" className="mt-[8px] max-h-[180px] overflow-y-auto whitespace-pre-wrap leading-[1.6]">{type.text}</div></details>
                         </div>
@@ -279,7 +283,7 @@ export const SellDesignForm = ({ store, options, storeOrigin, preflight, onDirty
         <footer className="flex items-center justify-between gap-[12px] border-t border-newTableBorder pt-[16px] shrink-0">
           <Button secondary onClick={step === 0 ? onCancel : () => { setError(''); setStep(step - 1); }}>{step === 0 ? t('cancel', 'Cancel') : t('back', 'Back')}</Button>
           <div className="text-[11px] text-newTableText mobile:hidden">{t('sell_draft_note', 'Your entries stay here while you move between steps.')}</div>
-          {step < 3 ? <Button onClick={nextStep}>{t('continue', 'Continue')}</Button> : <Button loading={submitting} disabled={!!currentPreflightError} onClick={submit}>{t('sell_submit', 'Submit for review')}</Button>}
+          {step < 3 ? <Button onClick={nextStep}>{t('continue', 'Continue')}</Button> : <Button loading={submitting} disabled={!!currentPreflightError || submitting} onClick={submit}>{t('sell_submit', 'Submit for review')}</Button>}
         </footer>
       </div>
     </FormProvider>
@@ -311,7 +315,7 @@ const pageCountLabel = (count: number, t: ReturnType<typeof useT>) => count === 
   : t('sell_page_count', '{{count}} pages', { count });
 
 const preflightError = (issue: NonNullable<ReturnType<typeof sellPreflightIssue>>, preflight: SellDesignPreflight, t: ReturnType<typeof useT>) => {
-  if (issue === 'job_not_ready') return preflight.jobError || t('sell_job_not_ready', 'This design is not ready to submit yet.');
+  if (issue === 'job_not_ready') return t('sell_job_not_ready', 'This design is not ready to submit yet.');
   if (issue === 'missing_assets') return t('sell_missing_assets', 'Resolve missing assets before submitting: {{assets}}', { assets: preflight.missingAssets.join(', ') });
   return t('sell_video_allowance_shortfall', 'This submission needs {{required}} video exports, but only {{available}} are available. Free an export allowance or remove formats before submitting.', { required: preflight.videoExports.required, available: preflight.videoExports.available ?? 0 });
 };
