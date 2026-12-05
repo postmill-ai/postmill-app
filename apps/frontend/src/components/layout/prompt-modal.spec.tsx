@@ -1,5 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { FC, useState } from 'react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
+import { FC, useEffect, useState } from 'react';
 
 const mockT = vi.fn((_key: string, fallback?: string) => fallback ?? _key);
 
@@ -13,6 +13,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
 
 import {
   ModalManager,
+  useModals,
   usePromptModal,
 } from '@postmill-ai/frontend/components/layout/new-modal';
 
@@ -134,5 +135,94 @@ describe('usePromptModal', () => {
     await openPrompt();
 
     expect(screen.getByRole('textbox', { name: 'Format name' })).toBeTruthy();
+  });
+});
+
+let closeAllModals: (() => void) | null = null;
+
+const AskCloseHarness: FC<{ askClose: () => boolean }> = ({ askClose }) => {
+  const { openModal, closeAll } = useModals();
+  useEffect(() => {
+    closeAllModals = closeAll;
+    return () => {
+      closeAllModals = null;
+    };
+  }, [closeAll]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => openModal({
+        title: 'Guarded modal',
+        askClose,
+        children: (close) => <button type="button" onClick={close}>Cancel</button>,
+      })}
+    >
+      open guarded
+    </button>
+  );
+};
+
+const openGuardedModal = async (askClose: () => boolean) => {
+  render(
+    <ModalManager>
+      <AskCloseHarness askClose={askClose} />
+    </ModalManager>
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open guarded' }));
+  return screen.findByRole('dialog', { name: 'Guarded modal' });
+};
+
+const triggerGuardedClose = (
+  route: 'header' | 'Cancel' | 'Escape' | 'outside',
+  dialog: HTMLElement
+) => {
+  if (route === 'header') {
+    fireEvent.click(dialog.querySelector('.mantine-Modal-close')!);
+  } else if (route === 'Cancel') {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  } else if (route === 'Escape') {
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+  } else {
+    fireEvent.click(dialog);
+  }
+};
+
+describe('askClose callbacks', () => {
+  afterEach(() => {
+    act(() => closeAllModals?.());
+  });
+
+  it.each(['header', 'Cancel', 'Escape', 'outside'] as const)(
+    'evaluates the callback for %s close',
+    async (route) => {
+      const askClose = vi.fn(() => false);
+      const dialog = await openGuardedModal(askClose);
+
+      triggerGuardedClose(route, dialog);
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Guarded modal' })).toBeNull());
+      expect(askClose).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('reads the latest callback result on every close attempt', async () => {
+    let dirty = false;
+    const askClose = vi.fn(() => dirty);
+    const dialog = await openGuardedModal(askClose);
+
+    dirty = true;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    const confirmation = await screen.findByRole('dialog', { name: 'Are you sure?' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'No' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Are you sure?' })).toBeNull());
+    expect(screen.getByRole('dialog', { name: 'Guarded modal' })).toBeTruthy();
+
+    dirty = false;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Guarded modal' })).toBeNull());
+    expect(askClose).toHaveBeenCalledTimes(2);
   });
 });

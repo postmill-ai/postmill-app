@@ -39,7 +39,7 @@ interface OpenModalInterface {
   center?: boolean;
   closeOnEscape?: boolean;
   withCloseButton?: boolean;
-  askClose?: boolean;
+  askClose?: boolean | (() => boolean);
   onClose?: () => void;
   children: ReactNode | ((close: () => void) => ReactNode);
   classNames?: {
@@ -190,7 +190,10 @@ export const Component: FC<{
   const focusRef = useModalFocusTrap(true);
   const decision = useDecisionModal();
   const closeModalFunction = useCallback(async () => {
-    if (modal.askClose) {
+    const askClose = typeof modal.askClose === 'function'
+      ? modal.askClose()
+      : modal.askClose;
+    if (askClose) {
       const open = await decision.open();
       if (!open) {
         return;

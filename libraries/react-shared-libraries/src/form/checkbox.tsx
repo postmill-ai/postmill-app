@@ -1,8 +1,8 @@
 'use client';
 
-import { FC, forwardRef, useState } from 'react';
+import { forwardRef, useId, type KeyboardEvent } from 'react';
 import clsx from 'clsx';
-import { useFormContext, useWatch } from 'react-hook-form';
+import { useFormContext } from 'react-hook-form';
 export const Checkbox = forwardRef<
   null,
   {
@@ -11,6 +11,7 @@ export const Checkbox = forwardRef<
     name?: string;
     className?: string;
     label?: string;
+    disabled?: boolean;
     onChange?: (event: {
       target: {
         name?: string;
@@ -20,13 +21,17 @@ export const Checkbox = forwardRef<
     variant?: 'default' | 'hollow';
   }
 >(function Checkbox(props, ref: any) {
-  const { checked, className, label, disableForm, variant } = props;
+  const { checked, className, label, disableForm, disabled, variant } = props;
   const form = useFormContext();
   const register = disableForm ? {} : form.register(props.name!);
   const watch = disableForm ? false : form.watch(props.name!);
   const val = watch || checked;
+  const labelId = useId();
 
   const changeStatus = () => {
+    if (disabled) {
+      return;
+    }
     props?.onChange?.({
       target: {
         name: props.name!,
@@ -43,14 +48,29 @@ export const Checkbox = forwardRef<
       });
     }
   };
+
+  const toggleOnKey = (event: KeyboardEvent) => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      changeStatus();
+    }
+  };
+
   return (
     <div className="flex gap-[10px]">
       <div
         ref={ref}
         {...disableForm ? {} : form.register(props.name!)}
+        role="checkbox"
+        aria-checked={!!val}
+        aria-disabled={disabled || undefined}
+        aria-labelledby={label ? labelId : undefined}
+        tabIndex={disabled ? -1 : 0}
         onClick={changeStatus}
+        onKeyDown={toggleOnKey}
         className={clsx(
-          'cursor-pointer rounded-[4px] select-none w-[24px] h-[24px] justify-center items-center flex text-white',
+          'rounded-[4px] select-none w-[24px] h-[24px] justify-center items-center flex text-white',
+          disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
           variant === 'default' || !variant
             ? 'bg-[#2b5cd3]'
             : 'border-newTableBorder border-2 bg-newBgColorInner',
@@ -75,7 +95,11 @@ export const Checkbox = forwardRef<
           </div>
         )}
       </div>
-      {!!label && <div>{label}</div>}
+      {!!label && (
+        <div id={labelId} onClick={changeStatus}>
+          {label}
+        </div>
+      )}
     </div>
   );
 });

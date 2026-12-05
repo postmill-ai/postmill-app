@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Designer } from './designer';
@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   actionCtx: null as import('./actions').DesignerActionCtx | null,
   store: null as ReturnType<typeof import('./designer.store').createDesignerStore> | null,
   closeAll: null as (() => void) | null,
+  kebabItems: [] as Array<{ label?: string; onClick?: () => void; divider?: boolean }>,
   fetch: vi.fn(),
   toastShow: vi.fn(),
   brands: {
@@ -58,6 +59,9 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({ status: undefined }),
 }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+}));
 vi.mock('./collaboration', () => ({
   useCollaboration: () => ({
     sendUpdate: vi.fn(),
@@ -101,7 +105,29 @@ vi.mock('@postmill-ai/frontend/components/media-tools/fullscreen-button', () => 
   FullscreenButton: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
-  KebabMenu: () => null,
+  KebabMenu: ({ items, ariaLabel }: {
+    items: Array<{ label?: string; onClick?: () => void; divider?: boolean }>;
+    ariaLabel: string;
+  }) => {
+    if (ariaLabel === 'Export') mocks.kebabItems = items;
+    return null;
+  },
+}));
+vi.mock('./sell-design/sell-design-dialog', () => ({
+  SellDesignDialog: (props: {
+    onClose: () => void;
+    onDirtyChange: (dirty: boolean) => void;
+  }) => {
+    return (
+      <div>
+        <h2>Sell Design Dialog</h2>
+        <button onClick={props.onClose}>Close</button>
+        <button onClick={props.onClose}>Cancel</button>
+        <button onClick={() => props.onDirtyChange(true)}>Edit listing</button>
+        <button onClick={() => props.onDirtyChange(false)}>Show progress</button>
+      </div>
+    );
+  },
 }));
 
 const ModalControls = () => {
@@ -125,7 +151,7 @@ const renderDesigner = (showStart = false) =>
     </SWRConfig>
   );
 
-describe('Designer brand context in app-root modals', () => {
+describe('Designer app-root modals', () => {
   beforeEach(() => {
     mocks.fetch.mockImplementation(async (url: string) => {
       const body = url.startsWith('/media/design-templates?')
@@ -147,6 +173,7 @@ describe('Designer brand context in app-root modals', () => {
     mocks.actionCtx = null;
     mocks.store = null;
     mocks.closeAll = null;
+    mocks.kebabItems = [];
   });
 
   it('renders ExportDialog through the real modal manager with brand context', async () => {
@@ -265,5 +292,46 @@ describe('Designer brand context in app-root modals', () => {
       'warning'
     );
     expect(screen.queryByRole('dialog', { name: 'Bulk Create' })).toBeNull();
+  });
+
+  describe('Sell Design close guard', () => {
+    const openSellDesign = async () => {
+      expect(mocks.kebabItems).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: 'Sell Design', onClick: expect.any(Function) }),
+      ]));
+      const item = mocks.kebabItems.find((entry) => entry.label === 'Sell Design');
+      await act(async () => item?.onClick?.());
+      expect(await screen.findByText('Sell Design Dialog')).toBeTruthy();
+    };
+
+    const closeSellDesign = (route: 'Close' | 'Cancel' | 'Escape') => {
+      if (route === 'Escape') {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: route }));
+      }
+    };
+
+    it.each(['Close', 'Cancel', 'Escape'] as const)(
+      'confirms a dirty listing for %s and closes freely in progress',
+      async (route) => {
+        renderDesigner();
+        await openSellDesign();
+        fireEvent.click(screen.getByRole('button', { name: 'Edit listing' }));
+
+        closeSellDesign(route);
+
+        const confirmation = await screen.findByRole('dialog', { name: 'Are you sure?' });
+        fireEvent.click(within(confirmation).getByRole('button', { name: 'No' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Are you sure?' })).toBeNull());
+        expect(screen.getByText('Sell Design Dialog')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Show progress' }));
+        closeSellDesign(route);
+
+        await waitFor(() => expect(screen.queryByText('Sell Design Dialog')).toBeNull());
+        expect(screen.queryByRole('dialog', { name: 'Are you sure?' })).toBeNull();
+      }
+    );
   });
 });
