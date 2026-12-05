@@ -5189,7 +5189,6 @@
   "designer_ai_outpaint_desc": "Расширьте выбранное изображение или всю страницу за её текущие границы.",
   "designer_focal_preview": "Предпросмотр фокальной точки",
   "designer_focal_cover_hint": "Фокальная точка применяется при кадрировании изображения (Cover).",
-  "designer_focal_explicit_crop_hint": "Сбросьте явное кадрирование ниже, чтобы настроить фокальную точку.",
   "designer_focal_quick_positions": "Быстрые положения фокуса",
   "designer_focal_quick_position": "Установить фокальную точку: {{x}}%, {{y}}%",
   "designer_focal_x_percent": "Фокус X (%)",

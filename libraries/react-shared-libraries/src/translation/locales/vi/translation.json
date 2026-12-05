@@ -5185,7 +5185,6 @@
   "designer_ai_outpaint_desc": "Mở rộng hình ảnh đã chọn hoặc toàn bộ trang ra ngoài ranh giới hiện tại.",
   "designer_focal_preview": "Xem trước điểm lấy nét",
   "designer_focal_cover_hint": "Điểm lấy nét áp dụng khi ảnh bị cắt (Cover).",
-  "designer_focal_explicit_crop_hint": "Đặt lại phần cắt rõ ràng bên dưới để điều chỉnh điểm lấy nét.",
   "designer_focal_quick_positions": "Vị trí lấy nét nhanh",
   "designer_focal_quick_position": "Đặt điểm lấy nét: {{x}}%, {{y}}%",
   "designer_focal_x_percent": "X lấy nét (%)",

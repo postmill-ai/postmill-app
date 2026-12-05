@@ -189,6 +189,35 @@ describe('FocalPointEditor', () => {
     expect(screen.queryByRole('spinbutton', { name: 'Focal X (%)' })).toBeNull();
   });
 
+  it('makes an existing image without a fit mode editable as Cover', () => {
+    const element = { ...image, fitMode: undefined, focalPoint: undefined } as DesignerElement;
+    const { store } = makeStore(element);
+    render(<FocalPointEditor element={element} ids={[element.id]} store={store} />);
+    expect(screen.queryByText('Focal point applies when the image is cropped (Cover).')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Set focal point: 100%, 50%' }));
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([element.id], {
+      fitMode: 'cover',
+      focalPoint: { x: 1, y: 0.5 },
+    });
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, 'contain', 'fill'] as const)('moves an explicit crop with fit mode %s', (fitMode) => {
+    const element = {
+      ...image,
+      fitMode,
+      crop: { x: 20, y: 0, width: 100, height: 200 },
+    } as DesignerElement;
+    const { store } = makeStore(element);
+    render(<FocalPointEditor element={element} ids={[element.id]} store={store} />);
+    expect(screen.queryByText('Focal point applies when the image is cropped (Cover).')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Set focal point: 100%, 50%' }));
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([element.id], {
+      crop: { x: 300, y: 0, width: 100, height: 200 },
+      focalPoint: { x: 1, y: 0.5 },
+    });
+  });
+
   it('moves an explicit crop without discarding its dimensions', () => {
     const element = { ...image, crop: { x: 20, y: 0, width: 100, height: 200 } } as DesignerElement;
     const { store } = makeStore(element);

@@ -62,7 +62,8 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
 
   const focalPoint = source ? effectiveFocalPoint(element, source) : element.focalPoint || DEFAULT_FOCAL;
   const isCover = element.fitMode === 'cover';
-  const interactive = isCover && !!source;
+  const focalEditable = isCover || !element.fitMode || !!element.crop;
+  const interactive = focalEditable && !!source;
 
   useEffect(() => {
     const node = previewRef.current;
@@ -103,19 +104,19 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     () => source ? containPreviewRect(viewport, source) : { x: 0, y: 0, width: 0, height: 0 },
     [viewport, source]
   );
-  const imageRect = element.fitMode === 'fill'
+  const imageRect = element.fitMode === 'fill' && !element.crop
     ? { x: 0, y: 0, width: viewport.width, height: viewport.height }
     : sourceRect;
 
   const cropFrame = useMemo(() => {
-    if (!source || !isCover) return null;
+    if (!source || !focalEditable) return null;
     const crop = computeMediaDraw({
       sourceWidth: source.width,
       sourceHeight: source.height,
       targetWidth: element.width,
       targetHeight: element.height,
       crop: element.crop,
-      fitMode: element.fitMode,
+      fitMode: element.fitMode || 'cover',
       focalPoint: element.focalPoint,
     }).source;
     return {
@@ -124,7 +125,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
       width: (crop.width / source.width) * sourceRect.width,
       height: (crop.height / source.height) * sourceRect.height,
     };
-  }, [source, isCover, element.width, element.height, element.crop, element.fitMode, element.focalPoint, sourceRect]);
+  }, [source, focalEditable, element.width, element.height, element.crop, element.fitMode, element.focalPoint, sourceRect]);
 
   const marker = useMemo(() => {
     if (!source || !cropFrame) return null;
@@ -357,7 +358,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
         )}
       </div>
 
-      {!isCover && (
+      {!focalEditable && (
         <p className="text-[10px] text-newTableText">
           {t('designer_focal_cover_hint', 'Focal point applies when the image is cropped (Cover).')}
         </p>

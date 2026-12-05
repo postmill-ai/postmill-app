@@ -75,9 +75,9 @@ export const sourcePointForFocalPoint = (
   };
 };
 
-type FocalTarget = PreviewSize & Pick<DesignerElement, 'crop' | 'focalPoint'>;
+type FocalTarget = PreviewSize & Pick<DesignerElement, 'crop' | 'focalPoint' | 'fitMode'>;
 type DesignerCrop = NonNullable<DesignerElement['crop']>;
-type FocalPatch = Pick<DesignerElement, 'crop' | 'focalPoint'>;
+type FocalPatch = Pick<DesignerElement, 'crop' | 'focalPoint' | 'fitMode'>;
 
 const focalAxisForCrop = (origin: number, sourceSize: number, cropSize: number) => {
   const slack = sourceSize - cropSize;
@@ -105,13 +105,18 @@ const focalPatchForCrop = (crop: DesignerCrop, source: PreviewSize): FocalPatch 
   return { crop: bounded, focalPoint: focalPointForCrop(bounded, source) };
 };
 
+const focalPatchWithoutCrop = (focalPoint: PreviewPoint, target: FocalTarget): FocalPatch => ({
+  ...(target.fitMode ? {} : { fitMode: 'cover' as const }),
+  focalPoint,
+});
+
 export const focalPatchForPosition = (
   position: PreviewPoint,
   source: PreviewSize,
   target: FocalTarget
 ): FocalPatch => {
   const focalPoint = { x: clamp01(position.x), y: clamp01(position.y) };
-  if (!target.crop) return { focalPoint };
+  if (!target.crop) return focalPatchWithoutCrop(focalPoint, target);
   return focalPatchForCrop({
     ...target.crop,
     x: (source.width - target.crop.width) * focalPoint.x,
@@ -124,7 +129,9 @@ export const focalPatchForSourcePoint = (
   source: PreviewSize,
   target: FocalTarget
 ): FocalPatch => {
-  if (!target.crop) return { focalPoint: focalPointForSourcePoint(point, source, target) };
+  if (!target.crop) {
+    return focalPatchWithoutCrop(focalPointForSourcePoint(point, source, target), target);
+  }
   return focalPatchForCrop({
     ...target.crop,
     x: clamp01(point.x) * source.width - target.crop.width / 2,

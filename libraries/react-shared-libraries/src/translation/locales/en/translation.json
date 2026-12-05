@@ -5184,7 +5184,6 @@
   "designer_ai_outpaint_desc": "Extend the selected image or the whole page beyond its current boundaries.",
   "designer_focal_preview": "Focal point preview",
   "designer_focal_cover_hint": "Focal point applies when the image is cropped (Cover).",
-  "designer_focal_explicit_crop_hint": "Reset the explicit Crop below to adjust the focal point.",
   "designer_focal_quick_positions": "Quick focal positions",
   "designer_focal_quick_position": "Set focal point: {{x}}%, {{y}}%",
   "designer_focal_x_percent": "Focal X (%)",

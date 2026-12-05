@@ -145,5 +145,17 @@ describe('focal point preview geometry', () => {
         y: 0.5,
       });
     });
+
+    it('adopts Cover when adjusting an uncropped image without a fit mode', () => {
+      const legacy = { ...image, fitMode: undefined } as DesignerElement;
+      expect(focalPatchForPosition({ x: 1, y: 0.5 }, source, legacy)).toEqual({
+        fitMode: 'cover',
+        focalPoint: { x: 1, y: 0.5 },
+      });
+      expect(focalPatchForSourcePoint({ x: 0.75, y: 0.25 }, source, legacy)).toEqual({
+        fitMode: 'cover',
+        focalPoint: { x: 5 / 6, y: 0.5 },
+      });
+    });
   });
 });
