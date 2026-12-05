@@ -2,11 +2,10 @@
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -16,7 +15,6 @@ export const InstagramPreview: FC<{
 }> = (props) => {
   const { value: topValue, integration } = useIntegration();
   const current = useLaunchStore((state) => state.current);
-  const mediaDir = useMediaDirectory();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -74,14 +72,11 @@ export const InstagramPreview: FC<{
         <SliderComponent
           className="h-[585px] rounded-[8px] overflow-hidden"
           list={renderContent?.[0]?.images.map((image) => (
-            <a
+            <ComposerMediaPreview
               key={image.id}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
+              media={image}
+              controlsClassName="bottom-[32px]"
+            />
           ))}
         />
       ) : (

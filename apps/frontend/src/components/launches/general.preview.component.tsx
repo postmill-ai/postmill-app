@@ -1,9 +1,8 @@
 'use client';
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import clsx from 'clsx';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { FC } from 'react';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
@@ -17,7 +16,6 @@ export const GeneralPreviewComponent: FC<{
 }> = (props) => {
   const { value: topValue, integration } = useIntegration();
   const current = useLaunchStore((state) => state.current);
-  const mediaDir = useMediaDirectory();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -135,17 +133,7 @@ export const GeneralPreviewComponent: FC<{
                   )}
                 >
                   {value.images.map((image, index) => (
-                    <a
-                      key={`image_${index}`}
-                      className="flex-1"
-                      href={mediaDir.set(image.path)}
-                      target="_blank"
-                    >
-                      <VideoOrImage
-                        autoplay={true}
-                        src={mediaDir.set(image.path)}
-                      />
-                    </a>
+                    <ComposerMediaPreview key={`image_${index}`} media={image} />
                   ))}
                 </div>
               )}
