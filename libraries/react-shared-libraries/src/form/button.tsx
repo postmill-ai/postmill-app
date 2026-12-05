@@ -55,9 +55,10 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
         } px-[20px] h-[40px] text-[14px] font-[500] rounded-[8px] cursor-pointer items-center justify-center flex relative transition-all duration-150 focus-visible:ring-2 ring-btnPrimary/40 outline-hidden`,
         props?.className
       )}
+      aria-busy={loading || undefined}
     >
       {loading && (
-        <div className="absolute inset-0 flex items-center justify-center">
+        <div aria-hidden="true" className="absolute inset-0 flex items-center justify-center">
           <ReactLoading
             width={height! / 2}
             height={height! / 2}
@@ -68,7 +69,7 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
         className={clsx(
           innerClassName,
           'flex-1 items-center justify-center flex',
-          loading && 'invisible'
+          loading && 'opacity-0'
         )}
       >
         {children}

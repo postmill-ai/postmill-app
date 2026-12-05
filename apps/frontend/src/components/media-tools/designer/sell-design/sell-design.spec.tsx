@@ -157,7 +157,7 @@ describe('SellDesignForm', () => {
   });
 
   it.each([
-    [{ ...preflight, jobReady: false, jobError: 'Render failed safely' }, 'Render failed safely'],
+    [{ ...preflight, jobReady: false, jobError: 'Render failed safely' }, 'This design is not ready to submit yet.'],
     [{ ...preflight, missingAssets: ['hero.png'] }, 'Resolve missing assets before submitting: hero.png'],
     [{ ...preflight, mode: 'video' as const, videoExports: { required: 2, available: 1 } }, 'This submission needs 2 video exports, but only 1 are available. Free an export allowance or remove formats before submitting.'],
   ])('blocks a known preflight failure before submission', (blockedPreflight, message) => {
