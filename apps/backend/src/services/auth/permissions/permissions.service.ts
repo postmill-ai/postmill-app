@@ -104,6 +104,9 @@ export class PermissionsService {
     limit: number
   ) {
     const checkFrom = getBillingMonthStart(subscriptionCreatedAt || createdAt);
+    // F4 TOCTOU: the credit is recorded only after the async render
+    // completes, so jobs still in flight must count toward the cap —
+    // otherwise concurrent renders at the cap all read a stale count.
     const [used, inFlight] = await Promise.all([
       this._subscriptionService.getCreditsFrom(
         orgId,

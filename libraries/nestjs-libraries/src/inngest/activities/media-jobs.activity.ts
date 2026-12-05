@@ -19,7 +19,7 @@ import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurre
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 
-// Inngest sweep for async media generations (§11.2): the sweep selects pending
+// Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
 // re-enqueued to the concurrency-capped `media/render` function. Never throws — a
 // sweep failure must not crash the workflow.

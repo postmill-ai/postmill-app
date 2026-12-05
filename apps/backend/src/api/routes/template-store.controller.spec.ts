@@ -115,28 +115,22 @@ describe('TemplateStoreController preflight and creation checks', () => {
     expect(submissions.preflight).toHaveBeenCalledWith(org, 'design-1', { jobReady: true }, expect.any(Function));
   });
 
-  it.each([
-    { mode: 'Cloud', devMode: false },
-    { mode: 'dev', devMode: true },
-  ])('rejects preflight and creation when the $mode event API is unreachable', async ({ devMode }) => {
+  it('accepts preflight and creation when the engine is healthy but the event API is unreachable', async () => {
     const submissions = {
       preflight: vi.fn(async (_org, _designId, readiness) => readiness),
       create: vi.fn(),
     };
     const health = {
       getHealth: vi.fn(async () => ({
-        inngest: { useInngest: true, healthy: true, eventApiReachable: false, devMode },
+        inngest: { useInngest: true, healthy: true, eventApiReachable: false, devMode: false },
       })),
     };
     const controller = new TemplateStoreController({} as any, submissions as any, {} as any, health as any);
     const org = { id: 'org-1', createdAt: new Date() } as any;
 
-    await expect(controller.preflight(org, 'design-1')).resolves.toEqual({
-      jobReady: false,
-      jobError: 'Inngest event API is unreachable',
-    });
+    await expect(controller.preflight(org, 'design-1')).resolves.toEqual({ jobReady: true });
     controller.submitImage(org, { id: 'user-1' } as any, { designId: 'design-1' } as any);
     const createArgs = submissions.create.mock.calls[0];
-    await expect(createArgs[5]()).rejects.toThrow('Inngest event API is unreachable');
+    await expect(createArgs[5]()).resolves.toBeUndefined();
   });
 });

@@ -32,7 +32,6 @@ export class TemplateStoreController {
       const { inngest } = await this._health.getHealth();
       if (!inngest.useInngest) return { jobReady: false, jobError: 'Selling requires Inngest' };
       if (!inngest.healthy) return { jobReady: false, jobError: 'Inngest is not ready' };
-      if (!inngest.eventApiReachable) return { jobReady: false, jobError: 'Inngest event API is unreachable' };
       return { jobReady: true };
     } catch {
       return { jobReady: false, jobError: 'Inngest health is unavailable' };

@@ -10,5 +10,5 @@ export const createTemplateStoreSubmission = (service: TemplateStoreSubmissionSe
       triggers: [templateStoreSubmitEvent],
     },
     async ({ step, event }) =>
-      step.run('advance-submission', () => service.processOne(event.data.submissionId, false))
+      step.run('advance-submission', () => service.processOne(event.data.submissionId))
   );

@@ -325,41 +325,29 @@ export class TemplateStoreSubmissionService {
       if (transitioned.count) await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
     }
     const pending = await this._repository.pendingSubmissions();
-    if (isInngestEnabled()) {
-      for (const submission of pending) await this.dispatch(submission.id);
-      return { dispatched: pending.length, processed: 0 };
-    }
-    let processed = 0;
-    let uploads = 0;
-    for (const submission of pending) {
-      const isUpload = ['ready', 'uncertain', 'uploading'].includes(submission.status);
-      if (isUpload && uploads > 0) continue;
-      await this.processOne(submission.id, true);
-      if (isUpload) uploads++;
-      processed++;
-    }
-    return { dispatched: 0, processed };
+    for (const submission of pending) await this.dispatch(submission.id);
+    return { dispatched: pending.length };
   }
 
-  async processOne(id: string, inline = false) {
+  async processOne(id: string) {
     if (this._active.has(id)) return;
     this._active.add(id);
     const key = `template-store:submission-run:${id}`;
     const token = randomUUID();
-    const claimed = await ioRedis.set(key, token, 'EX', inline ? 600 : 1900, 'NX');
+    const claimed = await ioRedis.set(key, token, 'EX', 1900, 'NX');
     if (claimed !== 'OK') {
       this._active.delete(id);
       return;
     }
     try {
-      await this.advanceOne(id, inline);
+      await this.advanceOne(id);
     } finally {
       this._active.delete(id);
       if (await ioRedis.get(key) === token) await ioRedis.del(key);
     }
   }
 
-  private async advanceOne(id: string, inline: boolean) {
+  private async advanceOne(id: string) {
     const submission = await this.findById(id);
     if (!submission || submission.storeTemplateId) return;
     if (['queued', 'rendering', 'awaiting_credits'].includes(submission.status) && submission.mode === 'video') {
@@ -371,7 +359,7 @@ export class TemplateStoreSubmissionService {
       return;
     }
     if (['ready', 'uncertain', 'uploading'].includes(submission.status)) {
-      await this.upload(submission, inline);
+      await this.upload(submission);
     }
   }
 
@@ -634,7 +622,7 @@ export class TemplateStoreSubmissionService {
     });
   }
 
-  private async upload(submission: any, inline: boolean) {
+  private async upload(submission: any) {
     if (submission.status === 'uploading' && Date.now() - submission.updatedAt.getTime() < 5 * 60_000) return;
     const pairing = await this._repository.findPairing(submission.organizationId);
     if (!pairing || pairing.needsRepair || pairing.storeOrigin !== this._store.storeOrigin()) {
@@ -657,10 +645,8 @@ export class TemplateStoreSubmissionService {
     if (!claim.count) return;
     const current = { ...submission, attempts: submission.attempts + 1 };
     const controller = new AbortController();
-    const configuredTimeout = Number(inline ? process.env.TEMPLATE_STORE_INLINE_UPLOAD_TIMEOUT_MS : process.env.TEMPLATE_STORE_UPLOAD_TIMEOUT_MS);
-    const timeoutMs = inline
-      ? Math.min(5 * 60_000, configuredTimeout > 0 ? configuredTimeout : 5 * 60_000)
-      : configuredTimeout > 0 ? configuredTimeout : 30 * 60_000;
+    const configuredTimeout = Number(process.env.TEMPLATE_STORE_UPLOAD_TIMEOUT_MS);
+    const timeoutMs = configuredTimeout > 0 ? configuredTimeout : 30 * 60_000;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const archiveAdapter = await this._storage.getLocalAdapterForOrg(submission.organizationId, true);

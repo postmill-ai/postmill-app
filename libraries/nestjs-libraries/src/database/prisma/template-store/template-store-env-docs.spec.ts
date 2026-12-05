@@ -22,8 +22,8 @@ describe('template store docs: events-off inline upload path removed', () => {
     expect(configurationDoc).toContain('event-driven upload deadline');
   });
 
-  it('states that selling requires a reachable Inngest event API', () => {
-    expect(envExample).toContain('Selling requires a reachable Inngest event API');
-    expect(configurationDoc).toContain('Selling requires a reachable Inngest event API');
+  it('states that selling requires Inngest (USE_INNGEST=true)', () => {
+    expect(envExample).toContain('Selling requires Inngest (USE_INNGEST=true)');
+    expect(configurationDoc).toContain('Selling requires Inngest (`USE_INNGEST=true`)');
   });
 });

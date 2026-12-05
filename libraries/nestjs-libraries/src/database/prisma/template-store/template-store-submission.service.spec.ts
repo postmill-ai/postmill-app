@@ -145,10 +145,10 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
       .mockRejectedValueOnce(new Error('lost response'))
       .mockResolvedValueOnce(response(202, { id: 'store-template-1', status: 'submitted', processingError: null }));
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('uncertain');
     expect(f.local.removeFile).not.toHaveBeenCalled();
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
 
     expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
     expect(f.local.readFile).toHaveBeenCalledTimes(2);
@@ -187,7 +187,7 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
       }
     });
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.storage.getAdapter).toHaveBeenCalledWith('bound-provider', 'org-1');
     expect(f.bound.readFile).toHaveBeenCalledWith('bound.mp4');
     expect(f.bound.removeFile).toHaveBeenCalledWith('bound.mp4');
@@ -263,12 +263,12 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     const expiry = f.submission.expiresAt;
     f.store.request.mockResolvedValue(response(status, { error: 'temporary' }));
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('uncertain');
     expect(f.submission.expiresAt).toBe(expiry);
     expect(f.local.removeFile).not.toHaveBeenCalled();
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.expiresAt).toBe(expiry);
     expect(f.store.request).toHaveBeenCalledTimes(2);
   });
@@ -279,19 +279,19 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
       .mockRejectedValueOnce(new BadRequestException({ error: 'pairing_repair_required' }))
       .mockResolvedValueOnce(response(202, { id: 'store-template-recovered', status: 'submitted' }));
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('ready');
     expect(f.submission.errorCode).toBe('pairing_repair_required');
     expect(f.local.removeFile).not.toHaveBeenCalled();
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.store.request.mock.calls.map((call) => call[2].headers['idempotency-key'])).toEqual(['stable-key', 'stable-key']);
     expect(f.submission.storeTemplateId).toBe('store-template-recovered');
   });
 
   it('stops at the upload attempt limit and expires a stale ready intent', async () => {
     const limited = fixture({ attempts: 8 });
-    await limited.service.processOne(limited.submission.id, false);
+    await limited.service.processOne(limited.submission.id);
     expect(limited.submission.status).toBe('needs_reconciliation');
     expect(limited.store.request).not.toHaveBeenCalled();
     expect(limited.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
@@ -311,7 +311,7 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     });
     f.video.getJob.mockResolvedValue({ status: 'failed', error: 'renderer failed' });
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('failed');
     expect(f.submission.errorCode).not.toBe('video_export_allowance');
   });
@@ -349,7 +349,7 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     });
     f.bound.readFile.mockRejectedValue(new Error('503 SlowDown'));
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('uncertain');
     expect(f.store.request).not.toHaveBeenCalled();
     expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
@@ -479,7 +479,7 @@ describe('TemplateStoreSubmissionService reviewer regressions', () => {
       return response(503, {});
     });
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('needs_reconciliation');
     expect(f.submission.errorCode).toBe('submission_expired');
   });
@@ -670,7 +670,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       return transition(org, id, expected, data);
     });
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('cancelled');
     expect(f.submission.errorCode).not.toBe('video_export_allowance');
   });
@@ -695,7 +695,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       return transition(org, id, expected, data);
     });
 
-    await f.service.processOne(f.submission.id, false);
+    await f.service.processOne(f.submission.id);
     expect(f.submission.status).toBe('cancelled');
     expect(f.submission.renders[0].status).toBe('rendering');
     expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
