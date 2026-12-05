@@ -77,6 +77,7 @@ import {
   EmojiIcon,
   DelayIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
+import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
@@ -195,6 +196,30 @@ export const EditorWrapper: FC<{
   const canEdit = useMemo(() => {
     return current === 'global' || !!internal;
   }, [current, internal]);
+
+  const followUpDeleteCopy = useMemo(() => {
+    if (postComment === PostComment.ALL) {
+      return {
+        title: t(
+          'delete_this_comment_or_post_title',
+          'Delete this comment or post?'
+        ),
+        action: t('delete_comment_or_post_action', 'Delete comment or post'),
+      };
+    }
+
+    if (postComment === PostComment.POST) {
+      return {
+        title: t('delete_this_post_title', 'Delete this post?'),
+        action: t('delete_post_action', 'Delete post'),
+      };
+    }
+
+    return {
+      title: t('delete_this_comment_title', 'Delete this comment?'),
+      action: t('delete_comment_action', 'Delete comment'),
+    };
+  }, [postComment, t]);
 
   const items = useMemo(() => {
     if (internal) {
@@ -321,13 +346,31 @@ export const EditorWrapper: FC<{
 
   const deletePost = useCallback(
     (index: number) => async () => {
-      if (
-        !(await deleteDialog(
-          t(
+      const isFollowUp = index > 0;
+      const message = isFollowUp
+        ? t(
+            'delete_follow_up_description',
+            '"{{text}}"\n\nThe main post stays.',
+            {
+              text: stripHtmlValidation(
+                'none',
+                items[index]?.content || ''
+              ).trim(),
+            }
+          )
+        : t(
             'are_you_sure_delete_this_post',
             'Are you sure you want to delete this post?'
-          ),
-          t('yes_delete_it', 'Yes, delete it!')
+          );
+
+      if (
+        !(await deleteDialog(
+          message,
+          isFollowUp
+            ? followUpDeleteCopy.action
+            : t('yes_delete_it', 'Yes, delete it!'),
+          isFollowUp ? followUpDeleteCopy.title : undefined,
+          isFollowUp ? t('cancel', 'Cancel') : undefined
         ))
       ) {
         return;
@@ -340,7 +383,15 @@ export const EditorWrapper: FC<{
       }
       setMountKey((k) => k + 1);
     },
-    [current, internal, t, deleteInternalValue, deleteGlobalValue]
+    [
+      current,
+      internal,
+      items,
+      t,
+      followUpDeleteCopy,
+      deleteInternalValue,
+      deleteGlobalValue,
+    ]
   );
 
   if (!loadedState) {
@@ -507,10 +558,11 @@ export const EditorWrapper: FC<{
                   <TrashIcon
                     onClick={deletePost(index)}
                     data-tooltip-id="tooltip"
-                    data-tooltip-content={t(
-                      'delete_post_tooltip',
-                      'Delete Post'
-                    )}
+                    data-tooltip-content={
+                      index > 0
+                        ? followUpDeleteCopy.action
+                        : t('delete_post_tooltip', 'Delete Post')
+                    }
                     className="cursor-pointer text-[#FF3F3F]"
                   />
                 )}
