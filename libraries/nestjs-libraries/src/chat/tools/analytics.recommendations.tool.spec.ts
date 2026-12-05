@@ -38,10 +38,25 @@ describe('AnalyticsRecommendationsTool', () => {
     });
 
     expect(analyticsService.getRecommendations).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'org-test-1' })
+      expect.objectContaining({ id: 'org-test-1' }),
+      undefined
     );
     expect(res.recommendations).toHaveLength(1);
     expect(res.recommendations[0].type).toBe('best_time');
+  });
+
+  it('passes the requested time zone', async () => {
+    await executeTool(tool, {
+      inputData: { tz: 'Asia/Manila' },
+      organization: makeOrganization(),
+      user: makeUser(),
+      access: { mode: 'user' },
+    });
+
+    expect(analyticsService.getRecommendations).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'org-test-1' }),
+      'Asia/Manila'
+    );
   });
 
   it('requires read access', async () => {

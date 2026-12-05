@@ -9,7 +9,7 @@ import { isUSCitizen } from './isuscitizen.utils';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   newDayjs,
-  getTimezoneAbbr,
+  getTimezoneLabel,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 export const DatePicker: FC<{
@@ -42,17 +42,19 @@ export const DatePicker: FC<{
   );
   return (
     <div
-      className="px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[600] ml-[7px] select-none flex-1"
+      className="px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative min-h-[36px] lg:min-h-[44px] text-[13px] lg:text-[15px] font-[600] ms-[7px] select-none flex-1"
       onClick={changeShow}
       ref={ref}
     >
       <div className="cursor-pointer">
         <CalendarIcon />
       </div>
-      <div className="cursor-pointer flex items-center gap-[4px]">
-        {date.format(isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm')}
-        <span className="text-[11px] text-newTableText font-[400]">
-          {getTimezoneAbbr(date)}
+      <div className="cursor-pointer flex items-center gap-[6px] flex-wrap">
+        <span>
+          {date.format(isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm')}
+        </span>
+        <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
+          {getTimezoneLabel(date)}
         </span>
       </div>
       {open && (

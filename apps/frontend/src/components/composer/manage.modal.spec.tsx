@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   openModal: vi.fn(),
   routerPush: vi.fn(),
   aiActive: false,
+  defaultPostDate: undefined as any,
 }));
 
 const res = (ok: boolean, status: number, body: any) => ({
@@ -151,7 +152,13 @@ vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
   SelectCurrent: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
-  DatePicker: () => null,
+  DatePicker: () => <div data-testid="date-picker" />,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', () => ({
+  BestTimePicker: () => <div data-testid="best-time-picker" />,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
+  useDefaultPostDate: () => ({ data: h.defaultPostDate }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
   RepeatComponent: () => null,
@@ -188,7 +195,9 @@ vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
 }));
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, ...p }: any) => <button {...p}>{children}</button>,
+  Button: ({ children, loading, secondary, innerClassName, ...p }: any) => (
+    <button {...p}>{children}</button>
+  ),
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: () => null,
@@ -234,8 +243,7 @@ const renderModal = (overrides: Partial<any> = {}) =>
     />
   );
 
-const scheduleButton = () =>
-  screen.getByRole('button', { name: /add to calendar/i });
+const scheduleButton = () => screen.getByTestId('composer-primary-action');
 
 describe('ManageModal', () => {
   beforeEach(() => {
@@ -244,6 +252,7 @@ describe('ManageModal', () => {
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
     h.aiActive = false;
+    h.defaultPostDate = undefined;
     h.existing = { group: undefined, integration: undefined, posts: [] };
     h.getAllValues = [
       {
@@ -354,7 +363,7 @@ describe('ManageModal', () => {
   it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
     renderModal();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
     });
     await waitFor(() => expect(postCalls()).toBe(1));
 
@@ -417,6 +426,66 @@ describe('ManageModal', () => {
     });
 
     await waitFor(() => expect(postCalls()).toBe(1));
+  });
+
+  it('switches from Schedule post to Post now without using AI or the date', async () => {
+    h.aiActive = false;
+    renderModal();
+
+    expect(scheduleButton().textContent).toBe('Schedule post');
+    expect(screen.getByTestId('date-picker')).toBeTruthy();
+    expect(screen.getByTestId('best-time-picker')).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+
+    expect(scheduleButton().textContent).toBe('Post now');
+    expect(screen.queryByTestId('date-picker')).toBeNull();
+    expect(screen.queryByTestId('best-time-picker')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    expect((h.runPreflightImpl as any).mock.calls[0][0].type).toBe('now');
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/posts'
+    );
+    expect(JSON.parse(postCall[1].body).type).toBe('now');
+  });
+
+  it('restores the date controls when switching back to Schedule', () => {
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Schedule', pressed: false })
+    );
+
+    expect(scheduleButton().textContent).toBe('Schedule post');
+    expect(screen.getByTestId('date-picker')).toBeTruthy();
+    expect(screen.getByTestId('best-time-picker')).toBeTruthy();
+  });
+
+  it('applies a resolved default only when automatic dating is enabled', async () => {
+    h.defaultPostDate = { date: '2026-06-01T01:20:00' };
+    renderModal({ autoDate: true });
+
+    await waitFor(() => expect(h.state.setDate).toHaveBeenCalled());
+    expect(h.state.setDate.mock.calls[0][0].toISOString()).toBe(
+      '2026-06-01T01:20:00.000Z'
+    );
+  });
+
+  it('does not replace an explicitly supplied date', async () => {
+    h.defaultPostDate = { date: '2026-06-01T01:20:00' };
+    renderModal({ autoDate: false });
+
+    await act(async () => Promise.resolve());
+    expect(h.state.setDate).not.toHaveBeenCalled();
   });
 
   // 3.9 — unsaved-changes guard must inspect `internal` (edit mode).

@@ -67,6 +67,61 @@ describe('BestTimeTab', () => {
     expect(container.querySelector('.opacity-40')).toBeTruthy();
   });
 
+  it('shows an empty state when every cell has zero engagement', () => {
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [{ day: 0, hour: 0, engagement: 0, postCount: 2, avgEngagement: 0 }],
+        bestSlots: [],
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab />);
+
+    expect(screen.getByText(/No data available yet/i)).toBeTruthy();
+  });
+
+  it('uses the shared slot format and global tooltip contract', () => {
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [
+          { day: 0, hour: 0, engagement: 0, postCount: 0, avgEngagement: 0 },
+          { day: 1, hour: 4, engagement: 30, postCount: 3, avgEngagement: 10 },
+        ],
+        bestSlots: [{ day: 1, hour: 4, postCount: 3, avgEngagement: 10 }],
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const { container } = render(<BestTimeTab />);
+
+    expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
+    expect(screen.getAllByText(/Based on 3 posts/i)).toHaveLength(2);
+    expect(
+      container.querySelector('[data-tooltip-id="tooltip"][data-tooltip-content]')
+    ).toBeTruthy();
+    expect(container.querySelector('[title]')).toBeNull();
+  });
+
+  it('does not name a slot with fewer than three posts', () => {
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [{ day: 1, hour: 4, engagement: 10, postCount: 1, avgEngagement: 10 }],
+        bestSlots: [{ day: 1, hour: 4, postCount: 1, avgEngagement: 10 }],
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab />);
+
+    expect(screen.getByText('Based on 1 post')).toBeTruthy();
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText('Monday · 4:00 AM')).toBeNull();
+  });
+
   it('renders a channel select when more than one channel is available (6.4)', () => {
     mockUseIntegrationList.mockReturnValueOnce({
       data: [

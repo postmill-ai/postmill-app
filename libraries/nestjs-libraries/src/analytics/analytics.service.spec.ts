@@ -1584,6 +1584,64 @@ describe('AnalyticsService', () => {
       const { recommendations: recs } = await service.getRecommendations(mockOrg as any);
       expect(recs.some((r: any) => r.type === 'underperforming')).toBe(false);
     });
+
+    it('returns a structured best-time slot in the requesting user zone', async () => {
+      seedCurrent(0);
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        {
+          id: 'p1', publishDate: new Date('2024-05-26T20:00:00.000Z'),
+          integrationId: 'i1', lastViews: 10, lastLikes: 0, lastComments: 0,
+        },
+        {
+          id: 'p2', publishDate: new Date('2024-05-19T20:00:00.000Z'),
+          integrationId: 'i1', lastViews: 10, lastLikes: 0, lastComments: 0,
+        },
+        {
+          id: 'p3', publishDate: new Date('2024-05-12T20:00:00.000Z'),
+          integrationId: 'i1', lastViews: 10, lastLikes: 0, lastComments: 0,
+        },
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'Asia/Manila'
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.bestTime).toEqual({
+        day: 1,
+        hour: 4,
+        tz: 'Asia/Manila',
+        sampleSize: 3,
+      });
+      expect(recommendation.title).toBe('Best time to post');
+    });
+
+    it('reports thin best-time data without naming a slot', async () => {
+      seedCurrent(0);
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        {
+          id: 'p1', publishDate: new Date('2024-05-26T20:00:00.000Z'),
+          integrationId: 'i1', lastViews: 10, lastLikes: 0, lastComments: 0,
+        },
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'Asia/Manila'
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.bestTime).toEqual({
+        day: null,
+        hour: null,
+        tz: 'Asia/Manila',
+        sampleSize: 1,
+      });
+      expect(recommendation.description).toBe(
+        'Publish more posts to get a reliable best-time recommendation.'
+      );
+    });
   });
 
   // ── 6.2: engagement-rate derived metrics (pure math) ──

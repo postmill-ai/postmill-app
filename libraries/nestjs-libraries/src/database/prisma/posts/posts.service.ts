@@ -77,6 +77,18 @@ type PostWithConditionals = Post & {
   childrenPost: Post[];
 };
 
+export interface FindFreeDateTimeOptions {
+  integrationIds?: string[];
+  timezone?: string;
+}
+
+const LEGACY_POSTING_TIMES = [120, 400, 700];
+const LOCAL_DAYTIME_POSTING_TIMES = [560, 850, 1140];
+
+const isLegacyPostingSchedule = (times: number[]) =>
+  times.length === LEGACY_POSTING_TIMES.length &&
+  LEGACY_POSTING_TIMES.every((time) => times.includes(time));
+
 @Injectable()
 export class PostsService {
   constructor(
@@ -1721,15 +1733,40 @@ export class PostsService {
     return this._postRepository.findPopularPosts(category, topic);
   }
 
-  async findFreeDateTime(orgId: string, integrationId?: string) {
-    const findTimes = await this._integrationService.findFreeDateTime(
+  async findFreeDateTime(
+    orgId: string,
+    options: FindFreeDateTimeOptions = {}
+  ) {
+    const postingSchedules = await this._integrationService.findFreeDateTime(
       orgId,
-      integrationId
+      options.integrationIds
     );
-    return this.findFreeDateTimeRecursive(
+
+    if (!options.timezone) {
+      return this.findFreeDateTimeRecursive(
+        orgId,
+        Array.from(
+          new Set(postingSchedules.flatMap((schedule) => schedule.times))
+        ),
+        dayjs.utc().startOf('day'),
+        0,
+        365,
+        options.integrationIds
+      );
+    }
+
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: options.timezone });
+    } catch {
+      throw new BadRequestException('Invalid time zone');
+    }
+
+    return this.findFreeDateTimeInTimezone(
       orgId,
-      findTimes,
-      dayjs.utc().startOf('day')
+      postingSchedules,
+      options.timezone,
+      dayjs().tz(options.timezone).startOf('day'),
+      options.integrationIds
     );
   }
 
@@ -1747,7 +1784,8 @@ export class PostsService {
     times: number[],
     date: dayjs.Dayjs,
     depth = 0,
-    maxDepth = 365
+    maxDepth = 365,
+    integrationIds?: string[]
   ): Promise<string> {
     if (!times.length) {
       throw new BadRequestException(
@@ -1764,7 +1802,8 @@ export class PostsService {
     const list = await this._postRepository.getPostsCountsByDates(
       orgId,
       times,
-      date
+      date,
+      integrationIds
     );
 
     if (!list.length) {
@@ -1773,7 +1812,8 @@ export class PostsService {
         times,
         date.add(1, 'day'),
         depth + 1,
-        maxDepth
+        maxDepth,
+        integrationIds
       );
     }
 
@@ -1785,6 +1825,67 @@ export class PostsService {
     }, null) as number;
 
     return date.clone().add(num, 'minutes').format('YYYY-MM-DDTHH:mm:00');
+  }
+
+  private async findFreeDateTimeInTimezone(
+    orgId: string,
+    postingSchedules: { id: string; times: number[] }[],
+    timezoneName: string,
+    date: dayjs.Dayjs,
+    integrationIds?: string[],
+    depth = 0,
+    maxDepth = 365
+  ): Promise<string> {
+    if (!postingSchedules.some((schedule) => schedule.times.length)) {
+      throw new BadRequestException(
+        'No posting times configured for this organization'
+      );
+    }
+
+    if (depth >= maxDepth) {
+      throw new BadRequestException(
+        'Unable to find a free publishing slot within the configured time window'
+      );
+    }
+
+    const localDay = date.format('YYYY-MM-DD');
+    const utcDay = dayjs.utc(localDay);
+    const candidates = new Map<number, dayjs.Dayjs>();
+
+    for (const schedule of postingSchedules) {
+      const legacy = isLegacyPostingSchedule(schedule.times);
+      const times = legacy ? LOCAL_DAYTIME_POSTING_TIMES : schedule.times;
+      for (const time of times) {
+        const candidate = legacy
+          ? dayjs.tz(localDay, timezoneName).add(time, 'minute')
+          : utcDay.add(time, 'minute');
+        const value = candidate.second(0).millisecond(0);
+        candidates.set(value.valueOf(), value);
+      }
+    }
+
+    const sortedCandidates = Array.from(candidates.values()).sort(
+      (a, b) => a.valueOf() - b.valueOf()
+    );
+    const available = await this._postRepository.getAvailablePostingDates(
+      orgId,
+      sortedCandidates.map((candidate) => candidate.toDate()),
+      integrationIds
+    );
+
+    if (!available.length) {
+      return this.findFreeDateTimeInTimezone(
+        orgId,
+        postingSchedules,
+        timezoneName,
+        date.add(1, 'day'),
+        integrationIds,
+        depth + 1,
+        maxDepth
+      );
+    }
+
+    return dayjs.utc(available[0]).format('YYYY-MM-DDTHH:mm:00');
   }
 
   /**

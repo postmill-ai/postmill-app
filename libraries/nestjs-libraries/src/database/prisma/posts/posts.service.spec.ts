@@ -667,6 +667,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
+    getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
     ...overrides.postRepository,
   };
@@ -675,6 +676,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
+    findFreeDateTime: vi.fn().mockResolvedValue([]),
     ...overrides.integrationService,
   };
   const shortLinkService = {
@@ -1282,6 +1284,110 @@ describe('POLL-11 — cap draft scheduling loops', () => {
     ).rejects.toThrow('No posting times configured for this organization');
 
     expect(postRepository.getPostsCountsByDates).not.toHaveBeenCalled();
+  });
+});
+
+describe('findFreeDateTime selected channels', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-01T01:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('uses the next local daytime slot for an exact legacy schedule', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(integrationService.findFreeDateTime).toHaveBeenCalledWith('org-1', [
+      'int-1',
+    ]);
+    expect(result).toBe('2026-06-01T01:20:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('09:20');
+  });
+
+  it('skips an occupied legacy fallback and returns the next free daytime slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [700, 120, 400] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T06:10:00');
+    expect(postRepository.getAvailablePostingDates).toHaveBeenCalledWith(
+      'org-1',
+      expect.any(Array),
+      ['int-1']
+    );
+  });
+
+  it('does not replace a customized schedule containing a legacy time', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 600] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) =>
+        candidates.filter((candidate) => candidate > new Date())
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('10:00');
+  });
+
+  it('keeps legacy UTC behavior when no zone is supplied', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120] },
+    ]);
+    postRepository.getPostsCountsByDates.mockResolvedValue([120]);
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120],
+      expect.anything(),
+      ['int-1']
+    );
+  });
+
+  it('rejects an invalid IANA time zone', async () => {
+    const { service, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+
+    await expect(
+      service.findFreeDateTime('org-1', { timezone: 'Not/AZone' })
+    ).rejects.toThrow('Invalid time zone');
   });
 });
 

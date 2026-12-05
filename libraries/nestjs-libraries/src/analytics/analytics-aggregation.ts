@@ -249,6 +249,8 @@ export function computeDerivedMetrics(snapshots: SnapshotLike[]): DerivedMetrics
 }
 
 // ── 6.4: sample-size confidence tier for a best-time slot ──
+export const MIN_BEST_TIME_POSTS = 3;
+
 export function bestTimeConfidence(postCount: number): BestTimeConfidence {
   if (postCount >= 10) return 'high';
   if (postCount >= 4) return 'medium';

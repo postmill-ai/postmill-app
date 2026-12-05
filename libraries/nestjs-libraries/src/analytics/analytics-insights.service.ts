@@ -18,6 +18,7 @@ import {
 } from './analytics.types';
 import {
   bestTimeConfidence,
+  MIN_BEST_TIME_POSTS,
   buildFilledDayMap,
   computeContentInsights,
   ContentInsightPost,
@@ -71,6 +72,7 @@ export class AnalyticsInsightsService {
 
   async getRecommendations(
     org: Organization,
+    timezone?: string,
   ) {
     const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
     const integrations = await this.analyticsRepository.getBestTimeIntegrations(org.id);
@@ -104,6 +106,12 @@ export class AnalyticsInsightsService {
       action: string;
       link: string;
       priority: number;
+      bestTime?: {
+        day: number | null;
+        hour: number | null;
+        tz: string;
+        sampleSize: number;
+      };
     }[] = [];
 
     // Underperforming channels — channels with >20% decline in primary metric
@@ -142,18 +150,29 @@ export class AnalyticsInsightsService {
       });
     }
 
-    // Best-time opportunity
-    const bestTime = await this.getBestTimeData(org.id, integrationIds);
+    const bestTime = await this.getBestTimeData(org.id, integrationIds, timezone);
+    const slot = bestTime.bestSlots.find(
+      (candidate) => (candidate.postCount || 0) >= MIN_BEST_TIME_POSTS
+    );
     if (bestTime.bestSlots.length > 0) {
-      const slot = bestTime.bestSlots[0];
-      const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       recommendations.push({
         type: 'best_time',
-        title: `Best time to post: ${dayNames[slot.day]} at ${slot.hour}:00`,
-        description: `Your content gets the highest engagement when posted at this time. Try scheduling more posts here.`,
-        action: 'Schedule a post',
-        link: `/posts`,
+        title: 'Best time to post',
+        description: slot
+          ? 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.'
+          : 'Publish more posts to get a reliable best-time recommendation.',
+        action: slot ? 'Schedule a post' : 'View analytics',
+        link: slot ? `/posts` : `/analytics/v2?tab=insights`,
         priority: 2,
+        bestTime: {
+          day: slot?.day ?? null,
+          hour: slot?.hour ?? null,
+          tz: bestTime.tz || 'UTC',
+          sampleSize: bestTime.bestSlots.reduce(
+            (total, candidate) => total + (candidate.postCount || 0),
+            0
+          ),
+        },
       });
     }
 
