@@ -1106,7 +1106,7 @@ describe('4.1b — changeDate guards', () => {
     );
   });
 
-  it('does not re-queue an already-published post on reschedule', async () => {
+  it('rejects rescheduling an already-published post before any mutation', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
       id: 'p1',
@@ -1115,9 +1115,32 @@ describe('4.1b — changeDate guards', () => {
     });
     const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
-    await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Published posts cannot be rescheduled; duplicate the post instead');
 
-    expect(postRepository.changeDate).toHaveBeenCalled();
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a date-only update for an already-published post', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'p1', '2030-01-01', 'update');
+
+    expect(postRepository.changeDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01',
+      false,
+      'update'
+    );
     expect(startSpy).not.toHaveBeenCalled();
   });
 });

@@ -143,63 +143,6 @@ const CalendarColumn: FC<{
       if (isBeforeNow) return;
 
       const post = posts.find((p) => p.id === item.id);
-      let action: 'schedule' | 'update' = 'schedule';
-
-      if (
-        post &&
-        (post.state === 'PUBLISHED' ||
-          (post.state === 'QUEUE' && newDayjs().isAfter(newDayjs(post.publishDate))))
-      ) {
-        const whatToDo = await new Promise<'schedule' | 'update' | 'cancel'>(
-          (resolve) => {
-            modal.openModal({
-              title: t('what_do_you_want_to_do', 'What do you want to do?'),
-              children: (
-                <div className="flex flex-col">
-                  <div className="text-[20px] mb-[20px]">
-                    {t(
-                      'post_already_published_drag',
-                      'This post was already published, what do you want to do?'
-                    )}
-                  </div>
-                  <div className="flex w-full gap-[10px]">
-                    <div className="flex-1 flex">
-                      <Button
-                        type="button"
-                        className="flex-1"
-                        onClick={() => {
-                          modal.closeAll();
-                          resolve('update');
-                        }}
-                      >
-                        {t('just_update_post_details', 'Just update the post details')}
-                      </Button>
-                    </div>
-                    <div className="flex-1 flex">
-                      <Button
-                        type="button"
-                        className="flex-1"
-                        onClick={() => {
-                          modal.closeAll();
-                          resolve('schedule');
-                        }}
-                      >
-                        {t('reschedule_post', 'Reschedule the post')}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ),
-              onClose: () => resolve('cancel'),
-            });
-          }
-        );
-
-        if (whatToDo === 'cancel') {
-          return;
-        }
-        action = whatToDo;
-      }
 
       // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
       // dragged post's original time-of-day instead of snapping to end-of-day.
@@ -210,6 +153,85 @@ const CalendarColumn: FC<{
           .startOf('day')
           .hour(orig.hour())
           .minute(orig.minute());
+      }
+
+      let action: 'schedule' | 'update' = 'schedule';
+
+      if (
+        post &&
+        (post.state === 'PUBLISHED' ||
+          (post.state === 'QUEUE' && newDayjs().isAfter(newDayjs(post.publishDate))))
+      ) {
+        const isPublished = post.state === 'PUBLISHED';
+        const whatToDo = await new Promise<
+          'schedule' | 'update' | 'duplicate' | 'cancel'
+        >((resolve) => {
+          modal.openModal({
+            title: t('what_do_you_want_to_do', 'What do you want to do?'),
+            children: (
+              <div className="flex flex-col">
+                <div className="text-[20px] mb-[20px]">
+                  {t(
+                    'post_already_published_drag',
+                    'This post was already published, what do you want to do?'
+                  )}
+                </div>
+                <div className="flex w-full gap-[10px]">
+                  <div className="flex-1 flex">
+                    <Button
+                      type="button"
+                      className="flex-1"
+                      onClick={() => {
+                        modal.closeAll();
+                        resolve('update');
+                      }}
+                    >
+                      {t('just_update_post_details', 'Just update the post details')}
+                    </Button>
+                  </div>
+                  <div className="flex-1 flex">
+                    {isPublished ? (
+                      <Button
+                        type="button"
+                        className="flex-1"
+                        onClick={() => {
+                          modal.closeAll();
+                          resolve('duplicate');
+                        }}
+                      >
+                        {t('duplicate_as_new_post', 'Duplicate as new post')}
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        className="flex-1"
+                        onClick={() => {
+                          modal.closeAll();
+                          resolve('schedule');
+                        }}
+                      >
+                        {t('reschedule_post', 'Reschedule the post')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ),
+            onClose: () => resolve('cancel'),
+          });
+        });
+
+        if (whatToDo === 'cancel') {
+          return;
+        }
+        if (whatToDo === 'duplicate') {
+          await editPost(
+            { ...post, actualDate: targetDate.utc().toISOString() },
+            true
+          )();
+          return;
+        }
+        action = whatToDo;
       }
 
       if (!item.interval) {
@@ -257,7 +279,7 @@ const CalendarColumn: FC<{
     collect: (monitor) => ({
       canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView]);
+  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {

@@ -1,0 +1,120 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, renderHook } from '@testing-library/react';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  openModal: vi.fn(),
+  composerProps: undefined as any,
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mocks.fetch,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({
+    openModal: mocks.openModal,
+    closeAll: vi.fn(),
+  }),
+}));
+
+vi.mock('./context', () => ({
+  useCalendar: () => ({
+    integrations: [],
+    posts: [],
+    reloadCalendarView: vi.fn(),
+  }),
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string) => fallback || key,
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
+  Composer: (props: any) => {
+    mocks.composerProps = props;
+    return <div data-testid="composer" />;
+  },
+}));
+
+vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
+  ColorPicker: () => null,
+}));
+
+vi.mock('@postmill-ai/frontend/components/analytics/post-analytics.drawer', () => ({
+  PostAnalyticsDrawer: () => null,
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/missing-release.modal', () => ({
+  MissingReleaseModal: () => null,
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
+  PostDetailModal: () => null,
+}));
+
+vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
+  deleteDialog: vi.fn(),
+}));
+
+vi.mock('copy-to-clipboard', () => ({ default: vi.fn() }));
+
+import { usePostActions } from './helpers';
+
+const sourcePost = {
+  id: 'post-1',
+  group: 'group-1',
+  publishDate: new Date('2030-01-01T09:00:00.000Z'),
+} as any;
+
+describe('usePostActions duplicate date', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.composerProps = undefined;
+    mocks.fetch.mockImplementation((url: string) => {
+      if (url === '/posts/find-slot') {
+        return Promise.resolve({
+          json: async () => ({ date: '2030-02-03T11:00:00.000Z' }),
+        });
+      }
+      return Promise.resolve({ json: async () => ({ posts: [] }) });
+    });
+  });
+
+  it('uses the dropped date without requesting another slot', async () => {
+    const { result } = renderHook(() => usePostActions());
+
+    await result.current.editPost(
+      { ...sourcePost, actualDate: '2030-01-02T10:00:00.000Z' },
+      true
+    )();
+    render(<>{mocks.openModal.mock.calls[0][0].children}</>);
+
+    expect(mocks.composerProps.date.toISOString()).toBe('2030-01-02T10:00:00.000Z');
+    expect(mocks.fetch).toHaveBeenCalledWith('/posts/group/group-1');
+    expect(mocks.fetch).not.toHaveBeenCalledWith('/posts/find-slot');
+  });
+
+  it('keeps next-free-slot behavior for ordinary duplication', async () => {
+    const { result } = renderHook(() => usePostActions());
+
+    await result.current.editPost(sourcePost, true)();
+    render(<>{mocks.openModal.mock.calls[0][0].children}</>);
+
+    expect(mocks.composerProps.date.toISOString()).toBe('2030-02-03T11:00:00.000Z');
+    expect(mocks.fetch).toHaveBeenCalledWith('/posts/find-slot');
+  });
+});

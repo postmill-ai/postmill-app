@@ -247,8 +247,11 @@ export const usePostActions = (onMutate?: () => void) => {
       };
 
       const data = await (await fetch(`/posts/group/${post.group}`)).json();
-      const date = (await (await fetch('/posts/find-slot')).json()).date;
-      const publishDate = dayjs.utc(date).local();
+      const publishDate = loadPost.actualDate
+        ? dayjs.utc(post.publishDate).local()
+        : dayjs.utc(
+            (await (await fetch('/posts/find-slot')).json()).date
+          ).local();
       modal.openModal({
         id: 'add-edit-modal',
         closeOnClickOutside: false,

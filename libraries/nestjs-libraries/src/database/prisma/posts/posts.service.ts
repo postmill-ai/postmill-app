@@ -1617,6 +1617,11 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
+    if (action === 'schedule' && getPostById.state === 'PUBLISHED') {
+      throw new BadRequestException(
+        'Published posts cannot be rescheduled; duplicate the post instead'
+      );
+    }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
@@ -1628,8 +1633,7 @@ export class PostsService {
       action
     );
 
-    // Don't re-queue an already-published post when rescheduling.
-    if (action === 'schedule' && getPostById.state !== 'PUBLISHED') {
+    if (action === 'schedule') {
       try {
         await this.startWorkflow(
           getPostById.integration.providerIdentifier,
