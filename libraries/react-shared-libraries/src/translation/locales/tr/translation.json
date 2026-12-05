@@ -5185,7 +5185,6 @@
   "designer_ai_outpaint_desc": "Seçilen görüntüyü veya tüm sayfayı mevcut sınırlarının ötesine genişletin.",
   "designer_focal_preview": "Odak noktası önizlemesi",
   "designer_focal_cover_hint": "Odak noktası, görsel kırpıldığında (Cover) uygulanır.",
-  "designer_focal_explicit_crop_hint": "Odak noktasını ayarlamak için aşağıdaki açık kırpmayı sıfırlayın.",
   "designer_focal_quick_positions": "Hızlı odak konumları",
   "designer_focal_quick_position": "Odak noktasını ayarla: {{x}}%, {{y}}%",
   "designer_focal_x_percent": "Odak X (%)",
