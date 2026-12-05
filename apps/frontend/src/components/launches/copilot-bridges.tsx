@@ -3,6 +3,7 @@
 import { FC, useMemo } from 'react';
 import { useCopilotAction, useCopilotReadable } from '@copilotkit/react-core';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import useSWR from 'swr';
 
 /**
@@ -43,7 +44,7 @@ type ComposerFile = {
   alt?: string | null;
   description?: string | null;
   metadata?: {
-    designId?: string;
+    sourceDesignName?: string;
     dimensions?: { width?: number; height?: number };
     mimeType?: string;
     mime?: string;
@@ -76,7 +77,7 @@ const mediaType = (file: ComposerFile | undefined, path: string) => {
     .map((value) => value.split('/')[0].toLowerCase())
     .find((value) => value === 'image' || value === 'video');
   if (fromMetadata) return fromMetadata;
-  if (/\.(mp4|webm|mov|m4v)(?:$|\?)/i.test(path)) return 'video';
+  if (isVideoPath(path)) return 'video';
   if (/\.(avif|gif|jpe?g|png|webp)(?:$|\?)/i.test(path)) return 'image';
   return undefined;
 };
@@ -132,58 +133,15 @@ const useComposerFiles = (items: ComposerItem[]) => {
   return data || [];
 };
 
-const useSourceDesignNames = (files: ComposerFile[]) => {
-  const fetch = useFetch();
-  const designIds = useMemo(
-    () =>
-      [
-        ...new Set(
-          files
-            .map((file) => nonEmptyString(file.metadata?.designId))
-            .filter((id): id is string => !!id)
-        ),
-      ].sort(),
-    [files]
-  );
-  const designKey = designIds.join(',');
-  const { data } = useSWR<readonly (readonly [string, string])[]>(
-    designIds.length ? ['composer-media-designs', designKey] : null,
-    async () => {
-      const designs = await Promise.all(
-        designIds.map(async (id) => {
-          try {
-            const response = await fetch(
-              `/media/designs/${encodeURIComponent(id)}`
-            );
-            if (!response.ok) return null;
-            const design = (await response.json()) as { name?: unknown };
-            const name = nonEmptyString(design.name);
-            return name ? ([id, name] as const) : null;
-          } catch {
-            return null;
-          }
-        })
-      );
-      return designs.filter(
-        (design): design is readonly [string, string] => design !== null
-      );
-    },
-    { revalidateOnFocus: false }
-  );
-  return data || [];
-};
-
 export const EditorCopilotBridge: FC<{
   items: ComposerItem[];
   setValue: (value: string[]) => void;
 }> = ({ items, setValue }) => {
   const files = useComposerFiles(items);
-  const designs = useSourceDesignNames(files);
   const filesById = useMemo(
     () => new Map(files.map((file) => [file.id, file])),
     [files]
   );
-  const designNamesById = useMemo(() => new Map(designs), [designs]);
   const attachedMedia = items.map((item, index) => ({
     postNumber: index + 1,
     media: (item.media || []).map((media) => {
@@ -206,10 +164,7 @@ export const EditorCopilotBridge: FC<{
       const type = mediaType(file, media.path);
       const alt = nonEmptyString(media.alt ?? file?.alt);
       const description = nonEmptyString(file?.description);
-      const designId = nonEmptyString(metadata?.designId);
-      const sourceDesignName = designId
-        ? designNamesById.get(designId)
-        : undefined;
+      const sourceDesignName = nonEmptyString(metadata?.sourceDesignName);
       return {
         fileName: fileName(media, file),
         ...(type ? { type } : {}),

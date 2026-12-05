@@ -931,6 +931,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   creation still requires that explicit action when any output failed. Every user-facing reliability
   string, including oversize fallback, retry UI, and plural forms, must have an entry in all 16
   locale catalogs.
+- **Designer exports retain source provenance.** Static uploads and ordinary video renders stamp
+  `File.metadata.sourceDesignName` with the trimmed export-time design name (and `source: 'designer'`).
+  The composer assistant reads that field through `/files/by-ids`; it must not call the design-open
+  route or reorder recent designs. Legacy exports without the field stay unknown.
 - **Video poster state distinguishes effective and generated images.** The export dialog sends
   only an uploaded File path as `posterUrl` and may send the paused playhead as `posterTimeMs`.
   Polling reads `thumbnailUrl` (effective), `generatedPosterUrl` (rendered alternative), `fileId`,

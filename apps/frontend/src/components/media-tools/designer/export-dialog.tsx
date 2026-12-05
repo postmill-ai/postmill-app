@@ -1009,6 +1009,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             posterUrl: posterUrl || undefined,
             posterTimeMs,
             folderId: selectedFolderId || undefined,
+            sourceDesignName: store.getState().designName.trim() || undefined,
           }),
         });
         if (!res.ok) {
@@ -1302,6 +1303,8 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       // they were never stored anyway. The Unsplash download obligation is
       // discharged separately by pingDownload().
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
+      const sourceDesignName = store.getState().designName.trim();
+      if (sourceDesignName) formData.append('sourceDesignName', sourceDesignName);
 
       // upload-simple is capped at 10 MB; fall back to the server-side endpoint for larger files.
       const endpoint = blob.size > MAX_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
@@ -1325,7 +1328,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         }
       }
     },
-    [fetch, selectedFolderId]
+    [fetch, selectedFolderId, store]
   );
 
   // --- Server-side PDF render ---

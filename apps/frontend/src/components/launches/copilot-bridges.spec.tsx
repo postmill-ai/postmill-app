@@ -56,7 +56,7 @@ describe('EditorCopilotBridge', () => {
     return { ...view, setValue };
   };
 
-  it('registers enriched media against the matching post and resolves Designer names', async () => {
+  it('registers enriched media against the matching post and reads Designer names from export metadata', async () => {
     h.fetchImpl = vi.fn(async (url: string) => {
       if (url.startsWith('/files/by-ids')) {
         return response({
@@ -71,7 +71,7 @@ describe('EditorCopilotBridge', () => {
               metadata: {
                 dimensions: { width: 1920, height: 1080 },
                 durationMs: 12_500,
-                designId: 'design-1',
+                sourceDesignName: 'Summer Launch',
               },
             },
             {
@@ -85,9 +85,6 @@ describe('EditorCopilotBridge', () => {
             },
           ],
         });
-      }
-      if (url === '/media/designs/design-1') {
-        return response({ id: 'design-1', name: 'Summer Launch' });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -147,6 +144,7 @@ describe('EditorCopilotBridge', () => {
       ]);
     });
 
+    expect(h.fetchImpl).toHaveBeenCalledTimes(1);
     expect(h.fetchImpl).toHaveBeenCalledWith(
       `/files/by-ids?ids=${encodeURIComponent('image-1,video-1')}`
     );
@@ -196,6 +194,30 @@ describe('EditorCopilotBridge', () => {
               height: 720,
               durationMs: 8250,
             },
+          ],
+        },
+      ]);
+    });
+  });
+
+  it('uses the shared extension helper for AVI and MKV video fallbacks', async () => {
+    renderBridge([
+      {
+        content: '',
+        media: [
+          { id: 'avi-1', path: '/uploads/legacy.avi' },
+          { id: 'mkv-1', path: '/uploads/source.mkv' },
+        ],
+      },
+    ]);
+
+    await waitFor(() => {
+      expect(latestReadable(mediaDescription)?.value).toEqual([
+        {
+          postNumber: 1,
+          media: [
+            { fileName: 'legacy.avi', type: 'video' },
+            { fileName: 'source.mkv', type: 'video' },
           ],
         },
       ]);
