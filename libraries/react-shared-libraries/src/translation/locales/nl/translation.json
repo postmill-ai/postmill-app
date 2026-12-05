@@ -1165,7 +1165,6 @@
   "move_up": "Omhoog",
   "move_down": "Omlaag",
   "text_will_be_cropped": "Deze tekst wordt afgekapt",
-  "global_edit": "Globaal bewerken",
   "verified_account": "Geverifieerd account",
   "unable_to_capture_frame": "Kan frame niet vastleggen. Dit komt mogelijk door CORS-beperkingen op de videobron.",
   "capturing": "Vastleggen...",
