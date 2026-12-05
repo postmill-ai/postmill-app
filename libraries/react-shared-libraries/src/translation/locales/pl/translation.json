@@ -1167,7 +1167,6 @@
   "move_up": "Przenieś w górę",
   "move_down": "Przenieś w dół",
   "text_will_be_cropped": "Ten tekst zostanie przycięty",
-  "global_edit": "Edycja globalna",
   "verified_account": "Zweryfikowane konto",
   "unable_to_capture_frame": "Nie można przechwycić klatki. Może to wynikać z ograniczeń CORS źródła wideo.",
   "capturing": "Przechwytywanie...",

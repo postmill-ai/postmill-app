@@ -1152,7 +1152,6 @@
   "move_up": "Di chuyển lên",
   "move_down": "Di chuyển xuống",
   "text_will_be_cropped": "Văn bản này sẽ bị cắt bớt",
-  "global_edit": "Chỉnh sửa toàn cục",
   "verified_account": "Tài khoản đã xác minh",
   "unable_to_capture_frame": "Không thể chụp khung hình. Điều này có thể do giới hạn CORS trên nguồn video.",
   "capturing": "Đang chụp...",

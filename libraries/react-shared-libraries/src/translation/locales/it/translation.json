@@ -1152,7 +1152,6 @@
   "move_up": "Sposta su",
   "move_down": "Sposta giù",
   "text_will_be_cropped": "Questo testo verrà tagliato",
-  "global_edit": "Modifica globale",
   "verified_account": "Account verificato",
   "unable_to_capture_frame": "Impossibile catturare il fotogramma. Potrebbe essere dovuto a restrizioni CORS sulla sorgente video.",
   "capturing": "Cattura in corso...",

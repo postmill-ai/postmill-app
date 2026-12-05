@@ -1165,7 +1165,6 @@
   "move_up": "Pindahkan ke atas",
   "move_down": "Pindahkan ke bawah",
   "text_will_be_cropped": "Teks ini akan terpotong",
-  "global_edit": "Edit global",
   "verified_account": "Akun terverifikasi",
   "unable_to_capture_frame": "Tidak dapat menangkap frame. Ini mungkin disebabkan oleh pembatasan CORS pada sumber video.",
   "capturing": "Menangkap...",

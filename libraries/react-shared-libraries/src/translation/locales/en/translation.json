@@ -1165,7 +1165,6 @@
   "move_up": "Move up",
   "move_down": "Move down",
   "text_will_be_cropped": "This text will be cropped",
-  "global_edit": "Global Edit",
   "verified_account": "Verified account",
   "unable_to_capture_frame": "Unable to capture frame. This might be due to CORS restrictions on the video source.",
   "capturing": "Capturing...",
