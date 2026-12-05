@@ -56,6 +56,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useRouter } from 'next/navigation';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
+import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -352,15 +353,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       value: post.values.map((value: any) => ({
         content: value.content,
         delay: value.delay || 0,
-        image: (value?.media || []).map(
-          ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-            id,
-            path,
-            alt,
-            thumbnail,
-            thumbnailTimestamp,
-          })
-        ),
+        image: (value?.media || []).map(serializeComposerMedia),
       })),
     }));
 
@@ -509,11 +502,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             ...(value.id ? { id: value.id } : {}),
             content: value.content,
             delay: value.delay || 0,
-            image: (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id, path, alt, thumbnail, thumbnailTimestamp,
-              })
-            ) || [],
+            image: (value?.media || []).map(serializeComposerMedia) || [],
           })),
         }));
 
@@ -559,16 +548,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           ...(value.id ? { id: value.id } : {}),
           content: value.content,
           delay: value.delay || 0,
-          image:
-            (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id,
-                path,
-                alt,
-                thumbnail,
-                thumbnailTimestamp,
-              })
-            ) || [],
+          image: (value?.media || []).map(serializeComposerMedia) || [],
         })),
       }));
 
