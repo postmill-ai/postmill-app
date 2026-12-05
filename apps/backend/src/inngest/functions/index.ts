@@ -17,6 +17,8 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { OrgPortabilityService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-portability.service';
 import { OrgImportService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.service';
 import { createOrgPortabilityImport } from './org-portability-import';
+import { createTemplateStoreSubmission } from './template-store-submission';
+import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 import {
   createOrgPortabilityExpiry,
   createOrgPortabilityExport,
@@ -74,6 +76,7 @@ export interface InngestActivities {
   organizationService: OrganizationService;
   orgPortabilityService: OrgPortabilityService;
   orgImportService: OrgImportService;
+  templateStoreSubmissionService: TemplateStoreSubmissionService;
 }
 
 export const createFunctions = (activities: InngestActivities): InngestFunction.Any[] => [
@@ -90,6 +93,7 @@ export const createFunctions = (activities: InngestActivities): InngestFunction.
   createDesignExport(activities.designExportActivity),
   createOrgPortabilityExport(activities.orgPortabilityService),
   createOrgPortabilityImport(activities.orgImportService),
+  createTemplateStoreSubmission(activities.templateStoreSubmissionService),
   createOrgPortabilityExpiry(activities.orgPortabilityService),
   createSendEmail(activities.emailActivity),
   createDigestEmailDaily(activities.digestActivity),

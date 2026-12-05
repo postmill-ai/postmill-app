@@ -87,6 +87,7 @@ model Organization {
   commsUserLinks       CommsUserLink[]
   orgPortabilityJobs   OrgPortabilityJob[]
   templateStorePairing TemplateStorePairing?
+  templateStoreSubmissions TemplateStoreSubmission[]
 
   @@index([apiKey])
   @@index([streakSince])
@@ -1313,6 +1314,40 @@ model AppRolePermission {
   @@index([permissionId])
 }
 
+model TemplateStoreSubmission {
+  id                    String       @id @default(cuid())
+  organizationId        String
+  designId              String?
+  submittedByUserId     String
+  sourceName            String
+  sourceDoc             Json
+  metadataJson          String
+  sellerAgreementVersion String
+  idempotencyKey        String
+  mode                  String
+  status                String       @default("queued")
+  storeTemplateId       String?
+  archivePath           String?
+  archiveSha256         String?
+  archiveBytes          Int          @default(0)
+  listingJson           Json?
+  listingEnrichedAt     DateTime?
+  renders               Json         @default("[]")
+  errorCode             String?
+  errorMessage          String?
+  attempts              Int          @default(0)
+  nextAttemptAt         DateTime?
+  expiresAt             DateTime?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+  organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  design                Design?      @relation(fields: [designId], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, designId, createdAt])
+  @@index([status, updatedAt])
+}
+
 model TemplateStoreRegistration {
   id                    String   @id @default(uuid())
   storeOrigin           String   @unique
@@ -1903,6 +1938,7 @@ model Design {
   versions        DesignVersion[]
   recentOpens     DesignerRecentOpen[]
   share           DesignShare?
+  templateStoreSubmissions TemplateStoreSubmission[]
 
   @@index([organizationId])
   @@index([createdById])

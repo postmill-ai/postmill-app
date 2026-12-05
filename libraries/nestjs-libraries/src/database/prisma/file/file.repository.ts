@@ -129,7 +129,7 @@ export class FileRepository {
     folderId?: string,
     fileSize?: number,
     options?: {
-      internal?: 'design-preview' | 'design-asset';
+      internal?: 'design-preview' | 'design-asset' | 'design-submission';
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
@@ -610,7 +610,7 @@ export class FileRepository {
   async countFolderActiveContents(org: string, id: string) {
     const [files, children] = await Promise.all([
       this._file.model.file.count({
-        where: { folderId: id, organizationId: org, deletedAt: null },
+        where: { folderId: id, organizationId: org, deletedAt: null, AND: libraryVisibilityClauses() },
       }),
       this._fileFolder.model.fileFolder.count({
         where: { parentId: id, organizationId: org },
@@ -633,7 +633,17 @@ export class FileRepository {
       orderBy: { name: 'asc' },
     });
 
-    return this._buildTree(folders);
+    const counts = await this._file.model.file.groupBy({
+      by: ['folderId'],
+      where: { organizationId: org, deletedAt: null, AND: libraryVisibilityClauses() },
+      _count: { _all: true },
+    });
+    const countByFolder = new Map(counts.map((row) => [row.folderId, row._count._all]));
+    const visibleFolders = folders.map((folder) => ({
+      ...folder,
+      _count: { ...folder._count, files: countByFolder.get(folder.id) || 0 },
+    }));
+    return this._buildTree(visibleFolders);
   }
 
   private _buildTree(folders: any[], parentId: string | null = null): any[] {
@@ -720,6 +730,7 @@ export class FileRepository {
         organizationId: org,
         deletedAt: null as null,
         thumbnail: null,
+        AND: libraryVisibilityClauses(),
         ...typeFilterClause('video'),
       },
       select: { id: true },
@@ -803,17 +814,29 @@ export class FileRepository {
   }
 
   async getFolderContents(org: string, folderId: string) {
-    const [fileCount, childFolders] = await Promise.all([
+    const visibility = libraryVisibilityClauses();
+    const [fileCount, childFolders, childCounts] = await Promise.all([
       this._file.model.file.count({
-        where: { folderId, organizationId: org, deletedAt: null as null },
+        where: { folderId, organizationId: org, deletedAt: null as null, AND: visibility },
       }),
       this._fileFolder.model.fileFolder.findMany({
         where: { parentId: folderId, organizationId: org },
-        select: { id: true, name: true, _count: { select: { files: true } } },
+        select: { id: true, name: true },
+      }),
+      this._file.model.file.groupBy({
+        by: ['folderId'],
+        where: { organizationId: org, deletedAt: null, AND: visibility },
+        _count: { _all: true },
       }),
     ]);
-
-    return { fileCount, childFolders };
+    const countByFolder = new Map(childCounts.map((row) => [row.folderId, row._count._all]));
+    return {
+      fileCount,
+      childFolders: childFolders.map((folder) => ({
+        ...folder,
+        _count: { files: countByFolder.get(folder.id) || 0 },
+      })),
+    };
   }
 
   updateFileTags(org: string, fileId: string, tags: string[]) {
@@ -904,8 +927,20 @@ export class FileRepository {
       where: {
         organizationId: org,
         deletedAt: { not: null },
+        AND: libraryVisibilityClauses(),
       },
       orderBy: { deletedAt: 'desc' },
+    });
+  }
+
+  findSubmissionFileByJob(org: string, jobId: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        metadata: { path: ['mediaJobId'], equals: jobId },
+        AND: [{ metadata: { path: ['internal'], equals: 'design-submission' } }],
+      },
     });
   }
 

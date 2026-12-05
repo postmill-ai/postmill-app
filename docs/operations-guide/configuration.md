@@ -256,6 +256,9 @@ Settings → Template Store pairs one organization with a Postmill Templates org
 |----------|---------|---------|
 | `TEMPLATE_STORE_URL` | `https://templates.postmill.ai` | Public store origin. Runtime discovery determines the OAuth endpoints and versioned paired-API base; no API version is configured here |
 | `ALLOW_LOOPBACK_PUBLIC_URL` | `false` | Set to `true` only for production-mode loopback testing with an HTTP `TEMPLATE_STORE_URL`; public HTTP origins remain rejected |
+| `TEMPLATE_STORE_MAX_PART_BYTES` | `209715200` | Expected store part limit used to reject known source/projected/actual overages before credits or upload |
+| `TEMPLATE_STORE_MAX_SUBMISSION_BYTES` | `629145600` | Expected whole-submission limit and per-organization temporary-artifact cap |
+| `TEMPLATE_STORE_UPLOAD_TIMEOUT_MS` | `1800000` | Caller-owned event-driven upload deadline (30 minutes). Selling requires Inngest (`USE_INNGEST=true`); preflight and creation reject submissions when background jobs are unavailable |
 
 The exact `<TEMPLATE_STORE_URL>/auth/callback/postmill` must also appear in `FEDERATION_TRUSTED_REDIRECT_URIS`, or store sign-in cannot return to the store. The store must be able to reach `<FRONTEND_URL>/.well-known/postmill-identity`: a private or localhost install cannot pair with the public hosted store. Two local deployments may pair over loopback when their explicit loopback/SSRF settings permit it. The settings readiness screen reports both configuration requirements before opening consent.
 
@@ -272,6 +275,8 @@ SSRF_ALLOWED_PRIVATE_CIDRS=127.0.0.0/8
 ```
 
 When deliberately running this loopback-only acceptance setup with `NODE_ENV=production`, also set `ALLOW_LOOPBACK_PUBLIC_URL=true`. This permits HTTP only for the configured loopback store origin; it does not permit public HTTP origins or bypass the CIDR allowlist.
+
+Submission archives are short-lived paths on the submission row (no File row) in org local storage. Video renders use existing `completeJobWithBuffer` storage/provider routing and internal File rows (`metadata.internal=design-submission`), hidden from every library/folder/trash/picker surface and excluded from organization exports. They count toward storage usage while pending. After the store id is committed, and on definitive refusal/cancellation/expiry, cleanup deletes current/provider-fallback bytes and hard-deletes render rows—never trash. Uncertain uploads retain exact bytes for seven days; `awaiting_credits` retains them for up to 35 days. Replay always reloads by File id and verifies frozen hashes.
 
 ## Postmill ID federation
 

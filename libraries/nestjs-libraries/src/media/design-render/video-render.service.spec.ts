@@ -233,6 +233,36 @@ describe('VideoRenderService', () => {
     expect(result.id).toBe('job-1');
   });
 
+  it('completes a store submission render as an internal File without notification, thumbnail or poster', async () => {
+    const composition = videoOutput(1000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(JSON.stringify({
+      organizationId: orgId,
+      composition,
+      templateStoreSubmissionId: 'submission-1',
+    }));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const videoPath = path.join(tmpDir, 'output.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('submission-video'));
+    vi.mocked(encoder.encode).mockResolvedValueOnce({
+      videoPath,
+      thumbnailPath: path.join(tmpDir, 'unused-thumb.jpg'),
+    });
+
+    await service.processVideoRender('job-1');
+
+    expect(lifecycle.completeJobWithBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'job-1' }),
+      expect.any(Buffer),
+      'video/mp4',
+      expect.objectContaining({ internal: 'design-submission' }),
+      undefined,
+      undefined,
+      { notify: false }
+    );
+    expect(fileService.getFileByPath).not.toHaveBeenCalled();
+    encoder.cleanup(tmpDir);
+  });
+
   it('processes a pending job and completes it with the rendered artifact', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(

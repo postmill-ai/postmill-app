@@ -797,3 +797,37 @@ describe('PermissionsService — subscription matrix', () => {
     });
   });
 });
+
+
+describe('PermissionsService video-export allowance snapshot', () => {
+  beforeEach(() => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+  });
+
+  it('returns the remaining whole-batch capacity from used credits plus in-flight renders', async () => {
+    const { service, subscriptionService, aiSettingsRepository } = buildService();
+    subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+      subscriptionFixture('STARTER', { extraVideoExports: 0 })
+    );
+    subscriptionService.getCreditsFrom.mockResolvedValue(12);
+    aiSettingsRepository.countInFlightVideoExports.mockResolvedValue(1);
+
+    await expect(service.getVideoExportAllowance(orgId, new Date())).resolves.toEqual({
+      used: 12,
+      inFlight: 1,
+      available: 2,
+    });
+  });
+
+  it('uses null for unlimited self-hosted allowance', async () => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+    const { service, subscriptionService } = buildService();
+
+    await expect(service.getVideoExportAllowance(orgId, new Date())).resolves.toEqual({
+      used: 0,
+      inFlight: 0,
+      available: null,
+    });
+    expect(subscriptionService.getCreditsFrom).not.toHaveBeenCalled();
+  });
+});

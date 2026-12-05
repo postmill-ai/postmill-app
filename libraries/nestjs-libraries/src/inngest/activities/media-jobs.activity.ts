@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { VideoRenderService, NO_CREDIT, computeRenderTimeoutMs } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
@@ -17,6 +17,7 @@ import {
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
+import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -35,6 +36,7 @@ export class MediaJobsActivity {
     private _organizationService: OrganizationService,
     private _designExportService: DesignExportService,
     private _videoThumbnailService: VideoThumbnailService,
+    @Optional() private _templateStoreSubmissions?: TemplateStoreSubmissionService,
   ) {}
 
   /**
@@ -342,6 +344,10 @@ export class MediaJobsActivity {
             }
           });
         }
+      }
+
+      if (this._templateStoreSubmissions) {
+        await this._templateStoreSubmissions.processPending();
       }
 
       if (result.processed > 0) {

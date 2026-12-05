@@ -451,6 +451,7 @@ export class MediaJobLifecycleService {
         folderId,
         metadata: {
           ...metadata,
+          mediaJobId: current.id,
           provider: metadata?.provider || current.provider,
           mime,
           source: 'ai-media',
@@ -586,7 +587,13 @@ export class MediaJobLifecycleService {
     });
 
     if (stored.mediaType === 'video') {
-      this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
+      const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? file.metadata as Record<string, unknown>
+        : {};
+      if (metadata.internal !== 'design-submission') {
+        this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      }
     }
 
     // §6.2: siblings (extra takes) pass notify:false — the primary already told the
@@ -898,7 +905,7 @@ export class MediaJobLifecycleService {
       type: mediaType,
       folderId,
       fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime },
+      metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
     });
 
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };

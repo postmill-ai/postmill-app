@@ -9268,6 +9268,139 @@ paths:
           description: ""
       tags:
         - Template store
+  /template-store/options:
+    get:
+      operationId: TemplateStoreController_options
+      parameters:
+        - name: accept-language
+          required: true
+          in: header
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Template store
+  /template-store/tags:
+    get:
+      operationId: TemplateStoreController_tags
+      parameters:
+        - name: q
+          required: false
+          in: query
+          schema:
+            maxLength: 100
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Template store
+  /template-store/submissions/image:
+    post:
+      operationId: TemplateStoreController_submitImage
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTemplateStoreSubmissionDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Template store
+  /template-store/submissions/video:
+    post:
+      operationId: TemplateStoreController_submitVideo
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTemplateStoreSubmissionDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Template store
+  /template-store/designs/{designId}/preflight:
+    get:
+      operationId: TemplateStoreController_preflight
+      parameters:
+        - name: designId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Template store
+  /template-store/designs/{designId}/latest:
+    get:
+      operationId: TemplateStoreController_latest
+      parameters:
+        - name: designId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Template store
+  /template-store/submissions/{id}:
+    get:
+      operationId: TemplateStoreController_submission
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Template store
+  /template-store/submissions/{id}/retry:
+    post:
+      operationId: TemplateStoreController_retry
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Template store
+  /template-store/submissions/{id}/cancel:
+    post:
+      operationId: TemplateStoreController_cancel
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Template store
   /public/v1/upload:
     post:
       operationId: PublicIntegrationsController_uploadSimple
@@ -13867,6 +14000,67 @@ components:
           maxLength: 512
       required:
         - state
+    TemplateStoreOfferDto:
+      type: object
+      properties:
+        licenseType:
+          type: string
+          enum:
+            - non_exclusive
+            - limited_run
+            - exclusive
+        priceCents:
+          type: number
+          minimum: 0
+          maximum: 2147483647
+        editionLimit:
+          type: number
+          minimum: 2
+          maximum: 100000
+      required:
+        - licenseType
+        - priceCents
+    CreateTemplateStoreSubmissionDto:
+      type: object
+      properties:
+        designId:
+          type: string
+          maxLength: 128
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        categories:
+          minItems: 1
+          maxItems: 100
+          type: array
+          items:
+            type: string
+            maxLength: 200
+        tags:
+          maxItems: 15
+          type: array
+          items:
+            type: string
+            maxLength: 128
+        offers:
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateStoreOfferDto"
+        sellerAgreementVersion:
+          type: string
+          maxLength: 128
+      required:
+        - designId
+        - name
+        - categories
+        - offers
+        - sellerAgreementVersion
     UploadDto:
       type: object
       properties:

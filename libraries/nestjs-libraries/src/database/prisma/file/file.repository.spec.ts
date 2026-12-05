@@ -189,7 +189,14 @@ describe('FileRepository — deleteFolder', () => {
     // Soft-deleted files are excluded: a folder holding only trashed files
     // counts as empty.
     expect(model.file.count).toHaveBeenCalledWith({
-      where: { folderId: 'f1', organizationId: 'org-1', deletedAt: null },
+      where: {
+        folderId: 'f1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: expect.arrayContaining([
+          { NOT: { metadata: { path: ['internal'], not: expect.anything() } } },
+        ]),
+      },
     });
     expect(model.fileFolder.count).toHaveBeenCalledWith({
       where: { parentId: 'f1', organizationId: 'org-1' },

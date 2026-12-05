@@ -97,6 +97,47 @@ export class PermissionsService {
     };
   }
 
+  private async calculateVideoExportAllowance(
+    orgId: string,
+    createdAt: Date,
+    subscriptionCreatedAt: Date | undefined,
+    limit: number
+  ) {
+    const checkFrom = getBillingMonthStart(subscriptionCreatedAt || createdAt);
+    // F4 TOCTOU: the credit is recorded only after the async render
+    // completes, so jobs still in flight must count toward the cap —
+    // otherwise concurrent renders at the cap all read a stale count.
+    const [used, inFlight] = await Promise.all([
+      this._subscriptionService.getCreditsFrom(
+        orgId,
+        checkFrom,
+        'video_export'
+      ),
+      this._aiSettingsRepository.countInFlightVideoExports(
+        orgId,
+        checkFrom.toDate()
+      ),
+    ]);
+    return {
+      used,
+      inFlight,
+      available: Math.max(0, limit - used - inFlight),
+    };
+  }
+
+  async getVideoExportAllowance(orgId: string, createdAt: Date) {
+    if (!billingEnabled()) {
+      return { used: 0, inFlight: 0, available: null };
+    }
+    const { subscription, options } = await this.getEffectiveLimits(orgId);
+    return this.calculateVideoExportAllowance(
+      orgId,
+      createdAt,
+      subscription?.createdAt,
+      options.video_exports
+    );
+  }
+
   async check(
     orgId: string,
     created_at: Date,
@@ -245,22 +286,13 @@ export class PermissionsService {
       }
 
       if (section === Sections.VIDEO_EXPORTS) {
-        const createdAt = subscription?.createdAt || created_at;
-        const checkFrom = getBillingMonthStart(createdAt);
-        const used = await this._subscriptionService.getCreditsFrom(
+        const { available } = await this.calculateVideoExportAllowance(
           orgId,
-          checkFrom,
-          'video_export'
+          created_at,
+          subscription?.createdAt,
+          options.video_exports
         );
-        // F4 TOCTOU: the credit is recorded only after the async render
-        // completes, so jobs still in flight must count toward the cap —
-        // otherwise concurrent renders at the cap all read a stale count.
-        const inFlight =
-          await this._aiSettingsRepository.countInFlightVideoExports(
-            orgId,
-            checkFrom.toDate()
-          );
-        if (used + inFlight < options.video_exports) {
+        if (available > 0) {
           can(action, section);
           continue;
         }

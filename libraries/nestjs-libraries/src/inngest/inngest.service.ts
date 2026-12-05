@@ -18,6 +18,7 @@ import { InngestRunService } from './inngest-run.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { OrgPortabilityService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-portability.service';
 import { OrgImportService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.service';
+import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 import { createFunctions } from '@postmill-ai/backend/inngest/functions';
 import { InngestFunction } from 'inngest';
 
@@ -46,6 +47,7 @@ export class InngestService {
     organizationService: OrganizationService,
     orgPortabilityService: OrgPortabilityService,
     orgImportService: OrgImportService,
+    templateStoreSubmissionService: TemplateStoreSubmissionService,
   ) {
     // Built in the constructor (not onModuleInit) so consumers that read
     // getFunctions() in their own constructor — e.g. InngestController, which
@@ -70,6 +72,7 @@ export class InngestService {
       organizationService,
       orgPortabilityService,
       orgImportService,
+      templateStoreSubmissionService,
     });
   }
 
