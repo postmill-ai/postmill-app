@@ -14,8 +14,32 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string, params?: { text?: string }) =>
-    (fallback || key).replace('{{text}}', params?.text || ''),
+  useT: () =>
+    (
+      key: string,
+      fallback?: string,
+      params?: {
+        text?: string;
+        interpolation?: { escapeValue?: boolean };
+      }
+    ) => {
+      const value = params?.text || '';
+      const escaped =
+        params?.interpolation?.escapeValue === false
+          ? value
+          : value.replace(
+              /[&<>"']/g,
+              (char) =>
+                ({
+                  '&': '&amp;',
+                  '<': '&lt;',
+                  '>': '&gt;',
+                  '"': '&quot;',
+                  "'": '&#39;',
+                })[char]!
+            );
+      return (fallback || key).replace('{{text}}', escaped);
+    },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -90,25 +114,31 @@ const currentValues = () => {
     : state.internal[0].integrationValue;
 };
 
-const renderEditor = (postComment: PostComment) => {
+const renderEditor = (
+  postComment: PostComment,
+  followUpContent = '<p>Follow-up text</p>'
+) => {
   const state = useLaunchStore.getState();
+  const nextValues = values.map((item, index) =>
+    index === 1 ? { ...item, content: followUpContent } : item
+  );
   state.reset();
   useLaunchStore.setState({
     comments: true,
     current: postComment === PostComment.ALL ? 'global' : channel.id,
     editor: 'normal',
-    global: postComment === PostComment.ALL ? values : [],
+    global: postComment === PostComment.ALL ? nextValues : [],
     integrations: [channel],
     internal:
       postComment === PostComment.ALL
         ? []
-        : [{ integration: channel, integrationValue: values }],
+        : [{ integration: channel, integrationValue: nextValues }],
     loaded: true,
     postComment,
     selectedIntegrations: [{ integration: channel, settings: {} }],
   });
 
-  return render(<EditorWrapper totalPosts={values.length} value="" />);
+  return render(<EditorWrapper totalPosts={nextValues.length} value="" />);
 };
 
 const followUpTrash = (tooltip: string) => {
@@ -136,8 +166,8 @@ describe('EditorWrapper follow-up deletion', () => {
     },
     {
       postComment: PostComment.POST,
-      title: 'Delete this post?',
-      action: 'Delete post',
+      title: 'Delete this post from the thread?',
+      action: 'Delete post from thread',
     },
     {
       postComment: PostComment.ALL,
@@ -164,6 +194,54 @@ describe('EditorWrapper follow-up deletion', () => {
       );
     },
   );
+
+  it('renders apostrophes and ampersands without HTML entities', async () => {
+    renderEditor(
+      PostComment.COMMENT,
+      "<p>Don't miss it & more</p>"
+    );
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        '"Don\'t miss it & more"\n\nThe main post stays.',
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
+  it('omits the quote for an empty follow-up', async () => {
+    renderEditor(PostComment.COMMENT, '<p>   </p>');
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        'The main post stays.',
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
+  it('truncates long follow-up quotes with an ellipsis', async () => {
+    renderEditor(PostComment.COMMENT, `<p>${'a'.repeat(200)}</p>`);
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        `"${'a'.repeat(160)}…"\n\nThe main post stays.`,
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
 
   it('keeps the existing main-post dialog and tooltip', async () => {
     renderEditor(PostComment.COMMENT);

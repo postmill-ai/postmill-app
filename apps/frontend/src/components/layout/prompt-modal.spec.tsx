@@ -12,6 +12,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
 }));
 
 import {
+  DecisionModal,
   ModalManager,
   useModals,
   usePromptModal,
@@ -52,6 +53,30 @@ const openPrompt = async () => {
   fireEvent.click(screen.getByText('open'));
   return waitFor(() => screen.getByRole('dialog'));
 };
+
+describe('DecisionModal', () => {
+  it('preserves line breaks in the description', () => {
+    const description = '"First line\nsecond line"\n\nThe main post stays.';
+    render(
+      <ModalManager>
+        <DecisionModal
+          description={description}
+          approveLabel="Delete comment"
+          cancelLabel="Cancel"
+          onlyApprove={false}
+          resolution={vi.fn()}
+        />
+      </ModalManager>
+    );
+
+    const descriptionElement = screen.getByText(
+      (_content, element) => element?.textContent === description
+    );
+    expect(descriptionElement.classList.contains('whitespace-pre-line')).toBe(
+      true
+    );
+  });
+});
 
 describe('usePromptModal', () => {
   afterEach(() => {

@@ -81,6 +81,7 @@ import { PostComment } from '@postmill-ai/frontend/components/composer/providers
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
+const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
 
 // Rich-text formatting (links / bullets / headings) in the markdown/html editor
 // is gated on the shared provider-capabilities matrix (`richText`) rather than an
@@ -210,8 +211,11 @@ export const EditorWrapper: FC<{
 
     if (postComment === PostComment.POST) {
       return {
-        title: t('delete_this_post_title', 'Delete this post?'),
-        action: t('delete_post_action', 'Delete post'),
+        title: t(
+          'delete_this_post_title',
+          'Delete this post from the thread?'
+        ),
+        action: t('delete_post_action', 'Delete post from thread'),
       };
     }
 
@@ -347,17 +351,24 @@ export const EditorWrapper: FC<{
   const deletePost = useCallback(
     (index: number) => async () => {
       const isFollowUp = index > 0;
+      const followUpText = isFollowUp
+        ? stripHtmlValidation('none', items[index]?.content || '').trim()
+        : '';
+      const quotedFollowUpText =
+        followUpText.length > MAX_FOLLOW_UP_QUOTE_LENGTH
+          ? `${followUpText.slice(0, MAX_FOLLOW_UP_QUOTE_LENGTH)}…`
+          : followUpText;
       const message = isFollowUp
-        ? t(
-            'delete_follow_up_description',
-            '"{{text}}"\n\nThe main post stays.',
-            {
-              text: stripHtmlValidation(
-                'none',
-                items[index]?.content || ''
-              ).trim(),
-            }
-          )
+        ? quotedFollowUpText
+          ? t(
+              'delete_follow_up_description',
+              '"{{text}}"\n\nThe main post stays.',
+              {
+                text: quotedFollowUpText,
+                interpolation: { escapeValue: false },
+              }
+            )
+          : t('delete_follow_up_empty_description', 'The main post stays.')
         : t(
             'are_you_sure_delete_this_post',
             'Are you sure you want to delete this post?'
