@@ -4,14 +4,63 @@ import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/pri
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { reseedImageOutputsFromPrimary } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import type { DesignerDoc, DesignerOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import { mkdir, rename, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { resolve } from 'path';
+
+interface ReseedFormatChange {
+  outputId: string;
+  name: string;
+  beforeElements: number;
+  afterElements: number;
+  changedElements: number;
+}
 
 interface ReseedTemplateResult {
   id: string;
   name: string;
   outputs: string[];
+  formatChanges: ReseedFormatChange[];
+  backupPath?: string;
   status: 'dry-run' | 'regenerated' | 'preview-failed' | 'failed';
 }
+
+const outputElements = (output: DesignerOutput) => [
+  ...output.children,
+  ...(output.pages ?? []).flatMap((page) => page.children),
+];
+
+const comparableElement = (element: object) => {
+  const { id, parentId, originId, productSceneProductId, ...content } =
+    element as Record<string, unknown>;
+  return content;
+};
+
+const formatChanges = (before: DesignerDoc, after: DesignerDoc): ReseedFormatChange[] =>
+  after.outputs.map((output, index) => {
+    if (!('children' in output)) throw new Error('Only static image templates can be reseeded');
+    const previous = before.outputs[index];
+    if (!previous || !('children' in previous)) throw new Error('Template output count changed during reseeding');
+    const beforeElements = outputElements(previous);
+    const afterElements = outputElements(output);
+    let changedElements = 0;
+    for (let elementIndex = 0; elementIndex < Math.max(beforeElements.length, afterElements.length); elementIndex++) {
+      const oldElement = beforeElements[elementIndex];
+      const newElement = afterElements[elementIndex];
+      if (!oldElement || !newElement ||
+          JSON.stringify(comparableElement(oldElement)) !== JSON.stringify(comparableElement(newElement))) {
+        changedElements++;
+      }
+    }
+    return {
+      outputId: output.id,
+      name: output.name,
+      beforeElements: beforeElements.length,
+      afterElements: afterElements.length,
+      changedElements,
+    };
+  });
 
 @Injectable()
 export class ReseedTemplateFormats {
@@ -22,6 +71,20 @@ export class ReseedTemplateFormats {
     private readonly _designerDoc: DesignerDocService,
     private readonly _designService: DesignService,
   ) {}
+
+  private async backupDocument(template: { id: string; name: string; doc: unknown }) {
+    const directory = process.env.TEMPLATE_RESEED_BACKUP_DIRECTORY ||
+      resolve(tmpdir(), 'postmill-template-reseed');
+    await mkdir(directory, { recursive: true });
+    const backupPath = resolve(
+      directory,
+      `${new Date().toISOString().replace(/[:.]/g, '-')}-${template.id}.json`
+    );
+    const temporary = `${backupPath}.${process.pid}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(template, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, backupPath);
+    return backupPath;
+  }
 
   @Command({
     command: 'templates:reseed-formats <name> <org> [mode]',
@@ -49,32 +112,46 @@ export class ReseedTemplateFormats {
 
     for (const template of templates) {
       let outputs: string[] = [];
+      let changes: ReseedFormatChange[] = [];
+      let backupPath: string | undefined;
       try {
-        const doc = reseedImageOutputsFromPrimary(template.doc as unknown as DesignerDoc);
+        const before = this._designerDoc.validate(template.doc as unknown as DesignerDoc);
+        const doc = reseedImageOutputsFromPrimary(before);
         if (doc.mode !== 'image' || doc.outputs.some((output) => !('children' in output))) {
           throw new Error('Only static image templates can be reseeded');
         }
         const validated = this._designerDoc.validate(doc);
         outputs = validated.outputs.map((output) => output.name);
+        changes = formatChanges(before, validated);
+        for (const change of changes) {
+          this._logger.log(
+            `Template ${template.id} format ${change.name}: changedElements=${change.changedElements} before=${change.beforeElements} after=${change.afterElements}`
+          );
+        }
         if (dryRun) {
-          results.push({ id: template.id, name: template.name, outputs, status: 'dry-run' });
+          results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, status: 'dry-run' });
           continue;
         }
+        backupPath = await this.backupDocument(template);
+        this._logger.log(`Template ${template.id} previous document backed up to ${backupPath}`);
         await this._prisma.designTemplate.update({
           where: { id: template.id },
           data: { doc: validated as object },
         });
         updated++;
-        const previews = await this._designService.regenPreviews(org, { templateIds: [template.id] });
+        const previews = await this._designService.regenPreviews(org, {
+          templateIds: [template.id],
+          includeSystemTemplates: true,
+        });
         if (previews.templates.failed > 0) {
           failed++;
-          results.push({ id: template.id, name: template.name, outputs, status: 'preview-failed' });
+          results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, backupPath, status: 'preview-failed' });
           continue;
         }
-        results.push({ id: template.id, name: template.name, outputs, status: 'regenerated' });
+        results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, backupPath, status: 'regenerated' });
       } catch (error) {
         failed++;
-        results.push({ id: template.id, name: template.name, outputs, status: 'failed' });
+        results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, backupPath, status: 'failed' });
         this._logger.warn(`Template ${template.id} was not fully reseeded: ${(error as Error)?.message}`);
       }
     }

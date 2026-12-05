@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { computePopoverLeft, computePopoverPlacement, OutputTabs } from './output-tabs';
@@ -9,11 +9,9 @@ import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/soci
 const toasterShow = vi.hoisted(() => vi.fn());
 const promptOpen = vi.hoisted(() => vi.fn());
 const preflightFindings = vi.hoisted<any[]>(() => []);
+const analyzePreflight = vi.hoisted(() => vi.fn());
 vi.mock('./design-preflight', () => ({
-  analyzeDesignerPreflight: () => ({
-    findings: preflightFindings,
-    unassessed: { contrast: 0, text: 0, geometry: 0 },
-  }),
+  analyzeDesignerPreflight: analyzePreflight,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: toasterShow }),
@@ -26,6 +24,15 @@ beforeEach(() => {
   toasterShow.mockClear();
   promptOpen.mockReset();
   preflightFindings.splice(0);
+  analyzePreflight.mockReset();
+  analyzePreflight.mockImplementation(() => ({
+    findings: preflightFindings,
+    unassessed: { contrast: 0, text: 0, geometry: 0 },
+  }));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -264,6 +271,29 @@ describe('OutputTabs repeated dimensions', () => {
     expect(store.getState().doc.outputs).toHaveLength(before);
     expect(toasterShow).toHaveBeenCalledWith('Format limit reached', 'warning');
     expect(screen.getByText('Add Formats')).toBeTruthy();
+  });
+
+  it('pins every format in one batch to the active non-first source', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'copy', type: 'text', text: 'Primary', x: 100, y: 100, width: 400, height: 80,
+      fontSize: 40, rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
+    store.getState().setEditFormatOnly(true);
+    const secondaryId = store.getState().doc.outputs[1].children[0].id;
+    store.getState().updateElement(secondaryId, { text: 'Secondary' });
+    store.getState().setEditFormatOnly(false);
+    render(<OutputTabs store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add format' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Instagram Story/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /LinkedIn Post/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 2 format' }));
+
+    expect(store.getState().doc.outputs.map((output) => output.children[0].text)).toEqual([
+      'Primary', 'Secondary', 'Secondary', 'Secondary',
+    ]);
   });
 
   it('keeps the recommended-set shortcut limited to formats not already present', () => {
@@ -867,35 +897,57 @@ describe('OutputTabs text-layout warnings', () => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
-  it('marks only formats with text overlap, overflow, or safe-zone findings and clears after correction', () => {
+  it('marks only formats with text overlap or overflow and clears after correction', async () => {
     const store = createDesignerStore();
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     const outputId = store.getState().doc.outputs[1].id;
-    preflightFindings.push({ rule: 'low-contrast', outputIndex: 1 });
+    preflightFindings.push(
+      { rule: 'low-contrast', outputIndex: 1 },
+      { rule: 'safe-zone', outputIndex: 1 }
+    );
     const { rerender } = render(<OutputTabs store={store} />);
+    await waitFor(() => expect(analyzePreflight).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull();
 
-    preflightFindings.splice(0, 1, { rule: 'text-overlap', outputIndex: 1 });
+    preflightFindings.splice(0, 2, { rule: 'text-overlap', outputIndex: 1 });
     act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
     rerender(<OutputTabs store={store} />);
     const card = document.querySelector(`[data-format-card="${outputId}"]`)!;
-    expect(within(card as HTMLElement).getByRole('img', { name: 'Needs a check' })).toBeTruthy();
+    await waitFor(() => expect(within(card as HTMLElement).getByRole('img', { name: 'Needs a check' })).toBeTruthy());
 
     preflightFindings.splice(0);
     act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
     rerender(<OutputTabs store={store} />);
-    expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull());
   });
 
-  it('shows the warning on both the inline card and its More formats row', () => {
+  it('shows the warning on both the inline card and its More formats row', async () => {
     const store = createDesignerStore();
     ['A', 'B', 'C', 'D', 'E', 'F'].forEach((name, index) =>
       store.getState().addOutput({ formatId: `custom-${index}`, name, width: 1000 + index, height: 1000 }));
     preflightFindings.push({ rule: 'text-overflow', outputIndex: 6 });
     render(<OutputTabs store={store} />);
 
-    expect(screen.getByRole('img', { name: 'Needs a check' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Needs a check' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'More formats' }));
     expect(screen.getAllByRole('img', { name: 'Needs a check' })).toHaveLength(2);
+  });
+
+  it('runs one analysis after a burst of document changes', () => {
+    vi.useFakeTimers();
+    const store = createDesignerStore();
+    render(<OutputTabs store={store} />);
+
+    act(() => {
+      for (let index = 0; index < 5; index++) {
+        store.getState().replaceDocTrusted({ ...store.getState().doc });
+      }
+    });
+    expect(analyzePreflight).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.runAllTimers();
+    });
+    expect(analyzePreflight).toHaveBeenCalledTimes(1);
   });
 });

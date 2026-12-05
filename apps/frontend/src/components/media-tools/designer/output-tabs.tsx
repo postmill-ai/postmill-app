@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -200,17 +200,51 @@ const PortalPopover: React.FC<PortalPopoverProps> = ({
   );
 };
 
-const useFormatsNeedingCheck = (doc: any) => useMemo(() => {
-  const result = analyzeDesignerPreflight(doc, doc.outputs.map((output: any, outputIndex: number) => ({
-    outputIndex,
-    pages: Array.isArray(output.children)
-      ? Array.from({ length: pageCount(output) }, (_, pageNumber) => pageNumber)
-      : [0],
-  })));
-  return new Set(result.findings
-    .filter((finding) => ['text-overlap', 'text-overflow', 'safe-zone'].includes(finding.rule))
-    .map((finding) => finding.outputIndex));
-}, [doc]);
+const FORMAT_CHECK_DEBOUNCE_MS = 300;
+
+const useFormatsNeedingCheck = (doc: any) => {
+  const [formats, setFormats] = useState<Set<number>>(() => new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    let idleId: number | undefined;
+    let fallbackId: ReturnType<typeof setTimeout> | undefined;
+    const analyze = () => {
+      if (cancelled) return;
+      const result = analyzeDesignerPreflight(doc, doc.outputs.map((output: any, outputIndex: number) => ({
+        outputIndex,
+        pages: Array.isArray(output.children)
+          ? Array.from({ length: pageCount(output) }, (_, pageNumber) => pageNumber)
+          : [0],
+      })));
+      if (cancelled) return;
+      const next = new Set<number>(result.findings
+        .filter((finding) => ['text-overlap', 'text-overflow'].includes(finding.rule))
+        .map((finding) => finding.outputIndex));
+      setFormats((current) =>
+        current.size === next.size && [...current].every((index) => next.has(index))
+          ? current
+          : next
+      );
+    };
+    const timeoutId = setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(analyze, { timeout: 1000 });
+      } else {
+        fallbackId = setTimeout(analyze, 0);
+      }
+    }, FORMAT_CHECK_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timeoutId);
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (fallbackId !== undefined) clearTimeout(fallbackId);
+    };
+  }, [doc]);
+
+  return formats;
+};
 
 export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContentAdded }: OutputTabsProps) {
   const t = useT();
@@ -255,7 +289,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const selectedCompatibleCount = compatibleIds.filter((id) => pendingFormats.has(id)).length;
   const allCompatibleSelected = compatibleIds.length > 0 && selectedCompatibleCount === compatibleIds.length;
   const someCompatibleSelected = selectedCompatibleCount > 0 && !allCompatibleSelected;
-  const sourceOutput = outputs[0];
+  const sourceOutput = outputs[currentOutput];
   const sourceHasProductScene = !!sourceOutput?.children?.some((element: any) => element.productSceneProductId) ||
     !!sourceOutput?.pages?.some((page: any) => page.children?.some((element: any) => element.productSceneProductId));
 
@@ -393,7 +427,8 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
       toaster.show(t('designer_format_limit', 'Format limit reached'), 'warning');
       return;
     }
-    const source = s.doc.outputs[0] as any;
+    const sourceIndex = s.currentOutput;
+    const source = s.doc.outputs[sourceIndex] as any;
     const sourceItems = source?.children ?? source?.tracks?.flatMap((track: any) => track.clips) ?? [];
     if (linkContent && source?.frozen && sourceItems.some((item: any) => !item.originId)) {
       toaster.show(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'), 'warning');
@@ -407,13 +442,13 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
         name: preset.name,
         width: preset.width,
         height: preset.height,
-      }, { linkContent })) {
+      }, { linkContent, sourceIndex })) {
         setPendingFormats((current) => {
           const next = new Set(current);
           applied.forEach((addedId) => next.delete(addedId));
           return next;
         });
-        const sourceFrozen = !!s.doc.outputs[0]?.frozen;
+        const sourceFrozen = !!s.doc.outputs[sourceIndex]?.frozen;
         toaster.show(
           sourceFrozen
             ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
@@ -442,7 +477,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
       if (!added) {
         const state = store.getState();
         toaster.show(
-          state.doc.outputs[0]?.frozen
+          state.doc.outputs[state.currentOutput]?.frozen
             ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
             : t('something_went_wrong', 'Something went wrong'),
           'warning'

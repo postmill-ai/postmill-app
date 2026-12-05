@@ -7,6 +7,8 @@ import {
   computeTextStackBoxes,
   repairSeededLayout,
   reflowBackground,
+  boxOverlapRatio,
+  CONTAINED_RATIO,
   type GroupBox,
   type TypeBasisCanvas,
 } from './reflow';
@@ -68,14 +70,28 @@ export const seedChildren = (
 ): DesignerElement[] => {
   const groupBoxes = computeGroupBoxes(elements, sourceOutput);
   const stackBoxes = computeTextStackBoxes(elements, sourceOutput, true);
+  const backdropStackBoxes = new Map<number, GroupBox>();
+  elements.forEach((element, index) => {
+    if (element.type !== 'text' || !element.text?.trim() || element.hidden || (element.opacity ?? 1) <= 0) return;
+    const stackBox = stackBoxes.get(element);
+    if (!stackBox) return;
+    for (let candidateIndex = index - 1; candidateIndex >= 0; candidateIndex--) {
+      const candidate = elements[candidateIndex];
+      if (candidate.type !== 'shape' || candidate.hidden || candidate.groupId) continue;
+      if (candidate.width >= sourceOutput.width * 0.95 || candidate.height >= sourceOutput.height * 0.95) continue;
+      if (boxOverlapRatio(element, candidate) < CONTAINED_RATIO) continue;
+      backdropStackBoxes.set(candidateIndex, stackBox);
+      break;
+    }
+  });
   const containerBoxes = computeContainerBoxes(elements);
-  const copies = elements.map((el) =>
+  const copies = elements.map((el, index) =>
     seedCopy(
       el,
       sourceOutput,
       targetOutput,
       originIdFor(el),
-      stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
+      stackBoxes.get(el) ?? backdropStackBoxes.get(index) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
       containerBoxes.get(el)
     )
   );

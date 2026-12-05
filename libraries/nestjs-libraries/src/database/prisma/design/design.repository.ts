@@ -439,16 +439,19 @@ export class DesignRepository {
     ) as Promise<Array<{ category: string | null; mode: string }>>;
   }
 
-  // Preview-regen maintenance scan. Org-owned templates plus system templates:
-  // System rows are shared. An untargeted regen only adds a missing thumbnail
-  // (or re-renders a video-mode one); an explicitly targeted maintenance run may
-  // refresh an existing thumbnail. Neither path touches name/category/doc.
-  findTemplatesForPreviewRegen(orgId: string, ids?: string[]) {
+  // Untargeted scans may backfill missing system thumbnails. Targeted refreshes
+  // stay org-scoped unless the maintenance command explicitly opts system rows in.
+  findTemplatesForPreviewRegen(orgId: string, ids?: string[], includeSystemTemplates = false) {
     return this._designTemplate.model.designTemplate.findMany({
       where: {
         deletedAt: null,
         ...(ids
-          ? { id: { in: ids }, OR: [{ organizationId: orgId }, { isSystem: true }] }
+          ? {
+              id: { in: ids },
+              ...(includeSystemTemplates
+                ? { OR: [{ organizationId: orgId }, { isSystem: true }] }
+                : { organizationId: orgId }),
+            }
           : { OR: [{ organizationId: orgId }, { isSystem: true }] }),
       },
       select: { id: true, organizationId: true, doc: true, thumbnailFileId: true },

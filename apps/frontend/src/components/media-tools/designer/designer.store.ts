@@ -366,7 +366,7 @@ export interface DesignerActions {
   setCurrentOutput: (index: number) => void;
   addOutput: (
     preset: { formatId: string; name: string; width: number; height: number },
-    opts?: { linkContent?: boolean }
+    opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
@@ -1675,12 +1675,12 @@ export const createDesignerStore = (
       },
 
       addOutput: (preset, opts) => {
-        const { doc } = get();
+        const { doc, currentOutput } = get();
         if (doc.outputs.length >= MAX_OUTPUTS) return false;
         const linkContent = opts?.linkContent ?? true;
         const name = uniqueOutputName(doc.outputs, preset.name);
         const namedPreset = { ...preset, name };
-        const sourceIndex = 0;
+        const sourceIndex = opts?.sourceIndex ?? currentOutput;
         if (isVideoMode()) {
           const source = doc.outputs[sourceIndex] as VideoOutput;
           if (!source || !('tracks' in source)) return false;
@@ -1741,7 +1741,7 @@ export const createDesignerStore = (
         }));
         const legacyLinkedIndexes = new Set<number>();
         let contentLinkGroup = linkContent ? source.contentLinkGroup : undefined;
-        if (linkContent) {
+        if (linkContent && !contentLinkGroup) {
           if (!isOutputFrozen(source)) legacyLinkedIndexes.add(sourceIndex);
           for (let index = 0; index < doc.outputs.length; index++) {
             const output = doc.outputs[index] as DesignerOutput;

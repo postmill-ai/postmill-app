@@ -369,7 +369,7 @@ describe('analyzeDesignerPreflight', () => {
   });
 
   it('detects measured static text overlap and ignores disjoint or same-group text', () => {
-    const overlapping = analyze(doc([output([text('one'), text('two')])]));
+    const overlapping = analyze(doc([output([text('one'), text('two', { text: 'Goodbye' })])]));
     expect(overlapping.findings).toEqual(expect.arrayContaining([
       expect.objectContaining({ rule: 'text-overlap', elementId: 'two' }),
     ]));
@@ -383,9 +383,18 @@ describe('analyzeDesignerPreflight', () => {
     expect(sameGroup.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
   });
 
+  it('ignores identical static text used as a layered headline', () => {
+    const layered = analyze(doc([output([
+      text('headline'),
+      text('shadow', { x: 110, y: 110, fill: '#777777' }),
+    ])]));
+
+    expect(layered.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
   it('detects measured video text overlap with its clip target', () => {
-    const clip = (id: string) => ({
-      id, text: 'Hello', x: 100, y: 100, width: 200, height: 100,
+    const clip = (id: string, value = 'Hello') => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
       fontSize: 16, fill: '#ffffff', opacity: 1,
     });
     const fixture = {
@@ -395,7 +404,7 @@ describe('analyzeDesignerPreflight', () => {
         fps: 30, durationMs: 5000,
         tracks: [
           { id: 'track-one', type: 'text', clips: [clip('clip-one')] },
-          { id: 'track-two', type: 'text', clips: [clip('clip-two')] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye')] },
         ],
       }],
     };
@@ -405,5 +414,10 @@ describe('analyzeDesignerPreflight', () => {
         rule: 'text-overlap', clip: { trackId: 'track-two', clipId: 'clip-two' },
       }),
     ]));
+
+    const layered = structuredClone(fixture);
+    layered.outputs[0].tracks[1].clips[0].text = 'Hello';
+    const quiet = analyzeDesignerPreflight(layered, [{ outputIndex: 0, pages: [0] }]);
+    expect(quiet.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
   });
 });

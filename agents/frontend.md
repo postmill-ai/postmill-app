@@ -314,9 +314,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Linked static duplication shares page-one origins only; independent duplication removes origins and
   receives a fresh `contentLinkGroup`. Each copy inserts after its source with one Undo. The
   store and headless `addOutput` op both accept `linkContent: false`; omitting it preserves linked
-  behavior, and Undo adds/removes the whole format. The store seeds from the PRIMARY output (output 0,
-  including its pages), even when another format is active; a frozen source is allowed unless linked copying would need to backfill its missing
-  `originId`s, in which case the popover stays open with a warning and independent copies remain
+  behavior, and Undo adds/removes the whole format. The store seeds a single add from the ACTIVE output
+  (including its pages); a multi-format batch captures that active source once and reuses it for every
+  addition instead of chaining from the previously added variant. A frozen source is allowed unless
+  linked copying would need to backfill its missing `originId`s, in which case the popover stays open
+  with a warning and independent copies remain
   available. Each output card contains its Freeze, actions, and Remove controls; Remove appears on
   the selected or hovered card and offers an Undo message while the removal is still the latest edit.
   The card's actions menu holds Resize, Rename, and Link/Unlink. Link/Unlink selects that card and
@@ -342,10 +344,12 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
   Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
-  same-column text packs as whole units with their explicit/implicit backdrops, overcrowded stacks
-  shrink within auto-fit floors, and overcrowded >2:1 formats split leading title copy left from body
-  copy right. Icons, paths, and grouped leaves receive safe-area bounds without inflating zero-sized
-  group containers or moving full-bleed artwork. Existing outputs and ordinary resizes do not run this pass.
+  same-column text packs as whole units with their explicit/implicit backdrops, which share the text
+  stack frame during initial reflow as well as later repair. Overcrowded stacks shrink within auto-fit
+  floors, and overcrowded >2:1 formats split leading title copy left from body copy right. Icons scale
+  with the aspect-aware type basis alongside nearby text. Icons, paths, and grouped leaves receive
+  safe-area bounds without inflating zero-sized group containers or moving full-bleed artwork.
+  Existing outputs and ordinary resizes do not run the repair pass.
   Newly seeded shape/text-masked photos use cover geometry and a nested source window recalculated inside the
   original crop, preserving its centre and zoom instead of letterboxing the mask or exposing cropped pixels;
   this applies whether the masked photo is grouped or ungrouped. Ungrouped, unmasked cover crops use the same
@@ -905,9 +909,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Export preflight is scoped, conservative, and non-blocking.** `design-preflight.ts` audits only
   the selected outputs/pages and returns stable element/clip targets for low solid-background
   contrast, unsafe-zone text, structurally missing media, measured text overflow, and measured
-  text-on-text overlap. Static text uses `fit-text.ts`; video text uses `layoutVideoText`. The
-  format strip derives a non-blocking **Needs a check** marker from text overlap, overflow, and
-  safe-zone findings across every output/page. Safe-zone checks use the measured line
+  text-on-text overlap. Static text uses `fit-text.ts`; video text uses `layoutVideoText`. Identical
+  overlapping text is exempt so deliberate layered headlines stay quiet. The format strip derives a
+  non-blocking **Needs a check** marker only from text overlap and overflow across every output/page,
+  debounced and analyzed off the render path rather than on every drag frame. Safe-zone checks use the measured line
   extents, including alignment and static vertical alignment, rather than the full text box. Hidden
   layers are skipped; rotated bounds and solid-shape backdrops are assessed directly, while
   image/gradient/obscured backgrounds and unavailable measurements remain unassessed rather than

@@ -14,6 +14,7 @@ import {
   typeScaleRatio,
 } from './reflow';
 import type { DesignerElement } from './designer-doc.schema';
+import { seedChildren } from './seed-copy';
 
 // channel-presets.ts `safeZones` are UNSAFE overlay rects (platform UI chrome);
 // the inset box is the canvas minus the edge-hugging zones.
@@ -1996,5 +1997,44 @@ describe('seeded layout repair', () => {
 
     expect(repaired[2].y - copies[2].y).not.toBe(0);
     expect(Math.abs((repaired[1].y - copies[1].y) - (repaired[2].y - copies[2].y))).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps a padded backdrop behind its text when the copy stack moves', () => {
+    const base = { rotation: 0, opacity: 1, locked: false, hidden: false };
+    const elements = [
+      { ...base, id: 'plate', originId: 'plate', type: 'shape', fill: '#cfe8cf', x: 110, y: 540, width: 860, height: 380 },
+      { ...base, id: 'subtitle', originId: 'subtitle', type: 'text', text: 'Christmas Eve Menu', fontSize: 40, x: 140, y: 150, width: 800, height: 56 },
+      { ...base, id: 'title', originId: 'title', type: 'text', text: 'Cake', fontSize: 200, x: 140, y: 240, width: 800, height: 240 },
+      { ...base, id: 'body', originId: 'body', type: 'text', text: 'Body copy', fontSize: 40, x: 150, y: 570, width: 780, height: 320 },
+    ] as DesignerElement[];
+
+    for (const target of [
+      { width: 1080, height: 1920, formatId: 'ig-story' },
+      { width: 1080, height: 1350, formatId: 'custom' },
+    ]) {
+      const [plate, , , body] = seedChildren(elements, { width: 1080, height: 1080 }, target, (el) => el.originId);
+      expect(body.y).toBeGreaterThanOrEqual(plate.y);
+      expect(body.y + body.height).toBeLessThanOrEqual(plate.y + plate.height);
+    }
+  });
+
+  it('keeps icons proportional to nearby text on a wide banner', () => {
+    const source = { width: 1080, height: 1080 };
+    const target = { width: 1584, height: 396, formatId: 'custom' };
+    const base = {
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      x: 100, y: 100,
+    };
+    const body = smartReflow({
+      ...base, id: 'body', type: 'text', text: 'Body', width: 500, height: 60, fontSize: 40,
+    } as DesignerElement, source, target);
+    const icon = smartReflow({
+      ...base, id: 'icon', type: 'icon', width: 64, height: 64,
+    } as DesignerElement, source, target);
+
+    expect(body.fontSize).toBe(29);
+    expect(icon.width).toBe(47);
+    expect(icon.height).toBe(47);
+    expect(icon.width! / body.fontSize!).toBeCloseTo(64 / 40, 1);
   });
 });

@@ -1,5 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReseedTemplateFormats } from './reseed-template-formats';
+import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+const withBackupDirectory = async (run: (directory: string) => Promise<void>) => {
+  const directory = await mkdtemp(join(tmpdir(), 'postmill-reseed-spec-'));
+  process.env.TEMPLATE_RESEED_BACKUP_DIRECTORY = directory;
+  try {
+    await run(directory);
+  } finally {
+    delete process.env.TEMPLATE_RESEED_BACKUP_DIRECTORY;
+    await rm(directory, { recursive: true, force: true });
+  }
+};
 
 const text = (id: string, value: string) => ({
   id, originId: id, type: 'text', text: value, x: 100, y: 100, width: 400, height: 80,
@@ -34,49 +48,86 @@ const setup = () => {
 describe('ReseedTemplateFormats', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('validates an exact-name dry run without writing or rendering', async () => {
-    const { command, prisma, designerDoc, designService } = setup();
-    const result = await command.run('Pastry Green Christmas Special Menu', 'org-1', 'dry-run');
+  it('validates an exact-name dry run without writing, rendering, or backing up', async () => {
+    await withBackupDirectory(async (directory) => {
+      const { command, prisma, designerDoc, designService } = setup();
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1', 'dry-run');
 
-    expect(prisma.designTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: {
-        name: 'Pastry Green Christmas Special Menu', deletedAt: null,
-        OR: [{ organizationId: 'org-1' }, { isSystem: true, organizationId: null }],
-      },
-    }));
-    expect(designerDoc.validate).toHaveBeenCalledTimes(1);
-    expect(prisma.designTemplate.update).not.toHaveBeenCalled();
-    expect(designService.regenPreviews).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ matched: 1, updated: 0, failed: 0, dryRun: true });
-    expect(result.templates[0]).toMatchObject({
-      id: 'template-1', status: 'dry-run', outputs: ['Primary', 'Secondary'],
+      expect(prisma.designTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: {
+          name: 'Pastry Green Christmas Special Menu', deletedAt: null,
+          OR: [{ organizationId: 'org-1' }, { isSystem: true, organizationId: null }],
+        },
+      }));
+      expect(designerDoc.validate).toHaveBeenCalledTimes(2);
+      expect(prisma.designTemplate.update).not.toHaveBeenCalled();
+      expect(designService.regenPreviews).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ matched: 1, updated: 0, failed: 0, dryRun: true });
+      expect(result.templates[0]).toMatchObject({
+        id: 'template-1', status: 'dry-run', outputs: ['Primary', 'Secondary'],
+        formatChanges: [
+          { name: 'Primary', beforeElements: 1, afterElements: 1, changedElements: 0 },
+          { name: 'Secondary', beforeElements: 1, afterElements: 1, changedElements: 1 },
+        ],
+      });
+      expect(result.templates[0].backupPath).toBeUndefined();
+      expect(await readdir(directory)).toEqual([]);
     });
   });
 
   it('rebuilds secondary content from the unchanged primary and regenerates its preview', async () => {
-    const { command, prisma, designerDoc, designService } = setup();
-    const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
-    const regenerated = designerDoc.validate.mock.calls[0][0];
+    await withBackupDirectory(async () => {
+      const { command, prisma, designerDoc, designService } = setup();
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
+      const regenerated = designerDoc.validate.mock.calls[1][0];
 
-    expect(regenerated.outputs[0]).toEqual(sourceDoc().outputs[0]);
-    expect(regenerated.outputs[1]).toMatchObject({ id: 'secondary', name: 'Secondary' });
-    expect(regenerated.outputs[1].children[0]).toMatchObject({ text: 'Original' });
-    expect(regenerated.outputs[1].children[0].id).not.toBe('primary-text');
-    expect(prisma.designTemplate.update).toHaveBeenCalledWith({
-      where: { id: 'template-1' }, data: { doc: regenerated },
+      expect(regenerated.outputs[0]).toEqual(sourceDoc().outputs[0]);
+      expect(regenerated.outputs[1]).toMatchObject({ id: 'secondary', name: 'Secondary' });
+      expect(regenerated.outputs[1].children[0]).toMatchObject({ text: 'Original' });
+      expect(regenerated.outputs[1].children[0].id).not.toBe('primary-text');
+      expect(prisma.designTemplate.update).toHaveBeenCalledWith({
+        where: { id: 'template-1' }, data: { doc: regenerated },
+      });
+      expect(designService.regenPreviews).toHaveBeenCalledWith('org-1', {
+        templateIds: ['template-1'],
+        includeSystemTemplates: true,
+      });
+      expect(result.templates[0].status).toBe('regenerated');
     });
-    expect(designService.regenPreviews).toHaveBeenCalledWith('org-1', { templateIds: ['template-1'] });
-    expect(result.templates[0].status).toBe('regenerated');
+  });
+
+  it('saves the exact old document before updating and logs its backup path', async () => {
+    await withBackupDirectory(async (directory) => {
+      const { command, prisma, row } = setup();
+      const previous = structuredClone(row.doc);
+      prisma.designTemplate.update.mockImplementation(async () => {
+        expect((await readdir(directory)).some((file) => file.endsWith('.json'))).toBe(true);
+        return row;
+      });
+
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
+      const backupPath = result.templates[0].backupPath!;
+
+      expect(backupPath).toContain(directory);
+      expect(JSON.parse(await readFile(backupPath, 'utf8'))).toEqual({
+        id: 'template-1',
+        name: 'Pastry Green Christmas Special Menu',
+        doc: previous,
+      });
+    });
   });
 
   it('reports preview failure after a validated document update', async () => {
-    const { command, designService } = setup();
-    designService.regenPreviews.mockResolvedValue({ templates: { failed: 1 } });
-    const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
+    await withBackupDirectory(async () => {
+      const { command, designService } = setup();
+      designService.regenPreviews.mockResolvedValue({ templates: { failed: 1 } });
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
 
-    expect(result.updated).toBe(1);
-    expect(result.failed).toBe(1);
-    expect(result.templates[0].status).toBe('preview-failed');
+      expect(result.updated).toBe(1);
+      expect(result.failed).toBe(1);
+      expect(result.templates[0].status).toBe('preview-failed');
+      expect(result.templates[0].backupPath).toBeDefined();
+    });
   });
 
   it('rejects an unknown mode before querying', async () => {

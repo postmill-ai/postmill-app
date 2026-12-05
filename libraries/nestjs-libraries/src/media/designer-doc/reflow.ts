@@ -614,13 +614,13 @@ export const smartReflow = (
   const scaleX = target.width / source.width;
   const scaleY = target.height / source.height;
   const scale = Math.min(scaleX, scaleY);
-  // Anything sized BY THE TYPE — every text box, and the chip/pill/underline
+  // Anything sized BY THE TYPE — every text box, icons, and the chip/pill/underline
   // grouped with a label — re-fits at the aspect-aware type basis rather than
   // the min-axis scale, so a wider canvas gets BIGGER copy instead of the same
   // design typeset for its short edge (see `typeScaleRatio`). Imagery, panels
   // and loose decorative shapes keep the uniform min-axis scale.
   const typeScale = typeScaleRatio(source, target);
-  const contentScale = el.type === 'text' || el.groupId ? typeScale : scale;
+  const contentScale = el.type === 'text' || el.type === 'icon' || el.groupId || (el.type === 'shape' && groupBox) ? typeScale : scale;
 
   // A grouped element (CTA label + pill/underline, badge + label) anchors as
   // ONE unit: the anchor is re-derived from the group's combined bbox (a

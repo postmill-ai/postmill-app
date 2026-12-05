@@ -152,7 +152,11 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   <inventory|copy|verify|copy-back>` — copies platform objects between local disk and the
   operator S3 base without deleting either side), and `reseed-template-formats.ts`
   (`templates:reseed-formats <name> <org> [dry-run]` — exact-name static template variants rebuilt
-  from the unchanged primary, with targeted previews and no Design writes). The command module imports the same `@Global` module set
+  from the unchanged primary, with per-format element-change counts, targeted previews and no Design
+  writes). Dry runs make no files or writes. Apply atomically saves each old document as mode-`0600`
+  JSON before updating it, logs the recovery path, and defaults to `$TMPDIR/postmill-template-reseed`
+  (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Only this command may explicitly include system
+  rows in targeted preview regeneration; ordinary targeted HTTP regeneration stays org-scoped. The command module imports the same `@Global` module set
   as the backend app module (minus `ChatModule`) plus `ProvidersBootstrap` — without those,
   `DatabaseModule` services and kernel resolution (`storage/local@v1`, …) fail standalone.
   **Run a command against the COMPILED dist with the path register** — the kernel and provider
