@@ -5322,7 +5322,6 @@
   "sell_license_hint": "يحصل المشتري على التصميم القابل للتحرير بموجب هذا الترخيص",
   "sell_conflicts": "التعارضات",
   "sell_add_offer": "إضافة عرض",
-  "sell_price_usd": "السعر (USD)",
   "sell_edition_limit": "عدد النسخ",
   "sell_earnings": "يدفع المشتري {{price}} · عمولة المتجر {{commission}}% · تكسب تقريبًا {{net}}",
   "sell_read_license": "اقرأ نص الترخيص كاملًا",

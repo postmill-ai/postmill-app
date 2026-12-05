@@ -626,6 +626,24 @@ describe('SellDesignDialog server state', () => {
     expect(await screen.findByText('Your design is pending review')).toBeTruthy();
     expect(screen.queryByText('Save this version before selling')).toBeNull();
   });
+
+  it('re-reads the design readiness once a dirty design is saved', async () => {
+    state.isDirty = true;
+    const saveDesign = vi.fn(async () => {
+      state.isDirty = false;
+      mocks.preflight = { ...makePreflight(), docVersion: 18 };
+      return true;
+    });
+    const { rerenderDialog } = renderDialog({ saveDesign });
+    expect(await screen.findByText('Save this version before selling')).toBeTruthy();
+    await waitFor(() => expect(mocks.captureForm.mock.calls.at(-1)?.[0].preflight.docVersion).toBe(17));
+
+    fireEvent.click(screen.getByText('Save and continue'));
+    await waitFor(() => expect(saveDesign).toHaveBeenCalled());
+    rerenderDialog();
+    await waitFor(() => expect(mocks.captureForm.mock.calls.at(-1)![0].preflight.docVersion).toBe(18));
+    expect(screen.queryByText('Save this version before selling')).toBeNull();
+  });
 });
 
 describe('SellDesignDialog initial load failures', () => {

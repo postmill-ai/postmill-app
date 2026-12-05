@@ -5313,7 +5313,6 @@
   "sell_license_hint": "De koper ontvangt het bewerkbare ontwerp onder deze licentie",
   "sell_conflicts": "Conflicten",
   "sell_add_offer": "Aanbieding toevoegen",
-  "sell_price_usd": "Prijs (USD)",
   "sell_edition_limit": "Aantal exemplaren",
   "sell_earnings": "Koper betaalt {{price}} · Winkelcommissie {{commission}}% · Je verdient ongeveer {{net}}",
   "sell_read_license": "Volledige licentie lezen",

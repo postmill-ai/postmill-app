@@ -5314,7 +5314,6 @@
   "sell_license_hint": "El comprador recibe el diseño editable bajo esta licencia",
   "sell_conflicts": "Conflictos",
   "sell_add_offer": "Añadir oferta",
-  "sell_price_usd": "Precio (USD)",
   "sell_edition_limit": "Número de copias",
   "sell_earnings": "El comprador paga {{price}} · Comisión de la tienda: {{commission}}% · Ganas aproximadamente {{net}}",
   "sell_read_license": "Leer la licencia completa",

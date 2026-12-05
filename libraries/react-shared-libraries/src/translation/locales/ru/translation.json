@@ -5318,7 +5318,6 @@
   "sell_license_hint": "Покупатель получает редактируемый дизайн по этой лицензии",
   "sell_conflicts": "Конфликты",
   "sell_add_offer": "Добавить предложение",
-  "sell_price_usd": "Цена (USD)",
   "sell_edition_limit": "Количество копий",
   "sell_earnings": "Покупатель платит {{price}} · Комиссия магазина: {{commission}}% · Ваш доход: примерно {{net}}",
   "sell_read_license": "Прочитать полный текст лицензии",

@@ -5359,7 +5359,6 @@
   "sell_license_hint": "Kupujący otrzymuje edytowalny projekt w ramach tej licencji",
   "sell_conflicts": "Konflikty",
   "sell_add_offer": "Dodaj ofertę",
-  "sell_price_usd": "Cena (USD)",
   "sell_edition_limit": "Nakład",
   "sell_earnings": "Kupujący płaci {{price}} · Prowizja sklepu {{commission}}% · Zarabiasz około {{net}}",
   "sell_read_license": "Przeczytaj pełną treść licencji",

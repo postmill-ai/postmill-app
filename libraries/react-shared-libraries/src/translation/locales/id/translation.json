@@ -5313,7 +5313,6 @@
   "sell_license_hint": "Pembeli menerima desain yang dapat diedit berdasarkan lisensi ini",
   "sell_conflicts": "Konflik",
   "sell_add_offer": "Tambahkan penawaran",
-  "sell_price_usd": "Harga (USD)",
   "sell_edition_limit": "Jumlah salinan",
   "sell_earnings": "Pembeli membayar {{price}} · Komisi toko {{commission}}% · Anda memperoleh sekitar {{net}}",
   "sell_read_license": "Baca lisensi lengkapnya",

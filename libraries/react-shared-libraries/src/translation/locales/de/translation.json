@@ -5314,7 +5314,6 @@
   "sell_license_hint": "Der Käufer erhält das bearbeitbare Design unter dieser Lizenz",
   "sell_conflicts": "Konflikte",
   "sell_add_offer": "Angebot hinzufügen",
-  "sell_price_usd": "Preis (USD)",
   "sell_edition_limit": "Anzahl der Exemplare",
   "sell_earnings": "Der Käufer zahlt {{price}} · Store-Provision {{commission}} % · Sie erhalten ungefähr {{net}}",
   "sell_read_license": "Vollständige Lizenz lesen",

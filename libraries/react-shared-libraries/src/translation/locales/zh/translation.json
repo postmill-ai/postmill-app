@@ -5314,7 +5314,6 @@
   "sell_license_hint": "买家将根据此许可获得可编辑设计",
   "sell_conflicts": "冲突",
   "sell_add_offer": "添加许可方案",
-  "sell_price_usd": "价格（美元）",
   "sell_edition_limit": "发行份数",
   "sell_earnings": "买家支付 {{price}} · 商店佣金 {{commission}}% · 您预计收入 {{net}}",
   "sell_read_license": "阅读完整许可条款",

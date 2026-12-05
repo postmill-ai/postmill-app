@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
@@ -197,6 +197,15 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
     // open of this dialog must not win over it.
     if (latestSubmission) void replaceSubmission(latestSubmission);
   }, [latestSubmission, replaceSubmission]);
+
+  const mutatePreflight = preflightQuery.mutate;
+  const wasDirty = useRef(isDirty);
+  useEffect(() => {
+    // The readiness facts describe the saved design, so read them again once a
+    // dirty design has been saved (Save and continue, autosave or a collaborator).
+    if (wasDirty.current && !isDirty) void mutatePreflight();
+    wasDirty.current = isDirty;
+  }, [isDirty, mutatePreflight]);
 
   const adopt = useCallback((next: SellDesignSubmission) => {
     setSelectedSubmission(next);

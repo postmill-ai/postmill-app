@@ -5313,7 +5313,6 @@
   "sell_license_hint": "Buyer receives the editable design under this licence",
   "sell_conflicts": "Conflicts",
   "sell_add_offer": "Add offer",
-  "sell_price_usd": "Price (USD)",
   "sell_edition_limit": "Number of copies",
   "sell_earnings": "Buyer pays {{price}} · Store commission {{commission}}% · You earn approximately {{net}}",
   "sell_read_license": "Read the full licence",

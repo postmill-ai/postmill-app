@@ -5314,7 +5314,6 @@
   "sell_license_hint": "Người mua nhận được thiết kế có thể chỉnh sửa theo giấy phép này",
   "sell_conflicts": "Xung đột",
   "sell_add_offer": "Thêm gói cấp phép",
-  "sell_price_usd": "Giá (USD)",
   "sell_edition_limit": "Số lượng bản sao",
   "sell_earnings": "Người mua trả {{price}} · Hoa hồng cửa hàng {{commission}}% · Bạn nhận khoảng {{net}}",
   "sell_read_license": "Đọc toàn bộ giấy phép",

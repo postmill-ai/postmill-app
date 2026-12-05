@@ -5314,7 +5314,6 @@
   "sell_license_hint": "L'acquirente riceve il progetto modificabile secondo i termini di questa licenza",
   "sell_conflicts": "Conflitti",
   "sell_add_offer": "Aggiungi offerta",
-  "sell_price_usd": "Prezzo (USD)",
   "sell_edition_limit": "Numero di copie",
   "sell_earnings": "L'acquirente paga {{price}} · Commissione del negozio {{commission}}% · Guadagni circa {{net}}",
   "sell_read_license": "Leggi la licenza completa",

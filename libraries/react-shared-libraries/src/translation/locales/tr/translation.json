@@ -5314,7 +5314,6 @@
   "sell_license_hint": "Alıcı, düzenlenebilir tasarımı bu lisans kapsamında alır",
   "sell_conflicts": "Çakışmalar",
   "sell_add_offer": "Teklif ekle",
-  "sell_price_usd": "Fiyat (USD)",
   "sell_edition_limit": "Kopya sayısı",
   "sell_earnings": "Alıcı {{price}} öder · Mağaza komisyonu %{{commission}} · Yaklaşık kazancınız {{net}}",
   "sell_read_license": "Lisansın tamamını okuyun",

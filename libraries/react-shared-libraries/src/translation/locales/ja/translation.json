@@ -5314,7 +5314,6 @@
   "sell_license_hint": "購入者に、このライセンスに基づく編集可能なデザインの利用権を付与します",
   "sell_conflicts": "併用不可",
   "sell_add_offer": "オファーを追加",
-  "sell_price_usd": "価格（USD）",
   "sell_edition_limit": "販売部数",
   "sell_earnings": "購入者の支払額：{{price}} · ストア手数料：{{commission}}% · あなたの収益：約 {{net}}",
   "sell_read_license": "ライセンス全文を読む",
