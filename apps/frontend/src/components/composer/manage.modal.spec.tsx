@@ -36,6 +36,9 @@ const h = vi.hoisted(() => ({
   openModal: vi.fn(),
   routerPush: vi.fn(),
   aiActive: false,
+  preflightData: null as any,
+  inlinePreflightCallback: null as any,
+  inlineScheduled: vi.fn(),
 }));
 
 const res = (ok: boolean, status: number, body: any) => ({
@@ -59,22 +62,32 @@ vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () 
   usePreflight: () => ({
     runPreflight: (...args: any[]) => h.runPreflightImpl(...args),
     loading: false,
-    data: null,
+    data: h.preflightData,
     error: null,
     reset: vi.fn(),
   }),
 }));
 
+vi.mock('use-debounce', () => ({
+  useDebouncedCallback: (callback: any) => {
+    h.inlinePreflightCallback = callback;
+    const debounced = () => h.inlineScheduled();
+    debounced.cancel = vi.fn();
+    debounced.flush = () => h.inlinePreflightCallback();
+    return debounced;
+  },
+}));
+
 vi.mock(
   '@postmill-ai/frontend/components/composer/content-qa/preflight.panel',
   () => ({
-    PreflightPanel: ({ onProceed, onClose }: any) => (
-      <div data-testid="preflight-panel">
-        <button data-testid="preflight-proceed" onClick={onProceed}>
-          Proceed
-        </button>
-        <button data-testid="preflight-close" onClick={onClose}>
-          Close
+    PreflightPanel: ({ data, expanded, onFix }: any) => (
+      <div data-testid="preflight-panel" data-expanded={expanded}>
+        <button
+          data-testid="preflight-fix"
+          onClick={() => onFix(data.results[0].findings[0])}
+        >
+          Fix finding
         </button>
       </div>
     ),
@@ -244,6 +257,9 @@ describe('ManageModal', () => {
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
     h.aiActive = false;
+    h.preflightData = null;
+    h.inlinePreflightCallback = null;
+    h.inlineScheduled = vi.fn();
     h.existing = { group: undefined, integration: undefined, posts: [] };
     h.getAllValues = [
       {
@@ -265,6 +281,8 @@ describe('ManageModal', () => {
       date: dayjs(),
       setDate: vi.fn(),
       current: 'global',
+      setCurrent: vi.fn(),
+      settingsRevision: 0,
       repeater: undefined,
       setRepeater: vi.fn(),
       tags: [],
@@ -462,8 +480,7 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
-  // 3.13 — warnings-only opens the panel; Proceed submits exactly once.
-  it('3.13: warnings-only opens the preflight panel and Proceed submits once', async () => {
+  it('checks-only results submit through /posts/valid without a Proceed dialog', async () => {
     h.runPreflightImpl = vi.fn(async () => ({
       passed: false,
       results: [
@@ -474,6 +491,7 @@ describe('ManageModal', () => {
           valid: true,
           warnings: ['Consider a shorter caption'],
           blocks: [],
+          findings: [],
         },
       ],
       blocking: [],
@@ -484,19 +502,154 @@ describe('ManageModal', () => {
       fireEvent.click(scheduleButton());
     });
 
-    // Panel opened even though there are zero blocking issues.
-    const panel = await screen.findByTestId('preflight-panel');
-    expect(panel).toBeTruthy();
-    expect(postCalls()).toBe(0);
+    await waitFor(() => expect(postCalls()).toBe(1));
+    expect(screen.queryByTestId('preflight-panel')).toBeNull();
+    expect(screen.queryByText('Proceed')).toBeNull();
+    expect(h.runPreflightImpl).toHaveBeenCalledTimes(1);
+    expect(h.fetchImpl).toHaveBeenCalledWith(
+      '/posts/valid',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
 
-    // Proceed bypasses the re-check and submits.
+  it('shows inline findings before Schedule and runs the latest debounced check in the background', async () => {
+    const finding = {
+      code: 'invalid_settings',
+      severity: 'block',
+      integrationId: 'int1',
+      providerIdentifier: 'x-provider',
+      field: 'title',
+      params: { platform: 'X' },
+    };
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [finding],
+        },
+      ],
+      blocking: [],
+    };
+    h.preflightData.blocking = [h.preflightData.results[0]];
+
+    const view = renderModal();
+    expect(screen.getByTestId('preflight-panel')).toBeTruthy();
+    expect(h.runPreflightImpl).not.toHaveBeenCalled();
+
+    h.state.global = [
+      { id: 'g1', content: '<p>changed</p>', delay: 0, media: [] },
+    ];
+    view.rerender(<ManageModal {...({ mutate: vi.fn(), dummy: false } as any)} />);
     await act(async () => {
-      fireEvent.click(screen.getByTestId('preflight-proceed'));
+      await h.inlinePreflightCallback();
     });
 
-    await waitFor(() => expect(postCalls()).toBe(1));
-    // Preflight ran once (the initial run), not again on Proceed.
     expect(h.runPreflightImpl).toHaveBeenCalledTimes(1);
+    expect(h.runPreflightImpl).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'schedule' }),
+      { background: true, signal: expect.any(AbortSignal) }
+    );
+  });
+
+  it('keeps a blocking Schedule attempt in the expanded inline panel and routes its fix action', async () => {
+    const finding = {
+      code: 'invalid_settings',
+      severity: 'block',
+      integrationId: 'int1',
+      providerIdentifier: 'x-provider',
+      field: 'title',
+      params: { platform: 'X' },
+    };
+    const blocking = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [finding],
+        },
+      ],
+      blocking: [] as any[],
+    };
+    blocking.blocking = [blocking.results[0]];
+    h.preflightData = blocking;
+    h.runPreflightImpl = vi.fn(async () => blocking);
+    const fix = vi.fn();
+    h.state.selectedIntegrations[0].ref.current.fix = fix;
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() => expect(h.runPreflightImpl).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('preflight-panel').getAttribute('data-expanded')).toBe('true');
+    expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter((call: any[]) => call[0] === '/posts/valid')
+    ).toHaveLength(0);
+    expect(h.openModal).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    expect(fix).toHaveBeenCalledWith('title');
+  });
+
+  it('opens the existing media picker from an inline finding', () => {
+    vi.useFakeTimers();
+    const finding = {
+      code: 'media_required',
+      severity: 'block',
+      integrationId: 'int1',
+      providerIdentifier: 'instagram',
+      field: 'media',
+      params: { platform: 'Instagram' },
+    };
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'instagram',
+          name: 'Account name',
+          platform: 'Instagram',
+          valid: false,
+          warnings: [],
+          blocks: ['Should have at least one media'],
+          findings: [finding],
+        },
+      ],
+      blocking: [],
+    };
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const picker = document.createElement('button');
+    picker.setAttribute('data-composer-media-picker', '');
+    const open = vi.fn();
+    picker.onclick = open;
+    root.appendChild(picker);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(h.state.setCurrent).toHaveBeenCalledWith('global');
+    expect(h.state.setHide).toHaveBeenCalledWith(false);
+    expect(open).toHaveBeenCalledTimes(1);
+    root.remove();
+    vi.useRealTimers();
   });
 
   // B4 — Assistant button must guide instead of silently no-op'ing when the
