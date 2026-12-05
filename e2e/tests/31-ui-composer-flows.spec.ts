@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openComposer } from './lib/composer';
+import { openComposer, openSaveAsMenu, selectFirstChannel } from './lib/composer';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -37,7 +37,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
 
     page.on('response', (r) => {
       const u = r.url();
-      if (u.includes('/api/posts')) {
+      if (/\/(?:api\/)?posts(?:\/|\?|$)/.test(u)) {
         apiCalls.push(`${r.status()} ${u.split('?')[0].replace('https://app.postmill.ai/api/posts', '')}`);
       }
     });
@@ -65,13 +65,8 @@ test('composer flow - multiple submission paths', async ({ page }) => {
 
       // Step 3: Select channel(s)
       result.steps.push('select-channel');
-      const channelPicker = page.locator('div.cursor-pointer.rounded-full:has(img[alt])').first();
-      if (await channelPicker.count()) {
-        await channelPicker.click().catch(() => {});
-        await page.waitForTimeout(1500);
-      } else {
-        result.errors.push('NO_CHANNEL_PICKER_FOUND');
-      }
+      await selectFirstChannel(page);
+      await page.waitForTimeout(1500);
 
       // Step 4: Fill editor
       result.steps.push('type-content');
@@ -97,6 +92,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
 
       // Step 5: Try to submit
       result.steps.push(`submit-${scenario.name}`);
+      if (scenario.name === 'draft-only') await openSaveAsMenu(page);
       const submitBtn = page.getByRole('button', { name: scenario.submitBtn }).first();
       if (await submitBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
         await submitBtn.click();

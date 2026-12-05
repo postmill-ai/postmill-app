@@ -16,15 +16,22 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: decisionOpen }),
 }));
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (key: string, fallback?: string, params: Record<string, string> = {}) =>
-      Object.entries(params).reduce(
-        (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
-        fallback || key,
-      ),
-}));
+vi.mock(
+  '@postmill-ai/react/translation/get.transation.service.client',
+  async () => {
+    const { default: i18next } = await import('i18next');
+    const { default: en } =
+      await import('@postmill-ai/react/translation/locales/en/translation.json');
+    const instance = i18next.createInstance();
+    await instance.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      defaultNS: 'translation',
+      resources: { en: { translation: en } },
+    });
+    return { useT: () => instance.t.bind(instance) };
+  },
+);
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: ({ src, alt, className, width, height }: any) => (
@@ -75,6 +82,7 @@ describe('SelectCurrent', () => {
     });
     render(<SelectCurrent onEditChannels={vi.fn()} />);
 
+    expect(screen.getByText('Post To · 1 channel')).toBeDefined();
     const channelTab = screen.getByRole('tab', {
       name: 'Instagram · Postmill AI',
     });
@@ -139,6 +147,27 @@ describe('SelectCurrent', () => {
     });
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
     expect(useLaunchStore.getState().integrations).toHaveLength(1);
+  });
+
+  it('does not HTML-escape account names in the confirmation copy', async () => {
+    const namedIntegration = { ...integration, name: "Ben & Jerry's" };
+    useLaunchStore.setState({
+      integrations: [namedIntegration],
+      selectedIntegrations: [{ integration: namedIntegration, settings: {} }],
+    });
+    render(<SelectCurrent onEditChannels={vi.fn()} />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove from this post' }),
+    );
+
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalled());
+    expect(decisionOpen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Remove Instagram from this post?',
+        description:
+          "This post won't go to Instagram (Ben & Jerry's). Your Instagram account stays connected to Postmill.",
+      }),
+    );
   });
 
   it('removes only the post selection after confirmation', async () => {

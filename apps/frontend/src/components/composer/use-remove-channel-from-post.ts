@@ -21,12 +21,16 @@ export const useRemoveChannelFromPost = () => {
         title: t(
           'remove_platform_from_post_title',
           'Remove {{platform}} from this post?',
-          { platform },
+          { platform, interpolation: { escapeValue: false } },
         ),
         description: t(
           'remove_platform_from_post_description',
           "This post won't go to {{platform}} ({{account}}). Your {{platform}} account stays connected to Postmill.",
-          { platform, account: integration.name },
+          {
+            platform,
+            account: integration.name,
+            interpolation: { escapeValue: false },
+          },
         ),
         approveLabel: t('remove_from_post', 'Remove from post'),
         cancelLabel: t('cancel', 'Cancel'),

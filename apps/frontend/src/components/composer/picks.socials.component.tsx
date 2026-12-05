@@ -32,6 +32,12 @@ const PlatformAvatar: FC<{
 
 export const PicksSocialsComponent: FC<{
   toolTip?: boolean;
+  /**
+   * When set, only integrations whose `identifier` (provider id, e.g.
+   * 'instagram', 'x') is listed are shown/selectable. Used by the Designer's
+   * "Create Post" export to limit the picker to channels matching the
+   * design's variant types.
+   */
   allowedIdentifiers?: string[];
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -144,6 +150,7 @@ export const PicksSocialsComponent: FC<{
     ],
   );
 
+  // Click-outside + Escape close, mirroring CreateMenu/UserAvatarMenu.
   useEffect(() => {
     if (!open) return;
     const handleMouseDown = (e: MouseEvent) => {
@@ -192,6 +199,9 @@ export const PicksSocialsComponent: FC<{
             aria-haspopup="listbox"
             aria-expanded={open}
             className={clsx(
+              // shrink-0: this pill now shares its row with the brand picker,
+              // whose label can be long enough to squeeze "Select Channels" onto
+              // two lines.
               'flex h-[36px] shrink-0 items-center gap-[8px] rounded-[8px] border px-[12px] text-[13px] font-[600] text-textColor transition-colors select-none whitespace-nowrap lg:h-[44px] lg:px-[16px] lg:text-[15px]',
               open ? 'border-btnPrimary' : 'border-newTextColor/10',
             )}

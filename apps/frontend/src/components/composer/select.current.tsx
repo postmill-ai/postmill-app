@@ -69,10 +69,9 @@ export const SelectCurrent: FC<{
     >
       <div className="mb-[8px] flex items-center gap-[12px]">
         <div className="flex-1 text-[11px] font-[600] uppercase tracking-wider text-newTableText">
-          {t('post_to', 'Post To')} · {selectedIntegrations.length}{' '}
-          {selectedIntegrations.length === 1
-            ? t('channel', 'channel')
-            : t('channels', 'Channels')}
+          {t('post_to_channels', 'Post To · {{count}} channel', {
+            count: selectedIntegrations.length,
+          })}
         </div>
         <Button
           secondary
