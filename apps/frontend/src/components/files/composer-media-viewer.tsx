@@ -262,7 +262,7 @@ export const ComposerMediaViewer: FC<{
         <Button secondary onClick={() => onOpenDesigner(current)}>
           {t('edit_in_designer', 'Edit in Designer')}
         </Button>
-        <Button secondary onClick={() => openSettings(true)}>
+        <Button secondary data-composer-media-alt onClick={() => openSettings(true)}>
           {t('alt_text', 'Alt text')}
         </Button>
         {isImage && (
