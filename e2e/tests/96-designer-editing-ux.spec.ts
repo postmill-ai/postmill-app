@@ -625,11 +625,12 @@ async function canvasCenterPixel(page: Page) {
   });
 }
 
-test('focal editor changes cached canvas crops and preserves per-format settings', async ({ page }) => {
+test('focal editor changes cached explicit crops and preserves per-format settings', async ({ page }) => {
   const focalImage = {
     id: 'focal-image', originId: 'focal-image-origin', name: 'Focal image', type: 'image',
     src: FOCAL_IMAGE_DATA_URL, x: 150, y: 100, width: 100, height: 200,
     naturalWidth: 400, naturalHeight: 200, fitMode: 'cover', focalPoint: { x: 0, y: 0.5 },
+    crop: { x: 0, y: 0, width: 100, height: 200 },
     rotation: 0, opacity: 1, locked: false, hidden: false, filters: ['brightness:1.1'],
     styles: [{ type: 'drop-shadow', color: '#000000', opacity: 0.4, distance: 4, angle: 45, size: 4, spread: 0 }],
   };
@@ -642,7 +643,10 @@ test('focal editor changes cached canvas crops and preserves per-format settings
     }, {
       id: 'focal-second', formatId: 'custom-second', name: 'Second', width: 400, height: 400,
       background: '#ffffff', contentLinkGroup: 'focal-linked',
-      children: [{ ...focalImage, id: 'focal-second-image', focalPoint: { x: 0.25, y: 0.5 } }],
+      children: [{
+        ...focalImage, id: 'focal-second-image', focalPoint: { x: 0.25, y: 0.5 },
+        crop: { x: 75, y: 0, width: 100, height: 200 },
+      }],
     }],
   };
   const state = await installMocks(page, doc);
@@ -669,12 +673,15 @@ test('focal editor changes cached canvas crops and preserves per-format settings
   await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
   let outputs = await persist();
   expect(outputs[0].children[0].focalPoint).toEqual({ x: 1, y: 0.5 });
+  expect(outputs[0].children[0].crop).toEqual({ x: 300, y: 0, width: 100, height: 200 });
   expect(outputs[1].children[0].focalPoint).toEqual({ x: 0.25, y: 0.5 });
+  expect(outputs[1].children[0].crop).toEqual({ x: 75, y: 0, width: 100, height: 200 });
   await expect(page.getByRole('img', { name: 'Second crop preview' }).locator('img')).toHaveAttribute('style', /left:\s*-75%/);
 
   await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
   await selectImage();
   await expect.poll(() => canvasCenterPixel(page)).toEqual([255, 0, 0, 255]);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('0');
 
   const preview = page.getByRole('group', { name: 'Focal point preview' });
   const previewBox = await preview.boundingBox();
@@ -727,7 +734,9 @@ test('focal editor changes cached canvas crops and preserves per-format settings
   await page.getByRole('button', { name: 'Set focal point: 100%, 50%' }).click();
   outputs = await persist();
   expect(outputs[0].children[0].focalPoint).toEqual({ x: 1, y: 0.5 });
+  expect(outputs[0].children[0].crop).toEqual({ x: 300, y: 0, width: 100, height: 200 });
   expect(outputs[1].children[0].focalPoint).toEqual({ x: 0.25, y: 0.5 });
+  expect(outputs[1].children[0].crop).toEqual({ x: 75, y: 0, width: 100, height: 200 });
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');

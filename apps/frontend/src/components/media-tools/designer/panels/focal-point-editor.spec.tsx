@@ -82,12 +82,13 @@ describe('FocalPointEditor', () => {
     for (const y of [0, 50, 100]) {
       for (const x of [0, 50, 100]) {
         fireEvent.click(screen.getByRole('button', { name: `Set focal point: ${x}%, ${y}%` }));
-        expect(store.getState().updateElements).toHaveBeenLastCalledWith([image.id], {
+        expect(store.getState().updateElementsSilent).toHaveBeenLastCalledWith([image.id], {
           focalPoint: { x: x / 100, y: y / 100 },
         });
       }
     }
-    expect(store.getState().updateElements).toHaveBeenCalledTimes(9);
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledTimes(9);
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(9);
   });
 
   it('drags through silent updates and commits one history entry', () => {
@@ -158,9 +159,10 @@ describe('FocalPointEditor', () => {
     const { store } = makeStore();
     render(<FocalPointEditor element={image} ids={[image.id]} store={store} />);
     fireEvent.click(screen.getByRole('button', { name: 'Reset focal point (this format)' }));
-    expect(store.getState().updateElements).toHaveBeenCalledWith([image.id], {
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([image.id], {
       focalPoint: { x: 0.5, y: 0.5 },
     });
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
   });
 
   it('provides keyboard- and touch-reachable zoom in, out, and reset controls', () => {
@@ -187,13 +189,36 @@ describe('FocalPointEditor', () => {
     expect(screen.queryByRole('spinbutton', { name: 'Focal X (%)' })).toBeNull();
   });
 
-  it('does not discard an explicit crop when focal editing is unavailable', () => {
+  it('moves an explicit crop without discarding its dimensions', () => {
     const element = { ...image, crop: { x: 20, y: 0, width: 100, height: 200 } } as DesignerElement;
     const { store } = makeStore(element);
     render(<FocalPointEditor element={element} ids={[element.id]} store={store} />);
-    expect(screen.getByText('Reset the explicit Crop below to adjust the focal point.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Reset focal point (this format)' })).toBeNull();
-    expect(store.getState().updateElements).not.toHaveBeenCalled();
+    expect(screen.queryByText('Reset the explicit Crop below to adjust the focal point.')).toBeNull();
+    expect(screen.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveProperty('value', '7');
+    fireEvent.click(screen.getByRole('button', { name: 'Set focal point: 100%, 50%' }));
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([element.id], {
+      crop: { x: 300, y: 0, width: 100, height: 200 },
+      focalPoint: { x: 1, y: 0.5 },
+    });
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves each selected image’s own crop dimensions', () => {
+    const element = { ...image, crop: { x: 0, y: 0, width: 100, height: 200 } } as DesignerElement;
+    const other = { ...image, id: 'other', crop: { x: 20, y: 0, width: 40, height: 200 } } as DesignerElement;
+    const { store, state } = makeStore(element);
+    state.doc.outputs[0].children.push(other);
+    render(<FocalPointEditor element={element} ids={[element.id, other.id]} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Set focal point: 100%, 50%' }));
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([element.id], {
+      crop: { x: 300, y: 0, width: 100, height: 200 },
+      focalPoint: { x: 1, y: 0.5 },
+    });
+    expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([other.id], {
+      crop: { x: 360, y: 0, width: 40, height: 200 },
+      focalPoint: { x: 1, y: 0.5 },
+    });
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
   });
 
   it('uses each linked format’s own focal settings in its thumbnail', () => {
@@ -212,13 +237,27 @@ describe('FocalPointEditor', () => {
     expect(screen.queryByRole('img', { name: 'Q&amp;A crop preview' })).toBeNull();
   });
 
+  it('uses auto-detection to center an explicit crop', async () => {
+    vi.mocked(detectFocalPoint).mockResolvedValue({ x: 0.75, y: 0.5 });
+    const element = { ...image, crop: { x: 0, y: 0, width: 100, height: 200 } } as DesignerElement;
+    const { store } = makeStore(element);
+    render(<FocalPointEditor element={element} ids={[element.id]} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject' }));
+    await waitFor(() => expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([element.id], {
+      crop: { x: 250, y: 0, width: 100, height: 200 },
+      focalPoint: { x: 5 / 6, y: 0.5 },
+    }));
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps auto-detection as a compact title action', async () => {
     vi.mocked(detectFocalPoint).mockResolvedValue({ x: 0.2, y: 0.3 });
     const { store } = makeStore();
     render(<FocalPointEditor element={image} ids={[image.id, 'other-image']} store={store} />);
     fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject' }));
-    await waitFor(() => expect(store.getState().updateElements).toHaveBeenCalledWith([image.id], {
+    await waitFor(() => expect(store.getState().updateElementsSilent).toHaveBeenCalledWith([image.id], {
       focalPoint: { x: 0.2, y: 0.3 },
     }));
+    expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
   });
 });
