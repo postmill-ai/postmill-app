@@ -36,4 +36,103 @@ describe('stripHtmlValidation', () => {
   it('normalizes unwrapped text', () => {
     expect(stripHtmlValidation('normal', 'plain text')).toBe('plain text');
   });
+
+  it.each([
+    ['bold', '<strong>Aa09</strong>', '𝗔𝗮𝟬𝟵'],
+    ['italic', '<em>Aa09</em>', '𝘈𝘢09'],
+    ['bold italic', '<strong><em>Aa09</em></strong>', '𝘼𝙖09'],
+    ['script', '<span data-text-style="script">Bego</span>', 'ℬℯℊℴ'],
+    ['small caps', '<span data-text-style="small-caps">Small caps Xx</span>', 'Sᴍᴀʟʟ ᴄᴀᴘꜱ Xx'],
+    ['monospace', '<code>Aa09</code>', '𝙰𝚊𝟶𝟿'],
+    ['underline', '<u>Aa09</u>', 'A̲a̲0̲9̲'],
+    ['strikethrough', '<s>Aa09</s>', 'A̶a̶0̶9̶'],
+  ])('converts %s text for normal-editor previews and publishing', (_name, mark, expected) => {
+    expect(stripHtmlValidation('normal', `<p>${mark}</p>`, true)).toBe(expected);
+  });
+
+  it('converts nested styles as one composed style', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><strong><em>Aa</em></strong> <strong><u>Aa</u></strong> <em><s>Aa</s></em></p>',
+        true
+      )
+    ).toBe('𝘼𝙖 𝗔̲𝗮̲ 𝘈̶𝘢̶');
+  });
+
+  it('combines custom styles with decorations', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><span data-text-style="script"><u>Beg</u></span> <code><s>A0</s></code></p>',
+        true
+      )
+    ).toBe('ℬ̲ℯ̲ℊ̲ 𝙰̶𝟶̶');
+  });
+
+  it('preserves accented, non-Latin, emoji, and unmapped characters', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><strong>café 中文 😀</strong> <span data-text-style="script">A1é</span> <span data-text-style="small-caps">Xx1</span></p>',
+        true
+      )
+    ).toBe('𝗰𝗮𝗳é 中文 😀 𝒜1é Xx1');
+  });
+
+  it('does not transform letters inside HTML entities', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><strong>&lt;&amp;&gt;</strong> <em>&quot;Hi&quot;</em></p>',
+        true
+      )
+    ).toBe('<&> "𝘏𝘪"');
+  });
+
+  it('uses native Markdown equivalents and plain-text fallbacks', () => {
+    expect(stripHtmlValidation('markdown', '<p><strong>Bold</strong></p>').trim()).toBe('**Bold**');
+    expect(stripHtmlValidation('markdown', '<p><em>Italic</em></p>').trim()).toBe('*Italic*');
+    expect(
+      stripHtmlValidation('markdown', '<p><strong><em>Both</em></strong></p>').trim()
+    ).toBe('***Both***');
+    expect(stripHtmlValidation('markdown', '<p><u>Under</u></p>').trim()).toBe('__Under__');
+    expect(stripHtmlValidation('markdown', '<p><s>Strike</s></p>').trim()).toBe('~~Strike~~');
+    expect(stripHtmlValidation('markdown', '<p><code>Code</code></p>').trim()).toBe('`Code`');
+    expect(
+      stripHtmlValidation(
+        'markdown',
+        '<p><span data-text-style="script">Script</span> <span data-text-style="small-caps">Small</span></p>'
+      ).trim()
+    ).toBe('Script Small');
+  });
+
+  it('uses native HTML equivalents and plain-text fallbacks', () => {
+    expect(
+      stripHtmlValidation(
+        'html',
+        '<p><strong>Bold</strong> <em>Italic</em> <s>Strike</s> <code>Code</code> <u>Under</u> <span data-text-style="script">Script</span> <span data-text-style="small-caps">Small</span></p>'
+      )
+    ).toBe(
+      '<p><strong>Bold</strong> <em>Italic</em> <s>Strike</s> <code>Code</code> <u>Under</u> Script Small</p>'
+    );
+  });
+
+  it('matches platform UTF-16 lengths for styled characters', () => {
+    expect(stripHtmlValidation('normal', '<p><strong>A</strong></p>', true)).toHaveLength(2);
+    expect(stripHtmlValidation('normal', '<p><u>A</u></p>', true)).toHaveLength(2);
+    expect(
+      stripHtmlValidation('normal', '<p><strong><u>A</u></strong></p>', true)
+    ).toHaveLength(3);
+  });
+
+  it('ignores unknown custom text-style values', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><span data-text-style="unknown"><strong>A</strong></span></p>',
+        true
+      )
+    ).toBe('𝗔');
+  });
 });
