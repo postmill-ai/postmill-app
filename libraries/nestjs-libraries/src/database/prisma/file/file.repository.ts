@@ -133,6 +133,9 @@ export class FileRepository {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
     }
   ) {
     const mimeType = mimeFromName(fileName);
@@ -148,6 +151,11 @@ export class FileRepository {
     if (options?.source) meta.source = options.source;
     if (options?.attribution) meta.attribution = options.attribution;
     if (options?.aiDesigner) meta.aiDesigner = options.aiDesigner;
+    if (options?.designId && options.outputId && options.formatId) {
+      meta.designId = options.designId;
+      meta.outputId = options.outputId;
+      meta.formatId = options.formatId;
+    }
 
     let resolvedFileSize = fileSize ?? 0;
 
@@ -257,6 +265,29 @@ export class FileRepository {
             name: true,
           },
         },
+      },
+    });
+  }
+
+  findDesignExportFiles(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['designId'], equals: designId } },
+          { metadata: { path: ['outputId'], not: Prisma.AnyNull } },
+          { metadata: { path: ['formatId'], not: Prisma.AnyNull } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        path: true,
+        alt: true,
+        thumbnail: true,
+        thumbnailTimestamp: true,
+        metadata: true,
       },
     });
   }

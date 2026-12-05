@@ -174,6 +174,16 @@ export class DesignController {
     return batch;
   }
 
+  @Get('/exported-formats/:fileId')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  getExportedFormats(
+    @GetOrgFromRequest() org: Organization,
+    @Param('fileId') fileId: string,
+  ) {
+    return this._designService.getExportedFormats(org.id, fileId);
+  }
+
   @Get('/:id')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
   @RequirePermission('media', 'read')

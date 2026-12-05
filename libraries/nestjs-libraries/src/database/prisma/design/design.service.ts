@@ -32,6 +32,11 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { isBlankDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc-blank';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
+import type {
+  DesignExportedFormatsResponse,
+  DesignExportedFormat,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
 import {
   cleanupDesignerInlineFiles,
   materializeDesignerInlineAssets,
@@ -123,6 +128,88 @@ export class DesignService {
       }
     }
     return design;
+  }
+
+  async getExportedFormats(orgId: string, fileId: string): Promise<DesignExportedFormatsResponse> {
+    const empty: DesignExportedFormatsResponse = {
+      design: null,
+      sourceFileId: fileId,
+      sourceOutputId: null,
+      formats: [],
+    };
+    const source = await this._fileService.getFileById(orgId, fileId);
+    if (!source || source.deletedAt) {
+      throw new NotFoundException('File not found');
+    }
+    const sourceMetadata = source.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata)
+      ? source.metadata as Record<string, unknown>
+      : {};
+    const { designId, outputId, formatId } = sourceMetadata;
+    if (typeof designId !== 'string' || typeof outputId !== 'string' || typeof formatId !== 'string') {
+      return empty;
+    }
+
+    const design = await this._designRepository.findById(orgId, designId);
+    const outputs = design?.doc && typeof design.doc === 'object' && !Array.isArray(design.doc) &&
+      Array.isArray((design.doc as Record<string, unknown>).outputs)
+      ? (design.doc as Record<string, unknown>).outputs as Array<{
+          id: string;
+          formatId: string;
+          name?: string;
+          width: number;
+          height: number;
+        }>
+      : [];
+    const sourceOutput = outputs.find((output) =>
+      output.id === outputId && output.formatId === formatId
+    );
+    if (!design || !sourceOutput) {
+      return empty;
+    }
+
+    const exportedFiles = await this._fileService.getDesignExportFiles(orgId, designId);
+    const fileByOutput = new Map<string, (typeof exportedFiles)[number]>();
+    for (const file of exportedFiles) {
+      const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? file.metadata as Record<string, unknown>
+        : {};
+      const output = outputs.find((candidate) =>
+        candidate.id === metadata.outputId && candidate.formatId === metadata.formatId
+      );
+      if (output && !fileByOutput.has(output.id)) {
+        fileByOutput.set(output.id, file);
+      }
+    }
+
+    const formats: DesignExportedFormat[] = [];
+    for (const output of outputs) {
+      const file = fileByOutput.get(output.id);
+      if (!file) continue;
+      const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === output.formatId);
+      formats.push({
+        outputId: output.id,
+        formatId: output.formatId,
+        name: output.name || preset?.name || output.formatId,
+        width: output.width,
+        height: output.height,
+        provider: preset?.provider ?? null,
+        category: preset?.category ?? 'custom',
+        file: {
+          id: file.id,
+          path: file.path,
+          alt: file.alt,
+          thumbnail: file.thumbnail,
+          thumbnailTimestamp: file.thumbnailTimestamp,
+        },
+      });
+    }
+
+    return {
+      design: { id: design.id, name: design.name },
+      sourceFileId: fileId,
+      sourceOutputId: outputId,
+      formats,
+    };
   }
 
   async listDesigns(

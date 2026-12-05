@@ -77,6 +77,7 @@ describe('DesignController', () => {
     listBatches: ReturnType<typeof vi.fn>;
     getBatch: ReturnType<typeof vi.fn>;
     getDesign: ReturnType<typeof vi.fn>;
+    getExportedFormats: ReturnType<typeof vi.fn>;
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
     deleteDesign: ReturnType<typeof vi.fn>;
@@ -124,6 +125,7 @@ describe('DesignController', () => {
       listBatches: vi.fn(),
       getBatch: vi.fn(),
       getDesign: vi.fn(),
+      getExportedFormats: vi.fn(),
       createDesign: vi.fn(),
       updateDesign: vi.fn(),
       deleteDesign: vi.fn(),
@@ -351,6 +353,20 @@ describe('DesignController', () => {
     it('returns 404 for a batch outside the org', async () => {
       designService.getBatch.mockResolvedValue(null);
       await expect(controller.getBatch(org, 'foreign')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('GET /media/designs/exported-formats/:fileId', () => {
+    it('delegates with the organization and applies media-read gates', async () => {
+      const formats = { design: null, sourceFileId: 'file-1', sourceOutputId: null, formats: [] };
+      designService.getExportedFormats.mockResolvedValue(formats);
+
+      await expect(controller.getExportedFormats(org, 'file-1')).resolves.toBe(formats);
+      expect(designService.getExportedFormats).toHaveBeenCalledWith('org-1', 'file-1');
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignController.prototype.getExportedFormats))
+        .toEqual({ resource: 'media', action: 'read' });
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormats))
+        .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
     });
   });
 

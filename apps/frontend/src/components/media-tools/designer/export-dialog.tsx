@@ -1296,12 +1296,14 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     async (blob: Blob, task: StaticExportTask): Promise<{ id: string; path: string }> => {
       const formData = new FormData();
       formData.append('file', blob, task.fileName);
-      // Attribution fields are deliberately not sent: the upload DTOs don't
-      // declare them, so the global validation pipe (forbidNonWhitelisted)
-      // rejected the whole request — and saveFile has no metadata parameter, so
-      // they were never stored anyway. The Unsplash download obligation is
-      // discharged separately by pingDownload().
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
+      const designId = store.getState().designId;
+      const output = doc.outputs.find((candidate) => candidate.id === task.outputId);
+      if (designId && output?.formatId) {
+        formData.append('designId', designId);
+        formData.append('outputId', output.id);
+        formData.append('formatId', output.formatId);
+      }
 
       // upload-simple is capped at 10 MB; fall back to the server-side endpoint for larger files.
       const endpoint = blob.size > MAX_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
@@ -1325,7 +1327,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         }
       }
     },
-    [fetch, selectedFolderId]
+    [fetch, selectedFolderId, store, doc.outputs]
   );
 
   // --- Server-side PDF render ---

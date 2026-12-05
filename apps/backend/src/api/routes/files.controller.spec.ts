@@ -260,6 +260,22 @@ describe('FilesController', () => {
       );
     });
 
+    it.each(['uploadSimple', 'uploadServer'] as const)('forwards Designer provenance from %s', async (method) => {
+      const controller = makeController();
+
+      await controller[method](
+        org,
+        { originalname: 'launch.png', mimetype: 'image/png', size: 100 } as any,
+        { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait' } as any,
+      );
+
+      expect(mockSaveFile.mock.calls[0][6]).toEqual(expect.objectContaining({
+        designId: 'design-1',
+        outputId: 'output-1',
+        formatId: 'ig-portrait',
+      }));
+    });
+
     it('never enqueues on the preventSave path (no File row exists)', async () => {
       const controller = makeController();
 

@@ -476,6 +476,7 @@ describe('ExportDialog duplicate output names', () => {
   it('uploads distinct filenames for legacy duplicate custom outputs with the same dimensions', async () => {
     const store = makeStore();
     store.setState((state) => ({
+      designId: 'design-1',
       doc: {
         ...state.doc,
         outputs: state.doc.outputs.map((output) => ({
@@ -507,6 +508,14 @@ describe('ExportDialog duplicate output names', () => {
     expect(names).toEqual([
       'Test - Custom_size_400x400_1.png',
       'Test - Custom_size_400x400_2.png',
+    ]);
+    expect(mocks.upload.mock.calls.map(([, formData]) => ({
+      designId: formData.get('designId'),
+      outputId: formData.get('outputId'),
+      formatId: formData.get('formatId'),
+    }))).toEqual([
+      { designId: 'design-1', outputId: 'out-a', formatId: 'custom' },
+      { designId: 'design-1', outputId: 'out-b', formatId: 'custom' },
     ]);
   });
 });

@@ -54,6 +54,21 @@ export class UploadSimpleBodyDto {
   attribution?: Record<string, unknown>;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  designId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  outputId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  formatId?: string;
+
+  @IsOptional()
   @IsIn(['reference'])
   aiDesigner?: 'reference';
 }

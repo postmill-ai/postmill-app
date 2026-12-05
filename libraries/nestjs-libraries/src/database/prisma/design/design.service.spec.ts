@@ -70,6 +70,7 @@ describe('DesignService', () => {
     importFromUrl: ReturnType<typeof vi.fn>;
     getFileById: ReturnType<typeof vi.fn>;
     getFileByPath: ReturnType<typeof vi.fn>;
+    getDesignExportFiles: ReturnType<typeof vi.fn>;
     softDelete: ReturnType<typeof vi.fn>;
     saveFile: ReturnType<typeof vi.fn>;
     backfillDesignMetadata: ReturnType<typeof vi.fn>;
@@ -130,6 +131,7 @@ describe('DesignService', () => {
       importFromUrl: vi.fn(),
       getFileById: vi.fn(),
       getFileByPath: vi.fn(),
+      getDesignExportFiles: vi.fn(),
       softDelete: vi.fn(),
       saveFile: vi.fn(),
       findInlineAssetByHash: vi.fn().mockResolvedValue(null),
@@ -168,6 +170,80 @@ describe('DesignService', () => {
       brandsService as any,
       videoThumbnailService as any
     );
+  });
+
+  describe('exported formats', () => {
+    const outputs = [
+      { id: 'ig', formatId: 'ig-portrait', name: 'IG Portrait', width: 1080, height: 1350, children: [] },
+      { id: 'fb', formatId: 'fb-post', name: 'Facebook', width: 1200, height: 630, children: [] },
+      { id: 'story', formatId: 'ig-story', name: 'Story', width: 1080, height: 1920, children: [] },
+    ];
+    const source = {
+      id: 'file-ig',
+      deletedAt: null,
+      metadata: { designId: 'design-1', outputId: 'ig', formatId: 'ig-portrait' },
+    };
+
+    it('returns latest live siblings in design document order', async () => {
+      fileService.getFileById.mockResolvedValue(source);
+      repository.findById.mockResolvedValue({
+        id: 'design-1',
+        name: 'Launch',
+        doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([
+        { id: 'fb-new', path: '/fb-new.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post' } },
+        { id: 'fb-old', path: '/fb-old.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post' } },
+        { id: 'file-ig', path: '/ig.png', alt: 'Launch', thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait' } },
+        { id: 'story', path: '/story.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'story', formatId: 'ig-story' } },
+        { id: 'wrong-format', path: '/wrong.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'ig-story' } },
+      ]);
+
+      const result = await service.getExportedFormats('org-1', 'file-ig');
+
+      expect(fileService.getFileById).toHaveBeenCalledWith('org-1', 'file-ig');
+      expect(repository.findById).toHaveBeenCalledWith('org-1', 'design-1');
+      expect(fileService.getDesignExportFiles).toHaveBeenCalledWith('org-1', 'design-1');
+      expect(result.design).toEqual({ id: 'design-1', name: 'Launch' });
+      expect(result.sourceOutputId).toBe('ig');
+      expect(result.formats.map((format) => [format.outputId, format.file.id])).toEqual([
+        ['ig', 'file-ig'],
+        ['fb', 'fb-new'],
+        ['story', 'story'],
+      ]);
+      expect(result.formats.map((format) => format.provider)).toEqual(['instagram', 'facebook', 'instagram']);
+    });
+
+    it('treats legacy files without provenance as plain media', async () => {
+      fileService.getFileById.mockResolvedValue({ id: 'plain', deletedAt: null, metadata: null });
+
+      await expect(service.getExportedFormats('org-1', 'plain')).resolves.toEqual({
+        design: null,
+        sourceFileId: 'plain',
+        sourceOutputId: null,
+        formats: [],
+      });
+      expect(repository.findById).not.toHaveBeenCalled();
+    });
+
+    it('treats provenance that does not match the design document as plain media', async () => {
+      fileService.getFileById.mockResolvedValue({
+        ...source,
+        metadata: { ...source.metadata, formatId: 'fb-post' },
+      });
+      repository.findById.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: { outputs } });
+
+      await expect(service.getExportedFormats('org-1', 'file-ig')).resolves.toMatchObject({
+        design: null,
+        formats: [],
+      });
+      expect(fileService.getDesignExportFiles).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 for a missing or foreign file', async () => {
+      fileService.getFileById.mockResolvedValue(null);
+      await expect(service.getExportedFormats('org-1', 'foreign')).rejects.toBeInstanceOf(NotFoundException);
+    });
   });
 
   describe('Bulk Create batches', () => {
