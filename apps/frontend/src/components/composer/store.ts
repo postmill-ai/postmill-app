@@ -25,6 +25,11 @@ export interface SelectedIntegrations {
   ref?: RefObject<any>;
 }
 
+export interface ProviderValidation {
+  valid: boolean;
+  errors: string[];
+}
+
 interface StoreState {
   editor: undefined | 'none' | 'normal' | 'markdown' | 'html';
   loaded: boolean;
@@ -40,7 +45,6 @@ interface StoreState {
   current: string;
   comments: boolean | 'no-media';
   locked: boolean;
-  hide: boolean;
   setLocked: (locked: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
@@ -110,7 +114,6 @@ interface StoreState {
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) => void;
   setTab: (tab: 0 | 1) => void;
-  setHide: (hide: boolean) => void;
   setDate: (date: dayjs.Dayjs) => void;
   setRepeater: (repeater: number) => void;
   setTags: (tags: { label: string; value: string }[]) => void;
@@ -132,6 +135,11 @@ interface StoreState {
   setLoaded?: (loaded: boolean) => void;
   setChars: (id: string, chars: number) => void;
   chars: Record<string, number>;
+  providerValidation: Record<string, ProviderValidation>;
+  setProviderValidation: (
+    integrationId: string,
+    validation: ProviderValidation
+  ) => void;
   setComments: (comments: boolean | 'no-media') => void;
   firstComment: string;
   setFirstComment: (firstComment: string) => void;
@@ -155,12 +163,12 @@ const initialState = {
   isCreateSet: false,
   current: 'global',
   locked: false,
-  hide: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
   internal: [] as Internal[],
   chars: {},
+  providerValidation: {} as Record<string, ProviderValidation>,
   firstComment: '',
   campaignId: null as string | null,
   brandId: null as string | null,
@@ -186,6 +194,9 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           (s, index) => s.integration.id !== existing.integration.id
         );
 
+        const providerValidation = { ...state.providerValidation };
+        delete providerValidation[existing.integration.id];
+
         return {
           ...(existing.integration.id === state.current
             ? { current: 'global' }
@@ -195,6 +206,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           // clearing it made the editor vanish permanently after removing a
           // channel (observed live; only a full reload recovered).
           selectedIntegrations: selectedList,
+          providerValidation,
           // Drop any per-channel customizations for the deselected channel so a
           // later re-select doesn't resurrect stale `internal` content.
           internal: state.internal.filter(
@@ -569,10 +581,6 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       locked: locked,
     })),
-  setHide: (hide: boolean) =>
-    set((state) => ({
-      hide: hide,
-    })),
   setDate: (date: dayjs.Dayjs) =>
     set((state) => ({
       date,
@@ -592,13 +600,23 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) =>
-    set((state) => ({
-      selectedIntegrations: params.map((p) => ({
-        integration: p.selectedIntegrations,
-        settings: p.settings,
-        ref: createRef(),
-      })),
-    })),
+    set((state) => {
+      const selectedIds = new Set(
+        params.map((p) => p.selectedIntegrations.id)
+      );
+      return {
+        selectedIntegrations: params.map((p) => ({
+          integration: p.selectedIntegrations,
+          settings: p.settings,
+          ref: createRef(),
+        })),
+        providerValidation: Object.fromEntries(
+          Object.entries(state.providerValidation).filter(([id]) =>
+            selectedIds.has(id)
+          )
+        ),
+      };
+    }),
   setGlobalValue: (value: Values[]) =>
     set((state) => ({
       global: value,
@@ -672,6 +690,23 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         [id]: chars,
       },
     })),
+  setProviderValidation: (integrationId, validation) =>
+    set((state) => {
+      const previous = state.providerValidation[integrationId];
+      if (
+        previous?.valid === validation.valid &&
+        previous.errors.length === validation.errors.length &&
+        previous.errors.every((error, index) => error === validation.errors[index])
+      ) {
+        return {};
+      }
+      return {
+        providerValidation: {
+          ...state.providerValidation,
+          [integrationId]: validation,
+        },
+      };
+    }),
   setComments: (comments: boolean | 'no-media') =>
     set((state) => ({
       comments,

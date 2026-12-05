@@ -158,6 +158,9 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 
 - Social channel icons: `/icons/platforms/<identifier>.png` under `apps/frontend/public/icons/platforms/`
   (convention: `` `/icons/platforms/${identifier}.png` ``; youtube uses `.svg` variants).
+- When a composer label means the platform rather than the connected account, use
+  `getPlatformDisplayName(integration.identifier)` from `components/composer/platform-label.ts`;
+  `integration.name` is the account name.
 - AI/media/storage provider surfaces use the inline-SVG `ProviderIcon` map in
   `apps/frontend/src/components/shared/provider-icon.tsx` — cross-link `ui-standards.md`.
 

@@ -71,6 +71,13 @@ describe('composer channel localization', () => {
         expect(catalog[key], `${locale} ${key}`).toContain('{{count}}');
       }
       for (const key of [
+        'channel_settings',
+        'edit_content',
+        'click_to_exit_global_editing',
+      ]) {
+        expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
+      }
+      for (const key of [
         'remove_platform_from_post_title',
         'remove_platform_from_post_description',
       ]) {

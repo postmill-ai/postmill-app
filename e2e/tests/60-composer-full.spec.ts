@@ -58,7 +58,9 @@ test.describe('composer — full UI walkthrough', () => {
     const editListbox = page.getByRole('listbox', { name: 'Channels' });
     await expect(editListbox).toBeVisible();
     await shot(page, 'full-02-channel-dropdown');
-    const search = editListbox.getByPlaceholder('Search channels...');
+    const search = page
+      .getByRole('dialog', { name: 'Channels', exact: true })
+      .getByPlaceholder('Search channels...');
     await search.fill('no-such-channel');
     await expect(page.getByText('No channels found', { exact: true })).toBeVisible();
     await search.fill('');
@@ -86,6 +88,22 @@ test.describe('composer — full UI walkthrough', () => {
     }
     await page.waitForTimeout(1500);
     await shot(page, 'full-04-typed');
+
+    // ---- Platform tabs keep the inherited editor text and inline details visible ----
+    const channelTab = page.getByRole('tab').nth(1);
+    if (await channelTab.count()) {
+      await channelTab.click();
+      await expect(editor).toBeVisible();
+      await expect(editor).toContainText('E2E composer walkthrough');
+      await expect(
+        page.getByText('Click this button to exit global editing', { exact: false })
+      ).toHaveCount(0);
+      const inlineDetails = page.locator('#social-settings section');
+      if (await inlineDetails.count()) {
+        await expect(inlineDetails.first()).toBeVisible();
+      }
+      await page.getByRole('tab', { name: 'Global (all channels)' }).click();
+    }
 
     // ---- Inline shortlink control appears once a URL is present (provider or hint) ----
     const shortlinkToggle = page.getByText(/shorten links via/i);
@@ -199,7 +217,7 @@ test.describe('composer — full UI walkthrough', () => {
     const specialOption = listbox.getByRole('option').filter({ hasText: "Ben & Jerry's" });
     await specialOption.click();
     await expect(specialOption).toHaveAttribute('aria-selected', 'true');
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
 
     const tablist = page.getByRole('tablist', { name: 'Post channels' });
     const specialTab = tablist.getByRole('tab', { name: / · Ben & Jerry's/ });
@@ -236,13 +254,14 @@ test.describe('composer — full UI walkthrough', () => {
     await specialOption.click();
     dialog = page.getByRole('dialog', { name: `Remove ${platformName} from this post?` });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(listbox).toHaveCount(0);
-    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    await expect(listbox).toBeVisible();
     await expect(specialOption).toHaveAttribute('aria-selected', 'true');
 
     await specialOption.click();
     dialog = page.getByRole('dialog', { name: `Remove ${platformName} from this post?` });
     await dialog.getByRole('button', { name: 'Remove from post', exact: true }).click();
+    await expect(specialOption).toHaveAttribute('aria-selected', 'false');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await expect(listbox).toHaveCount(0);
     await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
     await expect(specialOption).toHaveAttribute('aria-selected', 'false');
@@ -252,7 +271,7 @@ test.describe('composer — full UI walkthrough', () => {
     for (let index = 0; index < 4; index += 1) {
       await listbox.getByRole('option').nth(index).click();
     }
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     const moreChannels = page.getByRole('button', { name: 'More channels', exact: true });
     await expect(moreChannels).toBeVisible();

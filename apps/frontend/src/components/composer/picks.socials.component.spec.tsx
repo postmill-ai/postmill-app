@@ -139,6 +139,8 @@ describe('PicksSocialsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
     fireEvent.click(screen.getAllByRole('option')[0]);
     expect(decisionOpen).not.toHaveBeenCalled();
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(
       useLaunchStore.getState().selectedIntegrations[0].integration.id,
     ).toBe('int-4');
@@ -168,9 +170,10 @@ describe('PicksSocialsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: /1 channel/i }));
     fireEvent.click(screen.getAllByRole('option')[0]);
 
-    await waitFor(() =>
-      expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0),
-    );
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalled());
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
 
   it('uses the same confirmation in the small-channel icon row', async () => {
@@ -265,5 +268,64 @@ describe('PicksSocialsComponent', () => {
     expect(
       screen.queryByRole('button', { name: /select channels/i }),
     ).toBeNull();
+  });
+
+  it('cancels a draft addition without changing the committed selection', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe(
+      'false',
+    );
+  });
+
+  it('supports Select all, Clear, and Done without confirming uncommitted removals', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    expect(
+      screen.getAllByRole('option').every(
+        (option) => option.getAttribute('aria-selected') === 'true',
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(decisionOpen).not.toHaveBeenCalled();
+    expect(
+      screen.getAllByRole('option').every(
+        (option) => option.getAttribute('aria-selected') === 'false',
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(8);
+  });
+
+  it('confirms committed channels before Clear and applies them on Done', async () => {
+    selectChannel(4);
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /1 channel/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalled());
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
+    expect(
+      screen
+        .getAllByRole('option')
+        .find((option) => option.getAttribute('aria-selected') === 'true'),
+    ).toBeDefined();
+
+    decisionOpen.mockResolvedValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
 });

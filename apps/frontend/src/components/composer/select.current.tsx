@@ -23,25 +23,29 @@ import { useRemoveChannelFromPost } from '@postmill-ai/frontend/components/compo
 export const SelectCurrent: FC<{
   onEditChannels: () => void;
 }> = ({ onEditChannels }) => {
-  const { selectedIntegrations, current, setCurrent, locked, setHide } =
-    useLaunchStore(
-      useShallow((state) => ({
-        selectedIntegrations: state.selectedIntegrations,
-        current: state.current,
-        setCurrent: state.setCurrent,
-        locked: state.locked,
-        setHide: state.setHide,
-      })),
-    );
+  const {
+    selectedIntegrations,
+    current,
+    setCurrent,
+    locked,
+    providerValidation,
+  } = useLaunchStore(
+    useShallow((state) => ({
+      selectedIntegrations: state.selectedIntegrations,
+      current: state.current,
+      setCurrent: state.setCurrent,
+      locked: state.locked,
+      providerValidation: state.providerValidation,
+    })),
+  );
   const removeChannel = useRemoveChannelFromPost();
   const t = useT();
 
   const selectTab = useCallback(
     (id: string) => {
-      setHide(true);
       setCurrent(id);
     },
-    [setCurrent, setHide],
+    [setCurrent],
   );
 
   const items = useMemo<OverflowTabItem[]>(
@@ -119,6 +123,14 @@ export const SelectCurrent: FC<{
             const { integration } = selected;
             const platform = getChannelPlatformName(integration);
             const label = `${platform} · ${integration.name}`;
+            const validation = providerValidation[integration.id];
+            const invalid = validation?.valid === false;
+            const tooltip = invalid
+              ? `${platform} · ${
+                  validation.errors[0] ||
+                  t('please_fix_your_settings', 'Please fix your settings')
+                }`
+              : label;
 
             return (
               <div
@@ -132,9 +144,9 @@ export const SelectCurrent: FC<{
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-label={label}
+                  aria-label={tooltip}
                   data-tooltip-id="tooltip"
-                  data-tooltip-content={label}
+                  data-tooltip-content={tooltip}
                   onClick={item.onClick}
                   className={clsx(
                     'relative flex h-full w-full cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0',
@@ -180,6 +192,13 @@ export const SelectCurrent: FC<{
                   <CloseIconSmall size={10} />
                 </button>
                 <IsGlobal id={integration.id} />
+                {invalid && (
+                  <span
+                    aria-hidden="true"
+                    data-validation-indicator={item.key}
+                    className="absolute -bottom-[3px] inset-s-[-3px] h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
+                  />
+                )}
               </div>
             );
           }}
