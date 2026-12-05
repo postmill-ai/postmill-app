@@ -35,6 +35,8 @@ const h = vi.hoisted(() => ({
   closeAll: vi.fn(),
   openModal: vi.fn(),
   routerPush: vi.fn(),
+  copilotChatProps: vi.fn(),
+  assistantInput: () => null,
   aiActive: false,
 }));
 
@@ -194,7 +196,13 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: () => null,
 }));
 vi.mock('@copilotkit/react-ui', () => ({
-  CopilotChat: () => null,
+  CopilotChat: (props: any) => {
+    h.copilotChatProps(props);
+    return null;
+  },
+}));
+vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
+  Input: h.assistantInput,
 }));
 
 // Import AFTER mocks are registered.
@@ -243,6 +251,7 @@ describe('ManageModal', () => {
     h.closeAll = vi.fn();
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
+    h.copilotChatProps = vi.fn();
     h.aiActive = false;
     h.existing = { group: undefined, integration: undefined, posts: [] };
     h.getAllValues = [
@@ -509,14 +518,25 @@ describe('ManageModal', () => {
       'Connect an AI provider in Settings to use the assistant',
       'warning'
     );
+    expect(h.copilotChatProps).not.toHaveBeenCalled();
   });
 
-  it('B4: clicking Assistant with an active AI provider opens the panel', async () => {
+  it('B4: clicking Assistant with an active AI provider opens the panel with the shared input and media instructions', async () => {
     h.aiActive = true;
     renderModal();
     fireEvent.click(screen.getByRole('button', { name: /your assistant/i }));
     expect(h.toasterShow).not.toHaveBeenCalled();
     // The assistant dialog header renders (portal to document.body).
     expect(await screen.findByText('Your Assistant')).toBeTruthy();
+    await waitFor(() => expect(h.copilotChatProps).toHaveBeenCalled());
+
+    const props = h.copilotChatProps.mock.calls.at(-1)?.[0];
+    expect(props.Input).toBe(h.assistantInput);
+    expect(props.instructions).toContain('setPosts');
+    expect(props.instructions).toContain('Attached media metadata for each post');
+    expect(props.instructions).toContain('cannot watch or listen to it');
+    expect(props.instructions).toContain('names the video file');
+    expect(props.instructions).not.toContain('addPostContentFor');
+    expect(props.instructions).not.toContain('addPostFor');
   });
 });
