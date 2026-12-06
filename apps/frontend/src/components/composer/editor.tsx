@@ -354,9 +354,12 @@ export const EditorWrapper: FC<{
       const followUpText = isFollowUp
         ? stripHtmlValidation('none', items[index]?.content || '').trim()
         : '';
+      const followUpCharacters = Array.from(followUpText);
       const quotedFollowUpText =
-        followUpText.length > MAX_FOLLOW_UP_QUOTE_LENGTH
-          ? `${followUpText.slice(0, MAX_FOLLOW_UP_QUOTE_LENGTH)}…`
+        followUpCharacters.length > MAX_FOLLOW_UP_QUOTE_LENGTH
+          ? `${followUpCharacters
+              .slice(0, MAX_FOLLOW_UP_QUOTE_LENGTH)
+              .join('')}…`
           : followUpText;
       const message = isFollowUp
         ? quotedFollowUpText

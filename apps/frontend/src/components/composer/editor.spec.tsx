@@ -243,6 +243,24 @@ describe('EditorWrapper follow-up deletion', () => {
     });
   });
 
+  it('keeps an emoji whole when truncating a long follow-up quote', async () => {
+    renderEditor(
+      PostComment.COMMENT,
+      `<p>${'a'.repeat(159)}😀 more text</p>`
+    );
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        `"${'a'.repeat(159)}😀…"\n\nThe main post stays.`,
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
   it('keeps the existing main-post dialog and tooltip', async () => {
     renderEditor(PostComment.COMMENT);
 
