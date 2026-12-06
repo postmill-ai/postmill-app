@@ -8,10 +8,14 @@ import { groupBy, sortBy } from 'lodash';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import i18next from 'i18next';
+import { NowLine, useCurrentMinute } from './now-line';
 
 export const DayView = () => {
   const calendar = useCalendar();
   const { integrations, posts, startDate } = calendar;
+  const now = useCurrentMinute();
+  const isToday = newDayjs(startDate).isSame(now, 'day');
+  const currentHourStart = now.startOf('hour').diff(now.startOf('day'), 'minute');
 
   const currentLanguage = i18next.resolvedLanguage || 'en';
   dayjs.locale(currentLanguage);
@@ -31,28 +35,27 @@ export const DayView = () => {
         .utc(post.publishDate)
         .diff(dayjs.utc(post.publishDate).startOf('day'), 'minute'),
     }));
-    return sortBy(
-      Object.values(
-        groupBy(
-          [
-            ...createdPosts,
-            ...integrations.flatMap((p) =>
-              p.time.flatMap((t) => ({
-                integration: p,
-                identifier: p?.identifier,
-                name: p?.name,
-                id: p?.id,
-                image: p?.picture,
-                time: t?.time,
-              }))
-            ),
-          ],
-          (p: any) => p.time
-        )
+    const slots: any[] = [
+      ...createdPosts,
+      ...integrations.flatMap((p) =>
+        p.time.flatMap((t) => ({
+          integration: p,
+          identifier: p?.identifier,
+          name: p?.name,
+          id: p?.id,
+          image: p?.picture,
+          time: t?.time,
+        }))
       ),
+    ];
+    if (isToday && !slots.some((slot) => slot.time === currentHourStart)) {
+      slots.push({ integration: integrations, time: currentHourStart });
+    }
+    return sortBy(
+      Object.values(groupBy(slots, (p: any) => p.time)),
       (p) => p[0].time
     );
-  }, [integrations, posts]);
+  }, [integrations, posts, isToday, currentHourStart]);
 
   return (
     <div className="flex flex-col gap-[10px] flex-1 relative">
@@ -69,8 +72,11 @@ export const DayView = () => {
             </div>
             <div
               key={option[0].time}
-              className="min-h-[60px] rounded-[10px] flex justify-center items-center gap-[10px] mb-[20px]"
+              className="relative min-h-[60px] rounded-[10px] flex justify-center items-center gap-[10px] mb-[20px]"
             >
+              {isToday && option[0].time === currentHourStart && (
+                <NowLine now={now} />
+              )}
               <CalendarContext.Provider
                 value={{
                   ...calendar,

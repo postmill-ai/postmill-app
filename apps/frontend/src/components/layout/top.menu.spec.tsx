@@ -150,3 +150,20 @@ describe('TopMenu', () => {
     });
   });
 });
+
+
+describe('Campaigns navigation icon', () => {
+  it('is distinct from the Files folder icon', () => {
+    const { result } = renderHook(() => useMenuItem());
+    const campaigns = result.current.firstMenu.find((item) => item.path === '/campaigns');
+    const files = result.current.firstMenu.find((item) => item.path === '/files');
+
+    const campaignsIcon = render(<>{campaigns?.icon}</>);
+    const filesIcon = render(<>{files?.icon}</>);
+
+    expect(campaignsIcon.container.innerHTML).not.toBe(filesIcon.container.innerHTML);
+    expect(campaignsIcon.container.querySelector('path')?.getAttribute('d')).toContain(
+      'm3 11 18-5v12'
+    );
+  });
+});

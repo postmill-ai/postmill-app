@@ -327,6 +327,29 @@ export const PlusIcon: FC<IconProps> = ({ size = 16, className, ...props }) => (
   </svg>
 );
 
+export const CampaignsIcon: FC<IconProps> = ({
+  size = 20,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    {...props}
+  >
+    <path d="m3 11 18-5v12L3 13v-2Z" />
+    <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+  </svg>
+);
+
 // Checkmark Icon
 export const CheckmarkIcon: FC<IconProps> = ({ className, ...props }) => (
   <svg
