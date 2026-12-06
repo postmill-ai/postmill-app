@@ -31,7 +31,7 @@ type UploadLimits = {
 
 const DEFAULT_LIMITS: UploadLimits = {
   maxBytes: 1 * GB,
-  image: { maxBytes: 10 * MB },
+  image: { maxBytes: 50 * MB },
   video: { maxBytes: 1 * GB },
   audio: { maxBytes: 50 * MB },
   document: { maxBytes: 50 * MB },
