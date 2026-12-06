@@ -24,7 +24,7 @@ describe('CampaignCreateTool', () => {
         endDate: '2026-01-31T00:00:00.000Z',
         brandId: 'b1',
         tags: ['paid'],
-        goals: [{ metric: 'views', target: 1000 }],
+        goals: [{ metric: 'impressions', target: 1000 }],
       },
       organization: org,
       user,
@@ -40,7 +40,7 @@ describe('CampaignCreateTool', () => {
         endDate: new Date('2026-01-31T00:00:00.000Z'),
         brandId: 'b1',
         tags: ['paid'],
-        goals: [{ metric: 'views', target: 1000 }],
+        goals: [{ metric: 'impressions', target: 1000 }],
       })
     );
     expect(result).toEqual({ id: 'c1', name: 'Launch' });

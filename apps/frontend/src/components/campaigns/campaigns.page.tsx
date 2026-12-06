@@ -96,6 +96,9 @@ export const CampaignsPage: FC = () => {
     modal.openModal({
       title: campaign ? t('edit_campaign', 'Edit Campaign') : t('new_campaign', 'New Campaign'),
       withCloseButton: true,
+      size: 1080,
+      height: 'calc(100dvh - 48px)',
+      top: 24,
       children: (
         <CreateEditCampaignModal
           editing={campaign || null}

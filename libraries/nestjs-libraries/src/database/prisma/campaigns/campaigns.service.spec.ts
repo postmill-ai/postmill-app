@@ -19,6 +19,7 @@ function makeService(overrides: any = {}) {
     getPostStateCounts: vi.fn().mockResolvedValue({}),
     getUpcomingQueuePosts: vi.fn().mockResolvedValue([]),
     getCampaignClickTotal: vi.fn().mockResolvedValue(0),
+    getPublishedPostCount: vi.fn().mockResolvedValue(0),
     getCappedItemsByCampaign: vi
       .fn()
       .mockResolvedValue([{ entityId: 'i3', createdAt: new Date(0) }]),
@@ -71,6 +72,11 @@ function makeService(overrides: any = {}) {
   const fileService = { getByIds: vi.fn().mockResolvedValue([]) };
   const analyticsService = {
     getFollowerGrowth: vi.fn().mockResolvedValue(0),
+    getOverview: vi.fn().mockResolvedValue({
+      kpis: [],
+      byChannel: [],
+      derived: { engagementRate: null },
+    }),
     ...overrides.analyticsService,
   };
   const brandsService = {
@@ -161,6 +167,18 @@ describe('CampaignsService', () => {
         goals: [{ metric: '', target: -1 }],
       })
     ).rejects.toBeInstanceOf(Error);
+    expect(campaignsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsupported goal metrics', async () => {
+    const { service, campaignsRepository } = makeService();
+    await expect(
+      service.create({
+        organizationId: 'org1',
+        name: 'Launch',
+        goals: [{ metric: 'not_a_real_metric', target: 10 }],
+      }),
+    ).rejects.toThrow();
     expect(campaignsRepository.create).not.toHaveBeenCalled();
   });
 
@@ -309,6 +327,7 @@ describe('CampaignsService', () => {
           { id: 'p3', campaignId: 'c2', state: 'ERROR', lastViews: 0, lastLikes: 0, lastComments: 0 },
         ]),
         getClickTotalsForPosts: vi.fn().mockResolvedValue(new Map([['p2', 42]])),
+        getPublishedPostCount: vi.fn().mockResolvedValue(1),
       },
     });
 
@@ -316,7 +335,7 @@ describe('CampaignsService', () => {
 
     expect(result).toHaveLength(2);
     expect(result[0].postCounts).toEqual({ queue: 1, published: 1, draft: 0, error: 0 });
-    expect(result[0].goals).toContainEqual({ metric: 'posts', target: 10, current: 2, pct: 20 });
+    expect(result[0].goals).toContainEqual({ metric: 'posts', target: 10, current: 1, pct: 10 });
     expect(result[1].postCounts).toEqual({ queue: 0, published: 0, draft: 0, error: 1 });
   });
 
@@ -390,6 +409,56 @@ describe('CampaignsService', () => {
     );
     expect(result[0].goals).toEqual([
       { metric: 'followers', target: 10, current: 5, pct: 50 },
+    ]);
+  });
+
+  it('uses dated clicks, published posts, and post analytics in dashboard goals', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          name: 'Launch',
+          startDate: new Date('2026-01-01'),
+          endDate: new Date('2026-01-31'),
+          goals: [
+            { metric: 'reach', target: 10 },
+            { metric: 'clicks', target: 50 },
+            { metric: 'posts', target: 10 },
+          ],
+        }),
+        getCampaignClickTotal: vi.fn().mockImplementation(
+          (...args: any[]) => Promise.resolve(args.length === 4 ? 42 : 0),
+        ),
+        getPublishedPostCount: vi.fn().mockResolvedValue(7),
+      },
+      analyticsService: {
+        getOverview: vi.fn().mockResolvedValue({
+          kpis: [{ metric: 'reach', total: 9 }],
+          byChannel: [],
+          derived: { engagementRate: null },
+        }),
+      },
+    });
+
+    const dash = await service.getDashboard('c1', 'org1');
+
+    expect(campaignsRepository.getCampaignClickTotal).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-31T23:59:59.999Z'),
+    );
+    expect(campaignsRepository.getPublishedPostCount).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-31T23:59:59.999Z'),
+    );
+    expect(dash.goals).toEqual([
+      { metric: 'reach', target: 10, current: 9, pct: 90 },
+      { metric: 'clicks', target: 50, current: 42, pct: 84 },
+      { metric: 'posts', target: 10, current: 7, pct: 70 },
     ]);
   });
 

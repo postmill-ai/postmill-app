@@ -167,6 +167,24 @@ export class CampaignsRepository {
     }, {} as Record<string, number>);
   }
 
+  getPublishedPostCount(
+    id: string,
+    organizationId: string,
+    from: Date,
+    to: Date,
+  ) {
+    return this._prisma.post.count({
+      where: {
+        campaignId: id,
+        organizationId,
+        state: State.PUBLISHED,
+        publishDate: { gte: from, lte: to },
+        deletedAt: null,
+        parentPostId: null,
+      },
+    });
+  }
+
   async getUpcomingQueuePosts(id: string, organizationId: string, limit = 5) {
     return this._prisma.post.findMany({
       where: {
@@ -203,7 +221,12 @@ export class CampaignsRepository {
     });
   }
 
-  async getCampaignClickTotal(id: string, organizationId: string): Promise<number> {
+  async getCampaignClickTotal(
+    id: string,
+    organizationId: string,
+    from?: Date,
+    to?: Date,
+  ): Promise<number> {
     // ShortLink stores postId without a Prisma relation, so resolve ids in two
     // indexed steps rather than loading all org short links into memory.
     const campaignPosts = await this._prisma.post.findMany({
@@ -230,6 +253,7 @@ export class CampaignsRepository {
       where: {
         organizationId,
         shortLinkId: { in: links.map((l) => l.id) },
+        ...(from && to ? { date: { gte: from, lte: to } } : {}),
       },
       _sum: { clicks: true },
     });

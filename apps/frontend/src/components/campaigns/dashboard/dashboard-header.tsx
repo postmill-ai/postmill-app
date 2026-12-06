@@ -9,6 +9,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Button } from '@postmill-ai/react/form/button';
 import Link from 'next/link';
 import dayjs from 'dayjs';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
@@ -57,6 +58,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
     modal.openModal({
       title: t('edit_campaign', 'Edit Campaign'),
       withCloseButton: true,
+      size: 1080,
+      height: 'calc(100dvh - 48px)',
+      top: 24,
       children: (
         <CreateEditCampaignModal
           editing={campaign}
@@ -186,9 +190,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
           <div className="flex flex-wrap items-center gap-[12px] text-[12px] text-newTableText">
             {(campaign.startDate || campaign.endDate) && (
               <span>
-                {campaign.startDate ? dayjs(campaign.startDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('no_start_date', 'No start date')}
+                {campaign.startDate ? formatDisplayDate(dayjs(campaign.startDate)) : t('no_start_date', 'No start date')}
                 {' — '}
-                {campaign.endDate ? dayjs(campaign.endDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('ongoing', 'Ongoing')}
+                {campaign.endDate ? formatDisplayDate(dayjs(campaign.endDate)) : t('ongoing', 'Ongoing')}
               </span>
             )}
             {campaign.brand && (
@@ -203,7 +207,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
               <span>{t('project', 'Project')}: {campaign.project}</span>
             )}
             <span>{t('created_by', 'Created by')} {createdByElement}</span>
-            <span>{t('created_on', 'Created on')} {dayjs(campaign.createdAt).format(t('campaign_date_format', 'MMM D, YYYY'))}</span>
+            <span>{t('created_on', 'Created on')} {formatDisplayDate(dayjs(campaign.createdAt))}</span>
           </div>
           {!!campaign.tags?.length && (
             <div className="flex flex-wrap items-center gap-[6px]">

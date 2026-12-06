@@ -11352,12 +11352,17 @@ components:
         metric:
           type: string
           enum:
-            - comments
-            - likes
-            - followers
-            - posts
-            - clicks
             - impressions
+            - reach
+            - likes
+            - comments
+            - shares
+            - saves
+            - clicks
+            - followers
+            - engagement_rate
+            - video_views
+            - posts
         target:
           type: number
       required:

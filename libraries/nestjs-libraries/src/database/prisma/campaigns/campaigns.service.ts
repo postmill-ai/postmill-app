@@ -12,14 +12,17 @@ import { ENTITY_ENUM_TO_SLUG } from '@postmill-ai/nestjs-libraries/database/pris
 import {
   computeGoalProgress,
   resolveCampaignGoalWindow,
+  type CampaignGoalAnalytics,
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
 import { randomBytes } from 'crypto';
+import dayjs from 'dayjs';
 import { z } from 'zod';
 
 export const CampaignGoalSchema = z.object({
-  metric: z.string().min(1),
+  metric: z.enum(CAMPAIGN_GOAL_METRICS),
   target: z.number().finite().gte(0),
 });
 
@@ -187,6 +190,69 @@ export class CampaignsService {
     return this._campaignsRepository.getEngagement(id, organizationId);
   }
 
+  private _hasGoal(campaign: { goals?: any }, metric: string): boolean {
+    return Array.isArray(campaign.goals) &&
+      campaign.goals.some((goal: any) => goal?.metric === metric);
+  }
+
+  private async _getGoalAnalytics(
+    campaign: { id: string; startDate?: Date | null; endDate?: Date | null; goals?: any },
+    organizationId: string,
+  ): Promise<CampaignGoalAnalytics | undefined> {
+    const metrics = new Set([
+      'impressions', 'reach', 'likes', 'comments', 'shares', 'saves',
+      'engagement_rate', 'video_views',
+    ]);
+    const goals = Array.isArray(campaign.goals) ? campaign.goals : [];
+    if (!goals.some((goal: any) => metrics.has(goal?.metric))) return undefined;
+    const { from, to } = resolveCampaignGoalWindow(
+      campaign.startDate,
+      campaign.endDate,
+    );
+    try {
+      return await this._analyticsService.getOverview(
+        { id: organizationId } as any,
+        dayjs(from).format('YYYY-MM-DD'),
+        dayjs(to).format('YYYY-MM-DD'),
+        [],
+        false,
+        { campaignIds: [campaign.id] },
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async _getDatedGoalCounts(
+    campaign: { id: string; startDate?: Date | null; endDate?: Date | null; goals?: any },
+    organizationId: string,
+    fallbackClickTotal: number,
+  ): Promise<{ clickTotal: number; publishedPostCount?: number }> {
+    const { from, to } = resolveCampaignGoalWindow(
+      campaign.startDate,
+      campaign.endDate,
+    );
+    const [clickTotal, publishedPostCount] = await Promise.all([
+      this._hasGoal(campaign, 'clicks')
+        ? this._campaignsRepository.getCampaignClickTotal(
+            campaign.id,
+            organizationId,
+            from,
+            to,
+          )
+        : fallbackClickTotal,
+      this._hasGoal(campaign, 'posts')
+        ? this._campaignsRepository.getPublishedPostCount(
+            campaign.id,
+            organizationId,
+            from,
+            to,
+          )
+        : undefined,
+    ]);
+    return { clickTotal, publishedPostCount };
+  }
+
   private async _getFollowerGrowth(
     campaign: { startDate?: Date | null; endDate?: Date | null; goals?: any },
     organizationId: string,
@@ -263,11 +329,11 @@ export class CampaignsService {
             .map((item) => item.entityId),
         ]),
       ];
-      const followerGrowth = await this._getFollowerGrowth(
-        campaign,
-        organizationId,
-        integrationIds,
-      );
+      const [followerGrowth, goalAnalytics, datedCounts] = await Promise.all([
+        this._getFollowerGrowth(campaign, organizationId, integrationIds),
+        this._getGoalAnalytics(campaign, organizationId),
+        this._getDatedGoalCounts(campaign, organizationId, clickTotal),
+      ]);
 
       return {
         id: campaign.id,
@@ -283,8 +349,10 @@ export class CampaignsService {
           campaign.goals,
           engagement,
           stateCounts,
-          clickTotal,
+          datedCounts.clickTotal,
           followerGrowth,
+          goalAnalytics,
+          datedCounts.publishedPostCount,
         ),
       };
     }));
@@ -387,17 +455,23 @@ export class CampaignsService {
       }
     }
     const channels = [...channelMap.values()].sort((a, b) => b.postCount - a.postCount);
-    const followerGrowth = await this._getFollowerGrowth(
-      campaign,
-      organizationId,
-      channels.map((channel) => channel.id),
-    );
+    const [followerGrowth, goalAnalytics, datedCounts] = await Promise.all([
+      this._getFollowerGrowth(
+        campaign,
+        organizationId,
+        channels.map((channel) => channel.id),
+      ),
+      this._getGoalAnalytics(campaign, organizationId),
+      this._getDatedGoalCounts(campaign, organizationId, clickTotal),
+    ]);
     const goals = computeGoalProgress(
       campaign.goals,
       engagement,
       stateCounts,
-      clickTotal,
+      datedCounts.clickTotal,
       followerGrowth,
+      goalAnalytics,
+      datedCounts.publishedPostCount,
     );
 
     // Resolve the creator into a display object the header can link to.

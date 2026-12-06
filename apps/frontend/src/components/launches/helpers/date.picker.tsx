@@ -1,22 +1,39 @@
 'use client';
 import { FC, useCallback, useState } from 'react';
+import clsx from 'clsx';
 import dayjs from 'dayjs';
 import { DatePicker as MantineDatePicker, TimeInput } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
 import { useClickOutside } from '@mantine/hooks';
 import { Button } from '@postmill-ai/react/form/button';
-import { isUSCitizen } from './isuscitizen.utils';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   newDayjs,
   getTimezoneAbbr,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { formatDisplayDate, formatDisplayDateTime } from './date.display';
+
 export const DatePicker: FC<{
-  date: dayjs.Dayjs;
+  date: dayjs.Dayjs | null;
   onChange: (day: dayjs.Dayjs) => void;
+  onClear?: () => void;
+  showTime?: boolean;
+  allowPast?: boolean;
+  showTimezone?: boolean;
+  placeholder?: string;
+  className?: string;
 }> = (props) => {
-  const { date, onChange } = props;
+  const {
+    date,
+    onChange,
+    onClear,
+    showTime = true,
+    allowPast = false,
+    showTimezone = true,
+    placeholder,
+    className,
+  } = props;
   const [open, setOpen] = useState(false);
   const t = useT();
 
@@ -30,19 +47,24 @@ export const DatePicker: FC<{
   // native input[type=time] and hands back an 'HH:mm' string.
   const changeDate = useCallback(
     (type: 'date' | 'time') => (value: string) => {
+      const current = date || newDayjs();
       onChange(
         newDayjs(
           type === 'time'
-            ? date.format('YYYY-MM-DD') + ' ' + value
-            : value + ' ' + date.format('HH:mm:ss')
+            ? current.format('YYYY-MM-DD') + ' ' + value
+            : value + ' ' + (showTime ? current.format('HH:mm:ss') : '00:00:00')
         )
       );
+      if (type === 'date' && !showTime) setOpen(false);
     },
-    [date, onChange]
+    [date, onChange, showTime]
   );
   return (
     <div
-      className="px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[600] ml-[7px] select-none flex-1"
+      className={clsx(
+        'px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[600] ml-[7px] select-none flex-1',
+        className
+      )}
       onClick={changeShow}
       ref={ref}
     >
@@ -50,11 +72,30 @@ export const DatePicker: FC<{
         <CalendarIcon />
       </div>
       <div className="cursor-pointer flex items-center gap-[4px]">
-        {date.format(isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm')}
-        <span className="text-[11px] text-newTableText font-[400]">
-          {getTimezoneAbbr(date)}
-        </span>
+        {date
+          ? showTime
+            ? formatDisplayDateTime(date)
+            : formatDisplayDate(date)
+          : placeholder || t('pick_date', 'Pick date')}
+        {date && showTimezone && (
+          <span className="text-[11px] text-newTableText font-[400]">
+            {getTimezoneAbbr(date)}
+          </span>
+        )}
       </div>
+      {onClear && date && (
+        <Button
+          secondary
+          className="ms-auto px-[8px] py-[2px] text-[11px]"
+          onClick={(event) => {
+            event.stopPropagation();
+            onClear();
+            setOpen(false);
+          }}
+        >
+          {t('clear', 'Clear')}
+        </Button>
+      )}
       {open && (
         // Mantine 9 components throw outside a MantineProvider, and the app
         // tree has none — scope one to the popover (styles are already global
@@ -68,24 +109,26 @@ export const DatePicker: FC<{
           >
             <MantineDatePicker
               onChange={(day) => day && changeDate('date')(day)}
-              value={date.format('YYYY-MM-DD')}
-              minDate={newDayjs().startOf('day').format('YYYY-MM-DD')}
+              value={date?.format('YYYY-MM-DD') || null}
+              minDate={allowPast ? undefined : newDayjs().startOf('day').format('YYYY-MM-DD')}
               classNames={{
                 day: 'hover:bg-seventh text-text!Color data-[weekend]:text-text!Color data-[outside]:text-gray! data-[selected]:text-text!Color data-[selected]:bg-seventh! data-selected:outline-hidden!',
                 calendarHeaderControl: 'text-textColor hover:bg-third',
                 calendarHeaderLevel: 'text-textColor hover:bg-third',
               }}
             />
-            <TimeInput
-              onChange={(event) => changeDate('time')(event.currentTarget.value)}
-              label={t('label_pick_time', 'Pick time')}
-              classNames={{
-                label: 'text-textColor py-[12px]',
-                input:
-                  'bg-newBgColorInner h-[40px] border border-newTableBorder text-textColor rounded-[4px] outline-hidden',
-              }}
-              defaultValue={date.format('HH:mm')}
-            />
+            {showTime && (
+              <TimeInput
+                onChange={(event) => changeDate('time')(event.currentTarget.value)}
+                label={t('label_pick_time', 'Pick time')}
+                classNames={{
+                  label: 'text-textColor py-[12px]',
+                  input:
+                    'bg-newBgColorInner h-[40px] border border-newTableBorder text-textColor rounded-[4px] outline-hidden',
+                }}
+                defaultValue={date?.format('HH:mm') || '00:00'}
+              />
+            )}
             <Button className="mt-[12px]" onClick={changeShow}>
               {t('close', 'Close')}
             </Button>

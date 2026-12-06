@@ -4,6 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
+import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
 import {
   parseOrg,
   parseUser,
@@ -44,7 +45,7 @@ export class CampaignUpdateTool implements AgentToolInterface {
         project: z.string().optional().describe('Optional project name'),
         tags: z.array(z.string()).optional().describe('Optional tags'),
         goals: z
-          .array(z.object({ metric: z.string(), target: z.number() }))
+          .array(z.object({ metric: z.enum(CAMPAIGN_GOAL_METRICS), target: z.number() }))
           .optional()
           .describe('Optional goals as metric/target pairs'),
       }),

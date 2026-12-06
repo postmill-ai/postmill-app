@@ -6,7 +6,10 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { StatTile } from '@postmill-ai/frontend/components/analytics/kit/stat-tile';
 import { CHART_PALETTE } from '@postmill-ai/frontend/components/analytics/kit/palette';
 import { KPI } from '@postmill-ai/frontend/components/analytics/utils';
-import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-labels';
+import {
+  campaignGoalLabel,
+  formatGoalValue,
+} from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import {
   useCampaignAnalytics,
   resolveCampaignAnalyticsRange,
@@ -70,23 +73,41 @@ export const DashboardKpis: FC<DashboardKpisProps> = ({ dashboard }) => {
     const stateCounts = dashboard?.stateCounts || {};
     const clickTotal = dashboard?.clickTotal ?? engagement?.clickTotal ?? 0;
     const list = dashboard?.campaign?.goals || [];
+    const kpiTotal = (metric: string) =>
+      analytics?.kpis?.find((kpi) => kpi.metric === metric)?.total || 0;
+    const viewTotal = () => (analytics?.byChannel || []).reduce((total, channel) => {
+      const metric = ['views', 'impressions', 'video_views', 'post_impressions']
+        .find((candidate) => channel.kpis.some((kpi) => kpi.metric === candidate));
+      return total + (metric
+        ? channel.kpis.find((kpi) => kpi.metric === metric)?.total || 0
+        : 0);
+    }, 0);
     return list.map((g) => {
       let current = 0;
       switch (g.metric) {
         case 'impressions':
-          current = engagement.totalViews || 0;
+          current = analytics ? viewTotal() : engagement.totalViews || 0;
+          break;
+        case 'reach':
+        case 'shares':
+        case 'saves':
+        case 'video_views':
+          current = kpiTotal(g.metric);
           break;
         case 'likes':
-          current = engagement.totalLikes || 0;
+          current = analytics ? kpiTotal('likes') : engagement.totalLikes || 0;
           break;
         case 'comments':
-          current = engagement.totalComments || 0;
+          current = analytics ? kpiTotal('comments') : engagement.totalComments || 0;
           break;
         case 'clicks':
           current = clickTotal;
           break;
+        case 'engagement_rate':
+          current = (analytics?.derived?.engagementRate || 0) * 100;
+          break;
         case 'posts':
-          current = (stateCounts.DRAFT || 0) + (stateCounts.QUEUE || 0) + (stateCounts.PUBLISHED || 0);
+          current = stateCounts.PUBLISHED || 0;
           break;
         default:
           current = 0;
@@ -95,7 +116,7 @@ export const DashboardKpis: FC<DashboardKpisProps> = ({ dashboard }) => {
       const pct = target ? Math.min(100, Math.round((current / target) * 100)) : 0;
       return { metric: g.metric, target, current, pct };
     });
-  }, [dashboard]);
+  }, [dashboard, analytics]);
 
   const engagement = dashboard?.engagement || {};
   const stateCounts = dashboard?.stateCounts || {};
@@ -175,9 +196,9 @@ export const DashboardKpis: FC<DashboardKpisProps> = ({ dashboard }) => {
             {goals.map((g, idx) => (
               <div key={`${g.metric}-${g.target}-${idx}`} className="flex flex-col gap-[4px]">
                 <div className="flex justify-between text-[12px] text-newTableText">
-                  <span>{metricLabelT(g.metric, t)}</span>
+                  <span>{campaignGoalLabel(g.metric, t)}</span>
                   <span>
-                    {Math.round(g.current).toLocaleString()} / {Math.round(g.target).toLocaleString()}
+                    {formatGoalValue(g.metric, g.current)} / {formatGoalValue(g.metric, g.target)}
                   </span>
                 </div>
                 <div className="h-[8px] bg-newTableBorder/30 rounded-full overflow-hidden">
