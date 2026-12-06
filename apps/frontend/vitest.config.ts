@@ -61,6 +61,7 @@ export default defineConfig({
       'src/components/settings/*.spec.{ts,tsx}',
       'src/components/settings/channels/*.spec.{ts,tsx}',
       'src/components/launches/continue.integration.spec.{ts,tsx}',
+      'src/components/launches/ai.content.tools.options.spec.{ts,tsx}',
       'src/components/layout/use-permissions.spec.{ts,tsx}',
       'src/components/layout/check.payment.spec.{ts,tsx}',
       'src/components/layout/blur-me.spec.{ts,tsx}',
