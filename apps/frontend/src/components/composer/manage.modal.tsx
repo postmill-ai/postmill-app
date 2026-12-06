@@ -697,7 +697,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           posts,
           date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
         });
-        if (preflightResult?.blocking.length) {
+        if (!preflightResult) {
+          setLoading(false);
+          return;
+        }
+        if (preflightResult.blocking.length) {
           setPreflightExpanded(true);
           setLoading(false);
           return;

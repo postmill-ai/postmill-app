@@ -515,6 +515,22 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
+  it('stops submit when the click-time preflight fails', async () => {
+    h.runPreflightImpl = vi.fn(async () => null);
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() => expect(h.runPreflightImpl).toHaveBeenCalledTimes(1));
+    expect(
+      (h.fetchImpl as any).mock.calls.filter((call: any[]) => call[0] === '/posts/valid')
+    ).toHaveLength(0);
+    expect(postCalls()).toBe(0);
+    await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
+  });
+
   it('checks-only results submit through /posts/valid without a Proceed dialog', async () => {
     h.runPreflightImpl = vi.fn(async () => ({
       passed: false,
