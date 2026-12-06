@@ -86,6 +86,16 @@ type PreflightFinding = {
   params: Record<string, unknown>;
 };
 
+const isMissingMediaProviderError = (message: string) =>
+  /should have at least one media|requires at least one (?:media|image)|need one media|requires one item|no video\s*\/\s*images selected|requires a video file|attach a video or an image|must attached exactly one media file/i.test(
+    message
+  );
+
+const isMediaProviderError = (message: string) =>
+  /\b(?:media|images?|videos?|attachments?|mp4|carousel|thumbnails?)\b|requires one item/i.test(
+    message
+  );
+
 @Injectable()
 export class PostsService {
   constructor(
@@ -1097,6 +1107,7 @@ export class PostsService {
     );
   }
 
+  /** Returns the first class-validator message and its field path, including nested children. */
   private firstValidationErrorDetails(
     errors: any[],
     parent = ''
@@ -1437,16 +1448,23 @@ export class PostsService {
       }
 
       if (result.errors !== true) {
+        const message = result.errors as string;
         const hasFirstPostMedia = !!post?.value?.[0]?.image?.length;
+        const code = !hasFirstPostMedia && isMissingMediaProviderError(message)
+          ? 'media_required'
+          : hasFirstPostMedia && isMediaProviderError(message)
+            ? 'media_invalid'
+            : 'provider_error';
         addFinding(
-          hasFirstPostMedia ? 'media_invalid' : 'media_required',
+          code,
           'block',
-          result.errors as string,
-          'media',
-          hasFirstPostMedia ? { message: result.errors as string } : {}
+          message,
+          code === 'provider_error' ? undefined : 'media',
+          code === 'media_required' ? {} : { message }
         );
       }
 
+      // Check alt text on media
       const hasMissingAlt = (post?.value || []).some((value) =>
         value.image?.some((image) => !(image as any).alt)
       );
@@ -1459,6 +1477,7 @@ export class PostsService {
         );
       }
 
+      // Check unsupported media counts
       if (
         providerAny?.maxMedia &&
         (post?.value || []).some(
@@ -1474,6 +1493,7 @@ export class PostsService {
         );
       }
 
+      // Link safety
       if (
         (post?.value || []).some(
           (value) => value.content && /https?:\/\//.test(value.content)
@@ -1487,6 +1507,7 @@ export class PostsService {
         );
       }
 
+      // First comment / poll compatibility
       const settings: any = post?.settings || {};
       if (settings.firstComment && !providerAny?.comment) {
         addFinding(

@@ -1418,6 +1418,77 @@ describe('PostsService.preflightCheck structured findings', () => {
     expect(response.blocking).toHaveLength(1);
   });
 
+  it('does not report a non-media provider error as missing media', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'gmb',
+          errors: 'Event posts require an event title',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: { topicType: 'EVENT' },
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Google Business' }
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'provider_error',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'gmb',
+        params: {
+          platform: 'Google Business',
+          message: 'Event posts require an event title',
+        },
+      },
+    ]);
+    expect(response.results[0].findings[0].code).not.toBe('media_required');
+    expect(response.results[0].blocks).toEqual([
+      'Event posts require an event title',
+    ]);
+  });
+
+  it('retains the provider reason for an incompatible attached media item', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'pinterest',
+          errors:
+            'If posting a video you have to also include a cover image as second media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            { content: 'Caption', image: [{ path: 'video.mp4' }] },
+          ],
+        },
+      ],
+      { name: 'Pinterest' }
+    );
+
+    expect(response.results[0].findings[0]).toEqual({
+      code: 'media_invalid',
+      severity: 'block',
+      integrationId: 'int-1',
+      providerIdentifier: 'pinterest',
+      field: 'media',
+      params: {
+        platform: 'Pinterest',
+        message:
+          'If posting a video you have to also include a cover image as second media',
+      },
+    });
+  });
+
   it('includes the failing settings field and current character count', async () => {
     const response = await runPreflight(
       [

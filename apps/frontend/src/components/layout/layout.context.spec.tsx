@@ -253,8 +253,9 @@ describe('LayoutContext afterRequest — auth headers vs the sign-in popup', () 
 });
 
 
-describe('LayoutContext afterRequest — background preflight billing', () => {
+describe('LayoutContext afterRequest — background preflight feedback', () => {
   beforeEach(() => {
+    mockShow.mockReset();
     mockDeleteDialog.mockReset();
     mockDeleteDialog.mockResolvedValue(false);
     render(
@@ -284,5 +285,30 @@ describe('LayoutContext afterRequest — background preflight billing', () => {
 
     expect(result).toBe(true);
     expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an opted-in background 429 quiet', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      { suppressRateLimitToast: true },
+      makeResponse(429, { 'retry-after': '3540' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+
+  it('preserves the rate-limit toast for an explicit preflight request', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      {},
+      makeResponse(429, { 'retry-after': '42' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).toHaveBeenCalledWith(
+      'Too many requests. Please try again in 42 seconds.',
+      'warning'
+    );
   });
 });
