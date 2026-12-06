@@ -478,22 +478,47 @@ const convertStyledCharacter = (char: string, styles: Set<string>): string => {
 };
 
 const UNCONVERTED_TEXT_TOKENS =
-  /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}_@])@[\p{L}\p{N}._-]+|(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+/giu;
+  /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}_.@/-])www\.[^\s<>"']+|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+|(?<![\p{L}\p{N}_@])@[\p{L}\p{N}._-]+|(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+/giu;
+
+const INLINE_TEXT_TAGS = new Set([
+  'a',
+  'code',
+  'em',
+  's',
+  'span',
+  'strong',
+  'u',
+]);
+
+type ProtectedTextRange = {
+  start: number;
+  end: number;
+};
+
+type ParsedHtmlToken = {
+  value: string;
+  styles: Set<string> | null;
+  inline: boolean;
+};
 
 const convertStyledCharacters = (value: string, styles: Set<string>): string =>
   Array.from(value, (char) => convertStyledCharacter(char, styles)).join('');
 
-const convertStyledText = (value: string, styles: Set<string>): string => {
+const convertStyledText = (
+  value: string,
+  styles: Set<string>,
+  protectedRanges: ProtectedTextRange[]
+): string => {
   let converted = '';
   let lastIndex = 0;
 
-  for (const match of value.matchAll(UNCONVERTED_TEXT_TOKENS)) {
+  for (const range of protectedRanges) {
     converted += convertStyledCharacters(
-      value.slice(lastIndex, match.index),
+      value.slice(lastIndex, range.start),
       styles
     );
-    converted += match[0];
-    lastIndex = match.index + match[0].length;
+    converted += value.slice(range.start, range.end);
+    lastIndex = range.end;
   }
 
   return (
@@ -504,31 +529,86 @@ const convertStyledText = (value: string, styles: Set<string>): string => {
 export const convertToAscii = (value: string): string => {
   const activeMarks: ActiveTextMark[] = [];
   const tokens = value.match(/<\/?[a-z][^>]*>|[^<]+/gi) || [];
+  const parsedTokens: ParsedHtmlToken[] = tokens.map((token) => {
+    if (!token.startsWith('<')) {
+      return {
+        value: token,
+        styles: new Set(activeMarks.flatMap((mark) => mark.styles)),
+        inline: true,
+      };
+    }
 
-  return tokens
-    .map((token) => {
-      if (!token.startsWith('<')) {
-        return convertStyledText(
-          token,
-          new Set(activeMarks.flatMap((mark) => mark.styles))
-        );
+    const closingTag = token.match(/^<\/([a-z0-9]+)\s*>/i);
+    if (closingTag) {
+      const tagName = closingTag[1].toLowerCase();
+      const index = activeMarks.map((mark) => mark.tag).lastIndexOf(tagName);
+      if (index !== -1) {
+        activeMarks.splice(index, 1);
       }
+      return { value: token, styles: null, inline: INLINE_TEXT_TAGS.has(tagName) };
+    }
 
-      const closingTag = token.match(/^<\/([a-z0-9]+)\s*>/i);
-      if (closingTag) {
-        const tagName = closingTag[1].toLowerCase();
-        const index = activeMarks.map((mark) => mark.tag).lastIndexOf(tagName);
-        if (index !== -1) {
-          activeMarks.splice(index, 1);
-        }
-        return token;
-      }
+    const tagName = token.match(/^<([a-z0-9]+)\b/i)?.[1]?.toLowerCase() || '';
+    const activeMark = stylesForOpeningTag(token);
+    if (activeMark && !token.endsWith('/>')) {
+      activeMarks.push(activeMark);
+    }
+    return { value: token, styles: null, inline: INLINE_TEXT_TAGS.has(tagName) };
+  });
 
-      const activeMark = stylesForOpeningTag(token);
-      if (activeMark && !token.endsWith('/>')) {
-        activeMarks.push(activeMark);
-      }
-      return token;
-    })
-    .join('');
+  const convertedTokens = parsedTokens.map((token) => token.value);
+  let inlineRun: Array<{
+    index: number;
+    value: string;
+    styles: Set<string>;
+  }> = [];
+
+  const flushInlineRun = () => {
+    if (!inlineRun.length) {
+      return;
+    }
+
+    const text = inlineRun.map((token) => token.value).join('');
+    const protectedRanges = Array.from(
+      text.matchAll(UNCONVERTED_TEXT_TOKENS),
+      (match) => ({
+        start: match.index,
+        end: match.index + match[0].length,
+      })
+    );
+    let textOffset = 0;
+
+    for (const token of inlineRun) {
+      const tokenStart = textOffset;
+      const tokenEnd = tokenStart + token.value.length;
+      const tokenRanges = protectedRanges.flatMap((range) => {
+        const start = Math.max(range.start, tokenStart);
+        const end = Math.min(range.end, tokenEnd);
+        return start < end
+          ? [{ start: start - tokenStart, end: end - tokenStart }]
+          : [];
+      });
+      convertedTokens[token.index] = convertStyledText(
+        token.value,
+        token.styles,
+        tokenRanges
+      );
+      textOffset = tokenEnd;
+    }
+
+    inlineRun = [];
+  };
+
+  parsedTokens.forEach((token, index) => {
+    if (token.styles) {
+      inlineRun.push({ index, value: token.value, styles: token.styles });
+      return;
+    }
+    if (!token.inline) {
+      flushInlineRun();
+    }
+  });
+  flushInlineRun();
+
+  return convertedTokens.join('');
 };

@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import path from 'path';
-import { registerFont } from 'canvas';
 import sharp from 'sharp';
 import { DesignRenderService } from './design-render.service';
 import { videoOutputToPosterOutput } from '../designer-doc/video-poster';
@@ -28,14 +26,6 @@ class FakeFontLoaderService {
 }
 
 const service = () => new DesignRenderService(new FakeFontLoaderService() as any);
-
-registerFont(
-  path.resolve(
-    __dirname,
-    '../../../../../apps/frontend/public/fonts/WendyOne-Regular.ttf'
-  ),
-  { family: 'PostmillParityProbe' }
-);
 
 const doc = (children: any[], overrides: any = {}): any => ({
   version: 2,
@@ -590,20 +580,9 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(
-      doc([
-        text({ text: 'hello', fontSize: 40, fontFamily: 'PostmillParityProbe' }),
-      ])
-    );
+    const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
     const upper = await render(
-      doc([
-        text({
-          text: 'hello',
-          fontSize: 40,
-          fontFamily: 'PostmillParityProbe',
-          textTransform: 'uppercase',
-        }),
-      ])
+      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
     );
     // Same string, wider ink once uppercased.
     const l = lower.inkBox()!;

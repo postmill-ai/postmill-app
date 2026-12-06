@@ -89,6 +89,13 @@ export const ToolbarDropdown: FC<{
       setOpen(false);
     };
     const onReflow = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && popoverRef.current?.contains(target)) {
+        return;
+      }
+      place();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setOpen(false);
@@ -98,14 +105,14 @@ export const ToolbarDropdown: FC<{
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onReflow);
-    window.addEventListener('scroll', onReflow, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onReflow);
-      window.removeEventListener('scroll', onReflow, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open]);
+  }, [open, place]);
 
   return (
     <div ref={triggerRef} className="relative shrink-0">
@@ -135,7 +142,7 @@ export const ToolbarDropdown: FC<{
               left: pos.left,
               bottom: pos.bottom,
               width,
-              maxHeight: 'calc(100vh - 16px)',
+              maxHeight: Math.max(0, window.innerHeight - pos.bottom - 8),
             }}
             className={clsx(
               mode,

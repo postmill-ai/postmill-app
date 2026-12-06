@@ -136,19 +136,51 @@ describe('stripHtmlValidation', () => {
     ['underline', '<u>', '</u>', 'S̲a̲l̲e̲'],
     ['strikethrough', '<s>', '</s>', 'S̶a̶l̶e̶'],
   ])(
-    'preserves URLs, hashtags, and mentions inside %s text',
+    'preserves URLs, email addresses, hashtags, and mentions inside %s text',
     (_name, openingTag, closingTag, styledSale) => {
       expect(
         stripHtmlValidation(
           'normal',
-          `<p>${openingTag}Sale https://example.com/a?b=1 #sale @postmill${closingTag}</p>`,
+          `<p>${openingTag}Sale https://example.com/a?b=1 www.example.com/shop joe.smith+news@example.co.uk #sale @postmill${closingTag}</p>`,
           true
         )
       ).toBe(
-        `${styledSale} https://example.com/a?b=1 #sale @postmill`
+        `${styledSale} https://example.com/a?b=1 www.example.com/shop joe.smith+news@example.co.uk #sale @postmill`
       );
     }
   );
+
+  it('preserves an email address and a neighboring mention', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><em>joe@example.com and @postmill</em></p>',
+        true
+      )
+    ).toBe('joe@example.com 𝘢𝘯𝘥 @postmill');
+  });
+
+  it('does not treat www inside an ordinary word as a URL', () => {
+    expect(
+      stripHtmlValidation('normal', '<p><em>awww.cute</em></p>', true)
+    ).toBe('𝘢𝘸𝘸𝘸.𝘤𝘶𝘵𝘦');
+  });
+
+  it('preserves functional tokens split across inline style runs', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p>#<em>sale</em> @<strong>postmill</strong> www.<em>example.com/shop</em> joe@<em>example.com</em></p>',
+        true
+      )
+    ).toBe('#sale @postmill www.example.com/shop joe@example.com');
+  });
+
+  it('does not join functional tokens across paragraphs', () => {
+    expect(
+      stripHtmlValidation('normal', '<p>#</p><p><em>sale</em></p>', true)
+    ).toBe('#\n𝘴𝘢𝘭𝘦');
+  });
 
   it('preserves functional text inside nested styles', () => {
     expect(

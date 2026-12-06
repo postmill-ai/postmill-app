@@ -1,6 +1,6 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -135,6 +135,27 @@ describe('TextStylePicker', () => {
     expect(editor.getHTML()).toBe(
       '<p><a target="_blank" rel="noopener noreferrer nofollow" href="https://example.com">Hello</a></p>',
     );
+  });
+
+  it('ignores internal scroll and repositions after surrounding content scrolls', () => {
+    render(<TextStylePicker editor={editor} />);
+    const trigger = screen.getByRole('button', { name: 'Text style' });
+    const anchor = trigger.parentElement!;
+    const getBounds = vi
+      .spyOn(anchor, 'getBoundingClientRect')
+      .mockReturnValue({ left: 40, top: 300 } as DOMRect);
+    fireEvent.click(trigger);
+    const menu = screen
+      .getByRole('button', { name: 'Bold' })
+      .closest('.overflow-y-auto')! as HTMLElement;
+    expect(menu.style.maxHeight).toBe('284px');
+
+    fireEvent.scroll(menu);
+    expect(screen.getByRole('button', { name: 'Bold' })).toBeTruthy();
+    fireEvent.scroll(document);
+
+    expect(screen.getByRole('button', { name: 'Bold' })).toBeTruthy();
+    expect(getBounds.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it('closes on Escape and restores focus to the trigger', () => {
