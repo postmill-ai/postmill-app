@@ -1,4 +1,5 @@
 import React from 'react';
+import { renderToString } from 'react-dom/server';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +52,13 @@ describe('RegisterAfter', () => {
       headers: { get: () => null },
     });
     mocks.track.mockResolvedValue(undefined);
+  });
+
+  it('renders a native POST form before hydration', () => {
+    const html = renderToString(<RegisterAfter token="" provider="LOCAL" />);
+    const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
+
+    expect(form?.getAttribute('method')).toBe('post');
   });
 
   it('uses a safe native POST fallback and submits registration through the API', async () => {
