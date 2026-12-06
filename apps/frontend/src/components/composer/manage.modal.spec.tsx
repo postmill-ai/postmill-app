@@ -515,7 +515,7 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it('stops submit when the click-time preflight fails', async () => {
+  it('falls through to /posts/valid when the click-time preflight fails', async () => {
     h.runPreflightImpl = vi.fn(async () => null);
 
     renderModal();
@@ -524,11 +524,11 @@ describe('ManageModal', () => {
     });
 
     await waitFor(() => expect(h.runPreflightImpl).toHaveBeenCalledTimes(1));
-    expect(
-      (h.fetchImpl as any).mock.calls.filter((call: any[]) => call[0] === '/posts/valid')
-    ).toHaveLength(0);
-    expect(postCalls()).toBe(0);
-    await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
+    expect(h.fetchImpl).toHaveBeenCalledWith(
+      '/posts/valid',
+      expect.objectContaining({ method: 'POST' })
+    );
+    await waitFor(() => expect(postCalls()).toBe(1));
   });
 
   it('checks-only results submit through /posts/valid without a Proceed dialog', async () => {
@@ -848,6 +848,59 @@ describe('ManageModal', () => {
     expect(h.openModal.mock.calls[0][0].title).toBe('Media Settings');
     expect(open).not.toHaveBeenCalled();
     root.remove();
+  });
+
+  it('focuses the media group without choosing an item when several attachments could be invalid', () => {
+    vi.useFakeTimers();
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'pinterest',
+          name: 'Account name',
+          platform: 'Pinterest',
+          valid: false,
+          warnings: [],
+          blocks: ['Invalid media'],
+          findings: [
+            {
+              code: 'media_invalid',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'pinterest',
+              field: 'media',
+              params: { platform: 'Pinterest', message: 'Invalid media' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const media = [
+      { id: 'media-1', path: 'one.png' },
+      { id: 'media-2', path: 'two.png' },
+    ];
+    h.state.global[0].media = media;
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const list = document.createElement('div');
+    list.tabIndex = -1;
+    list.setAttribute('data-composer-media-list', '');
+    root.appendChild(list);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(list);
+    expect(h.openModal).not.toHaveBeenCalled();
+    expect(h.state.setGlobalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.setInternalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.global[0].media).toBe(media);
+    root.remove();
+    vi.useRealTimers();
   });
 
   it.each([false, true])(

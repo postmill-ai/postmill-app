@@ -567,7 +567,23 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       };
 
       if (finding.code === 'media_invalid') {
-        openMediaSettings(0, 0, false);
+        const mediaLocations = values.flatMap((value, valueIndex) =>
+          (value.media || []).map((_, mediaIndex) => ({ valueIndex, mediaIndex }))
+        );
+        if (mediaLocations.length === 1) {
+          openMediaSettings(
+            mediaLocations[0].valueIndex,
+            mediaLocations[0].mediaIndex,
+            false
+          );
+        } else {
+          setTimeout(() => {
+            document
+              .querySelector('#social-content')
+              ?.querySelector<HTMLElement>('[data-composer-media-list]')
+              ?.focus();
+          }, 0);
+        }
         return;
       }
       if (finding.field === 'alt') {
@@ -697,11 +713,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           posts,
           date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
         });
-        if (!preflightResult) {
-          setLoading(false);
-          return;
-        }
-        if (preflightResult.blocking.length) {
+        if (preflightResult?.blocking.length) {
           setPreflightExpanded(true);
           setLoading(false);
           return;
