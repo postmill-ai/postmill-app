@@ -33,7 +33,7 @@ All under `libraries/nestjs-libraries/src/database/prisma/campaigns/`:
 | `campaign-item.resolver.ts` | `CampaignItemResolverRepository` | Resolves `(entityType, entityId)` → real row per type; returns null for orphans (skipped on read) |
 | `campaign-note.service.ts` (+ `.repository.ts`, `.sanitize.ts`) | `CampaignNoteService` | Discussion CRUD, pin/resolve/react, author-or-superadmin edit/delete; HTML sanitized in `campaign-note.sanitize.ts` |
 | `campaign-report.service.ts` (+ `campaign-report.html.ts`) | `CampaignReportService` | `dispatchReport(id, orgId, format: json\|csv\|pdf)`, `resolveShareToken`, `computeAnalytics`, `toPublicJson`. **Strips `shareToken`/`shareEnabled`** and other internal fields from public payloads |
-| `campaign-goal-progress.ts` | — | Goal progress computation for the dashboard (`goals` JSON vs. actuals) |
+| `campaign-goal-progress.ts` | — | Goal progress computation for the dashboard (`goals` JSON vs. actuals); follower goals use net growth from channel `AnalyticsSnapshot` levels over the campaign window |
 | `campaign-entity.types.ts` | — | Shared entity-type/slug types |
 
 DTOs: `libraries/nestjs-libraries/src/dtos/campaigns/` (`create-campaign.dto.ts`,

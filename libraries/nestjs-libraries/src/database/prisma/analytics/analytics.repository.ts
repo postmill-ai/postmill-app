@@ -29,6 +29,47 @@ export class AnalyticsRepository {
     });
   }
 
+  getSnapshotsByMetric(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    from: Date,
+    to: Date,
+  ) {
+    if (integrationIds.length === 0) return Promise.resolve([]);
+    return this._analyticsSnapshot.model.analyticsSnapshot.findMany({
+      where: {
+        organizationId: orgId,
+        integrationId: { in: integrationIds },
+        metric,
+        date: { gte: from, lte: to },
+      },
+      orderBy: { date: 'asc' },
+    });
+  }
+
+  async getLatestSnapshotsBeforeByMetric(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ integrationId: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ integrationId: string; value: number }>
+    >`
+      SELECT DISTINCT ON ("integrationId")
+        "integrationId", "value"
+      FROM "AnalyticsSnapshot"
+      WHERE
+        "organizationId" = ${orgId}
+        AND "integrationId" IN (${Prisma.join(integrationIds)})
+        AND "metric" = ${metric}
+        AND "date" < ${before}
+      ORDER BY "integrationId", "date" DESC
+    `;
+  }
+
   getPostSnapshots(
     orgId: string,
     integrationIds: string[],
