@@ -95,8 +95,9 @@ export class CampaignsService {
     return safeCampaign;
   }
 
-  private _validateGoals(goals: unknown): CampaignGoal[] | undefined {
-    if (goals === undefined || goals === null) return undefined;
+  private _validateGoals(goals: unknown): CampaignGoal[] | null | undefined {
+    if (goals === undefined) return undefined;
+    if (goals === null) return null;
     const parsed = CampaignGoalsSchema.safeParse(goals);
     if (!parsed.success) {
       throw new BadRequestException(
@@ -106,7 +107,7 @@ export class CampaignsService {
     return parsed.data;
   }
 
-  private _validateDateOrder(startDate?: Date, endDate?: Date) {
+  private _validateDateOrder(startDate?: Date | null, endDate?: Date | null) {
     if (
       startDate &&
       endDate &&
@@ -137,10 +138,10 @@ export class CampaignsService {
 
   async update(id: string, organizationId: string, data: {
     name?: string;
-    color?: string;
-    description?: string;
-    startDate?: Date;
-    endDate?: Date;
+    color?: string | null;
+    description?: string | null;
+    startDate?: Date | null;
+    endDate?: Date | null;
     archived?: boolean;
     utmEnabled?: boolean;
     client?: string;
