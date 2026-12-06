@@ -47,7 +47,6 @@ const doc = (children: any[], overrides: any = {}): any => ({
 interface Pixels {
   width: number;
   height: number;
-  data: Buffer;
   at: (x: number, y: number) => [number, number, number, number];
   /** Bounding box of everything that is not the background colour. */
   inkBox: () => { minX: number; minY: number; maxX: number; maxY: number } | null;
@@ -68,7 +67,6 @@ const render = async (design: any): Promise<Pixels> => {
   return {
     width: info.width,
     height: info.height,
-    data,
     at,
     inkBox: () => {
       let minX = Infinity;
@@ -581,13 +579,15 @@ describe('parity: type', () => {
     expect(box).not.toBeNull();
   });
 
-  it('applies uppercase text transforms regardless of font metrics', async () => {
+  it('uppercases BEFORE wrapping, so the break points match', async () => {
     const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
     const upper = await render(
       doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
     );
-    // Monospace and fallback fonts can give both strings identical advances.
-    expect(Buffer.compare(lower.data, upper.data)).not.toBe(0);
+    // Same string, wider ink once uppercased.
+    const l = lower.inkBox()!;
+    const u = upper.inkBox()!;
+    expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
   });
 
   it('fills text with a gradient — the only type that ignored fillGradient', async () => {

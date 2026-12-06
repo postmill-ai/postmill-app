@@ -2,7 +2,6 @@
 
 import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@postmill-ai/react/form/button';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { VideoFrame } from '@postmill-ai/react/helpers/video.frame';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -17,6 +16,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import {
   ComposerMediaItem,
+  composerMediaType,
   normalizeComposerMedia,
 } from './composer-media';
 
@@ -68,10 +68,13 @@ export const ComposerMediaViewer: FC<{
     height: number;
   } | null>(null);
   const current = items[currentIndex];
+  const photoOnly = items.every(
+    (item) => composerMediaType(item.path) === 'image'
+  );
   const src = mediaDirectory.set(current.path);
   const fileName = mediaFileName(current.path);
-  const isVideo = hasExtension(current.path, 'mp4', 'mov', 'webm', 'm4v');
-  const isAudio = hasExtension(current.path, 'mp3', 'wav', 'ogg', 'm4a');
+  const isVideo = composerMediaType(current.path) === 'video';
+  const isAudio = composerMediaType(current.path) === 'audio';
   const isImage = !isVideo && !isAudio;
   const currentDimensions = dimensions?.src === src ? dimensions : null;
 
@@ -192,10 +195,16 @@ export const ComposerMediaViewer: FC<{
       <div className="flex items-start justify-between gap-[16px] border-b border-white/15 px-[20px] py-[16px]">
         <div className="min-w-0">
           <div className="text-[16px] font-[600]">
-            {t('photo_n_of_n', 'Media {{current}} of {{total}}', {
-              current: currentIndex + 1,
-              total: items.length,
-            })}
+            {t(
+              photoOnly ? 'photo_n_of_n' : 'media_n_of_n',
+              photoOnly
+                ? 'Photo {{current}} of {{total}}'
+                : 'Media {{current}} of {{total}}',
+              {
+                current: currentIndex + 1,
+                total: items.length,
+              }
+            )}
           </div>
           <div className="mt-[4px] truncate text-[13px] text-white/70" title={fileName}>
             {fileName}
@@ -218,7 +227,10 @@ export const ComposerMediaViewer: FC<{
           <button
             type="button"
             onClick={() => selectMedia(currentIndex - 1)}
-            aria-label={t('previous_photo', 'Previous media')}
+            aria-label={t(
+              photoOnly ? 'previous_photo' : 'previous_media',
+              photoOnly ? 'Previous photo' : 'Previous media'
+            )}
             className="absolute inset-s-[16px] top-1/2 z-10 flex h-[40px] w-[40px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white hover:bg-white/20"
           >
             <ChevronLeftIcon size={24} />
@@ -250,7 +262,10 @@ export const ComposerMediaViewer: FC<{
           <button
             type="button"
             onClick={() => selectMedia(currentIndex + 1)}
-            aria-label={t('next_photo', 'Next media')}
+            aria-label={t(
+              photoOnly ? 'next_photo' : 'next_media',
+              photoOnly ? 'Next photo' : 'Next media'
+            )}
             className="absolute inset-e-[16px] top-1/2 z-10 flex h-[40px] w-[40px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white hover:bg-white/20"
           >
             <ChevronRightIcon size={24} />
@@ -283,18 +298,27 @@ export const ComposerMediaViewer: FC<{
 
       <div
         className="flex gap-[8px] overflow-x-auto border-t border-white/15 px-[20px] py-[12px]"
-        aria-label={t('carousel_photos', 'Carousel media')}
+        aria-label={t(
+          photoOnly ? 'carousel_photos' : 'carousel_media',
+          photoOnly ? 'Carousel photos' : 'Carousel media'
+        )}
       >
         {items.map((item, index) => {
           const itemSrc = mediaDirectory.set(item.thumbnail || item.path);
-          const itemIsVideo = hasExtension(item.path, 'mp4', 'mov', 'webm', 'm4v');
-          const itemIsAudio = hasExtension(item.path, 'mp3', 'wav', 'ogg', 'm4a');
+          const itemIsVideo = composerMediaType(item.path) === 'video';
+          const itemIsAudio = composerMediaType(item.path) === 'audio';
           return (
             <button
               type="button"
               key={item.id}
               onClick={() => selectMedia(index)}
-              aria-label={t('view_photo_number', 'View media {{number}}', { number: index + 1 })}
+              aria-label={t(
+                photoOnly ? 'view_photo_number' : 'view_media_number',
+                photoOnly
+                  ? 'View photo {{number}}'
+                  : 'View media {{number}}',
+                { number: index + 1 }
+              )}
               aria-current={index === currentIndex ? 'true' : undefined}
               className={`relative h-[56px] w-[56px] shrink-0 cursor-pointer overflow-hidden rounded-[6px] border-2 ${index === currentIndex ? 'border-white' : 'border-transparent opacity-65 hover:opacity-100'}`}
             >

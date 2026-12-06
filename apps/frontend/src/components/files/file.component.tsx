@@ -57,6 +57,7 @@ import {
   ComposerMediaItem,
   composerMediaDropIndex,
   composerMediaFile,
+  composerMediaType,
   moveComposerMedia,
   normalizeComposerMedia,
 } from './composer-media';
@@ -242,6 +243,9 @@ export const MultiFileComponent: FC<{
   >([]);
 
   const mediaDirectory = useMediaDirectory();
+  const photoOnly =
+    !!value?.length &&
+    value.every((media) => composerMediaType(media.path) === 'image');
   const changeMedia = useCallback(
     (
       m:
@@ -390,6 +394,7 @@ export const MultiFileComponent: FC<{
   const [removedMedia, setRemovedMedia] = useState<{
     item: ComposerMediaItem;
     index: number;
+    photoOnly: boolean;
   } | null>(null);
 
   const updateMedia = useCallback(
@@ -421,7 +426,13 @@ export const MultiFileComponent: FC<{
       const index = media.findIndex((item) => item.id === id);
       if (index < 0) return;
       if (undoTimer.current) clearTimeout(undoTimer.current);
-      setRemovedMedia({ item: media[index], index });
+      setRemovedMedia({
+        item: media[index],
+        index,
+        photoOnly: media.every(
+          (item) => composerMediaType(item.path) === 'image'
+        ),
+      });
       updateMedia(media.filter((item) => item.id !== id));
       undoTimer.current = setTimeout(() => setRemovedMedia(null), 6000);
     },
@@ -552,7 +563,13 @@ export const MultiFileComponent: FC<{
         {carousel && (value?.length || 0) > 1 && (
           <div className="flex flex-wrap items-center gap-[8px] px-[12px] pt-[10px] text-[12px] text-newTableText">
             <span>
-              {t('carousel_photo_count', '{{count}} media items · Carousel', { count: value!.length })}
+              {t(
+                photoOnly ? 'carousel_photo_count' : 'carousel_media_count',
+                photoOnly
+                  ? '{{count}} photos · Carousel'
+                  : '{{count}} media items · Carousel',
+                { count: value!.length }
+              )}
               {' · '}
               {t(
                 'carousel_reorder_cover_hint',
@@ -605,11 +622,17 @@ export const MultiFileComponent: FC<{
                       data-composer-media-view
                       onClick={(event) => openViewer(index, event.currentTarget)}
                       className="h-full w-full cursor-pointer"
-                      aria-label={t('view_photo_number', 'View media {{number}}', { number: index + 1 })}
+                      aria-label={t(
+                        photoOnly ? 'view_photo_number' : 'view_media_number',
+                        photoOnly
+                          ? 'View photo {{number}}'
+                          : 'View media {{number}}',
+                        { number: index + 1 }
+                      )}
                     >
-                      {hasExtension(media?.path, 'mp4', 'mov', 'webm', 'm4v') ? (
+                      {composerMediaType(media.path) === 'video' ? (
                         <VideoFrame url={mediaDirectory.set(media?.path)} />
-                      ) : hasExtension(media?.path, 'mp3', 'wav', 'ogg', 'm4a') ? (
+                      ) : composerMediaType(media.path) === 'audio' ? (
                         <span className="flex h-full w-full items-center justify-center">
                           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-textColor/60" aria-hidden="true">
                             <path d="M2 10V14C2 15.1046 2.89543 16 4 16H6L11.2929 20.2929C11.7458 20.7458 12.5 20.4243 12.5 19.8047V4.19534C12.5 3.57571 11.7458 3.25419 11.2929 3.70711L6 8H4C2.89543 8 2 8.89543 2 10Z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -631,7 +654,7 @@ export const MultiFileComponent: FC<{
                     <span className="absolute top-[3px] start-[3px] rounded-[4px] bg-black/75 px-[5px] py-[1px] text-[11px] font-[600] text-white">
                       {index + 1}
                     </span>
-                    {carousel && index === 0 && (
+                    {carousel && value.length > 1 && index === 0 && (
                       <span className="absolute inset-x-0 bottom-0 bg-btnPrimary px-[4px] py-[2px] text-center text-[10px] font-[600] text-white">
                         {t('cover', 'Cover')}
                       </span>
@@ -644,14 +667,26 @@ export const MultiFileComponent: FC<{
                   <button
                     type="button"
                     onClick={() => removeMedia(media.id)}
-                    aria-label={t('remove_photo_number', 'Remove media {{number}}', { number: index + 1 })}
+                    aria-label={t(
+                      photoOnly ? 'remove_photo_number' : 'remove_media_number',
+                      photoOnly
+                        ? 'Remove photo {{number}}'
+                        : 'Remove media {{number}}',
+                      { number: index + 1 }
+                    )}
                     className="absolute inset-e-[-9px] top-[-9px] z-20 cursor-pointer rounded-full bg-newBgColorInner opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     <CloseCircleIcon />
                   </button>
                   <KebabMenu
                     insideLink
-                    ariaLabel={t('photo_actions_number', 'Media {{number}} actions', { number: index + 1 })}
+                    ariaLabel={t(
+                      photoOnly ? 'photo_actions_number' : 'media_actions_number',
+                      photoOnly
+                        ? 'Photo {{number}} actions'
+                        : 'Media {{number}} actions',
+                      { number: index + 1 }
+                    )}
                     className="absolute bottom-[-5px] end-[-5px] z-30 opacity-0 transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                     triggerClassName="bg-newBgColorInner text-textColor shadow-menu"
                     items={[
@@ -694,15 +729,28 @@ export const MultiFileComponent: FC<{
         </div>
         {dragging && (
           <div className="px-[12px] text-[12px] text-newTableText" aria-live="polite">
-            {t('moving_photo_to_position', 'Moving media {{from}} to position {{to}}', {
-              from: dragging.from + 1,
-              to: dragging.to + 1,
-            })}
+            {t(
+              photoOnly
+                ? 'moving_photo_to_position'
+                : 'moving_media_to_position',
+              photoOnly
+                ? 'Moving photo {{from}} to position {{to}}'
+                : 'Moving media {{from}} to position {{to}}',
+              {
+                from: dragging.from + 1,
+                to: dragging.to + 1,
+              }
+            )}
           </div>
         )}
         {removedMedia && (
           <div className="mx-[12px] mb-[8px] flex items-center justify-between rounded-[6px] bg-newSettings px-[10px] py-[7px] text-[12px] text-textColor" role="status">
-            <span>{t('photo_removed', 'Media removed')}</span>
+            <span>
+              {t(
+                removedMedia.photoOnly ? 'photo_removed' : 'media_removed',
+                removedMedia.photoOnly ? 'Photo removed' : 'Media removed'
+              )}
+            </span>
             <Button secondary onClick={undoRemove}>
               {t('undo', 'Undo')}
             </Button>

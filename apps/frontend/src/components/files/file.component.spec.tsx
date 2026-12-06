@@ -195,8 +195,8 @@ describe('MultiFileComponent carousel media', () => {
     renderComponent(false);
     expect(screen.queryByText('Cover')).toBeNull();
     expect(screen.queryByText(/Carousel/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'View media 1' }));
-    expect(screen.getByText('Media 1 of 9')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
+    expect(screen.getByText('Photo 1 of 9')).toBeTruthy();
   });
 
   it('uses neutral wording and hides the carousel header for a single video', async () => {
@@ -208,6 +208,36 @@ describe('MultiFileComponent carousel media', () => {
     expect(screen.queryByText(/photo/i)).toBeNull();
   });
 
+  it('uses photo wording only for all-image sets and media wording for mixed sets', async () => {
+    renderComponent();
+    expect(screen.getByText(/9 photos · Carousel/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    expect(await screen.findByText('Photo 3 of 9')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Next photo' })).toBeTruthy();
+    expect(screen.getByLabelText('Carousel photos')).toBeTruthy();
+    act(() => closeModals());
+    cleanup();
+
+    renderComponent(true, [
+      { id: 'photo-1', path: '/uploads/photo-1.png' },
+      { id: 'video-1', path: '/uploads/video-1.mp4' },
+    ]);
+    expect(screen.getByText(/2 media items · Carousel/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'View media 1' }));
+    expect(await screen.findByText('Media 1 of 2')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Next media' })).toBeTruthy();
+    expect(screen.getByLabelText('Carousel media')).toBeTruthy();
+  });
+
+  it('does not label a single image as a carousel cover', () => {
+    renderComponent(true, [{ id: 'photo-1', path: '/uploads/photo-1.png' }]);
+    expect(screen.queryByText(/Carousel/i)).toBeNull();
+    expect(screen.queryByText('Cover')).toBeNull();
+    expect(screen.getByRole('button', { name: 'View photo 1' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo 1' }));
+    expect(screen.getByText('Photo removed')).toBeTruthy();
+  });
+
   it('moves photo 7 to position 4 by insertion and renumbers instead of swapping', () => {
     expect(moveComposerMedia(photos(), 6, 3).map((item) => item.id)).toEqual([
       'photo-1', 'photo-2', 'photo-3', 'photo-7', 'photo-4',
@@ -216,14 +246,14 @@ describe('MultiFileComponent carousel media', () => {
 
     renderComponent();
     for (const index of [6, 5, 4]) {
-      fireEvent.click(screen.getByRole('button', { name: `Media ${index + 1} actions` }));
+      fireEvent.click(screen.getByRole('button', { name: `Photo ${index + 1} actions` }));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Move left' }));
     }
     expect(mocks.latestValue.map((item) => item.id)).toEqual([
       'photo-1', 'photo-2', 'photo-3', 'photo-7', 'photo-4',
       'photo-5', 'photo-6', 'photo-8', 'photo-9',
     ]);
-    expect(screen.getByRole('button', { name: 'View media 4' }).parentElement?.parentElement?.textContent).toContain('4');
+    expect(screen.getByRole('button', { name: 'View photo 4' }).parentElement?.parentElement?.textContent).toContain('4');
   });
 
   it('reports the live insertion destination while dragging in either direction', () => {
@@ -238,25 +268,25 @@ describe('MultiFileComponent carousel media', () => {
       to: sortable,
       willInsertAfter: false,
     }));
-    expect(screen.getByText('Moving media 7 to position 4')).toBeTruthy();
+    expect(screen.getByText('Moving photo 7 to position 4')).toBeTruthy();
     act(() => mocks.sortableProps.current.onMove({
       dragged,
       related: tiles[5],
       to: sortable,
       willInsertAfter: true,
     }));
-    expect(screen.getByText('Moving media 7 to position 7')).toBeTruthy();
+    expect(screen.getByText('Moving photo 7 to position 7')).toBeTruthy();
     act(() => mocks.sortableProps.current.onEnd());
-    expect(screen.queryByText(/Moving media/)).toBeNull();
+    expect(screen.queryByText(/Moving photo/)).toBeNull();
   });
 
   it('opens the large viewer with metadata and supports arrows, Escape, and focus restoration', async () => {
     renderComponent();
-    const opener = screen.getByRole('button', { name: 'View media 3' });
+    const opener = screen.getByRole('button', { name: 'View photo 3' });
     opener.focus();
     fireEvent.click(opener);
 
-    expect(await screen.findByText('Media 3 of 9')).toBeTruthy();
+    expect(await screen.findByText('Photo 3 of 9')).toBeTruthy();
     expect(screen.getByRole('dialog', { name: 'Media viewer' })).toBeTruthy();
     expect(screen.getByText('holiday-cupcakes.png')).toBeTruthy();
     expect(screen.queryByLabelText('Mocked alt text')).toBeNull();
@@ -268,27 +298,27 @@ describe('MultiFileComponent carousel media', () => {
 
     const close = screen.getByRole('button', { name: 'Close media viewer' });
     fireEvent.keyDown(close, { key: 'ArrowRight' });
-    expect(await screen.findByText('Media 4 of 9')).toBeTruthy();
+    expect(await screen.findByText('Photo 4 of 9')).toBeTruthy();
     fireEvent.keyDown(close, { key: 'ArrowLeft' });
-    expect(await screen.findByText('Media 3 of 9')).toBeTruthy();
+    expect(await screen.findByText('Photo 3 of 9')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(screen.queryByText('Media 3 of 9')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Photo 3 of 9')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it('keeps arrow keys working when the dialog container has focus', async () => {
     renderComponent();
-    fireEvent.click(screen.getByRole('button', { name: 'View media 3' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
     const dialog = await screen.findByRole('dialog', { name: 'Media viewer' });
     fireEvent.keyDown(dialog, { key: 'ArrowRight' });
-    expect(await screen.findByText('Media 4 of 9')).toBeTruthy();
+    expect(await screen.findByText('Photo 4 of 9')).toBeTruthy();
     fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
-    expect(await screen.findByText('Media 3 of 9')).toBeTruthy();
+    expect(await screen.findByText('Photo 3 of 9')).toBeTruthy();
   });
 
   it('saves alt settings without adding unexpected fields to the media item', async () => {
     renderComponent();
-    fireEvent.click(screen.getByRole('button', { name: 'View media 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 2' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Alt text' }));
     expect(await screen.findByLabelText('Mocked alt text')).toBeTruthy();
     await waitFor(() => expect(document.activeElement?.id).toBe('media-alt-text'));
@@ -305,7 +335,7 @@ describe('MultiFileComponent carousel media', () => {
 
   it('replaces only the selected item through the required media picker', async () => {
     renderComponent();
-    fireEvent.click(screen.getByRole('button', { name: 'View media 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Replace' }));
     expect(mocks.pickerOpen).toHaveBeenCalled();
     const options = mocks.pickerOptions.findLast((option) => option.title === 'Replace media');
@@ -328,7 +358,7 @@ describe('MultiFileComponent carousel media', () => {
 
   it('confirms Designer navigation and requests the crop tool', async () => {
     renderComponent();
-    fireEvent.click(screen.getByRole('button', { name: 'View media 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Crop' }));
     expect(await screen.findByText(/Opening the Designer leaves this composer/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Open Designer' }));
@@ -340,13 +370,43 @@ describe('MultiFileComponent carousel media', () => {
     });
   });
 
+  it.each([
+    { path: '/uploads/clip.m4v', operation: 'video' },
+    { path: 'https://cdn.example.com/obj/abc123', operation: 'image' },
+    { path: '/uploads/PHOTO.HEIC?sig=1', operation: 'image' },
+    { path: '/uploads/song.MP3#preview', operation: 'audio' },
+  ])('opens $path as $operation through the Designer confirmation', async ({ path, operation }) => {
+    renderComponent(true, [{ id: 'media-1', path }]);
+    fireEvent.click(screen.getByRole('button', {
+      name: operation === 'image' ? 'Photo 1 actions' : 'Media 1 actions',
+    }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit in Designer' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Designer' }));
+    await waitFor(() => expect(mocks.openInDesigner).toHaveBeenCalled());
+    expect(mocks.openInDesigner.mock.calls[0][0]).toMatchObject({
+      operation,
+      artifactUrl: path,
+      fileId: 'media-1',
+    });
+  });
+
+  it('keeps the composer open when Designer navigation is cancelled', async () => {
+    renderComponent(true, [{ id: 'media-1', path: '/uploads/clip.m4v' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Media 1 actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit in Designer' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(mocks.openInDesigner).not.toHaveBeenCalled();
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'View media 1' })).toBeTruthy();
+  });
+
   it('opens saved designs through the shared library import handoff', async () => {
     mocks.fetch.mockResolvedValue({
       ok: true,
       json: async () => ({ id: 'imported-design' }),
     });
     renderComponent(true, [{ id: 'design-1', path: '/uploads/design.pdesign' }]);
-    fireEvent.click(screen.getByRole('button', { name: 'Media 1 actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Photo 1 actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit in Designer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open Designer' }));
     await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith(
@@ -362,7 +422,7 @@ describe('MultiFileComponent carousel media', () => {
   it('keeps the composer available when a saved design cannot be opened', async () => {
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({}) });
     renderComponent(true, [{ id: 'design-1', path: '/uploads/design.pdesign' }]);
-    fireEvent.click(screen.getByRole('button', { name: 'Media 1 actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Photo 1 actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit in Designer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open Designer' }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
@@ -370,15 +430,15 @@ describe('MultiFileComponent carousel media', () => {
       'warning'
     ));
     expect(mocks.routerPush).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'View media 1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'View photo 1' })).toBeTruthy();
   });
 
   it('restores a removed photo at its original index with Undo', () => {
     renderComponent();
-    fireEvent.click(screen.getByRole('button', { name: 'Media 2 actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Photo 2 actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
     expect(mocks.latestValue).toHaveLength(8);
-    expect(screen.getByText('Media removed')).toBeTruthy();
+    expect(screen.getByText('Photo removed')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(mocks.latestValue.map((item) => item.id)).toEqual(photos().map((item) => item.id));
   });

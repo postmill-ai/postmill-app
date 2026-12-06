@@ -18,6 +18,17 @@ export const normalizeComposerMedia = (
   thumbnailTimestamp: media.thumbnailTimestamp,
 });
 
+export const composerMediaType = (
+  path: string
+): 'image' | 'video' | 'audio' => {
+  const name = path.split(/[?#]/, 1)[0].split('/').pop() || '';
+  const dot = name.lastIndexOf('.');
+  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  if (['mp4', 'mov', 'webm', 'm4v'].includes(extension)) return 'video';
+  if (['mp3', 'wav', 'ogg', 'm4a'].includes(extension)) return 'audio';
+  return 'image';
+};
+
 export const composerMediaFile = (media: ComposerMediaItem): FileItem => ({
   id: media.id,
   name: media.path.split(/[?#]/)[0].split('/').pop() || media.path,
@@ -27,7 +38,7 @@ export const composerMediaFile = (media: ComposerMediaItem): FileItem => ({
   alt: media.alt || null,
   thumbnailTimestamp: media.thumbnailTimestamp ?? null,
   fileSize: 0,
-  type: '',
+  type: composerMediaType(media.path),
   tags: null,
   description: null,
   folderId: null,
