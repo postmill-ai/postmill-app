@@ -129,20 +129,20 @@ test.describe('composer — full UI walkthrough', () => {
       console.log('WARNING: Insert Media button not found');
     }
 
-    // ---- Start from… Library: 3 tabs, drafts load with real data ----
-    const startFrom = page.getByRole('button', { name: /start from/i }).first();
-    await expect(startFrom, '"Start from…" trigger present').toBeVisible();
-    await startFrom.click();
+    // ---- Templates & drafts: 3 tabs, drafts load with real data ----
+    const libraryButton = page.getByRole('button', { name: /templates & drafts/i }).first();
+    await expect(libraryButton, '"Templates & drafts" trigger present').toBeVisible();
+    await libraryButton.click();
     await page.waitForTimeout(1200);
     await shot(page, 'full-06-library');
-    await expect(page.getByText('Library', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Templates & drafts', { exact: true }).first()).toBeVisible();
     for (const label of ['Drafts', 'Post Templates', 'Signatures']) {
       await expect(page.getByText(label, { exact: true }).first(), `${label} tab present`).toBeVisible();
     }
     // Drafts tab is default — data should be real (no "undefined"/"Invalid Date").
-    // Scope to the Library dialog: with it open, `[role="dialog"], body` matches both
+    // Scope to the library dialog: with it open, `[role="dialog"], body` matches both
     // the dialog and <body> (strict-mode violation).
-    const libText = await page.getByRole('dialog', { name: 'Library' }).innerText();
+    const libText = await page.getByRole('dialog', { name: 'Templates & drafts' }).innerText();
     expect(libText).not.toContain('Invalid Date');
     // Visit the other two tabs
     for (const label of ['Post Templates', 'Signatures']) {

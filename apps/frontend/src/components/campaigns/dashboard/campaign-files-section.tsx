@@ -194,6 +194,7 @@ export const CampaignFilesSection: FC<{
         ),
         approveLabel: t('remove', 'Remove'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!ok) return;
       modal.closeAll(); // close the preview

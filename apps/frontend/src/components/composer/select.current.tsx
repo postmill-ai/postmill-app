@@ -86,6 +86,9 @@ export const SelectCurrent: FC = () => {
           'remove_social_description',
           'Are you sure you want to remove this social from scheduling?'
         ),
+        approveLabel: t('remove', 'Remove'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
 
       if (!open) {

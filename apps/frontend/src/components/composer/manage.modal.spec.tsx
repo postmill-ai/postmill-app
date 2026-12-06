@@ -519,4 +519,45 @@ describe('ManageModal', () => {
     // The assistant dialog header renders (portal to document.body).
     expect(await screen.findByText('Your Assistant')).toBeTruthy();
   });
+
+  it('uses consistent Templates & drafts wording for the trigger and modal', () => {
+    renderModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Templates & drafts' }));
+
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Templates & drafts' })
+    );
+  });
+
+  it('labels the post color as its calendar color in the trigger and modal', () => {
+    renderModal();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Color on the calendar' })
+    );
+
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Color on the calendar' })
+    );
+  });
+
+  it('renders Settings as a themed disclosure instead of a primary-blue bar', () => {
+    h.state.current = 'int1';
+    renderModal();
+
+    const disclosure = screen.getByRole('button', { name: /X Settings/ });
+    const settings = document.querySelector('#social-settings')!;
+    const settingsPanel = settings.parentElement!.parentElement!;
+
+    expect(disclosure.className).toContain('bg-newSettings');
+    expect(disclosure.className).not.toContain('bg-[#2B5CD3]');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(settingsPanel.className).toContain('hidden');
+
+    fireEvent.click(disclosure);
+
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(settingsPanel.className).not.toContain('hidden');
+  });
 });

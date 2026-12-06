@@ -325,7 +325,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
         activeKey={tab}
         onSelect={(key) => setTab(key as typeof tab)}
         ariaLabel={t('more_tabs', 'More tabs')}
-        listAriaLabel={t('library', 'Library')}
+        listAriaLabel={t('templates_and_drafts', 'Templates & drafts')}
         className="mb-[16px]"
       />
 

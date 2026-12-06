@@ -351,7 +351,7 @@ Three opt-in flags add the platform channel apps as **login providers** (the log
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `DISABLE_X_ANALYTICS` | — | Set to skip X (Twitter) analytics collection |
+| `DISABLE_X_ANALYTICS` | — | Set to skip X analytics collection |
 | `X_ANALYTICS_MAX_PAGE_DEPTH` | `10` | Maximum timeline pages fetched per X analytics sync |
 | `STRIP_LINKS_FROM_X_POSTS` | — | Set to strip links from X posts before publishing |
 
