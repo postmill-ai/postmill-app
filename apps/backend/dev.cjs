@@ -80,7 +80,6 @@ const poll = setInterval(() => {
       : [];
 
   console.log('[dev] compiled dist ready → starting backend (node --watch)');
-  process.env.POSTMILL_BACKEND_WATCH = 'true';
   run(process.execPath, [
     '--watch',
     '--enable-source-maps',

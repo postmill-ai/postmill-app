@@ -35,17 +35,13 @@ vi.mock('@opentelemetry/sdk-trace-base', () => ({
   },
 }));
 
-const { mockLoggerInfo, mockOnSpanEnd, mockCreateLogger } = vi.hoisted(() => {
-  const mockLoggerInfo = vi.fn();
-  return {
-    mockLoggerInfo,
-    mockOnSpanEnd: vi.fn(),
-    mockCreateLogger: vi.fn(() => ({ info: mockLoggerInfo })),
-  };
-});
+const { mockLoggerInfo, mockOnSpanEnd } = vi.hoisted(() => ({
+  mockLoggerInfo: vi.fn(),
+  mockOnSpanEnd: vi.fn(),
+}));
 
 vi.mock('@reaatech/a2a-reference-observability', () => ({
-  createLogger: mockCreateLogger,
+  createLogger: vi.fn(() => ({ info: mockLoggerInfo })),
 }));
 vi.mock('@reaatech/agent-budget-otel-bridge', () => ({
   SpanListener: class MockSpanListener {
@@ -71,7 +67,6 @@ function freshService() {
 describe('TelemetryService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    delete process.env.POSTMILL_BACKEND_WATCH;
     mockTracer.startSpan.mockReturnValue(mockSpan);
     mockGetTracer.mockReturnValue(mockTracer);
     mockProviderGetTracer.mockReturnValue(mockTracer);
@@ -266,15 +261,6 @@ describe('TelemetryService', () => {
       const service = freshService();
       await service.logGenAi('gen_ai.call', { model: 'gpt-4.1', tokens: 42 });
       expect(mockLoggerInfo).toHaveBeenCalledWith({ model: 'gpt-4.1', tokens: 42 }, 'gen_ai.call');
-    });
-
-    it('does not start the Pino worker in backend watch mode', async () => {
-      process.env.POSTMILL_BACKEND_WATCH = 'true';
-      const service = freshService();
-
-      await service.logGenAi('gen_ai.call', { model: 'gpt-4.1' });
-
-      expect(mockCreateLogger).not.toHaveBeenCalled();
     });
   });
 
