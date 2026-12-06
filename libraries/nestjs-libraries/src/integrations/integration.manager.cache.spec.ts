@@ -26,7 +26,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
 
   const makeProvider = (identifier: string, overrides: Record<string, any> = {}) => ({
     identifier,
-    name: identifier,
+    name: 'X',
     editor: 'normal',
     stripLinks: undefined,
     customFields: undefined,

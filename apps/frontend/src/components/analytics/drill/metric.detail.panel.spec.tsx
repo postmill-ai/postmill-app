@@ -36,14 +36,14 @@ const fullData: MetricDetailResponse = {
     {
       postId: 'p1',
       content: 'Top post content',
-      integration: { id: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png' },
+      integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
       publishedAt: '2024-01-01',
       metrics: { impressions: 1000 },
     },
   ],
   movers: {
-    up: [{ integrationId: 'i1', name: 'Twitter', change: 15.5 }],
-    down: [{ integrationId: 'i2', name: 'LinkedIn', change: -8.2 }],
+    up: [{ integrationId: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', change: 15.5 }],
+    down: [{ integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin-page', providerName: 'LinkedIn Page', change: -8.2 }],
   },
 };
 
@@ -106,7 +106,8 @@ describe('MetricDetailPanel', () => {
     render(<MetricDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Top Posts')).toBeTruthy();
     expect(screen.getByText('Top post content')).toBeTruthy();
-    expect(screen.getByText(/Twitter · 1,000/)).toBeTruthy();
+    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
+    expect(screen.getByText('1,000')).toBeTruthy();
   });
 
   it('hides topPosts section when empty', () => {

@@ -71,7 +71,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/social/linkedin.provider', (
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/social/linkedin.page.provider', () => ({
-  LinkedinPageProvider: createMockProvider('linkedinpage', 'LinkedIn Page'),
+  LinkedinPageProvider: createMockProvider('linkedin-page', 'LinkedIn Page'),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/social/reddit.provider', () => ({
@@ -83,7 +83,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/social/instagram.provider', 
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/social/instagram.standalone.provider', () => ({
-  InstagramStandaloneProvider: createMockProvider('instagramstandalone', 'Instagram Standalone'),
+  InstagramStandaloneProvider: createMockProvider('instagram-standalone', 'Instagram\n(Standalone)'),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/social/facebook.provider', () => ({
@@ -500,9 +500,9 @@ describe('IntegrationManager', () => {
 
     it('org context: org-enabled and env-enabled providers list together', async () => {
       stubEnvApp('x');
-      mockOrgPcm.getEnabledIdentifiers.mockResolvedValue(['instagramstandalone']);
+      mockOrgPcm.getEnabledIdentifiers.mockResolvedValue(['instagram-standalone']);
       mockOrgPcm.getAllConfigs.mockResolvedValue([
-        { identifier: 'instagramstandalone', enabled: true } as any,
+        { identifier: 'instagram-standalone', enabled: true } as any,
       ]);
       mockOrgPcm.getConfig.mockResolvedValue(undefined);
 
@@ -510,13 +510,13 @@ describe('IntegrationManager', () => {
 
       expect(result.social.map((s: any) => s.identifier)).toEqual([
         'x',
-        'instagramstandalone',
+        'instagram-standalone',
       ]);
       expect(
         result.social.find((s: any) => s.identifier === 'x').platformConfigured
       ).toBe(true);
       expect(
-        result.social.find((s: any) => s.identifier === 'instagramstandalone')
+        result.social.find((s: any) => s.identifier === 'instagram-standalone')
           .platformConfigured
       ).toBe(false);
     });
@@ -629,7 +629,7 @@ describe('IntegrationManager', () => {
       expect(result.social.length).toBeGreaterThanOrEqual(36);
       expect(result.social.map((s: any) => s.identifier)).toContain('x');
       expect(result.social.map((s: any) => s.identifier)).toContain(
-        'instagramstandalone'
+        'instagram-standalone'
       );
     });
   });
@@ -1245,10 +1245,10 @@ describe('IntegrationManager', () => {
 
       expect(identifiers).toContain('x');
       expect(identifiers).toContain('linkedin');
-      expect(identifiers).toContain('linkedinpage');
+      expect(identifiers).toContain('linkedin-page');
       expect(identifiers).toContain('reddit');
       expect(identifiers).toContain('instagram');
-      expect(identifiers).toContain('instagramstandalone');
+      expect(identifiers).toContain('instagram-standalone');
       expect(identifiers).toContain('facebook');
       expect(identifiers).toContain('threads');
       expect(identifiers).toContain('youtube');
@@ -1312,6 +1312,7 @@ describe('IntegrationManager', () => {
       expect(xEntry).toMatchObject({
         identifier: 'x',
         name: 'X',
+        providerName: 'X',
         description: 'X',
         isExternal: false,
         isWeb3: false,
@@ -1332,6 +1333,26 @@ describe('IntegrationManager', () => {
           type: 'password',
         },
       ]);
+    });
+
+    it('returns a clean providerName for every registered social provider', async () => {
+      const catalog = await manager.getSocialProviderCatalog();
+
+      expect(catalog.length).toBeGreaterThanOrEqual(36);
+      for (const entry of catalog) {
+        expect(entry.providerName).toBeTruthy();
+        expect(entry.providerName).toBe(entry.providerName.trim());
+        expect(entry.providerName).not.toMatch(/[\r\n]/);
+        expect(entry.providerName).not.toBe(entry.identifier);
+      }
+      expect(
+        catalog.find((entry) => entry.identifier === 'instagram-standalone')
+          ?.providerName
+      ).toBe('Instagram');
+      expect(
+        catalog.find((entry) => entry.identifier === 'linkedin-page')
+          ?.providerName
+      ).toBe('LinkedIn Page');
     });
 
     it('returns a catalog even when kernel manifests provide empty capabilities', async () => {

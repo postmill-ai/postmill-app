@@ -420,6 +420,7 @@ export class NoAuthIntegrationsController {
 
     return {
       ...safeIntegration,
+      providerName: this._integrationManager.getSocialProviderName(integration),
       onboarding: onboarding === 'true',
       pages,
       ...(returnURL ? { returnURL } : {}),

@@ -25,6 +25,7 @@ import {
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 
 dayjs.extend(utc);
 
@@ -35,6 +36,7 @@ export class AnalyticsDetailService {
   constructor(
     private analyticsRepository: AnalyticsRepository,
     private liveFallback: AnalyticsLiveFallbackService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   private async getSnapshots(
@@ -268,6 +270,9 @@ export class AnalyticsDetailService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         value: channelTotal,
         percentageChange: computePercentageChange(
@@ -328,6 +333,9 @@ export class AnalyticsDetailService {
           integrationId: int.id,
           name: int.name,
           identifier: int.providerIdentifier,
+          providerName: this.integrationManager.getSocialProviderName(
+            int.providerIdentifier
+          ),
           picture: int.picture,
           value: currentVal,
           previousValue: prevVal,
@@ -457,6 +465,9 @@ export class AnalyticsDetailService {
       integrationId: int.id,
       name: int.name,
       identifier: int.providerIdentifier,
+      providerName: this.integrationManager.getSocialProviderName(
+        int.providerIdentifier
+      ),
       picture: int.picture,
       value: channelTotals[int.id] || 0,
     }));
@@ -471,6 +482,9 @@ export class AnalyticsDetailService {
               id: int.id,
               name: int.name,
               identifier: int.providerIdentifier,
+              providerName: this.integrationManager.getSocialProviderName(
+                int.providerIdentifier
+              ),
               picture: int.picture,
             }
           : null,

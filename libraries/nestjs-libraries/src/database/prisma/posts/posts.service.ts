@@ -742,7 +742,16 @@ export class PostsService {
         post.integration;
       return {
         ...post,
-        integration: { id, providerIdentifier, name, picture, profile },
+        integration: {
+          id,
+          providerIdentifier,
+          providerName: this._integrationManager.getSocialProviderName(
+            providerIdentifier
+          ),
+          name,
+          picture,
+          profile,
+        },
       };
     });
   }
