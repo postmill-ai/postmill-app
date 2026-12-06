@@ -20,6 +20,7 @@ export class SocialCommentsController {
   constructor(private _socialCommentsService: SocialCommentsService) {}
 
   @Get('/inbox')
+  @RequirePermission('comments', 'read')
   async getInbox(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -50,6 +51,7 @@ export class SocialCommentsController {
   }
 
   @Get('/inbox/unread-count')
+  @RequirePermission('comments', 'read')
   async getInboxUnreadCount(
     @GetOrgFromRequest() org: Organization,
   ) {
@@ -65,6 +67,7 @@ export class SocialCommentsController {
   }
 
   @Get('/:id/social-comments')
+  @RequirePermission('comments', 'read')
   async getComments(
     @Param('id', ParseCuidPipe) id: string,
     @Query('cursor') cursor: string | undefined,
@@ -163,6 +166,7 @@ export class SocialCommentsController {
   }
 
   @Get('/:id/social-comments/unread-count')
+  @RequirePermission('comments', 'read')
   async getUnreadCount(
     @Param('id', ParseCuidPipe) id: string,
     @GetOrgFromRequest() org: Organization,
