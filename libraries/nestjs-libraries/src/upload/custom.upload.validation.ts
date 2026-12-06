@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   PipeTransform,
 } from '@nestjs/common';
 import { fromBuffer, fromFile } from './file-type.compat';
@@ -13,6 +14,7 @@ import { tmpdir } from 'os';
 import {
   checkUploadLimit,
   UPLOAD_ALLOWED_MIME_TYPES,
+  UPLOAD_LIMITS,
 } from './upload-limits';
 
 const ALLOWED_MIME_TYPES = UPLOAD_ALLOWED_MIME_TYPES;
@@ -30,6 +32,8 @@ const resolveInsideTmp = (p: string): string | null => {
 @Injectable()
 export class CustomFileValidationPipe implements PipeTransform {
   private readonly _logger = new Logger(CustomFileValidationPipe.name);
+
+  constructor(@Optional() private readonly _limits = UPLOAD_LIMITS) {}
 
   async transform(value: any) {
     try {
@@ -70,6 +74,7 @@ export class CustomFileValidationPipe implements PipeTransform {
 
       const limitCheck = checkUploadLimit(
         { size: value.size, mimetype: detected.mime },
+        this._limits,
       );
       if (!limitCheck.ok) {
         throw new BadRequestException(limitCheck.reason);

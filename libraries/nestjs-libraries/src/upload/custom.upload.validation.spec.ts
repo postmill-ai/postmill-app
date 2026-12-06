@@ -22,6 +22,7 @@ vi.mock('fs', async (importOriginal) => {
 });
 
 import { CustomFileValidationPipe } from './custom.upload.validation';
+import { UPLOAD_LIMITS } from './upload-limits';
 import { fromBuffer, fromFile } from 'file-type';
 
 describe('CustomFileValidationPipe', () => {
@@ -56,6 +57,24 @@ describe('CustomFileValidationPipe', () => {
 
     expect(result.mimetype).toBe('image/png');
     expect(result.originalname).toMatch(/\.png$/);
+  });
+
+  it('allows a disk-spooled server upload to use the overall cap for images', async () => {
+    vi.mocked(fromBuffer).mockResolvedValue({ ext: 'png', mime: 'image/png' });
+    const value = {
+      buffer: Buffer.from('fake-png-data'),
+      mimetype: 'image/png',
+      fieldname: 'file',
+      originalname: 'large-export.png',
+      size: 11 * 1024 * 1024,
+    };
+
+    await expect(pipe.transform(value)).rejects.toThrow('File size exceeds');
+    const serverPipe = new CustomFileValidationPipe({
+      ...UPLOAD_LIMITS,
+      image: { maxBytes: UPLOAD_LIMITS.maxBytes },
+    });
+    await expect(serverPipe.transform(value)).resolves.toMatchObject({ mimetype: 'image/png' });
   });
 
   it('accepts a PDF export and preserves the detected extension', async () => {
