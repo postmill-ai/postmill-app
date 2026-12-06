@@ -60,3 +60,34 @@ describe('UploadSimpleBodyDto preventSave', () => {
     expect(dto.preventSave).toBe(false);
   });
 });
+
+
+describe.each([
+  ['UploadSimpleBodyDto', UploadSimpleBodyDto],
+  ['UploadServerBodyDto', UploadServerBodyDto],
+])('%s Designer export provenance', (_name, Dto) => {
+  it('accepts a complete metadata triple', () => {
+    const dto = plainToInstance(Dto as never, {
+      designId: 'design-1',
+      outputId: 'output-1',
+      formatId: 'ig-portrait',
+    });
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it.each([0, 1, 12])('accepts zero-based page %s from multipart data', (pageNumber) => {
+    const dto = plainToInstance(Dto as never, { pageNumber: String(pageNumber) });
+    expect(dto.pageNumber).toBe(pageNumber);
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it.each(['-1', '1.5', 'not-a-page'])('rejects invalid page %s', (pageNumber) => {
+    const dto = plainToInstance(Dto as never, { pageNumber });
+    expect(validateSync(dto as object)).not.toHaveLength(0);
+  });
+
+  it.each(['designId', 'outputId', 'formatId'])('rejects a non-string %s', (field) => {
+    const dto = plainToInstance(Dto as never, { [field]: 42 });
+    expect(validateSync(dto as object)).not.toHaveLength(0);
+  });
+});

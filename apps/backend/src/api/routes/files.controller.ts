@@ -150,7 +150,13 @@ export class FilesController {
           originalName,
           folderId,
           file?.size,
-          { internal: body.internal }
+          {
+            internal: body.internal,
+            designId: body.designId,
+            outputId: body.outputId,
+            formatId: body.formatId,
+            pageNumber: body.pageNumber,
+          }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
         return saved;
@@ -217,6 +223,10 @@ export class FilesController {
           source: body.source,
           attribution: body.attribution,
           aiDesigner: body.aiDesigner,
+          designId: body.designId,
+          outputId: body.outputId,
+          formatId: body.formatId,
+          pageNumber: body.pageNumber,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);

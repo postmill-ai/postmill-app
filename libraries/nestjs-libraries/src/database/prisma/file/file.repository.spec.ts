@@ -112,6 +112,20 @@ describe('FileRepository — metadata storage', () => {
     }));
   });
 
+  it('stores zero-based Designer page provenance', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.saveFile(
+      'org-1', 'page-one.png', 'https://cdn.example.com/page-one.png',
+      'page-one.png', undefined, 1000,
+      { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0,
+    }));
+  });
+
   it('stores generated-media metadata as a JSON object', async () => {
     const { repo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'file-2' });
@@ -518,5 +532,45 @@ describe('FileRepository — generated media type', () => {
     });
 
     expect(model.file.create.mock.calls[0][0].data.type).toBe('video');
+  });
+});
+
+
+describe('FileRepository — Designer export provenance', () => {
+  it('stores a complete provenance triple with existing metadata', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', 'launch.png', '/uploads/launch.png', 'launch.png', undefined, 1000,
+      { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait' },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      mimeType: 'image/png',
+      fileSize: 1000,
+      designId: 'design-1',
+      outputId: 'output-1',
+      formatId: 'ig-portrait',
+    }));
+  });
+
+  it('scopes sibling exports to the organization and design', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFiles('org-1', 'design-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: expect.arrayContaining([
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ]),
+      }),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: expect.objectContaining({ metadata: true, path: true }),
+    }));
   });
 });
