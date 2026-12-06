@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
@@ -10,6 +10,8 @@ vi.mock('../hooks/useCountUp', () => ({
 
 const mockUseMetricDrill = vi.fn().mockReturnValue({ data: undefined });
 const mockUseDayDrill = vi.fn().mockReturnValue({ data: undefined });
+const mockPieChart = vi.fn();
+const mockBarChart = vi.fn();
 
 vi.mock('../hooks/useMetricDrill', () => ({
   useMetricDrill: (...args: any[]) => mockUseMetricDrill(...args),
@@ -17,6 +19,20 @@ vi.mock('../hooks/useMetricDrill', () => ({
 
 vi.mock('../hooks/useDayDrill', () => ({
   useDayDrill: (...args: any[]) => mockUseDayDrill(...args),
+}));
+
+vi.mock('../charts/pie.chart', () => ({
+  PieChart: (props: any) => {
+    mockPieChart(props);
+    return <div data-testid="pie-chart" />;
+  },
+}));
+
+vi.mock('../charts/bar.chart', () => ({
+  BarChart: (props: any) => {
+    mockBarChart(props);
+    return <div data-testid="bar-chart" />;
+  },
 }));
 
 // OverviewTab renders the AnomalyOverviewStrip, which reads useAnomalies — stub
@@ -79,8 +95,9 @@ const sampleData: OverviewResponse = {
   byChannel: [
     {
       integrationId: 'i1',
-      name: 'Twitter',
-      identifier: '@twitter',
+      name: 'Postmill AI',
+      identifier: 'x',
+      providerName: 'X',
       picture: '/tw.png',
       kpis: [
         {
@@ -95,11 +112,15 @@ const sampleData: OverviewResponse = {
     },
   ],
   breakdown: {
-    byPlatform: [{ identifier: 'twitter', value: 50 }],
+    byPlatform: [{ identifier: 'x', providerName: 'X', value: 50 }],
   },
 };
 
 describe('OverviewTab', () => {
+  beforeEach(() => {
+    mockPieChart.mockClear();
+    mockBarChart.mockClear();
+  });
   it('renders loading skeletons', () => {
     const { container } = render(
       <OverviewTab {...baseProps} loading={true} />
@@ -252,5 +273,70 @@ describe('OverviewTab', () => {
     expect(dialogs).toHaveLength(1);
     // The one open drawer is the day panel (aria-label = the day's metric).
     expect(dialogs[0].getAttribute('aria-label')).toBe('impressions');
+  });
+
+  it('uses platform names for different-platform comparison bars', () => {
+    const channels = [
+      { ...sampleData.byChannel[0], name: 'Postmill AI' },
+      {
+        ...sampleData.byChannel[0],
+        integrationId: 'i2',
+        name: 'Postmill AI',
+        identifier: 'instagram',
+        providerName: 'Instagram',
+      },
+    ];
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, byChannel: channels }}
+      />
+    );
+
+    expect(mockBarChart.mock.calls.at(-1)?.[0].labels).toEqual([
+      'X',
+      'Instagram',
+    ]);
+  });
+
+  it('appends account names to comparison bars sharing a platform', () => {
+    const channels = [
+      { ...sampleData.byChannel[0], name: 'Postmill AI' },
+      {
+        ...sampleData.byChannel[0],
+        integrationId: 'i2',
+        name: 'Postmill Dev',
+      },
+    ];
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, byChannel: channels }}
+      />
+    );
+
+    expect(mockBarChart.mock.calls.at(-1)?.[0].labels).toEqual([
+      'X · Postmill AI',
+      'X · Postmill Dev',
+    ]);
+  });
+
+  it('keeps provider identifiers as pie keys while displaying platform names', () => {
+    const onSelectChannel = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectChannel={onSelectChannel}
+      />
+    );
+
+    const pieProps = mockPieChart.mock.calls.at(-1)?.[0];
+    expect(pieProps.data[0]).toMatchObject({ key: 'x', label: 'X' });
+    pieProps.onSliceClick('x');
+    expect(onSelectChannel).toHaveBeenCalledWith('i1');
   });
 });

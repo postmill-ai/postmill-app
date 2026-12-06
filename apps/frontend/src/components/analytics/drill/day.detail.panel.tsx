@@ -3,7 +3,7 @@
 import { FC } from 'react';
 import { DayDetailResponse } from '../utils';
 import { Drawer } from '../kit/drawer';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface DayDetailPanelProps {
@@ -41,8 +41,13 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
               <div className="space-y-[6px]">
                 {data.byChannel.map((ch) => (
                   <div key={ch.integrationId} className="flex items-center gap-[10px] px-[12px] py-[8px] bg-newTableHeader rounded-[8px]">
-                    <ChannelAvatar src={ch.picture} name={ch.name} identifier={ch.identifier} size={24} className="rounded-[6px] object-cover" />
-                    <span className="flex-1 text-[13px] truncate">{ch.name}</span>
+                    <ChannelIdentity
+                      identifier={ch.identifier}
+                      providerName={ch.providerName}
+                      accountName={ch.name}
+                      size={24}
+                      className="flex-1"
+                    />
                     <span className="text-[14px] font-semibold tabular-nums">
                       {new Intl.NumberFormat().format(Math.round(ch.value))}
                     </span>
@@ -60,8 +65,14 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
                   <div key={post.postId} className="px-[12px] py-[8px] bg-newTableHeader rounded-[8px]">
                     <div className="text-[13px] truncate">{post.content}</div>
                     <div className="flex items-center gap-[8px] mt-[4px]">
-                      <ChannelAvatar src={post.integration.picture} name={post.integration.name} identifier={post.integration.identifier} size={14} className="rounded-[3px] object-cover" />
-                      <span className="text-[11px] text-newTableText">{post.integration.name}</span>
+                      <ChannelIdentity
+                        variant="compact"
+                        identifier={post.integration.identifier}
+                        providerName={post.integration.providerName}
+                        accountName={post.integration.name}
+                        size={14}
+                        className="text-[11px] text-newTableText"
+                      />
                     </div>
                   </div>
                 ))}

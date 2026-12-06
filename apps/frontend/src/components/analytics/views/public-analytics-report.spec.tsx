@@ -21,10 +21,9 @@ vi.mock('../charts/line.chart', () => ({
   LineChart: () => <div data-testid="line-chart" />,
 }));
 
-// ChannelAvatar pulls the brand-icon registry; stub to the name.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => (
-    <div data-testid="channel-avatar">{name}</div>
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
   ),
 }));
 
@@ -114,6 +113,7 @@ describe('PublicAnalyticsReportView', () => {
             {
               name: 'Twitter',
               identifier: 'x',
+              providerName: 'X',
               kpis: [{ metric: 'followers', label: 'Followers', total: 4200.6 }],
             },
           ],
@@ -121,9 +121,8 @@ describe('PublicAnalyticsReportView', () => {
       />
     );
     expect(screen.getByText('By channel')).toBeTruthy();
-    expect(screen.getByTestId('channel-avatar')).toBeTruthy();
-    // name appears in the avatar stub and the channel-name div
-    expect(screen.getAllByText('Twitter').length).toBe(2);
+    expect(screen.getByTestId('channel-identity')).toBeTruthy();
+    expect(screen.getAllByText('Twitter').length).toBe(1);
     // total rounded and locale-formatted
     expect(screen.getByText('4,201')).toBeTruthy();
     expect(screen.getByText('Followers')).toBeTruthy();
@@ -133,12 +132,12 @@ describe('PublicAnalyticsReportView', () => {
     render(
       <PublicAnalyticsReportView
         report={baseReport({
-          byChannel: [{ name: 'Empty', identifier: 'discord', kpis: [] }],
+          byChannel: [{ name: 'Empty', identifier: 'discord', providerName: 'Discord', kpis: [] }],
         })}
       />
     );
-    expect(screen.getAllByText('Empty').length).toBe(2);
-    expect(screen.getByText('discord')).toBeTruthy();
+    expect(screen.getAllByText('Empty').length).toBe(1);
+    expect(screen.queryByText('discord')).toBeNull();
     // no KPI label rendered for this channel
     expect(screen.queryByText('Followers')).toBeNull();
   });

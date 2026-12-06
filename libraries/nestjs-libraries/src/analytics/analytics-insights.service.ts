@@ -382,6 +382,7 @@ export class AnalyticsInsightsService {
       byChannel: overview.byChannel.map((c) => ({
         name: c.name,
         identifier: c.identifier,
+        providerName: c.providerName,
         kpis: c.kpis.map((k) => ({ metric: k.metric, total: k.total })),
       })),
       contentFindings: content.findings.slice(0, 8).map((f) => ({

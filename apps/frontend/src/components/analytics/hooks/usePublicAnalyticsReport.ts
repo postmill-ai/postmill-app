@@ -21,6 +21,7 @@ export interface PublicAnalyticsReport {
   byChannel: {
     name: string;
     identifier: string;
+    providerName?: string;
     kpis: { metric: string; label: string; total: number }[];
   }[];
   range: { from: string; to: string };

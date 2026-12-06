@@ -28,6 +28,7 @@ export interface ByChannelItem {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName: string;
   picture: string | null;
   kpis: Omit<KpiItem, 'sparkline'>[];
   // 6.2 — secondary derived ratios for this channel.
@@ -50,7 +51,7 @@ export interface AnalyticsOverviewResponse {
   kpis: KpiItem[];
   series: Record<string, MetricSeries[]>;
   byChannel: ByChannelItem[];
-  breakdown: { byPlatform: { identifier: string; value: number }[] };
+  breakdown: { byPlatform: { identifier: string; providerName: string; value: number }[] };
   // 6.2 — org-wide derived ratios (engagement rate, reach-per-follower).
   derived?: DerivedMetrics;
   // Present only under campaign scope (1.3): metrics derive from
@@ -71,6 +72,7 @@ export interface AnalyticsMetricDetailResponse {
     integrationId: string;
     name: string;
     identifier: string;
+    providerName: string;
     picture: string | null;
     value: number;
     percentageChange: number | null;
@@ -109,6 +111,7 @@ export interface DataHealthItem {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName: string;
   picture: string | null;
   // provider implements analytics() — false = "not supported by <provider>"
   supportsAnalytics: boolean;

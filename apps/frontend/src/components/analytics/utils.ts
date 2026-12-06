@@ -26,6 +26,7 @@ export interface ChannelKPI {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName?: string;
   picture: string;
   kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number }[];
   value?: number;
@@ -36,6 +37,7 @@ export interface ChannelKPI {
 
 export interface ByPlatform {
   identifier: string;
+  providerName?: string;
   value: number;
 }
 
@@ -61,7 +63,7 @@ export interface ChannelDetailResponse {
 export interface Post {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   metrics: Record<string, number>;
 }
@@ -74,7 +76,7 @@ export interface PostsResponse {
 export interface PostDetail {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   metrics: Record<string, number>;
   series: Record<string, SeriesPoint[]>;
@@ -90,14 +92,14 @@ export interface MetricDetailResponse {
   series: SeriesPoint[];
   byChannel: ChannelKPI[];
   topPosts: Post[];
-  movers: { up: { integrationId: string; name: string; change: number }[]; down: { integrationId: string; name: string; change: number }[] };
+  movers: { up: { integrationId: string; name: string; identifier: string; providerName?: string; change: number }[]; down: { integrationId: string; name: string; identifier: string; providerName?: string; change: number }[] };
 }
 
 export interface DayDetailResponse {
   date: string;
   metric: string;
   value: number;
-  byChannel: { integrationId: string; name: string; identifier: string; picture: string; value: number }[];
+  byChannel: { integrationId: string; name: string; identifier: string; providerName?: string; picture: string; value: number }[];
   posts: Post[];
 }
 

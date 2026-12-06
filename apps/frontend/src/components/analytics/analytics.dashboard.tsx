@@ -102,6 +102,7 @@ export const AnalyticsDashboard: FC = () => {
         integrationId: i.id,
         name: i.name,
         identifier: i.identifier,
+        providerName: i.providerName,
         picture: i.picture,
       })),
     [integrations]

@@ -38,7 +38,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
     };
 
     postsService = {};
-    integrationManager = {};
+    integrationManager = {
+      getSocialProviderName: vi.fn().mockReturnValue('X'),
+    };
 
     service = new SocialCommentsService(
       repository,
@@ -50,6 +52,31 @@ describe('SocialCommentsService — controller-moved logic', () => {
       {},
       guardrails as any
     );
+  });
+
+  describe('getInbox', () => {
+    it('adds the platform display name to each post integration', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            post: {
+              id: 'post-1',
+              integration: { name: 'Postmill', providerIdentifier: 'x' },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(result.comments[0].post.integration).toMatchObject({
+        name: 'Postmill',
+        providerIdentifier: 'x',
+        providerName: 'X',
+      });
+    });
   });
 
   describe('parseInboxFilters', () => {
