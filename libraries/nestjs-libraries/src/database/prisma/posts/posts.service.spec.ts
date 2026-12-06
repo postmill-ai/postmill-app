@@ -1117,7 +1117,14 @@ describe('4.1b — changeDate guards', () => {
 
     await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
 
-    expect(postRepository.changeDate).toHaveBeenCalled();
+    expect(postRepository.changeDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01',
+      false,
+      'schedule',
+      true
+    );
     expect(startSpy).not.toHaveBeenCalled();
   });
 });

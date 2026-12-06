@@ -359,4 +359,26 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       expect(posts.map((p: any) => p.thumb)).toEqual([null, null, null, null]);
     });
   });
+
+  describe('changeDate for a published post', () => {
+    it('changes only the date and preserves state and release metadata', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate(
+        'org-1',
+        'post-1',
+        '2030-01-01T00:00:00.000Z',
+        false,
+        'schedule',
+        true
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', id: 'post-1' },
+        data: { publishDate: new Date('2030-01-01T00:00:00.000Z') },
+      });
+    });
+  });
 });

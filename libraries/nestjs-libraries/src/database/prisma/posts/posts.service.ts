@@ -1625,7 +1625,8 @@ export class PostsService {
       id,
       date,
       getPostById.state === 'DRAFT',
-      action
+      action,
+      getPostById.state === 'PUBLISHED'
     );
 
     // Don't re-queue an already-published post when rescheduling.

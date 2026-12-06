@@ -717,7 +717,8 @@ export class PostsRepository {
     id: string,
     date: string,
     isDraft: boolean,
-    action: 'schedule' | 'update' = 'schedule'
+    action: 'schedule' | 'update' = 'schedule',
+    isPublished = false
   ) {
     return this._post.model.post.update({
       where: {
@@ -728,7 +729,7 @@ export class PostsRepository {
         publishDate: dayjs(date).toDate(),
         // schedule: set state to QUEUE (or DRAFT if it was a draft)
         // update: don't change the state
-        ...(action === 'schedule'
+        ...(action === 'schedule' && !isPublished
           ? {
               state: isDraft ? 'DRAFT' : 'QUEUE',
               releaseId: null,
