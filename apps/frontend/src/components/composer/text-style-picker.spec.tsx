@@ -1,5 +1,11 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
@@ -158,13 +164,15 @@ describe('TextStylePicker', () => {
     expect(getBounds.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('closes on Escape and restores focus to the trigger', () => {
+  it('closes on Escape and restores focus to the trigger', async () => {
     render(<TextStylePicker editor={editor} />);
     const trigger = screen.getByRole('button', { name: 'Text style' });
     fireEvent.click(trigger);
+    apply('Bold italic');
+    apply('Underline');
     fireEvent.keyDown(document, { key: 'Escape' });
 
     expect(screen.queryByRole('button', { name: 'Normal text' })).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });

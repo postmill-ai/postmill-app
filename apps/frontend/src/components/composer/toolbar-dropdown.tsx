@@ -98,8 +98,9 @@ export const ToolbarDropdown: FC<{
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        const trigger = triggerRef.current?.querySelector('button');
         setOpen(false);
-        triggerRef.current?.querySelector('button')?.focus();
+        requestAnimationFrame(() => trigger?.focus());
       }
     };
     document.addEventListener('mousedown', onDown);

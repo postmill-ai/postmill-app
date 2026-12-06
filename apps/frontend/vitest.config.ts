@@ -95,7 +95,6 @@ export default defineConfig({
       'src/components/composer/text-style-picker.spec.{ts,tsx}',
       'src/components/composer/store.spec.{ts,tsx}',
       'src/components/composer/providers/*.spec.{ts,tsx}',
-      'src/components/composer/providers/shared/*.spec.{ts,tsx}',
       'src/components/composer/bulk/*.spec.{ts,tsx}',
       'src/components/composer/content-qa/*.spec.{ts,tsx}',
       'src/components/composer/ghost-completion/*.spec.{ts,tsx}',
