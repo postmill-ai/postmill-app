@@ -351,8 +351,42 @@ describe('ManageModal', () => {
     ]);
   });
 
-  it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
+  it('asks for a deliberate date instead of silently saving the fallback time', async () => {
     renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+    });
+
+    expect(h.toasterShow).toHaveBeenCalledWith(
+      'Choose a date before saving this draft',
+      'warning'
+    );
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+  });
+
+  it('accepts the stored date when re-saving an existing draft', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: '2030-01-01T10:00:00.000Z' }],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Choose a date before saving this draft',
+      'warning'
+    );
+  });
+
+  it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
+    renderModal({ dateExplicit: true });
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
     });
@@ -363,6 +397,7 @@ describe('ManageModal', () => {
     );
     const postedBody = JSON.parse(postCall[1].body);
     expect(postedBody.posts[0].settings.__type).toBe('x-provider');
+    expect(postedBody.date).toBe(h.state.date.utc().format('YYYY-MM-DDTHH:mm:ss'));
   });
 
   // 0.11 — save discards the POST Response.

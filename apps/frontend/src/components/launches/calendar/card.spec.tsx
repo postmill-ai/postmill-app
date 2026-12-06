@@ -277,6 +277,39 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  describe('draft post', () => {
+    it.each(['day', 'week', 'month'] as const)(
+      'shows a persistent label and dashed outline in %s view',
+      (display) => {
+        const { container } = render(
+          <CalendarItem
+            {...baseProps({ state: 'DRAFT', display })}
+            post={basePost({ state: 'DRAFT' })}
+          />
+        );
+
+        expect(screen.getByText('Draft')).toBeTruthy();
+        expect(container.querySelector('.group')!.className).toContain(
+          'border-dashed'
+        );
+      }
+    );
+
+    it('does not add draft decoration to a scheduled post', () => {
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+
+      expect(screen.queryByText('Draft')).toBeNull();
+      expect(container.querySelector('.group')!.className).not.toContain(
+        'border-dashed'
+      );
+    });
+  });
+
   describe('failed post', () => {
     it('carries the error message in the failed status dot tooltip', () => {
       const { container } = render(
