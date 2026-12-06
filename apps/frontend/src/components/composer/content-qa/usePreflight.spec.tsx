@@ -54,6 +54,7 @@ describe('usePreflight', () => {
       expect.objectContaining({
         method: 'POST',
         suppressPaymentDialog: true,
+        suppressRateLimitToast: true,
       }),
     );
     expect(result.current.data?.results[0].platform).toBe('Instagram');
@@ -68,6 +69,32 @@ describe('usePreflight', () => {
     });
 
     expect(fetchMock.mock.calls[0][1].suppressPaymentDialog).toBeUndefined();
+    expect(fetchMock.mock.calls[0][1].suppressRateLimitToast).toBeUndefined();
+  });
+
+  it('keeps the current panel mounted while an explicit check is pending', async () => {
+    let resolveExplicit!: (value: any) => void;
+    fetchMock
+      .mockResolvedValueOnce(response(preflight('Instagram')))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (resolveExplicit = resolve)),
+      );
+    const { result } = renderHook(() => usePreflight());
+
+    await act(async () => {
+      await result.current.runPreflight(params, { background: true });
+    });
+    let explicit!: Promise<any>;
+    act(() => {
+      explicit = result.current.runPreflight(params);
+    });
+
+    expect(result.current.data?.results[0].platform).toBe('Instagram');
+
+    await act(async () => {
+      resolveExplicit(response(preflight('Instagram')));
+      await explicit;
+    });
   });
 
   it('ignores an older response that resolves after the latest request', async () => {

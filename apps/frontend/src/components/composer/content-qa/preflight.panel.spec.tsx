@@ -15,10 +15,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       key: string,
       fallback?: string,
       params?: Record<string, string | number>,
-    ) =>
-      (fallback || key).replace(/\{\{(\w+)\}\}/g, (_match, name) =>
+    ) => {
+      const singular: Record<string, string> = {
+        before_post_accounts_ready: '{{count}} account ready',
+        before_post_too_many_media:
+          '{{platform}}: up to {{count}} media item',
+      };
+      const text =
+        (params?.count === 1 && singular[key]) || fallback || key;
+      return text.replace(/\{\{(\w+)\}\}/g, (_match, name) =>
         String(params?.[name] ?? ''),
-      ),
+      );
+    },
 }));
 
 vi.mock('@postmill-ai/frontend/components/shared/platform-icon', () => ({
@@ -113,7 +121,7 @@ describe('PreflightPanel', () => {
     expect(screen.getByText('Fix before posting')).toBeTruthy();
     expect(screen.getByText('Good to check')).toBeTruthy();
     expect(
-      screen.getByText('Instagram needs at least one image or video'),
+      screen.getByText('Instagram: at least one image or video required'),
     ).toBeTruthy();
     expect(screen.getByText('Add an image description')).toBeTruthy();
     expect(screen.getByText(/Instagram\s+72\s*\/\s*2,200/)).toBeTruthy();
@@ -216,10 +224,138 @@ describe('PreflightPanel', () => {
   it('shows a ready state when every platform passes', () => {
     renderPanel(response([item(), item({ integrationId: 'int-2' })]));
 
-    expect(screen.getByText('2 platforms ready')).toBeTruthy();
+    expect(screen.getByText('2 accounts ready')).toBeTruthy();
     expect(
       screen.getByText('Your post is ready for every selected platform.'),
     ).toBeTruthy();
     expect(screen.queryByText('Fix before posting')).toBeNull();
+    expect(screen.getAllByText(/Instagram\s+72\s*\/\s*2,200/)).toHaveLength(1);
+  });
+
+  it('uses the singular account label', () => {
+    renderPanel(response([item()]));
+
+    expect(screen.getByText('1 account ready')).toBeTruthy();
+  });
+
+  it('deduplicates Instagram Business and Standalone by displayed name', () => {
+    const results = ['instagram', 'instagram-standalone'].map(
+      (providerIdentifier, index) =>
+        item({
+          integrationId: `int-${index + 1}`,
+          identifier: providerIdentifier,
+          platform: 'Instagram',
+          findings: [
+            finding({
+              integrationId: `int-${index + 1}`,
+              providerIdentifier,
+            }),
+          ],
+        }),
+    );
+
+    renderPanel(response(results));
+
+    expect(screen.getByText('Instagram')).toBeTruthy();
+    expect(screen.getAllByRole('img', { name: 'Instagram icon' })).toHaveLength(
+      1,
+    );
+    expect(
+      screen.getByRole('button', { name: 'Add media: Instagram' }),
+    ).toBeTruthy();
+    expect(screen.queryByText('Instagram, Instagram')).toBeNull();
+  });
+
+  it('shows provider reasons for media, settings, and generic findings', () => {
+    renderPanel(
+      response([
+        item({
+          findings: [
+            finding({
+              code: 'media_invalid',
+              params: {
+                platform: 'Pinterest',
+                message:
+                  'If posting a video you have to also include a cover image as second media',
+              },
+            }),
+            finding({
+              code: 'invalid_settings',
+              field: 'privacy_level',
+              params: {
+                platform: 'TikTok',
+                message: 'privacy_level is required',
+              },
+            }),
+            finding({
+              code: 'provider_error',
+              params: {
+                platform: 'Google Business',
+                message: 'Event posts require an event title',
+              },
+            }),
+          ],
+        }),
+      ]),
+    );
+
+    expect(
+      screen.getByText(
+        'If posting a video you have to also include a cover image as second media',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('privacy_level is required')).toBeTruthy();
+    expect(
+      screen.getByText('Event posts require an event title'),
+    ).toBeTruthy();
+  });
+
+  it('pluralizes the maximum-media label', () => {
+    const view = renderPanel(
+      response([
+        item({
+          findings: [
+            finding({
+              code: 'too_many_media',
+              severity: 'check',
+              params: { platform: 'Instagram', maxMedia: 1 },
+            }),
+          ],
+        }),
+      ]),
+    );
+    expect(
+      screen.getByText('Instagram: up to 1 media item'),
+    ).toBeTruthy();
+
+    view.unmount();
+    renderPanel(
+      response([
+        item({
+          findings: [
+            finding({
+              code: 'too_many_media',
+              severity: 'check',
+              params: { platform: 'Instagram', maxMedia: 2 },
+            }),
+          ],
+        }),
+      ]),
+    );
+    expect(
+      screen.getByText('Instagram: up to 2 media items'),
+    ).toBeTruthy();
+  });
+
+  it('keeps character pills that differ across accounts on one platform', () => {
+    renderPanel(
+      response([
+        item(),
+        item({ integrationId: 'int-2', characterCount: 73 }),
+      ]),
+    );
+
+    expect(screen.getByText(/Instagram\s+72\s*\/\s*2,200/)).toBeTruthy();
+    expect(screen.getByText(/Instagram\s+73\s*\/\s*2,200/)).toBeTruthy();
   });
 });
