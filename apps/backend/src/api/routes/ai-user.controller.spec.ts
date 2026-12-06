@@ -107,7 +107,11 @@ import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analyt
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
-const mockUser = { id: 'user-1', email: 'u@test.com' } as any;
+const mockUser = {
+  id: 'user-1',
+  email: 'u@test.com',
+  profile: { timezone: 'America/Los_Angeles' },
+} as any;
 
 describe('AiUserController', () => {
   let controller: AiUserController;
@@ -138,8 +142,8 @@ describe('AiUserController', () => {
   });
 
   describe('getUsage', () => {
-    it('returns the usage summary from the service', async () => {
-      const result = await controller.getUsage(mockOrg);
+    it('returns the usage summary using the user timezone', async () => {
+      const result = await controller.getUsage(mockOrg, mockUser);
       expect(result).toEqual({
         byScope: [{ _sum: { costUsd: 5 }, scope: 'generator' }],
         totalSpendUsd: 5,
@@ -152,7 +156,16 @@ describe('AiUserController', () => {
           remainingDaily: 0.5,
         },
       });
-      expect(aiSettings.getUsageSummary).toHaveBeenCalledWith(mockOrg.id);
+      expect(aiSettings.getUsageSummary).toHaveBeenCalledWith(
+        mockOrg.id,
+        'America/Los_Angeles',
+      );
+    });
+
+    it('lets the service apply the UTC fallback when no timezone is stored', async () => {
+      await controller.getUsage(mockOrg, { ...mockUser, profile: null });
+
+      expect(aiSettings.getUsageSummary).toHaveBeenCalledWith(mockOrg.id, undefined);
     });
   });
 

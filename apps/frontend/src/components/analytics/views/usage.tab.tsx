@@ -28,12 +28,16 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
  */
 const Panel: FC<{
   title: string;
+  description?: string;
   action?: { href: string; label: string };
   children: React.ReactNode;
-}> = ({ title, action, children }) => (
+}> = ({ title, description, action, children }) => (
   <section className="flex flex-col gap-[14px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
     <div className="flex items-center justify-between gap-[10px]">
-      <h3 className="text-[13px] font-[600] text-textColor">{title}</h3>
+      <div>
+        <h3 className="text-[13px] font-[600] text-textColor">{title}</h3>
+        {description && <p className="text-[11px] text-newTableText">{description}</p>}
+      </div>
       {action && (
         <Link href={action.href} className="text-[12px] text-btnPrimaryAccent hover:underline">
           {action.label}
@@ -109,7 +113,10 @@ export const UsageTab: FC = () => {
           </Panel>
 
           {!!aiUsage!.byProvider?.length && (
-            <Panel title={t('spend_by_provider', 'Spend by Provider')}>
+            <Panel
+              title={t('spend_by_provider', 'Spend by Provider')}
+              description={t('month_to_date_and_today', 'Month to date and today')}
+            >
               <AiSpendByProvider usage={aiUsage!} />
             </Panel>
           )}

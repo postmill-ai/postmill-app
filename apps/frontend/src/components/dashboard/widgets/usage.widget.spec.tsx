@@ -352,6 +352,7 @@ describe('UsageWidget', () => {
     render(<UsageWidget />);
 
     expect(screen.getByText('Spend by Provider')).toBeTruthy();
+    expect(screen.getByText('Month to date and today')).toBeTruthy();
     expect(screen.getByText('openai')).toBeTruthy();
     // Provider caps are dollars, so they read as dollars — a bare "30 / 50"
     // beside plan counts is ambiguous.

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockRepo = {
   // AISystemSettings
@@ -89,6 +89,10 @@ describe('AiSettingsService', () => {
       mockResolution as any,
       mockBrands as any,
     );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   // ── Provider catalog helpers (A-07) ──
@@ -380,7 +384,7 @@ describe('AiSettingsService', () => {
       expect(result.monthlySpendUsd).toBe(2);
       expect(result.dailySpendUsd).toBe(0.5);
       expect(result.byScope).toEqual([
-        { scope: 'generator', _sum: { costUsd: 5, inputTokens: 0, outputTokens: 0 } },
+        { scope: 'generator', _sum: { costUsd: 2, inputTokens: 0, outputTokens: 0 } },
       ]);
       expect(result.byProvider).toEqual([
         {
@@ -440,6 +444,132 @@ describe('AiSettingsService', () => {
       const result = await service.getUsageSummary('org1');
 
       expect(result.budget).toEqual({ monthlyCap: 10, dailyCap: 1, remainingMonthly: 0, remainingDaily: 0 });
+    });
+
+    it('uses month spend for scope and groups inactive and removed providers', async () => {
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 5 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 9 }, scope: 'media', provider: 'legacy' },
+        ])
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 2, inputTokens: 20, outputTokens: 10 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 3 }, scope: 'media', provider: 'anthropic' },
+          { _sum: { costUsd: 1.25 }, scope: 'media', provider: 'legacy' },
+          { _sum: { costUsd: 0.75 }, scope: 'utility', provider: 'anthropic' },
+        ])
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 0.5 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 0.25 }, scope: 'media', provider: 'anthropic' },
+          { _sum: { costUsd: 0.5 }, scope: 'media', provider: 'legacy' },
+        ]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true, budgetMonthlyCap: 10, budgetDailyCap: 1 },
+        { identifier: 'google', isActive: true, budgetMonthlyCap: null, budgetDailyCap: null },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.monthlySpendUsd).toBe(7);
+      expect(result.byScope).toEqual([
+        { scope: 'generator', _sum: { costUsd: 2, inputTokens: 20, outputTokens: 10 } },
+        { scope: 'media', _sum: { costUsd: 4.25, inputTokens: 0, outputTokens: 0 } },
+        { scope: 'utility', _sum: { costUsd: 0.75, inputTokens: 0, outputTokens: 0 } },
+      ]);
+      expect(result.byProvider).toEqual([
+        {
+          provider: 'openai',
+          monthlySpendUsd: 2,
+          dailySpendUsd: 0.5,
+          monthlyCap: 10,
+          dailyCap: 1,
+          remainingMonthly: 8,
+          remainingDaily: 0.5,
+        },
+        {
+          provider: 'google',
+          monthlySpendUsd: 0,
+          dailySpendUsd: 0,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+        {
+          provider: '__other__',
+          monthlySpendUsd: 5,
+          dailySpendUsd: 0.75,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+      ]);
+    });
+
+    it('reconciles scope and provider rows to the monthly total at cent precision', async () => {
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 0.004 }, scope: 'utility', provider: 'openai' },
+          { _sum: { costUsd: 0.004 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 0.004 }, scope: 'media', provider: 'anthropic' },
+        ])
+        .mockResolvedValueOnce([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true },
+        { identifier: 'anthropic', isActive: true },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.monthlySpendUsd).toBe(0.01);
+      expect(result.byScope.map((row) => row._sum.costUsd)).toEqual([0.01, 0, 0]);
+      expect(result.byProvider.map((row) => row.monthlySpendUsd)).toEqual([0.01, 0]);
+      expect(result.byScope.reduce((sum, row) => sum + row._sum.costUsd, 0)).toBe(result.monthlySpendUsd);
+      expect(result.byProvider.reduce((sum, row) => sum + row.monthlySpendUsd, 0)).toBe(result.monthlySpendUsd);
+    });
+
+    it('uses the same organization-timezone boundaries before and after month reset', async () => {
+      mockRepo.getSpendSummary.mockResolvedValue([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+      vi.useFakeTimers();
+
+      vi.setSystemTime(new Date('2026-03-01T07:30:00.000Z'));
+      await service.getUsageSummary('org1', 'America/Los_Angeles');
+      expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
+        undefined,
+        new Date('2026-02-01T08:00:00.000Z'),
+        new Date('2026-02-28T08:00:00.000Z'),
+      ]);
+
+      mockRepo.getSpendSummary.mockClear();
+      vi.setSystemTime(new Date('2026-03-01T08:30:00.000Z'));
+      await service.getUsageSummary('org1', 'America/Los_Angeles');
+      expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
+        undefined,
+        new Date('2026-03-01T08:00:00.000Z'),
+        new Date('2026-03-01T08:00:00.000Z'),
+      ]);
+    });
+
+    it('falls back to UTC for missing or invalid timezones', async () => {
+      mockRepo.getSpendSummary.mockResolvedValue([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-03-01T00:30:00.000Z'));
+
+      await service.getUsageSummary('org1', 'not/a-timezone');
+
+      expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
+        undefined,
+        new Date('2026-03-01T00:00:00.000Z'),
+        new Date('2026-03-01T00:00:00.000Z'),
+      ]);
     });
   });
 
