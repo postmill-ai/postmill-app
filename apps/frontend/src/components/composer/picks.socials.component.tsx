@@ -7,6 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PlatformAvatar as SharedPlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
 import {
@@ -47,6 +48,7 @@ export const PicksSocialsComponent: FC<{
   onOpenChange?: (open: boolean) => void;
   hideTrigger?: boolean;
   forcePanel?: boolean;
+  transactional?: boolean;
 }> = ({
   toolTip,
   allowedIdentifiers,
@@ -54,8 +56,10 @@ export const PicksSocialsComponent: FC<{
   onOpenChange,
   hideTrigger = false,
   forcePanel = false,
+  transactional = true,
 }) => {
   const t = useT();
+  const decision = useDecisionModal();
   const existingData = useExistingData();
   const containerRef = useRef<HTMLDivElement>(null);
   const [internalOpen, setInternalOpen] = useState(false);
@@ -209,19 +213,26 @@ export const PicksSocialsComponent: FC<{
   }, [setOpen]);
 
   const clearDraft = useCallback(async () => {
-    for (const integration of selectableIntegrations) {
-      if (draftSelectedIds.has(integration.id) && isSelected(integration.id)) {
-        const approved = await confirmChannelRemoval(integration);
-        if (!approved) return;
-      }
+    const committedCount = selectableIntegrations.filter(
+      (integration) =>
+        draftSelectedIds.has(integration.id) && isSelected(integration.id),
+    ).length;
+    if (committedCount > 0) {
+      const approved = await decision.open({
+        title: t('clear_channels_from_post_title', 'Clear selected channels?'),
+        description: t(
+          'clear_channels_from_post_description',
+          "This post won't go to the {{count}} selected channels. Your accounts stay connected to Postmill.",
+          { count: committedCount },
+        ),
+        approveLabel: t('clear', 'Clear'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
+      });
+      if (!approved) return;
     }
     setDraftSelectedIds(new Set());
-  }, [
-    confirmChannelRemoval,
-    draftSelectedIds,
-    isSelected,
-    selectableIntegrations,
-  ]);
+  }, [decision, draftSelectedIds, isSelected, selectableIntegrations, t]);
 
   const applyDraft = useCallback(() => {
     const committedIds = new Set(
@@ -246,19 +257,21 @@ export const PicksSocialsComponent: FC<{
   // Click-outside + Escape close, mirroring CreateMenu/UserAvatarMenu.
   useEffect(() => {
     if (!open) return;
+    const coveredByDialog = () =>
+      Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+        (dialog) => !dialog.contains(containerRef.current),
+      );
     const handleMouseDown = (e: MouseEvent) => {
-      const modalClick =
-        e.target instanceof Element && e.target.closest('[aria-modal="true"]');
       if (
         containerRef.current &&
         !containerRef.current.contains(e.target as Node) &&
-        !modalClick
+        !coveredByDialog()
       ) {
         closePicker();
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !coveredByDialog()) {
         closePicker();
       }
     };
@@ -271,7 +284,8 @@ export const PicksSocialsComponent: FC<{
   }, [open, closePicker]);
 
   const useDropdown =
-    forcePanel || selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD;
+    transactional &&
+    (forcePanel || selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD);
 
   if (useDropdown) {
     return (

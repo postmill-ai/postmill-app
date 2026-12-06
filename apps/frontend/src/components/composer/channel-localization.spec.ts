@@ -8,18 +8,28 @@ const localeRoot = path.resolve(
   '../../../../../libraries/react-shared-libraries/src/translation/locales',
 );
 const locales = fs.readdirSync(localeRoot).sort();
+const readCatalogSource = (locale: string) =>
+  fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8');
 const readCatalog = (locale: string) =>
-  JSON.parse(
-    fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8'),
-  ) as Record<string, string>;
+  JSON.parse(readCatalogSource(locale)) as Record<string, string>;
+const english = readCatalog('en');
 const placeholders = (value: string) =>
   [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
+
+const translatedKeys = [
+  'channels_needing_details',
+  'channels_selected_count',
+  'customize_for_platform',
+  'platform_details',
+  'select_all',
+  'using_same_text_as_all_channels',
+];
 
 const pluralCases = [
   {
     locale: 'ar',
     counts: [0, 1, 2, 3, 11, 100],
-    expected: [
+    postExpected: [
       'النشر إلى · 0 قنوات',
       'النشر إلى · 1 قناة',
       'النشر إلى · 2 قناتين',
@@ -27,53 +37,143 @@ const pluralCases = [
       'النشر إلى · 11 قناةً',
       'النشر إلى · 100 قناة',
     ],
+    platformExpected: [
+      'يحتاج Dribbble إلى 0 تفاصيل',
+      'يحتاج Dribbble إلى 1 تفصيل',
+      'يحتاج Dribbble إلى 2 تفصيلين',
+      'يحتاج Dribbble إلى 3 تفاصيل',
+      'يحتاج Dribbble إلى 11 تفصيلًا',
+      'يحتاج Dribbble إلى 100 تفصيل',
+    ],
+    clearExpected: [
+      'لن يُنشر هذا المنشور في 0 قنوات محددة. ستبقى حساباتك متصلة بـ Postmill.',
+      'لن يُنشر هذا المنشور في 1 قناة محددة. ستبقى حساباتك متصلة بـ Postmill.',
+      'لن يُنشر هذا المنشور في 2 قناتين محددتين. ستبقى حساباتك متصلة بـ Postmill.',
+      'لن يُنشر هذا المنشور في 3 قنوات محددة. ستبقى حساباتك متصلة بـ Postmill.',
+      'لن يُنشر هذا المنشور في 11 قناةً محددة. ستبقى حساباتك متصلة بـ Postmill.',
+      'لن يُنشر هذا المنشور في 100 قناة محددة. ستبقى حساباتك متصلة بـ Postmill.',
+    ],
   },
   {
     locale: 'pl',
     counts: [1, 2, 5, 1.5],
-    expected: [
+    postExpected: [
       'Opublikuj w · 1 kanale',
       'Opublikuj w · 2 kanałach',
       'Opublikuj w · 5 kanałach',
       'Opublikuj w · 1.5 kanale',
     ],
+    platformExpected: [
+      'Dribbble wymaga 1 szczegółu',
+      'Dribbble wymaga 2 szczegółów',
+      'Dribbble wymaga 5 szczegółów',
+      'Dribbble wymaga 1.5 szczegółu',
+    ],
+    clearExpected: [
+      'Ten post nie zostanie opublikowany w 1 wybranym kanale. Twoje konta pozostaną połączone z Postmill.',
+      'Ten post nie zostanie opublikowany w 2 wybranych kanałach. Twoje konta pozostaną połączone z Postmill.',
+      'Ten post nie zostanie opublikowany w 5 wybranych kanałach. Twoje konta pozostaną połączone z Postmill.',
+      'Ten post nie zostanie opublikowany w 1.5 wybranym kanale. Twoje konta pozostaną połączone z Postmill.',
+    ],
   },
   {
     locale: 'ru',
     counts: [1, 2, 5, 1.5],
-    expected: [
+    postExpected: [
       'Опубликовать в · 1 канале',
       'Опубликовать в · 2 каналах',
       'Опубликовать в · 5 каналах',
       'Опубликовать в · 1.5 канале',
     ],
+    platformExpected: [
+      'Для Dribbble требуется 1 дополнительная деталь',
+      'Для Dribbble требуются 2 дополнительные детали',
+      'Для Dribbble требуются 5 дополнительных деталей',
+      'Для Dribbble требуется 1.5 дополнительной детали',
+    ],
+    clearExpected: [
+      'Эта публикация не будет отправлена в 1 выбранный канал. Ваши аккаунты останутся подключены к Postmill.',
+      'Эта публикация не будет отправлена в 2 выбранные канала. Ваши аккаунты останутся подключены к Postmill.',
+      'Эта публикация не будет отправлена в 5 выбранных каналов. Ваши аккаунты останутся подключены к Postmill.',
+      'Эта публикация не будет отправлена в 1.5 выбранного канала. Ваши аккаунты останутся подключены к Postmill.',
+    ],
   },
 ];
 
 describe('composer channel localization', () => {
-  it('contains the channel labels and every required plural category in all catalogs', () => {
+  it('contains translated channel labels and every required plural category', () => {
     expect(locales).toHaveLength(16);
 
     for (const locale of locales) {
       const catalog = readCatalog(locale);
+      const source = readCatalogSource(locale);
       for (const key of [
         'all_channels',
         'search_channels',
         'no_channels_found',
+        'clear_channels_from_post_title',
+        ...translatedKeys,
       ]) {
         expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      }
+      for (const key of ['all_channels', 'more_channels', 'post_channels']) {
+        expect(
+          source.match(new RegExp(`^  "${key}":`, 'gm')),
+          `${locale} ${key} occurs once`,
+        ).toHaveLength(1);
+      }
+      if (locale !== 'en') {
+        for (const key of translatedKeys) {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(
+            english[key],
+          );
+        }
+      }
+      for (const key of translatedKeys) {
+        expect(placeholders(catalog[key]), `${locale} ${key}`).toEqual(
+          placeholders(english[key]),
+        );
+      }
+
+      for (const key of [
+        'platform_needs_details_one',
+        'platform_needs_details_other',
+        'clear_channels_from_post_description_one',
+        'clear_channels_from_post_description_other',
+      ]) {
+        expect(catalog[key], `${locale} ${key} English parity`).toBeTruthy();
       }
 
       const categories = new Intl.PluralRules(locale).resolvedOptions()
         .pluralCategories;
       for (const category of categories) {
-        const key = `post_to_channels_${category}`;
-        expect(catalog[key], `${locale} ${key}`).toContain('{{count}}');
+        const postKey = `post_to_channels_${category}`;
+        const platformKey = `platform_needs_details_${category}`;
+        const clearKey = `clear_channels_from_post_description_${category}`;
+        expect(catalog[postKey], `${locale} ${postKey}`).toContain('{{count}}');
+        expect(catalog[platformKey], `${locale} ${platformKey}`).toBeTruthy();
+        expect(placeholders(catalog[platformKey]), `${locale} ${platformKey}`).toEqual([
+          'count',
+          'platform',
+        ]);
+        expect(catalog[clearKey], `${locale} ${clearKey}`).toContain('{{count}}');
+        if (locale !== 'en') {
+          expect(catalog[platformKey], `${locale} ${platformKey}`).not.toBe(
+            english[platformKey],
+          );
+          expect(catalog[clearKey], `${locale} ${clearKey}`).not.toBe(
+            english[clearKey],
+          );
+        }
       }
       for (const key of [
         'channel_settings',
         'edit_content',
         'click_to_exit_global_editing',
+        'remove_channel',
+        'search_channels_label',
+        'platform_needs_one_detail',
+        'platform_needs_details',
       ]) {
         expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
       }
@@ -82,7 +182,7 @@ describe('composer channel localization', () => {
         'remove_platform_from_post_description',
       ]) {
         expect(placeholders(catalog[key]), `${locale} ${key}`).toEqual(
-          placeholders(readCatalog('en')[key]),
+          placeholders(english[key]),
         );
       }
     }
@@ -96,7 +196,13 @@ describe('composer channel localization', () => {
 
   it.each(pluralCases)(
     'renders every $locale plural form with real i18next',
-    async ({ locale, counts, expected }) => {
+    async ({
+      locale,
+      counts,
+      postExpected,
+      platformExpected,
+      clearExpected,
+    }) => {
       const instance = i18next.createInstance();
       await instance.init({
         lng: locale,
@@ -106,7 +212,18 @@ describe('composer channel localization', () => {
       });
 
       counts.forEach((count, index) => {
-        expect(instance.t('post_to_channels', { count })).toBe(expected[index]);
+        expect(instance.t('post_to_channels', { count })).toBe(
+          postExpected[index],
+        );
+        expect(
+          instance.t('platform_needs_details', {
+            count,
+            platform: 'Dribbble',
+          }),
+        ).toBe(platformExpected[index]);
+        expect(
+          instance.t('clear_channels_from_post_description', { count }),
+        ).toBe(clearExpected[index]);
       });
     },
   );

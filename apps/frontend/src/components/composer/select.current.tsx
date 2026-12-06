@@ -126,7 +126,7 @@ export const SelectCurrent: FC<{
             const validation = providerValidation[integration.id];
             const invalid = validation?.valid === false;
             const tooltip = invalid
-              ? `${platform} · ${
+              ? `${label} · ${
                   validation.errors[0] ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`

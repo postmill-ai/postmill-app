@@ -912,24 +912,20 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                               innerClassName="justify-start gap-[10px]"
                               onClick={() => setCurrent(integration.id)}
                             >
-                              <PlatformIcon
-                                identifier={integration.identifier}
-                                name={platform}
-                                size={20}
-                                rounded
-                              />
+                              <span aria-hidden="true" className="flex shrink-0">
+                                <PlatformIcon
+                                  identifier={integration.identifier}
+                                  name={platform}
+                                  size={20}
+                                  rounded
+                                />
+                              </span>
                               <span>
-                                {count === 1
-                                  ? t(
-                                      'platform_needs_one_detail',
-                                      '{{platform}} needs 1 detail',
-                                      { platform }
-                                    )
-                                  : t(
-                                      'platform_needs_details',
-                                      '{{platform}} needs {{count}} details',
-                                      { platform, count }
-                                    )}
+                                {t(
+                                  'platform_needs_details',
+                                  '{{platform}} needs {{count}} details',
+                                  { platform, count }
+                                )}
                               </span>
                             </Button>
                           );

@@ -191,16 +191,23 @@ describe('SelectCurrent', () => {
       providerName: 'Dribbble',
       name: 'Design account',
     };
+    const secondInvalidIntegration = {
+      ...invalidIntegration,
+      id: 'dribbble-2',
+      name: 'Second design account',
+    };
     useLaunchStore.setState({
-      integrations: [invalidIntegration],
+      integrations: [invalidIntegration, secondInvalidIntegration],
       selectedIntegrations: [
         { integration: invalidIntegration, settings: {} },
+        { integration: secondInvalidIntegration, settings: {} },
       ],
       internal: [
         { integration: invalidIntegration, integrationValue: [] },
       ],
       providerValidation: {
         'dribbble-1': { valid: false, errors: ['Title is required'] },
+        'dribbble-2': { valid: false, errors: ['Title is required'] },
       },
     });
     const { container } = render(
@@ -208,11 +215,16 @@ describe('SelectCurrent', () => {
     );
 
     const tab = screen.getByRole('tab', {
-      name: 'Dribbble · Title is required',
+      name: 'Dribbble · Design account · Title is required',
     });
     expect(tab.getAttribute('data-tooltip-content')).toBe(
-      'Dribbble · Title is required',
+      'Dribbble · Design account · Title is required',
     );
+    expect(
+      screen.getByRole('tab', {
+        name: 'Dribbble · Second design account · Title is required',
+      }),
+    ).toBeDefined();
     expect(
       container.querySelector('[data-validation-indicator="dribbble-1"]'),
     ).not.toBeNull();

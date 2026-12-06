@@ -280,4 +280,105 @@ test.describe('composer — full UI walkthrough', () => {
     await shot(page, 'channel-tiles-mobile-overflow');
     expect(errors).toEqual([]);
   });
+
+  test('validates mounted defaults and keeps the picker open above a dismissed confirmation', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route(/\/integrations\/list(?:\?.*)?$/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const tiktok = body.integrations.find(
+        (integration: any) => integration.identifier === 'tiktok',
+      );
+      const integrations = [
+        {
+          ...tiktok,
+          id: 'browser-tiktok',
+          internalId: 'browser-tiktok',
+          name: 'Video account',
+        },
+        {
+          ...tiktok,
+          id: 'browser-dribbble',
+          internalId: 'browser-dribbble',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+      ];
+      await route.fulfill({ response, json: { integrations } });
+    });
+
+    await page.goto('/posts/post');
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    const listbox = page.getByRole('listbox', { name: 'Channels' });
+    await listbox
+      .getByRole('option')
+      .filter({ hasText: 'Video account' })
+      .click();
+    await listbox
+      .getByRole('option')
+      .filter({ hasText: 'Design account' })
+      .click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+
+    const tiktokSettings = page.locator(
+      '#social-settings section[data-id="browser-tiktok"]',
+    );
+    const dribbbleSettings = page.locator(
+      '#social-settings section[data-id="browser-dribbble"]',
+    );
+    await expect(tiktokSettings).toBeAttached();
+    await expect(tiktokSettings).toBeHidden();
+    await expect(
+      tiktokSettings.getByRole('checkbox', {
+        name: 'Comments',
+        exact: true,
+        includeHidden: true,
+      }),
+    ).toBeChecked();
+    await expect(
+      page.locator('[data-validation-indicator="browser-tiktok"]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-validation-indicator="browser-dribbble"]'),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Dribbble needs 1 detail', exact: true }),
+    ).toBeVisible();
+
+    await page
+      .getByRole('button', { name: 'Dribbble needs 1 detail', exact: true })
+      .click();
+    await expect(dribbbleSettings).toBeVisible();
+    await expect(tiktokSettings).toBeHidden();
+    await dribbbleSettings.getByRole('textbox', { name: 'Title' }).fill('A shot title');
+    await expect(
+      page.locator('[data-validation-indicator="browser-dribbble"]'),
+    ).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Global (all channels)' }).click();
+    await expect(dribbbleSettings).toBeHidden();
+    await expect(
+      page.getByRole('heading', { name: 'Channels needing details' }),
+    ).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    const dribbbleOption = listbox
+      .getByRole('option')
+      .filter({ hasText: 'Design account' });
+    await dribbbleOption.click();
+    const confirmation = page.getByRole('dialog', {
+      name: 'Remove Dribbble from this post?',
+    });
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toHaveCount(0);
+    await expect(listbox).toBeVisible();
+    await expect(dribbbleOption).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(
+      page.getByRole('tab', { name: 'Dribbble · Design account', exact: true }),
+    ).toBeVisible();
+    expect(errors).toEqual([]);
+  });
 });

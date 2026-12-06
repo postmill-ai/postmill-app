@@ -53,7 +53,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       Object.entries(params || {}).reduce(
         (text, [name, value]) =>
           text.replaceAll(`{{${name}}}`, String(value)),
-        fallback || key
+        key === 'platform_needs_details' && params?.count === 1
+          ? '{{platform}} needs {{count}} detail'
+          : fallback || key
       ),
 }));
 
@@ -568,6 +570,33 @@ describe('ManageModal', () => {
     );
     expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
     expect(screen.queryByText('Design account Settings')).toBeNull();
+  });
+
+  it('uses the plural issue label when a platform needs multiple details', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': {
+        valid: false,
+        errors: ['Title is required', 'Description is required'],
+      },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 2 details/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
   });
 
   it('restores the composer scroll position when the channel picker closes', () => {

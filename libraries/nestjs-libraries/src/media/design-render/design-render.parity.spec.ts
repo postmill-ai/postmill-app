@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import path from 'path';
+import { registerFont } from 'canvas';
 import sharp from 'sharp';
 import { DesignRenderService } from './design-render.service';
 import { videoOutputToPosterOutput } from '../designer-doc/video-poster';
@@ -580,20 +582,20 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    // A host may map sans-serif to a monospace font, where case cannot change
-    // the advance width. Arial is proportional on both CI and local Linux.
+    // Generic sans-serif can resolve to a monospace face on a minimal host.
+    const fontFamily = 'PostmillParityCase';
+    registerFont(
+      path.resolve(
+        __dirname,
+        '../../../../../apps/frontend/public/fonts/WendyOne-Regular.ttf'
+      ),
+      { family: fontFamily }
+    );
     const lower = await render(
-      doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Arial' })])
+      doc([text({ text: 'hello', fontSize: 40, fontFamily })])
     );
     const upper = await render(
-      doc([
-        text({
-          text: 'hello',
-          fontSize: 40,
-          fontFamily: 'Arial',
-          textTransform: 'uppercase',
-        }),
-      ])
+      doc([text({ text: 'hello', fontSize: 40, fontFamily, textTransform: 'uppercase' })])
     );
     // Same string, wider ink once uppercased.
     const l = lower.inkBox()!;

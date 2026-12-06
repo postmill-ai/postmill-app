@@ -241,7 +241,11 @@ export const withProvider = function <T extends object>(params: {
     const { isValid, errors } = form.formState;
 
     useEffect(() => {
-      if (!dto) return;
+      setSettingsTarget(document.getElementById('social-settings'));
+    }, []);
+
+    useEffect(() => {
+      if (!dto || !settingsTarget) return;
       let active = true;
       void form.trigger().then(() => {
         if (active) setValidationReady(true);
@@ -249,7 +253,7 @@ export const withProvider = function <T extends object>(params: {
       return () => {
         active = false;
       };
-    }, [form]);
+    }, [form, settingsTarget]);
 
     useEffect(() => {
       if (!validationReady) return;
@@ -258,10 +262,6 @@ export const withProvider = function <T extends object>(params: {
         errors: dto ? flattenProviderErrors(errors) : [],
       });
     }, [errors, isValid, props.id, setProviderValidation, validationReady]);
-
-    useEffect(() => {
-      setSettingsTarget(document.getElementById('social-settings'));
-    }, []);
 
     useImperativeHandle(
       ref,
@@ -375,28 +375,33 @@ export const withProvider = function <T extends object>(params: {
                   }
                 />
               ))}
-            {current &&
-              (SettingsComponent || !!data?.internalPlugs?.length) &&
+            {(SettingsComponent || !!data?.internalPlugs?.length) &&
               settingsTarget &&
               createPortal(
                 <section
                   data-id={props.id}
+                  hidden={!current}
                   aria-label={t('platform_details', '{{platform}} details', {
                     platform: getChannelPlatformName(
                       selectedIntegration.integration
                     ),
                   })}
-                  className="flex flex-col gap-[16px] rounded-[12px] border border-newTableBorder bg-newSettings p-[16px]"
+                  className={clsx(
+                    'flex flex-col gap-[16px] rounded-[12px] border border-newTableBorder bg-newSettings p-[16px]',
+                    !current && 'hidden'
+                  )}
                 >
                   <h2 className="flex items-center gap-[8px] text-[16px] font-[600] text-textColor">
-                    <PlatformIcon
-                      identifier={selectedIntegration.integration.identifier}
-                      name={getChannelPlatformName(
-                        selectedIntegration.integration
-                      )}
-                      size={22}
-                      rounded
-                    />
+                    <span aria-hidden="true" className="flex shrink-0">
+                      <PlatformIcon
+                        identifier={selectedIntegration.integration.identifier}
+                        name={getChannelPlatformName(
+                          selectedIntegration.integration
+                        )}
+                        size={22}
+                        rounded
+                      />
+                    </span>
                     {t('platform_details', '{{platform}} details', {
                       platform: getChannelPlatformName(
                         selectedIntegration.integration
