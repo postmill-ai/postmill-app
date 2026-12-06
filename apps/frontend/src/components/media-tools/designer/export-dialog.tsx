@@ -635,6 +635,11 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [pageSelection]
   );
 
+  const exportFileCount = selectedOutputs.reduce((total, output) => {
+    const format = outputFormats[output.id] || 'png';
+    return total + (format === 'pdf' || !('children' in output) ? 1 : pagesForOutput(output).length);
+  }, 0);
+
   const preflight = useMemo(
     () => analyzeDesignerPreflight(
       doc,
@@ -1938,7 +1943,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             >
               {isCreatePost
                 ? t('designer_next_choose_channels', 'Next: Choose Channels')
-                : t('designer_next_export_n_files', 'Next: Export {{count}} file', { count: outputCount })}
+                : t('designer_next_export_n_files', 'Next: Export {{count}} file', { count: exportFileCount })}
             </button>
           </div>
         </>
@@ -2009,7 +2014,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       {step === 'export' && (
         <>
           <div className="text-[13px] font-medium text-textColor">
-            {t('designer_export_n_files', 'Export {{count}} file', { count: outputCount })}
+            {t('designer_export_n_files', 'Export {{count}} file', { count: exportFileCount })}
             {outputCount === 1
               ? ` (${(outputFormats[selectedOutputs[0].id] || 'png').toUpperCase()}${outputFormats[selectedOutputs[0].id] !== 'pdf' ? `, ${scale}x` : ''})`
               : ''}
@@ -2162,7 +2167,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                     ? t('designer_creating_drafts_ellipsis', 'Creating drafts...')
                     : isCreatePost
                       ? t('designer_save_and_create_post', 'Save & Create Post')
-                      : t('designer_export_n_files', 'Export {{count}} file', { count: outputCount })}
+                      : t('designer_export_n_files', 'Export {{count}} file', { count: exportFileCount })}
               </button>
             )}
           </div>
