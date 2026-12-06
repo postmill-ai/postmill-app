@@ -123,6 +123,36 @@ describe('TopMenu', () => {
     });
   });
 
+  describe('Inbox permission gating', () => {
+    beforeEach(() => {
+      mockIsGeneral = true;
+      mockPermissions = {
+        isLoaded: true,
+        isResolved: true,
+        role: 'member',
+        isSuperAdmin: false,
+        isOwner: false,
+        isAdmin: false,
+        hasPermission: () => true,
+        refresh: vi.fn(),
+      };
+    });
+
+    it('hides Replies when comments:read is denied', () => {
+      mockPermissions.hasPermission = (resource) => resource !== 'comments';
+      render(<TopMenu />);
+      expect(screen.queryByTitle('Replies')).toBeNull();
+    });
+
+    it('keeps Replies visible while permissions load', () => {
+      mockPermissions.isResolved = false;
+      mockPermissions.isLoaded = false;
+      mockPermissions.hasPermission = () => false;
+      render(<TopMenu />);
+      expect(screen.getByTitle('Replies')).toBeDefined();
+    });
+  });
+
   describe('Home navigation (2.4)', () => {
     beforeEach(() => {
       mockIsGeneral = true;

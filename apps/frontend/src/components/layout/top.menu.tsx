@@ -100,6 +100,9 @@ export const useMenuItem = () => {
         </svg>
       ),
       path: '/replies',
+      hide:
+        permissions.isResolved &&
+        !permissions.hasPermission('comments', 'read'),
     },
     {
       name: t('analytics', 'Analytics'),
