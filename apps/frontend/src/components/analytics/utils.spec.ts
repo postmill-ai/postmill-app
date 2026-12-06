@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { formatCompactNumber, formatPercent } from './utils';
+import {
+  formatCompactNumber,
+  formatPercent,
+  formatBestTimeSample,
+  formatBestTimeSlot,
+  formatBestTimeZone,
+  hasEnoughBestTimeSample,
+} from './utils';
 
 describe('formatCompactNumber', () => {
   it('formats 0', () => {
@@ -73,5 +80,33 @@ describe('formatPercent', () => {
 
   it('formats small percentages', () => {
     expect(formatPercent(0.1)).toBe('0.1%');
+  });
+});
+
+
+describe('best-time formatting', () => {
+  const t = (
+    _key: string,
+    fallback: string,
+    vars?: Record<string, unknown>,
+  ) => vars
+    ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key]))
+    : fallback;
+
+  it('formats full translated days and 12-hour times', () => {
+    expect(formatBestTimeSlot(t, { day: 1, hour: 4 })).toBe('Monday · 4:00 AM');
+    expect(formatBestTimeSlot(t, { day: 0, hour: 0 })).toBe('Sunday · 12:00 AM');
+    expect(formatBestTimeSlot(t, { day: 6, hour: 20 })).toBe('Saturday · 8:00 PM');
+  });
+
+  it('formats singular and plural samples', () => {
+    expect(formatBestTimeSample(t, 1)).toBe('Based on 1 post');
+    expect(formatBestTimeSample(t, 2)).toBe('Based on 2 posts');
+  });
+
+  it('formats the zone and applies the minimum sample threshold', () => {
+    expect(formatBestTimeZone(t, 'Asia/Shanghai')).toBe('Asia/Shanghai time');
+    expect(hasEnoughBestTimeSample(3)).toBe(false);
+    expect(hasEnoughBestTimeSample(4)).toBe(true);
   });
 });
