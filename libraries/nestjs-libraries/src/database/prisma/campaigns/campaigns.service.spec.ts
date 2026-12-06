@@ -150,6 +150,28 @@ describe('CampaignsService', () => {
     );
   });
 
+  it('passes explicit nulls through update to clear optional fields', async () => {
+    const { service, campaignsRepository } = makeService();
+    await service.update('c1', 'org1', {
+      color: null,
+      description: null,
+      startDate: null,
+      endDate: null,
+      goals: null,
+    });
+    expect(campaignsRepository.update).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.objectContaining({
+        color: null,
+        description: null,
+        startDate: null,
+        endDate: null,
+        goals: null,
+      })
+    );
+  });
+
   it('rejects create when endDate is not after startDate', async () => {
     const { service, campaignsRepository } = makeService();
     await expect(

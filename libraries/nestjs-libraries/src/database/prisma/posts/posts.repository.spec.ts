@@ -342,6 +342,26 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       expect(posts[0]).not.toHaveProperty('settings');
     });
 
+    it('includes only the campaign colour and flattens it onto each post', async () => {
+      const findMany = vi.fn().mockResolvedValue([
+        { ...basePost, campaign: { color: '#e5484d' } },
+        { ...basePost, id: 'post-2', campaign: null },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      const posts = await repository.getPosts('org-1', query);
+
+      expect(findMany.mock.calls[0][0].select.campaign).toEqual({
+        select: { color: true },
+      });
+      expect(posts.map((post: any) => post.campaignColor)).toEqual([
+        '#e5484d',
+        null,
+      ]);
+      expect(posts[0]).not.toHaveProperty('campaign');
+    });
+
     it('returns a null thumb when there is no usable media path', async () => {
       const repository = repoWith([
         { ...basePost, image: null },
