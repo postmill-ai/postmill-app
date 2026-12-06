@@ -8,7 +8,10 @@ describe('openInDesigner', () => {
     window.sessionStorage.clear();
     window.localStorage.clear();
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('routes a HeyGen avatar render onto the video timeline (avatar → video)', () => {
     const navigate = vi.fn();
@@ -116,8 +119,10 @@ describe('openInDesigner', () => {
   });
 
   it('keeps duration and dimensions in the query fallback without unsafe values', () => {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('full', 'QuotaExceededError');
+    vi.stubGlobal('sessionStorage', {
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      },
     });
     const navigate = vi.fn();
     openInDesigner(
