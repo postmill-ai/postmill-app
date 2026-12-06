@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
@@ -29,6 +29,19 @@ Object.defineProperty(window, 'matchMedia', {
 import { DatePicker } from './date.picker';
 
 describe('DatePicker (composer/calendar date editor)', () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('shows the named user time zone without hovering', () => {
+    window.localStorage.setItem('timezone', 'Asia/Manila');
+    const view = render(
+      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />
+    );
+
+    expect(view.getByText('GMT+8 Manila')).toBeTruthy();
+  });
+
   // Mantine 9 throws "MantineProvider was not found in component tree" when its
   // components render outside a provider — the app tree has none, so the picker
   // popover carries its own. Opening the editor must not crash the page.

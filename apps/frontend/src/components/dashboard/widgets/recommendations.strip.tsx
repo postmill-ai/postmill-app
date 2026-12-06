@@ -8,6 +8,12 @@ import {
 } from '@postmill-ai/frontend/components/analytics/hooks/useRecommendations';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  formatBestTimeSample,
+  formatBestTimeSlot,
+  hasBestTimeSlot,
+} from '@postmill-ai/frontend/components/analytics/best-time.utils';
+import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 const priorityClass = (priority: number) => {
   const base = 'text-[10px] font-semibold px-[6px] py-[2px] rounded-full border';
@@ -30,7 +36,14 @@ export const RecommendationsStrip: FC = () => {
   return (
     <div className="flex flex-col gap-[10px]">
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-[12px]">
-        {items.map((item) => (
+        {items.map((item) => {
+          const bestTime = item.type === 'best_time' ? item.bestTime : undefined;
+          const title = bestTime
+            ? hasBestTimeSlot(bestTime)
+              ? `${t('best_time_to_post', 'Best Time to Post')}: ${formatBestTimeSlot(bestTime, t)}`
+              : t('best_time_not_enough_data', 'Not enough data yet')
+            : item.title;
+          return (
           <div
             key={`${item.type}-${item.title}`}
             className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] flex flex-col gap-[8px]"
@@ -48,11 +61,16 @@ export const RecommendationsStrip: FC = () => {
               </span>
             </div>
             <h3 className="text-[13px] font-semibold text-textColor line-clamp-2">
-              {item.title}
+              {title}
             </h3>
             <p className="text-[11px] text-newTableText leading-relaxed line-clamp-2">
               {item.description}
             </p>
+            {bestTime && (
+              <p className="text-[11px] text-newTableText">
+                {formatBestTimeSample(bestTime.sampleSize, t)} · {getTimezoneLabel()}
+              </p>
+            )}
             <button
               type="button"
               onClick={() => router.push(item.link)}
@@ -61,7 +79,8 @@ export const RecommendationsStrip: FC = () => {
               {item.action}
             </button>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

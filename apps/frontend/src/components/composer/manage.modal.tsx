@@ -43,7 +43,6 @@ import {
   SettingsIcon,
   ChevronDownIcon,
   TrashIcon,
-  DropdownArrowSmallIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { useHasScroll } from '@postmill-ai/frontend/components/ui/is.scroll.hook';
 import { useShortlinkPreference } from '@postmill-ai/frontend/components/settings/shortlink-preference.component';
@@ -56,6 +55,11 @@ import { Button } from '@postmill-ai/react/form/button';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useRouter } from 'next/navigation';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
+import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
+import { BestTimePicker } from '@postmill-ai/frontend/components/launches/helpers/best-time.picker';
+import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/helpers/use.default.post.date';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -77,6 +81,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const fetch = useFetch();
   const ref = useRef(null);
   const existingData = useExistingData();
+  const editingScheduledPost =
+    !!existingData?.integration &&
+    !!existingData?.posts?.[0]?.state &&
+    existingData.posts[0].state !== 'DRAFT';
   const [loading, setLoading] = useState(false);
   const toaster = useToaster();
   const modal = useModals();
@@ -87,6 +95,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const [pendingScheduleType, setPendingScheduleType] = useState<'draft' | 'now' | 'schedule' | 'update' | null>(null);
   const [preflightData, setPreflightData] = useState<PreflightResponse | null>(null);
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
+  const [submitMode, setSubmitMode] = useState<'now' | 'schedule'>('schedule');
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
@@ -168,6 +177,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       internal: state.internal,
     }))
   );
+
+  const selectedIntegrationIds = useMemo(
+    () =>
+      selectedIntegrations
+        .map(({ integration }) => integration.id)
+        .sort(),
+    [selectedIntegrations]
+  );
+  const { data: defaultPostDate } = useDefaultPostDate(
+    !!props.autoDate,
+    selectedIntegrationIds
+  );
+
+  useEffect(() => {
+    if (!props.autoDate || !defaultPostDate?.date || dateUserPicked.current) {
+      return;
+    }
+    setDate(newDayjs(dayjs.utc(defaultPostDate.date)));
+  }, [props.autoDate, defaultPostDate?.date, setDate]);
 
   const pickDate = useCallback(
     (d: dayjs.Dayjs) => {
@@ -1060,54 +1088,55 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 <div>{t('delete_post', 'Delete Post')}</div>
               </button>
             )}
-            <DatePicker onChange={pickDate} date={date} />
-            {!addEditSets && (
-              <div className="group cursor-pointer relative">
-                <button
-                  type="button"
+            {!addEditSets && !dummy && (
+              <OverflowTabs
+                items={[
+                  { key: 'now', label: t('post_now', 'Post now') },
+                  { key: 'schedule', label: t('schedule', 'Schedule') },
+                ]}
+                activeKey={submitMode}
+                onSelect={(key) => setSubmitMode(key as 'now' | 'schedule')}
+                variant="pill"
+                semantics="toolbar"
+                ariaLabel={t('publish_mode', 'Publish mode')}
+                listAriaLabel={t('publish_mode', 'Publish mode')}
+              />
+            )}
+            {(dummy || addEditSets || submitMode === 'schedule') && (
+              <DatePicker onChange={pickDate} date={date} />
+            )}
+            {!addEditSets && !dummy && submitMode === 'schedule' && (
+              <BestTimePicker
+                integrationIds={selectedIntegrationIds}
+                onSelect={pickDate}
+                disabled={loading || locked}
+              />
+            )}
+            {!addEditSets && !dummy && (
+              <>
+                <Button
+                  secondary
                   disabled={
                     selectedIntegrations.length === 0 || loading || locked
                   }
-                  className="relative cursor-pointer disabled:cursor-not-allowed px-[12px] lg:px-[20px] h-[36px] lg:h-[44px] bg-btnSimple justify-center items-center flex gap-[6px] rounded-[8px] text-[13px] lg:text-[15px] font-[600]"
+                  onClick={schedule('draft')}
+                  className="h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px]"
                 >
-                  {loading && (
-                    <div className="absolute left-[50%] top-[50%] translate-y-[-50%] translate-x-[-50%]">
-                      <div className="animate-spin h-[20px] w-[20px] border-4 border-textColor border-t-transparent rounded-full" />
-                    </div>
-                  )}
-                  <div
-                    className={clsx(
-                      'flex items-center gap-[6px]',
-                      loading && 'invisible'
-                    )}
-                  >
-                    {t('save_as', 'Save as')}
-                    <DropdownArrowSmallIcon className="group-hover:rotate-180 text-textColor" />
-                  </div>
-                </button>
-                <div className="hidden group-hover:flex flex-col absolute bottom-full left-0 mb-[8px] w-[200px] bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] gap-[6px] z-300">
-                  <button
-                    type="button"
-                    disabled={
-                      selectedIntegrations.length === 0 || loading || locked
-                    }
-                    onClick={schedule('draft')}
-                    className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 h-[40px] rounded-[6px] bg-btnSimple hover:bg-boxHover flex justify-center items-center text-[14px] font-[600]"
-                  >
-                    {t('save_as_draft', 'Save as draft')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      selectedIntegrations.length === 0 || loading || locked
-                    }
-                    onClick={saveAsTemplate}
-                    className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 h-[40px] rounded-[6px] bg-btnSimple hover:bg-boxHover flex justify-center items-center text-[14px] font-[600]"
-                  >
-                    {t('save_as_template', 'Save as Template')}
-                  </button>
-                </div>
-              </div>
+                  {t('save_draft', 'Save draft')}
+                </Button>
+                {selectedIntegrations.length > 0 && !loading && !locked && (
+                  <KebabMenu
+                    ariaLabel={t('more_save_options', 'More save options')}
+                    size={36}
+                    items={[
+                      {
+                        label: t('save_as_template', 'Save as Template'),
+                        onClick: () => void saveAsTemplate(),
+                      },
+                    ]}
+                  />
+                )}
+              </>
             )}
             {addEditSets && (
               <button
@@ -1121,56 +1150,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               </button>
             )}
             {!addEditSets && (
-              <div className="group cursor-pointer relative w-full lg:w-auto">
-                <button
-                  disabled={
-                    selectedIntegrations.length === 0 || loading || locked
-                  }
-                  onClick={schedule('schedule')}
-                  className="text-white relative w-full lg:min-w-[180px] btnSub disabled:cursor-not-allowed disabled:opacity-80 outline-hidden gap-[8px] flex justify-center items-center h-[38px] lg:h-[44px] rounded-[8px] bg-[#2B5CD3] ps-[14px] lg:ps-[20px] pe-[12px] lg:pe-[16px]"
-                >
-                  {loading && (
-                    <div className="absolute left-[50%] top-[50%] translate-y-[-50%] translate-x-[-50%]">
-                      <div className="animate-spin h-[20px] w-[20px] border-4 border-white border-t-transparent rounded-full" />
-                    </div>
-                  )}
-                  <div
-                    className={clsx(
-                      'text-[13px] lg:text-[15px] font-[600]',
-                      loading && 'invisible'
-                    )}
-                  >
-                    {selectedIntegrations.length === 0
-                      ? t('select_a_channel', 'Select a Channel')
-                      : dummy
-                      ? t('create_output', 'Create output')
-                      : !existingData?.integration
-                      ? t('add_to_calendar', 'Add to Calendar')
-                      : existingData?.posts?.[0]?.state === 'DRAFT'
-                      ? t('schedule', 'Schedule')
-                      : t('update', 'Update')}
-                  </div>
-                  {!dummy && (
-                    <div className="flex justify-center items-center h-[20px] w-[20px] pt-[4px] arrow-change">
-                      <DropdownArrowSmallIcon className="group-hover:rotate-180 text-white" />
-                    </div>
-                  )}
-                </button>
-
-                {!dummy && (
-                  <button
-                    onClick={schedule('now')}
-                    disabled={
-                      selectedIntegrations.length === 0 || loading || locked
-                    }
-                    className="rounded-[8px] z-300 disabled:cursor-not-allowed disabled:opacity-80 hidden group-hover:flex absolute bottom-full left-[-12px] p-[12px] w-[206px] bg-newBgColorInner"
-                  >
-                    <div className="text-white rounded-[8px] bg-[#2b5cd3] h-[44px] w-full flex justify-center items-center post-now">
-                      {t('post_now', 'Post now')}
-                    </div>
-                  </button>
-                )}
-              </div>
+              <Button
+                data-testid="composer-primary-action"
+                loading={loading}
+                disabled={
+                  selectedIntegrations.length === 0 || loading || locked
+                }
+                onClick={schedule(dummy ? 'schedule' : submitMode)}
+                className="w-full lg:w-auto lg:min-w-[160px] h-[38px] lg:h-[44px] px-[16px] text-[13px] lg:text-[15px] font-[600]"
+              >
+                {selectedIntegrations.length === 0
+                  ? t('select_a_channel', 'Select a Channel')
+                  : dummy
+                  ? t('create_output', 'Create output')
+                  : submitMode === 'now'
+                  ? t('post_now', 'Post now')
+                  : editingScheduledPost
+                  ? t('update', 'Update')
+                  : t('schedule_post', 'Schedule post')}
+              </Button>
             )}
           </div>
         </div>

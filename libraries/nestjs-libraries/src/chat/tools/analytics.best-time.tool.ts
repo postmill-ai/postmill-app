@@ -31,6 +31,10 @@ export class AnalyticsBestTimeTool implements AgentToolInterface {
           .array(z.string())
           .optional()
           .describe('Optional channel/integration ids to restrict the analysis'),
+        tz: z
+          .string()
+          .optional()
+          .describe('Optional IANA time zone used to bucket posting times'),
       }),
       outputSchema: z.object({
         bestSlots: z.array(
@@ -38,8 +42,11 @@ export class AnalyticsBestTimeTool implements AgentToolInterface {
             day: z.number().describe('Day of week (0 = Sunday, 6 = Saturday)'),
             hour: z.number().describe('Hour of day (0-23)'),
             avgEngagement: z.number(),
+            postCount: z.number().optional(),
+            confidence: z.enum(['high', 'medium', 'low', 'none']).optional(),
           })
         ),
+        tz: z.string().nullable().optional(),
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
@@ -48,10 +55,11 @@ export class AnalyticsBestTimeTool implements AgentToolInterface {
 
         const result = await this._analyticsService.getBestTimeData(
           org.id,
-          inputData.integrationIds
+          inputData.integrationIds,
+          inputData.tz
         );
 
-        return { bestSlots: result.bestSlots };
+        return { bestSlots: result.bestSlots, tz: result.tz };
       },
     });
   }

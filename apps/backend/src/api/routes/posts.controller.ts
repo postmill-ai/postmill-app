@@ -39,6 +39,7 @@ import { SetPostColorDto } from '@postmill-ai/nestjs-libraries/dtos/posts/set.po
 import { ShortlinkActiveDto } from '@postmill-ai/nestjs-libraries/dtos/posts/shortlink-active.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { ChangePostDateDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change-post-date.dto';
+import { FindSlotDto } from '@postmill-ai/nestjs-libraries/dtos/posts/find-slot.dto';
 import { Throttle } from '@nestjs/throttler';
 import {
   AuthorizationActions,
@@ -185,16 +186,35 @@ export class PostsController {
   }
 
   @Get('/find-slot')
-  async findSlot(@GetOrgFromRequest() org: Organization) {
-    return { date: await this._postsService.findFreeDateTime(org.id) };
+  async findSlot(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: FindSlotDto
+  ) {
+    const integrationIds = query.integrations
+      ?.split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds:
+          query.integrations === undefined ? undefined : integrationIds,
+        timezone: query.tz,
+      }),
+    };
   }
 
   @Get('/find-slot/:id')
   async findSlotIntegration(
     @GetOrgFromRequest() org: Organization,
-    @Param('id') id?: string
+    @Param('id') id: string,
+    @Query('tz') timezone?: string
   ) {
-    return { date: await this._postsService.findFreeDateTime(org.id, id) };
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds: [id],
+        timezone,
+      }),
+    };
   }
 
   @Get('/list')

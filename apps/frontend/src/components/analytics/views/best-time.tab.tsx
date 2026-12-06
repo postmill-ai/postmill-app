@@ -7,6 +7,15 @@ import { heatmapColor } from '../kit/palette';
 import { TabSkeleton, EmptyState } from '../kit/states';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import {
+  formatBestTimeSample,
+  formatBestTimeCompactHour,
+  formatBestTimeHour,
+  formatBestTimeSlot,
+  hasEnoughBestTimeData,
+} from '../best-time.utils';
+import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 
 interface BestTimeTabProps {
   integrations?: string[];
@@ -41,12 +50,19 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
     () => (data?.heatmap || []).reduce((sum, e) => sum + (e.postCount || 0), 0),
     [data]
   );
+  const supportedSlots = useMemo(
+    () => (data?.bestSlots || []).filter(hasEnoughBestTimeData),
+    [data?.bestSlots]
+  );
 
   if (isLoading) {
     return <TabSkeleton variant="chart" />;
   }
 
-  if (!data?.heatmap?.length) {
+  if (
+    !data?.heatmap?.length ||
+    data.heatmap.every((entry) => entry.avgEngagement === 0)
+  ) {
     return (
       <EmptyState
         title={t('best_time_empty_title', 'No data available yet')}
@@ -59,13 +75,19 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
   }
 
   const maxAvg = Math.max(...data.heatmap.map((e) => e.avgEngagement), 1);
+  const usTime = isUSCitizen();
 
   return (
     <div className="p-[24px] mobile:p-[16px]">
       <div className="flex items-center justify-between gap-[12px] flex-wrap mb-[8px]">
-        <h2 className="text-[18px] font-semibold">
-          {t('best_time_to_post', 'Best Time to Post')}
-        </h2>
+        <div className="flex items-baseline gap-[8px] flex-wrap">
+          <h2 className="text-[18px] font-semibold">
+            {t('best_time_to_post', 'Best Time to Post')}
+          </h2>
+          <span className="text-[12px] text-newTableText">
+            {getTimezoneLabel()}
+          </span>
+        </div>
         {channelOptions.length > 1 && (
           <select
             value={channel}
@@ -84,18 +106,18 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
       </div>
 
       <p className="text-[12px] text-newTableText mb-[16px]">
-        {t('best_time_sample', 'Based on {{count}} posts', { count: totalPosts })}
+        {formatBestTimeSample(totalPosts, t)}
       </p>
 
       <div className="overflow-x-auto">
         <div className="grid grid-cols-[40px_repeat(24,1fr)] md:grid-cols-[60px_repeat(24,1fr)] gap-[2px] min-w-[560px] md:min-w-[800px]">
           <div className="text-[11px] text-newTableText font-medium" />
-          {HOUR_LABELS.map((label) => (
+          {HOUR_LABELS.map((label, hour) => (
             <div
               key={label.key}
-              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium"
+              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium whitespace-nowrap overflow-hidden"
             >
-              {t(label.key, label.fallback)}
+              {usTime ? t(label.key, label.fallback) : formatBestTimeCompactHour(hour)}
             </div>
           ))}
 
@@ -120,7 +142,8 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                           lowConfidence ? 'opacity-40' : ''
                         }`}
                         style={ratio > 0 ? { backgroundColor: heatmapColor(ratio) } : undefined}
-                        title={t(
+                        data-tooltip-id="tooltip"
+                        data-tooltip-content={t(
                           'heatmap_cell_tooltip',
                           '{{day}} {{hour}}: {{avg}} avg engagement ({{count}} posts)',
                           {
@@ -128,10 +151,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                               DAY_LABELS[de.day].key,
                               DAY_LABELS[de.day].fallback,
                             ),
-                            hour: t(
-                              HOUR_LABELS[de.hour].key,
-                              HOUR_LABELS[de.hour].fallback,
-                            ),
+                            hour: formatBestTimeHour(de.hour),
                             avg: de.avgEngagement,
                             count: de.postCount,
                           }
@@ -147,13 +167,13 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
         </div>
       </div>
 
-      {data.bestSlots?.length > 0 && (
+      {supportedSlots.length > 0 && (
         <div className="mt-[24px]">
           <h3 className="text-[14px] font-medium mb-[8px]">
             {t('top_slots', 'Top Posting Slots')}
           </h3>
           <div className="flex flex-wrap gap-[8px]">
-            {data.bestSlots.map((slot) => {
+            {supportedSlots.map((slot) => {
               const low = slot.confidence
                 ? slot.confidence === 'low' || slot.confidence === 'none'
                 : (slot.postCount ?? 0) < 3;
@@ -167,13 +187,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                   }`}
                 >
                   <span className="font-medium">
-                    {t(DAY_LABELS[slot.day].key, DAY_LABELS[slot.day].fallback)}
-                  </span>{' '}
-                  <span>
-                    {t(
-                      HOUR_LABELS[slot.hour].key,
-                      HOUR_LABELS[slot.hour].fallback,
-                    )}
+                    {formatBestTimeSlot(slot, t)}
                   </span>
                   <span className="text-newTableText ml-[4px]">
                     {t('slot_avg_engagement', '({{avg}} avg)', {
@@ -182,9 +196,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                   </span>
                   {slot.postCount != null && (
                     <span className="text-newTableText ml-[4px]">
-                      {t('best_time_slot_sample', '· {{count}} posts', {
-                        count: slot.postCount,
-                      })}
+                      · {formatBestTimeSample(slot.postCount, t)}
                     </span>
                   )}
                   {low && (
@@ -197,6 +209,11 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
             })}
           </div>
         </div>
+      )}
+      {supportedSlots.length === 0 && (
+        <p className="mt-[16px] text-[13px] text-newTableText">
+          {t('best_time_not_enough_data', 'Not enough data yet')}
+        </p>
       )}
     </div>
   );

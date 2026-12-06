@@ -452,7 +452,8 @@ export class AnalyticsRepository {
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: dateThreshold },
+        state: 'PUBLISHED',
+        publishDate: { gte: dateThreshold, lte: new Date() },
         deletedAt: null,
       },
       select: {

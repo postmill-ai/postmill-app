@@ -34,6 +34,7 @@ describe('AnalyticsBestTimeTool', () => {
 
     expect(analyticsService.getBestTimeData).toHaveBeenCalledWith(
       'org-test-1',
+      undefined,
       undefined
     );
     expect(res.bestSlots).toEqual([
@@ -52,8 +53,31 @@ describe('AnalyticsBestTimeTool', () => {
 
     expect(analyticsService.getBestTimeData).toHaveBeenCalledWith(
       'org-test-1',
-      ['int-1']
+      ['int-1'],
+      undefined
     );
+  });
+
+  it('passes the requested time zone and returns the effective zone', async () => {
+    analyticsService.getBestTimeData.mockResolvedValue({
+      heatmap: [],
+      bestSlots: [],
+      tz: 'Asia/Manila',
+    });
+
+    const res = await executeTool(tool, {
+      inputData: { tz: 'Asia/Manila' },
+      organization: makeOrganization(),
+      user: makeUser(),
+      access: { mode: 'user' },
+    });
+
+    expect(analyticsService.getBestTimeData).toHaveBeenCalledWith(
+      'org-test-1',
+      undefined,
+      'Asia/Manila'
+    );
+    expect(res.tz).toBe('Asia/Manila');
   });
 
   it('requires read access', async () => {

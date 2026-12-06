@@ -178,7 +178,11 @@ export class PublicIntegrationsController {
     @Param('id') id?: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    return { date: await this._postsService.findFreeDateTime(org.id, id) };
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds: id ? [id] : undefined,
+      }),
+    };
   }
 
   @Get('/posts')

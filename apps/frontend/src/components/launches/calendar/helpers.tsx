@@ -247,8 +247,6 @@ export const usePostActions = (onMutate?: () => void) => {
       };
 
       const data = await (await fetch(`/posts/group/${post.group}`)).json();
-      const date = (await (await fetch('/posts/find-slot')).json()).date;
-      const publishDate = dayjs.utc(date).local();
       modal.openModal({
         id: 'add-edit-modal',
         closeOnClickOutside: false,
@@ -278,7 +276,6 @@ export const usePostActions = (onMutate?: () => void) => {
               reopenModal={() => router.push(`/posts/post/${post.group}`)}
               mutate={mutate}
               integrations={integrations}
-              date={publishDate}
             />
           </Fragment>
         ),
