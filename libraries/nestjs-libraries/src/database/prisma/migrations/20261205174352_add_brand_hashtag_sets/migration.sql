@@ -12,6 +12,9 @@ CREATE TABLE "BrandHashtagSet" (
 );
 
 -- CreateIndex
+CREATE UNIQUE INDEX "BrandHashtagSet_brandProfileId_name_key" ON "BrandHashtagSet"("brandProfileId", "name");
+
+-- CreateIndex
 CREATE INDEX "BrandHashtagSet_organizationId_brandProfileId_idx" ON "BrandHashtagSet"("organizationId", "brandProfileId");
 
 -- AddForeignKey

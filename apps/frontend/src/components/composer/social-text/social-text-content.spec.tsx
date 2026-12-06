@@ -16,6 +16,15 @@ describe('SocialTextContent', () => {
     expect(content).toBe('<p>#Launch @team https://example.com/a#part</p>');
   });
 
+  it('does not colour numeric hashtags or hex colors', () => {
+    const { container } = render(
+      <SocialTextContent content={'<p>#42 #fff #1 #launch</p>'} />
+    );
+    expect(container.querySelectorAll('.preview-social-hashtag')).toHaveLength(1);
+    expect(container.querySelector('.preview-social-hashtag')?.textContent).toBe('#launch');
+    expect(container.textContent).toBe('#42 #fff #1 #launch');
+  });
+
   it('keeps sanitization authoritative and preserves existing markup', () => {
     const { container } = render(
       <SocialTextContent content={'<p><strong>#Safe</strong><script>alert(1)</script></p>'} />

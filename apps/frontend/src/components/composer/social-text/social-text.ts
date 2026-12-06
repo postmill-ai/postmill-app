@@ -1,10 +1,18 @@
 import {
   hashtagsToText,
+  isValidHashtag,
+  MAX_HASHTAG_SETS_PER_BRAND,
   normalizeHashtags,
   parseHashtags,
 } from '@postmill-ai/helpers/utils/hashtags';
 
-export { hashtagsToText, normalizeHashtags, parseHashtags };
+export {
+  hashtagsToText,
+  isValidHashtag,
+  MAX_HASHTAG_SETS_PER_BRAND,
+  normalizeHashtags,
+  parseHashtags,
+};
 
 export type SocialTextTokenKind = 'hashtag' | 'mention' | 'url';
 
@@ -30,6 +38,7 @@ export const findSocialTextTokens = (text: string): SocialTextToken[] => {
         ? 'hashtag'
         : 'mention';
     const token = kind === 'url' ? trimUrl(value) : value;
+    if (kind === 'hashtag' && !isValidHashtag(token)) continue;
     if (token) {
       tokens.push({ index: match.index ?? 0, text: token, kind });
     }

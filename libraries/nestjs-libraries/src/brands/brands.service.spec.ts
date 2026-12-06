@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BrandsService } from './brands.service';
+import { MAX_HASHTAG_SETS_PER_BRAND } from '@postmill-ai/helpers/utils/hashtags';
 
 interface MockBrandsRepository {
   getBrands: ReturnType<typeof vi.fn>;
@@ -12,6 +13,7 @@ interface MockBrandsRepository {
   deleteBrand: ReturnType<typeof vi.fn>;
   setBrandAsDefault: ReturnType<typeof vi.fn>;
   listHashtagSets: ReturnType<typeof vi.fn>;
+  countHashtagSets: ReturnType<typeof vi.fn>;
   createHashtagSet: ReturnType<typeof vi.fn>;
   updateHashtagSet: ReturnType<typeof vi.fn>;
   deleteHashtagSet: ReturnType<typeof vi.fn>;
@@ -33,6 +35,7 @@ describe('BrandsService', () => {
       deleteBrand: vi.fn(),
       setBrandAsDefault: vi.fn(),
       listHashtagSets: vi.fn(),
+      countHashtagSets: vi.fn().mockResolvedValue(0),
       createHashtagSet: vi.fn(),
       updateHashtagSet: vi.fn(),
       deleteHashtagSet: vi.fn(),
@@ -242,6 +245,35 @@ describe('BrandsService', () => {
       await expect(service.createHashtagSet('org-1', 'foreign', { name: 'Set', hashtags: ['one'] }))
         .rejects.toMatchObject({ status: 404 });
       expect(repository.createHashtagSet).not.toHaveBeenCalled();
+    });
+
+    it('rejects creation at the per-brand cap', async () => {
+      repository.countHashtagSets.mockResolvedValue(MAX_HASHTAG_SETS_PER_BRAND);
+      await expect(
+        service.createHashtagSet('org-1', 'brand-1', {
+          name: 'Too many',
+          hashtags: ['one'],
+        })
+      ).rejects.toMatchObject({ status: 400 });
+      expect(repository.createHashtagSet).not.toHaveBeenCalled();
+    });
+
+    it('maps duplicate-name races to readable conflicts on create and update', async () => {
+      repository.createHashtagSet.mockRejectedValue({ code: 'P2002' });
+      await expect(
+        service.createHashtagSet('org-1', 'brand-1', {
+          name: 'Launch',
+          hashtags: ['one'],
+        })
+      ).rejects.toMatchObject({ status: 409 });
+
+      repository.updateHashtagSet.mockRejectedValue({ code: 'P2002' });
+      await expect(
+        service.updateHashtagSet('org-1', 'brand-1', 'set-1', {
+          name: 'Launch',
+          hashtags: ['one'],
+        })
+      ).rejects.toMatchObject({ status: 409 });
     });
 
     it('returns not-found for a missing or foreign set on update and delete', async () => {

@@ -9,6 +9,11 @@ vi.mock('@postmill-ai/nestjs-libraries/brands/brands.service', () => ({
 
 import { BrandsController, HashtagSetDto, UpdateBrandDto } from './brands.controller';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import type { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 
 const org = { id: 'org-1' } as unknown as Organization;
@@ -64,7 +69,7 @@ describe('BrandsController', () => {
         [BrandsController.prototype.update, 'update'],
         [BrandsController.prototype.delete, 'delete'],
         [BrandsController.prototype.setDefault, 'update'],
-        [BrandsController.prototype.createHashtagSet, 'create'],
+        [BrandsController.prototype.createHashtagSet, 'update'],
         [BrandsController.prototype.updateHashtagSet, 'update'],
         [BrandsController.prototype.deleteHashtagSet, 'delete'],
       ] as const;
@@ -74,6 +79,18 @@ describe('BrandsController', () => {
           action,
         });
       }
+    });
+
+    it('uses the at-cap-safe Update billing action for hashtag set creation', () => {
+      expect(
+        Reflect.getMetadata(
+          CHECK_POLICIES_KEY,
+          BrandsController.prototype.createHashtagSet
+        )
+      ).toEqual([[AuthorizationActions.Update, Sections.BRANDS]]);
+      expect(
+        Reflect.getMetadata(CHECK_POLICIES_KEY, BrandsController.prototype.create)
+      ).toEqual([[AuthorizationActions.Create, Sections.BRANDS]]);
     });
   });
 

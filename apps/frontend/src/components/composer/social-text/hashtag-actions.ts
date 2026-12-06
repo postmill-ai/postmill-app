@@ -12,8 +12,31 @@ export interface TrailingHashtagRange {
   hashtags: string[];
 }
 
-const TRAILING_HASHTAGS = /(?:^|\s)(#[\p{L}\p{N}_]+(?:\s+#[\p{L}\p{N}_]+)*)\s*$/u;
-const ONLY_HASHTAGS = /^\s*#[\p{L}\p{N}_]+(?:\s+#[\p{L}\p{N}_]+)*\s*$/u;
+interface ChannelIdentity {
+  integration: { id: string };
+}
+
+export const getEditorPlatform = (
+  current: string | undefined,
+  selected: { integration: { identifier: string } }[]
+) => current || (selected.length === 1 ? selected[0].integration.identifier : 'global');
+
+export const getFirstCommentTargets = <T extends ChannelIdentity>(
+  current: string,
+  selected: T[],
+  overrides: ChannelIdentity[]
+) => {
+  if (current !== 'global') {
+    return selected.filter((item) => item.integration.id === current);
+  }
+
+  const overridden = new Set(overrides.map((item) => item.integration.id));
+  return selected.filter((item) => !overridden.has(item.integration.id));
+};
+
+const HASHTAG = String.raw`#(?!(?:\p{N}+|[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})(?:\s|$))[\p{L}_][\p{L}\p{N}_]*`;
+const TRAILING_HASHTAGS = new RegExp(`(?:^|\\s)(${HASHTAG}(?:\\s+${HASHTAG})*)\\s*$`, 'iu');
+const ONLY_HASHTAGS = new RegExp(`^\\s*${HASHTAG}(?:\\s+${HASHTAG})*\\s*$`, 'iu');
 
 export const getTrailingHashtagRange = (
   doc: Node
@@ -94,7 +117,27 @@ export const moveTrailingHashtagsToComment = (
   if (!range) return null;
 
   const hashtags = hashtagsToText(range.hashtags);
-  if (!editor.chain().deleteRange(range).focus('end').run()) return null;
+  const moved = editor
+    .chain()
+    .deleteRange(range)
+    .command(({ state, tr }) => {
+      const doc = state.doc;
+      let index = doc.childCount - 1;
+      let from = doc.content.size;
+      while (index >= 0) {
+        const node = doc.child(index);
+        if (node.type.name !== 'paragraph' || node.content.size !== 0) break;
+        from -= node.nodeSize;
+        index -= 1;
+      }
+      if (from < doc.content.size) {
+        tr.delete(from, doc.content.size);
+      }
+      return true;
+    })
+    .focus('end')
+    .run();
+  if (!moved) return null;
 
   return {
     hashtags: normalizeHashtags(range.hashtags),

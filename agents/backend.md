@@ -203,7 +203,9 @@ Invariants:
 ## Brand Kits and Knowledge
 
 - `AIBrandProfile` is the Brand Kit store. Named reusable hashtag sets live separately in
-  `BrandHashtagSet` and are managed through `/brands/:id/hashtag-sets` with `brands` RBAC. Every
+  `BrandHashtagSet` and are managed through `/brands/:id/hashtag-sets`. Reads use `brands:read`,
+  create/update use `brands:update`, and delete uses `brands:delete`; set creation uses the at-cap-safe
+  brand Update billing action. Names are unique per brand, with at most 100 sets per brand. Every
   read/write is scoped by both organization and brand; deleting a brand cascades to its sets.
   `BrandsService` and `brands/brand-kit.ts`
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve

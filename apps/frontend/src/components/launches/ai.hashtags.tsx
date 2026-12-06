@@ -28,6 +28,7 @@ import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-mo
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import {
   hashtagsToText,
+  MAX_HASHTAG_SETS_PER_BRAND,
   normalizeHashtags,
   parseHashtags,
 } from '@postmill-ai/frontend/components/composer/social-text/social-text';
@@ -48,17 +49,21 @@ const platforms = [
 ] as const;
 
 const initialPlatform = (identifier?: string) => {
-  const normalized = identifier === 'x' ? 'twitter' : identifier;
-  return platforms.some(([, value]) => value === normalized)
-    ? normalized!
-    : 'instagram';
+  if (!identifier || identifier === 'global') return 'instagram';
+  if (identifier === 'x') return 'twitter';
+  if (identifier === 'linkedin-page') return 'linkedin';
+  return identifier;
 };
+
+interface FirstCommentMoveResult {
+  channels: string[];
+}
 
 interface HashtagsProps {
   content?: string;
   platform?: string;
   onSelect: (hashtags: string[]) => void;
-  onMoveToFirstComment?: () => boolean;
+  onMoveToFirstComment?: () => FirstCommentMoveResult | false;
   moveDisabledReason?: string;
 }
 
@@ -96,13 +101,13 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
   const [hashtags, setHashtags] = useState<string[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState<any>(null);
+  const [movedChannels, setMovedChannels] = useState<string[]>([]);
+  const autoGenerateStarted = useRef(false);
 
   const manualHashtags = useMemo(
     () => parseHashtags(manualValue),
     [manualValue]
   );
-  const canCreate =
-    !permissions.isResolved || permissions.hasPermission('brands', 'create');
   const canUpdate =
     !permissions.isResolved || permissions.hasPermission('brands', 'update');
   const canDelete =
@@ -133,7 +138,7 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
     });
   };
 
-  const generateHashtags = async () => {
+  const generateHashtags = useCallback(async () => {
     if (!content.trim()) {
       toaster.show(t('please_enter_content', 'Please enter some content'), 'warning');
       return;
@@ -157,18 +162,58 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
         return;
       }
       const data = await res.json();
-      setHashtags(normalizeHashtags(data.hashtags || []));
+      const suggestions = normalizeHashtags(data.hashtags || []);
+      setHashtags(suggestions);
+      setSelected(new Set(suggestions));
     } catch {
       setError(t('network_error_please_try_again', 'Network error — please try again'));
     } finally {
       setLoading(false);
     }
-  };
+  }, [content, fetch, selectedPlatform, t, toaster]);
+
+  useEffect(() => {
+    if (
+      autoGenerateStarted.current ||
+      aiActive !== true ||
+      !initialContent.trim()
+    ) {
+      return;
+    }
+    autoGenerateStarted.current = true;
+    void generateHashtags();
+  }, [aiActive, generateHashtags, initialContent]);
 
   const saveSet = async () => {
     if (!brandId || !setName.trim() || !manualHashtags.length) {
       toaster.show(
         t('saved_set_requires_name_and_tags', 'Enter a set name and at least one valid hashtag'),
+        'warning'
+      );
+      return;
+    }
+
+    const normalizedSetName = setName.trim();
+    if (
+      savedSets?.some(
+        (set) => set.name === normalizedSetName && set.id !== editingSetId
+      )
+    ) {
+      toaster.show(
+        t('hashtag_set_name_exists', 'A saved set with this name already exists'),
+        'warning'
+      );
+      return;
+    }
+    if (
+      !editingSetId &&
+      (savedSets?.length || 0) >= MAX_HASHTAG_SETS_PER_BRAND
+    ) {
+      toaster.show(
+        t(
+          'hashtag_set_limit_reached',
+          `A brand can have at most ${MAX_HASHTAG_SETS_PER_BRAND} saved sets`
+        ),
         'warning'
       );
       return;
@@ -182,14 +227,19 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
       const res = await fetch(url, {
         method: editingSetId ? 'PUT' : 'POST',
         body: JSON.stringify({
-          name: setName.trim(),
+          name: normalizedSetName,
           hashtags: manualHashtags,
         }),
       });
       if (!res.ok) {
+        const result = await res.json().catch(() => null);
+        if (res.status === 409) {
+          throw new Error(
+            t('hashtag_set_name_exists', 'A saved set with this name already exists')
+          );
+        }
         throw new Error(
-          (await res.json().catch(() => null))?.message ||
-            t('failed_to_save_hashtag_set', 'Failed to save hashtag set')
+          result?.message || t('failed_to_save_hashtag_set', 'Failed to save hashtag set')
         );
       }
       await refreshSavedSets();
@@ -219,7 +269,10 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
     if (
       !(await decision.open({
         title: t('delete_hashtag_set', 'Delete hashtag set?'),
-        description: t('delete_hashtag_set_description', 'Delete “{{name}}”? This cannot be undone.', { name: set.name }),
+        description: t('delete_hashtag_set_description', 'Delete “{{name}}”? This cannot be undone.', {
+          name: set.name,
+          interpolation: { escapeValue: false },
+        }),
         approveLabel: t('delete', 'Delete'),
       }))
     ) {
@@ -261,7 +314,8 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
               data-tooltip-id="tooltip"
               data-tooltip-content={moveDisabledReason}
               onClick={() => {
-                if (onMoveToFirstComment()) close();
+                const result = onMoveToFirstComment();
+                if (result) setMovedChannels(result.channels);
               }}
             >
               {t('move_to_first_comment', 'Move to first comment')}
@@ -270,6 +324,18 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
         </div>
         {moveDisabledReason && (
           <div className="text-[12px] text-newTableText">{moveDisabledReason}</div>
+        )}
+        {!!movedChannels.length && (
+          <div role="status" className="text-[12px] text-newTableText">
+            {t(
+              'hashtags_moved_destination',
+              'Added to First comment settings for: {{channels}}',
+              {
+                channels: movedChannels.join(', '),
+                interpolation: { escapeValue: false },
+              }
+            )}
+          </div>
         )}
       </section>
 
@@ -300,7 +366,7 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
                 ))}
               </div>
             )}
-            {(editingSetId ? canUpdate : canCreate) && (
+            {canUpdate && (
               <div className="flex flex-col gap-[8px]">
                 <Input
                   disableForm
@@ -332,7 +398,14 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
         {aiActive === false ? (
           <div className="text-[12px] text-newTableText">
             {t('no_ai_provider_for_hashtags', 'No AI provider is connected. Manual tags and saved sets are still available.')}{' '}
-            <a href={AI_SETUP_HREF} className="text-btnPrimaryAccent hover:underline">{t('connect_ai_provider', 'Connect an AI provider')}</a>
+            <a
+              href={AI_SETUP_HREF}
+              target="_blank"
+              rel="noreferrer"
+              className="text-btnPrimaryAccent hover:underline"
+            >
+              {t('connect_ai_provider', 'Connect an AI provider')}
+            </a>
           </div>
         ) : (
           <>
@@ -352,7 +425,12 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
               value={selectedPlatform}
               onChange={(event) => setSelectedPlatform(event.target.value)}
             >
-              {platforms.map(([label, value]) => <option key={value} value={value}>{label}</option>)}
+              {(platforms.some(([, value]) => value === selectedPlatform)
+                ? platforms
+                : [...platforms, [selectedPlatform, selectedPlatform] as const]
+              ).map(([label, value]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
             </Select>
             <Button loading={loading} disabled={aiActive !== true} onClick={generateHashtags}>
               {t('generate_hashtags', 'Generate Hashtags')}
@@ -442,7 +520,15 @@ export const AiHashtags: FC<HashtagsProps> = (props) => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') close();
     };
-    const onReflow = () => setOpen(false);
+    const onReflow = (event: Event) => {
+      if (
+        event.target instanceof Node &&
+        popoverRef.current?.contains(event.target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     window.addEventListener('resize', onReflow);

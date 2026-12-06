@@ -193,8 +193,8 @@ export class BrandsController {
   }
 
   @Post('/:id/hashtag-sets')
-  @RequirePermission('brands', 'create')
-  @CheckPolicies([AuthorizationActions.Create, Sections.BRANDS])
+  @RequirePermission('brands', 'update')
+  @CheckPolicies([AuthorizationActions.Update, Sections.BRANDS])
   createHashtagSet(
     @GetOrgFromRequest() org: Organization,
     @Param('id', ParseCuidPipe) id: string,

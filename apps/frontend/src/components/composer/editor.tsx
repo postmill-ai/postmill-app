@@ -82,6 +82,8 @@ import { SocialTextDecoration } from '@postmill-ai/frontend/components/composer/
 import { AiHashtags } from '@postmill-ai/frontend/components/launches/ai.hashtags';
 import {
   appendHashtagsToComment,
+  getEditorPlatform,
+  getFirstCommentTargets,
   insertHashtagsAtEnd,
   moveTrailingHashtagsToComment,
 } from '@postmill-ai/frontend/components/composer/social-text/hashtag-actions';
@@ -150,6 +152,7 @@ export const EditorWrapper: FC<{
     setInternalValue,
     setInternalDelay,
     setGlobalDelay,
+    internalOverrides,
     internalFromAll,
     totalChars,
     postComment,
@@ -163,6 +166,7 @@ export const EditorWrapper: FC<{
   } = useLaunchStore(
     useShallow((state) => ({
       internal: state.internal.find((p) => p.integration.id === state.current),
+      internalOverrides: state.internal,
       internalFromAll: state.integrations.find((p) => p.id === state.current),
       global: state.global,
       comments: state.comments,
@@ -199,14 +203,17 @@ export const EditorWrapper: FC<{
   const existingData = useExistingData();
   const [mountKey, setMountKey] = useState(0);
   const firstCommentTargets = useMemo(
-    () =>
-      current === 'global'
-        ? selectedIntegration
-        : selectedIntegration.filter((item) => item.integration.id === current),
-    [current, selectedIntegration]
+    () => getFirstCommentTargets(current, selectedIntegration, internalOverrides),
+    [current, selectedIntegration, internalOverrides]
   );
   const moveDisabledReason = useMemo(() => {
     if (!firstCommentTargets.length) {
+      if (current === 'global' && selectedIntegration.length) {
+        return t(
+          'first_comment_overridden_channels',
+          'Move hashtags for channels with separately edited captions from their own editors.'
+        );
+      }
       return t(
         'select_channel_for_first_comment',
         'Select a channel that supports first comments to use this action.'
@@ -220,11 +227,14 @@ export const EditorWrapper: FC<{
       return t(
         'first_comment_unsupported_channels',
         'First comments are not supported for: {{channels}}',
-        { channels: unsupported.map((item) => item.integration.name).join(', ') }
+        {
+          channels: unsupported.map((item) => item.integration.name).join(', '),
+          interpolation: { escapeValue: false },
+        }
       );
     }
     return undefined;
-  }, [firstCommentTargets, t]);
+  }, [current, firstCommentTargets, selectedIntegration.length, t]);
 
   const canEdit = useMemo(() => {
     return current === 'global' || !!internal;
@@ -480,7 +490,10 @@ export const EditorWrapper: FC<{
                 setImages={changeImages(index)}
                 autoComplete={canEdit}
                 validateChars={true}
-                identifier={internalFromAll?.identifier || 'global'}
+                identifier={getEditorPlatform(
+                  internalFromAll?.identifier,
+                  selectedIntegration
+                )}
                 totalChars={totalChars}
                 appendImages={appendImages(index)}
                 dummy={dummy}
@@ -785,7 +798,9 @@ export const Editor: FC<{
       );
     });
     toaster.show(t('hashtags_moved', 'Hashtags moved to first comment'), 'success');
-    return true;
+    return {
+      channels: firstCommentTargets.map((target) => target.integration.name),
+    };
   }, [editorInstance, props.firstCommentTargets, t, toaster]);
 
   return (

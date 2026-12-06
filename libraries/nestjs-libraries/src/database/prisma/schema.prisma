@@ -1603,6 +1603,7 @@ model BrandHashtagSet {
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   brandProfile   AIBrandProfile @relation(fields: [brandProfileId], references: [id], onDelete: Cascade)
 
+  @@unique([brandProfileId, name])
   @@index([organizationId, brandProfileId])
 }
 

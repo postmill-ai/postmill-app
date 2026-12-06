@@ -115,6 +115,12 @@ export class BrandsRepository {
     });
   }
 
+  countHashtagSets(organizationId: string, brandProfileId: string) {
+    return this._brandHashtagSet.model.brandHashtagSet.count({
+      where: { organizationId, brandProfileId },
+    });
+  }
+
   createHashtagSet(
     organizationId: string,
     brandProfileId: string,

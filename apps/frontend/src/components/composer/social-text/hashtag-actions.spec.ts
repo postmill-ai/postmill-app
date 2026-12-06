@@ -5,6 +5,8 @@ import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import {
   appendHashtagsToComment,
+  getEditorPlatform,
+  getFirstCommentTargets,
   getTrailingHashtagRange,
   insertHashtagsAtEnd,
   moveTrailingHashtagsToComment,
@@ -67,6 +69,45 @@ describe('hashtag editor actions', () => {
       expect(moveTrailingHashtagsToComment(e)).toBeNull();
       expect(e.getHTML()).toBe(before);
     }
+  });
+
+  it('removes trailing paragraphs emptied by the move', () => {
+    const e = make('<p>Our launch is Friday.</p><p></p><p>#launch #product</p>');
+    expect(moveTrailingHashtagsToComment(e)?.comment).toBe('#launch #product');
+    expect(e.getHTML()).toBe('<p>Our launch is Friday.</p>');
+    expect(e.getText()).toBe('Our launch is Friday.');
+  });
+
+  it('does not move numeric or hex-color tokens or adjacent valid tags', () => {
+    for (const content of [
+      '<p>We are still #1</p>',
+      '<p>Use #fff for the background</p>',
+      '<p>Hello #one #1</p>',
+      '<p>Hello #one #fff</p>',
+    ]) {
+      const e = make(content);
+      const before = e.getHTML();
+      expect(moveTrailingHashtagsToComment(e)).toBeNull();
+      expect(e.getHTML()).toBe(before);
+    }
+  });
+
+  it('uses the only selected channel for platform-aware suggestions', () => {
+    expect(getEditorPlatform(undefined, [
+      { integration: { identifier: 'linkedin-page' } },
+    ])).toBe('linkedin-page');
+    expect(getEditorPlatform(undefined, [
+      { integration: { identifier: 'instagram' } },
+      { integration: { identifier: 'x' } },
+    ])).toBe('global');
+    expect(getEditorPlatform('x', [])).toBe('x');
+  });
+
+  it('limits global first comments to channels without caption overrides', () => {
+    const one = { integration: { id: 'one' } };
+    const two = { integration: { id: 'two' } };
+    expect(getFirstCommentTargets('global', [one, two], [two])).toEqual([one]);
+    expect(getFirstCommentTargets('two', [one, two], [])).toEqual([two]);
   });
 
   it('joins tags into an empty first comment without a leading newline', () => {

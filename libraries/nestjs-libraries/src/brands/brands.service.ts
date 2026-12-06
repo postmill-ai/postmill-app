@@ -1,5 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { normalizeHashtags } from '@postmill-ai/helpers/utils/hashtags';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  MAX_HASHTAG_SETS_PER_BRAND,
+  normalizeHashtags,
+} from '@postmill-ai/helpers/utils/hashtags';
 import { BrandsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/brands/brands.repository';
 import {
   BrandCustomFont,
@@ -112,17 +120,38 @@ export class BrandsService {
     return this._repository.listHashtagSets(orgId, brandId);
   }
 
+  private throwHashtagSetWriteError(error: unknown): never {
+    if ((error as { code?: string })?.code === 'P2002') {
+      throw new ConflictException(
+        'A hashtag set with this name already exists for this brand'
+      );
+    }
+    throw error;
+  }
+
   async createHashtagSet(
     orgId: string,
     brandId: string,
     data: { name: string; hashtags: string[] }
   ) {
     await this.getBrandOwnedStrict(orgId, brandId);
-    return this._repository.createHashtagSet(
-      orgId,
-      brandId,
-      this.normalizeHashtagSet(data)
-    );
+    if (
+      (await this._repository.countHashtagSets(orgId, brandId)) >=
+      MAX_HASHTAG_SETS_PER_BRAND
+    ) {
+      throw new BadRequestException(
+        `A brand can have at most ${MAX_HASHTAG_SETS_PER_BRAND} hashtag sets`
+      );
+    }
+    try {
+      return await this._repository.createHashtagSet(
+        orgId,
+        brandId,
+        this.normalizeHashtagSet(data)
+      );
+    } catch (error) {
+      this.throwHashtagSetWriteError(error);
+    }
   }
 
   async updateHashtagSet(
@@ -132,14 +161,18 @@ export class BrandsService {
     data: { name: string; hashtags: string[] }
   ) {
     await this.getBrandOwnedStrict(orgId, brandId);
-    const updated = await this._repository.updateHashtagSet(
-      orgId,
-      brandId,
-      id,
-      this.normalizeHashtagSet(data)
-    );
-    if (!updated) throw new NotFoundException('Hashtag set not found');
-    return updated;
+    try {
+      const updated = await this._repository.updateHashtagSet(
+        orgId,
+        brandId,
+        id,
+        this.normalizeHashtagSet(data)
+      );
+      if (!updated) throw new NotFoundException('Hashtag set not found');
+      return updated;
+    } catch (error) {
+      this.throwHashtagSetWriteError(error);
+    }
   }
 
   async deleteHashtagSet(orgId: string, brandId: string, id: string) {

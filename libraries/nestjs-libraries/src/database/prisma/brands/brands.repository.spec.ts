@@ -17,6 +17,7 @@ function makeModel() {
       findMany: vi.fn(),
       findFirst: vi.fn(),
       create: vi.fn(),
+      count: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
     },
@@ -166,8 +167,12 @@ describe('BrandsRepository — tenant isolation', () => {
       const { repo, model } = makeRepo();
       const data = { name: 'Launch', hashtags: ['one'] };
       await repo.listHashtagSets('org-1', 'brand-1');
+      await repo.countHashtagSets('org-1', 'brand-1');
       await repo.createHashtagSet('org-1', 'brand-1', data);
 
+      expect(model.brandHashtagSet.count).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', brandProfileId: 'brand-1' },
+      });
       expect(model.brandHashtagSet.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', brandProfileId: 'brand-1' },
         orderBy: [{ name: 'asc' }, { createdAt: 'asc' }],

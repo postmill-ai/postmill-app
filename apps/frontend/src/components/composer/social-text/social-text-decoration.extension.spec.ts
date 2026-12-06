@@ -40,6 +40,12 @@ describe('SocialTextDecoration', () => {
     expect(e.view.dom.querySelectorAll('.social-text-mention')).toHaveLength(1);
   });
 
+  it('does not decorate numeric hashtags or hex colors', () => {
+    const e = make('<p>We are still #1, use #42 or #fff, not #launch</p>');
+    expect(e.view.dom.querySelectorAll('.social-text-hashtag')).toHaveLength(1);
+    expect(e.view.dom.querySelector('.social-text-hashtag')?.textContent).toBe('#launch');
+  });
+
   it('updates decorations after edits without changing their display-only nature', () => {
     const e = make('<p>Hello #old</p>');
     const before = e.getHTML();

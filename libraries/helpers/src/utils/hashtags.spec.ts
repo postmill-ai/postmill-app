@@ -11,4 +11,13 @@ describe('hashtag helpers', () => {
     expect(parseHashtags('#one, #two\n#Three')).toEqual(['one', 'two', 'Three']);
     expect(hashtagsToText(['#one', 'two'])).toBe('#one #two');
   });
+
+  it('rejects numeric and CSS-color-like tokens consistently', () => {
+    expect(parseHashtags('#42 #1 #fff #abcdef #launch #day_2 #lancé')).toEqual([
+      'launch',
+      'day_2',
+      'lancé',
+    ]);
+    expect(hashtagsToText(['#42', '#fff', '#valid'])).toBe('#valid');
+  });
 });
