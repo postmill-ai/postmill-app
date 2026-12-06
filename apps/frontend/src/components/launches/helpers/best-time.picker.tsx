@@ -70,7 +70,7 @@ export const BestTimePicker: FC<{
         onClick={() => setOpen((current) => !current)}
         className="h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px] whitespace-nowrap"
       >
-        {t('best_time', 'Best time')}
+        {t('best_time_picker', 'Best time')}
       </Button>
       {open && (
         <div

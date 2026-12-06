@@ -16,6 +16,7 @@ describe('useBestTime', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.setItem('timezone', 'Asia/Manila');
+    window.localStorage.setItem('isUS', 'US');
     mockUseSWR.mockReturnValue({ data: undefined, error: undefined, isLoading: false } as any);
   });
 
@@ -24,8 +25,8 @@ describe('useBestTime', () => {
     expect(mockUseSWR.mock.calls[0][0]).toContain('integrations=i1%2Ci2');
     expect(result.current.DAY_LABELS).toHaveLength(7);
     expect(result.current.HOUR_LABELS).toHaveLength(24);
-    expect(result.current.HOUR_LABELS[0]).toEqual({ key: 'hour_label_clock_0', fallback: '12:00 AM' });
-    expect(result.current.HOUR_LABELS[12]).toEqual({ key: 'hour_label_clock_12', fallback: '12:00 PM' });
+    expect(result.current.HOUR_LABELS[0]).toEqual({ key: 'hour_label_clock_0', fallback: '12a' });
+    expect(result.current.HOUR_LABELS[12]).toEqual({ key: 'hour_label_clock_12', fallback: '12p' });
   });
 
   it('always sends the stored user IANA timezone (6.4)', () => {

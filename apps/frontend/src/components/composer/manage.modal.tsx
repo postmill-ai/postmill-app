@@ -81,6 +81,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const fetch = useFetch();
   const ref = useRef(null);
   const existingData = useExistingData();
+  const editingScheduledPost =
+    !!existingData?.integration &&
+    !!existingData?.posts?.[0]?.state &&
+    existingData.posts[0].state !== 'DRAFT';
   const [loading, setLoading] = useState(false);
   const toaster = useToaster();
   const modal = useModals();
@@ -1161,6 +1165,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   ? t('create_output', 'Create output')
                   : submitMode === 'now'
                   ? t('post_now', 'Post now')
+                  : editingScheduledPost
+                  ? t('update', 'Update')
                   : t('schedule_post', 'Schedule post')}
               </Button>
             )}

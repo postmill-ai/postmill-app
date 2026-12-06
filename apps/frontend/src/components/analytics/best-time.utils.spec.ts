@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import {
+  formatBestTimeCompactHour,
+  formatBestTimeHour,
   formatBestTimeSample,
   formatBestTimeSlot,
   hasEnoughBestTimeData,
@@ -20,10 +22,28 @@ const t = (
 describe('best-time formatting and selection', () => {
   afterEach(() => window.localStorage.clear());
 
-  it('uses one full day and time format', () => {
+  it('uses the US 12-hour format when the composer uses it', () => {
+    window.localStorage.setItem('isUS', 'US');
+
+    expect(formatBestTimeHour(0)).toBe('12:00 AM');
+    expect(formatBestTimeHour(12)).toBe('12:00 PM');
+    expect(formatBestTimeHour(16)).toBe('4:00 PM');
     expect(formatBestTimeSlot({ day: 1, hour: 16 }, t)).toBe(
       'Monday · 4:00 PM',
     );
+    expect(formatBestTimeCompactHour(16)).toBe('4p');
+  });
+
+  it('uses 24-hour time for everyone outside the US rule', () => {
+    window.localStorage.setItem('isUS', 'GLOBAL');
+
+    expect(formatBestTimeHour(0)).toBe('00:00');
+    expect(formatBestTimeHour(12)).toBe('12:00');
+    expect(formatBestTimeHour(16)).toBe('16:00');
+    expect(formatBestTimeSlot({ day: 1, hour: 16 }, t)).toBe(
+      'Monday · 16:00',
+    );
+    expect(formatBestTimeCompactHour(16)).toBe('16');
   });
 
   it('uses singular and plural sample copy', () => {

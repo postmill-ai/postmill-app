@@ -1374,8 +1374,28 @@ describe('findFreeDateTime selected channels', () => {
     expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
       'org-1',
       [120],
-      expect.anything(),
-      ['int-1']
+      expect.anything()
+    );
+  });
+
+  it('treats another channel’s post as occupying a legacy UTC slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400] },
+    ]);
+    postRepository.getPostsCountsByDates.mockImplementation(
+      (_orgId: string, times: number[]) => times.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T06:40:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120, 400],
+      expect.anything()
     );
   });
 

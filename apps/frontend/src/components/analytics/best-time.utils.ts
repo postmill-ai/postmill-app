@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { MIN_BEST_TIME_POSTS } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 
 export { MIN_BEST_TIME_POSTS };
@@ -28,8 +29,19 @@ const FULL_DAY_LABELS = [
 
 export const formatBestTimeHour = (hour: number) => {
   const normalized = ((hour % 24) + 24) % 24;
+  if (!isUSCitizen()) {
+    return `${String(normalized).padStart(2, '0')}:00`;
+  }
   const displayHour = normalized % 12 || 12;
   return `${displayHour}:00 ${normalized < 12 ? 'AM' : 'PM'}`;
+};
+
+export const formatBestTimeCompactHour = (hour: number) => {
+  const normalized = ((hour % 24) + 24) % 24;
+  if (!isUSCitizen()) {
+    return String(normalized).padStart(2, '0');
+  }
+  return `${normalized % 12 || 12}${normalized < 12 ? 'a' : 'p'}`;
 };
 
 export const formatBestTimeSlot = (slot: BestTimeSlotValue, t: Translate) => {

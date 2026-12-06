@@ -5,7 +5,7 @@ import useSWR from 'swr';
 import { useCallback } from 'react';
 import { createFetchError } from '../utils';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { formatBestTimeHour } from '../best-time.utils';
+import { formatBestTimeCompactHour } from '../best-time.utils';
 
 export type BestTimeConfidence = 'high' | 'medium' | 'low' | 'none';
 
@@ -49,10 +49,11 @@ const DAY_LABELS: BestTimeLabel[] = [
   { key: 'day_short_sat', fallback: 'Sat' },
 ];
 
-const HOUR_LABELS: BestTimeLabel[] = Array.from({ length: 24 }, (_, i) => ({
-  key: `hour_label_clock_${i}`,
-  fallback: formatBestTimeHour(i),
-}));
+const getHourLabels = (): BestTimeLabel[] =>
+  Array.from({ length: 24 }, (_, i) => ({
+    key: `hour_label_clock_${i}`,
+    fallback: formatBestTimeCompactHour(i),
+  }));
 
 /**
  * Best-time heatmap data (6.4). Always sends the user's stored `tz`, falling
@@ -87,5 +88,5 @@ export const useBestTime = (
     { revalidateOnFocus: false, revalidateOnReconnect: false }
   );
 
-  return { data, error, isLoading, mutate, DAY_LABELS, HOUR_LABELS };
+  return { data, error, isLoading, mutate, DAY_LABELS, HOUR_LABELS: getHourLabels() };
 };

@@ -470,6 +470,22 @@ describe('ManageModal', () => {
     expect(screen.getByTestId('best-time-picker')).toBeTruthy();
   });
 
+  it('labels an existing scheduled post Update in Schedule mode', () => {
+    h.existing = {
+      group: 'group-1',
+      integration: { id: 'int1' },
+      posts: [{ state: 'QUEUE' }],
+    };
+    renderModal();
+
+    expect(scheduleButton().textContent).toBe('Update');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    expect(scheduleButton().textContent).toBe('Post now');
+  });
+
   it('applies a resolved default only when automatic dating is enabled', async () => {
     h.defaultPostDate = { date: '2026-06-01T01:20:00' };
     renderModal({ autoDate: true });

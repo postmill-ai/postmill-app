@@ -1750,8 +1750,7 @@ export class PostsService {
         ),
         dayjs.utc().startOf('day'),
         0,
-        365,
-        options.integrationIds
+        365
       );
     }
 
@@ -1784,8 +1783,7 @@ export class PostsService {
     times: number[],
     date: dayjs.Dayjs,
     depth = 0,
-    maxDepth = 365,
-    integrationIds?: string[]
+    maxDepth = 365
   ): Promise<string> {
     if (!times.length) {
       throw new BadRequestException(
@@ -1802,8 +1800,7 @@ export class PostsService {
     const list = await this._postRepository.getPostsCountsByDates(
       orgId,
       times,
-      date,
-      integrationIds
+      date
     );
 
     if (!list.length) {
@@ -1812,8 +1809,7 @@ export class PostsService {
         times,
         date.add(1, 'day'),
         depth + 1,
-        maxDepth,
-        integrationIds
+        maxDepth
       );
     }
 

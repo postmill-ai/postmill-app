@@ -9,10 +9,13 @@ import { useIntegrationList } from '@postmill-ai/frontend/components/launches/he
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import {
   formatBestTimeSample,
+  formatBestTimeCompactHour,
+  formatBestTimeHour,
   formatBestTimeSlot,
   hasEnoughBestTimeData,
 } from '../best-time.utils';
 import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 
 interface BestTimeTabProps {
   integrations?: string[];
@@ -72,6 +75,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
   }
 
   const maxAvg = Math.max(...data.heatmap.map((e) => e.avgEngagement), 1);
+  const usTime = isUSCitizen();
 
   return (
     <div className="p-[24px] mobile:p-[16px]">
@@ -108,12 +112,12 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
       <div className="overflow-x-auto">
         <div className="grid grid-cols-[40px_repeat(24,1fr)] md:grid-cols-[60px_repeat(24,1fr)] gap-[2px] min-w-[560px] md:min-w-[800px]">
           <div className="text-[11px] text-newTableText font-medium" />
-          {HOUR_LABELS.map((label) => (
+          {HOUR_LABELS.map((label, hour) => (
             <div
               key={label.key}
-              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium"
+              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium whitespace-nowrap overflow-hidden"
             >
-              {t(label.key, label.fallback)}
+              {usTime ? t(label.key, label.fallback) : formatBestTimeCompactHour(hour)}
             </div>
           ))}
 
@@ -147,10 +151,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                               DAY_LABELS[de.day].key,
                               DAY_LABELS[de.day].fallback,
                             ),
-                            hour: t(
-                              HOUR_LABELS[de.hour].key,
-                              HOUR_LABELS[de.hour].fallback,
-                            ),
+                            hour: formatBestTimeHour(de.hour),
                             avg: de.avgEngagement,
                             count: de.postCount,
                           }

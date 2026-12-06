@@ -1614,7 +1614,47 @@ describe('AnalyticsService', () => {
         tz: 'Asia/Manila',
         sampleSize: 3,
       });
-      expect(recommendation.title).toBe('Best time to post');
+      expect(recommendation.title).toBe(
+        'Best time to post: Monday at 4:00'
+      );
+    });
+
+    it('names a well-sampled slot when single-post slots have a higher average', async () => {
+      seedCurrent(0);
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        ...Array.from({ length: 10 }, (_, hour) => ({
+          id: `one-off-${hour}`,
+          publishDate: new Date(Date.UTC(2024, 4, 1, hour)),
+          integrationId: 'i1',
+          lastViews: 1000,
+          lastLikes: 0,
+          lastComments: 0,
+        })),
+        ...Array.from({ length: 12 }, (_, index) => ({
+          id: `well-sampled-${index}`,
+          publishDate: new Date(Date.UTC(2024, 4, 1, 12)),
+          integrationId: 'i1',
+          lastViews: 10,
+          lastLikes: 0,
+          lastComments: 0,
+        })),
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'UTC'
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.bestTime).toEqual({
+        day: 3,
+        hour: 12,
+        tz: 'UTC',
+        sampleSize: 22,
+      });
+      expect(recommendation.title).toBe(
+        'Best time to post: Wednesday at 12:00'
+      );
     });
 
     it('reports thin best-time data without naming a slot', async () => {

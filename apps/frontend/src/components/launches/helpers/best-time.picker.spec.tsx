@@ -3,18 +3,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
 
+const translationKeys = vi.hoisted(() => [] as string[]);
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
     (
-      _key: string,
+      key: string,
       fallback: string,
       params?: Record<string, string | number>,
-    ) =>
-      Object.entries(params || {}).reduce(
-        (text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)),
+    ) => {
+      translationKeys.push(key);
+      return Object.entries(params || {}).reduce(
+        (text, [paramKey, value]) =>
+          text.replaceAll(`{{${paramKey}}}`, String(value)),
         fallback,
-      ),
+      );
+    },
 }));
 
 const mockUseBestTime = vi.fn();
@@ -38,7 +42,9 @@ const response = {
 describe('BestTimePicker', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    translationKeys.length = 0;
     window.localStorage.setItem('timezone', 'Asia/Manila');
+    window.localStorage.setItem('isUS', 'US');
     mockUseBestTime.mockReturnValue(response);
   });
 
@@ -52,6 +58,8 @@ describe('BestTimePicker', () => {
       false,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+    expect(translationKeys).toContain('best_time_picker');
+    expect(translationKeys).not.toContain('best_time');
     expect(mockUseBestTime).toHaveBeenLastCalledWith(
       ['int-1'],
       undefined,
