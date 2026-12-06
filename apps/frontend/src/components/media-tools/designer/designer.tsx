@@ -42,7 +42,7 @@ import { PagesPanel } from './panels/pages-panel';
 import { ShortcutsOverlay } from './shortcuts';
 import { CommandPalette } from './command-palette';
 import { ExportDialog } from './export-dialog';
-import { renderLibraryPreview } from './output-thumbnail';
+import { renderDesignLibraryPreview } from './output-thumbnail';
 import { VideoTimeline } from './video-timeline';
 import { fitWithin } from './panels/fit-within';
 import { MenuBar } from './menu-bar';
@@ -644,15 +644,7 @@ const DesignerContent: FC<
   }> => {
     if (doc.mode === 'video') return {};
     try {
-      // The design thumbnail is ALWAYS page 1 of output 0 (multi-page docs,
-      // doc v8) — not whatever page/output the stage happens to be showing.
-      const first = doc.outputs[0] as DesignerOutput | undefined;
-      const previewDataUrl = first && 'children' in first
-        ? await renderLibraryPreview(
-            { ...first, children: pageChildren(first, 0) },
-            doc.symbols as never
-          )
-        : undefined;
+      const previewDataUrl = await renderDesignLibraryPreview(doc);
       const previewBlob = previewDataUrl ? dataUrlToBlob(previewDataUrl) : null;
       if (previewBlob) {
         try {
@@ -794,20 +786,8 @@ const DesignerContent: FC<
     s.setSaving(true);
     let thumbnailFileId: string | undefined;
     try {
-      const previewDataUrl = s.doc.mode === 'image' ? captureStageThumbnail() : undefined;
-      const previewBlob = previewDataUrl ? dataUrlToBlob(previewDataUrl) : null;
-      if (previewBlob) {
-        try {
-          const form = new FormData();
-          form.append('file', previewBlob, 'thumbnail.jpg');
-          form.append('internal', 'design-preview');
-          const uploadRes = await fetch('/files/upload-simple', { method: 'POST', body: form });
-          if (uploadRes.ok) {
-            const uploadData = await uploadRes.json();
-            thumbnailFileId = uploadData.id;
-          }
-        } catch {}
-      }
+      const { previewFileId } = await uploadPreview(s.doc);
+      thumbnailFileId = previewFileId;
       const payload: Record<string, unknown> = {
         name: s.designName,
         category: s.doc.mode === 'video' ? 'Video' : s.doc.outputs[0]?.formatId || 'custom',
@@ -838,7 +818,7 @@ const DesignerContent: FC<
     } finally {
       s.setSaving(false);
     }
-  }, [fetch, toaster, store, getBrandViolationsNow, translate]);
+  }, [fetch, toaster, store, getBrandViolationsNow, translate, uploadPreview]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {

@@ -2,6 +2,8 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { DesignTemplate, TemplatesPanel } from './templates-panel';
+import { renderDesignLibraryPreview } from '../output-thumbnail';
+import { captureStageThumbnail } from '../stage-thumbnail';
 
 const mockFetch = vi.fn();
 const mockOpenModal = vi.fn();
@@ -31,6 +33,15 @@ vi.mock('@postmill-ai/frontend/components/media-tools/designer/brand-kit-context
 vi.mock('../brand-kit-context', () => ({ useBrandKit: () => ({ activeBrand: { id: 'brand-a' } }) }));
 vi.mock('use-debounce', () => ({ useDebounce: (value: string) => [value, {}] }));
 vi.mock('../stage-thumbnail', () => ({ captureStageThumbnail: vi.fn() }));
+vi.mock('../output-thumbnail', () => ({ renderDesignLibraryPreview: vi.fn() }));
+vi.mock('./template-preview-modal', () => ({
+  TemplatePreviewModal: ({ templateName }: { templateName: string }) => <div>{templateName} large preview</div>,
+}));
+vi.mock('./save-template-modal', () => ({
+  SaveTemplateModal: ({ onSave }: { onSave: (category: string) => Promise<boolean> }) => (
+    <button type="button" onClick={() => void onSave('Social')}>Confirm save template</button>
+  ),
+}));
 
 const template = (id: string, name = id, extra: Partial<DesignTemplate> = {}): DesignTemplate => ({
   id,
@@ -55,10 +66,10 @@ const makeStore = () => {
   return { getState: () => state } as any;
 };
 
-const renderPanel = (store = makeStore(), onClose = vi.fn(), guard = vi.fn().mockResolvedValue(true)) => {
+const renderPanel = (store = makeStore(), onClose = vi.fn(), guard = vi.fn().mockResolvedValue(true), showSaveCurrent = false) => {
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <TemplatesPanel store={store} onClose={onClose} guard={guard} showSaveCurrent={false} />
+      <TemplatesPanel store={store} onClose={onClose} guard={guard} showSaveCurrent={showSaveCurrent} />
     </SWRConfig>,
   );
   return { store, onClose, guard };
@@ -66,6 +77,18 @@ const renderPanel = (store = makeStore(), onClose = vi.fn(), guard = vi.fn().moc
 
 beforeEach(() => {
   vi.clearAllMocks();
+  if (typeof window.localStorage === 'undefined') {
+    const values = new Map<string, string>();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => { values.set(key, value); },
+        removeItem: (key: string) => { values.delete(key); },
+        clear: () => { values.clear(); },
+      },
+    });
+  }
   localStorage.clear();
   mockDecisionOpen.mockResolvedValue(true);
 });
@@ -175,7 +198,7 @@ describe('TemplatesPanel', () => {
     const { store, onClose, guard } = renderPanel();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Preview Q&A 1/2' }));
-    expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ title: 'Q&A 1/2', size: 900 }));
+    expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ title: 'Q&A 1/2', size: 900, center: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply template Q&A 1/2' }));
 
     await waitFor(() => expect(store.getState().loadDesign).toHaveBeenCalled());
@@ -183,5 +206,33 @@ describe('TemplatesPanel', () => {
     expect(JSON.parse(String(post![1].body))).toMatchObject({ name: 'Q&A 1/2', sourceTemplateId: 't1' });
     expect(guard).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('saves an artboard thumbnail instead of capturing the editor stage', async () => {
+    vi.mocked(renderDesignLibraryPreview).mockResolvedValue('data:image/jpeg;base64,artboard');
+    mockFetch.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/media/design-templates/folders') return response([]);
+      if (url.startsWith('data:image/jpeg')) return { blob: async () => new Blob(['artboard']) };
+      if (url === '/files/upload-simple') return response({ id: 'thumb-artboard' });
+      if (url === '/media/design-templates' && options?.method === 'POST') return response({ id: 'new-template' });
+      return response({ templates: [], total: 0, page: 1, limit: 24, categories: [], unfiledCount: 0 });
+    });
+    const store = makeStore();
+    renderPanel(store, vi.fn(), vi.fn().mockResolvedValue(true), true);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save current as template' }));
+    const config = mockOpenModal.mock.calls.at(-1)![0];
+    render(<>{config.children(vi.fn())}</>);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save template' }));
+
+    await waitFor(() => expect(store.getState().setTemplateId).toHaveBeenCalledWith('new-template'));
+    expect(renderDesignLibraryPreview).toHaveBeenCalledWith(store.getState().doc);
+    expect(captureStageThumbnail).not.toHaveBeenCalled();
+    const post = mockFetch.mock.calls.find(([url, options]) =>
+      url === '/media/design-templates' && (options as RequestInit)?.method === 'POST');
+    expect(JSON.parse(String(post![1].body))).toMatchObject({
+      thumbnailFileId: 'thumb-artboard',
+      doc: store.getState().doc,
+    });
   });
 });
