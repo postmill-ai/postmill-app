@@ -4,6 +4,7 @@ import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/pri
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { reseedImageOutputsFromPrimary } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
+import { analyzeImageFormatConsistency } from '@postmill-ai/nestjs-libraries/media/designer-doc/format-consistency';
 import type { DesignerDoc, DesignerOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { mkdir, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -22,9 +23,22 @@ interface ReseedTemplateResult {
   name: string;
   outputs: string[];
   formatChanges: ReseedFormatChange[];
+  consistency?: {
+    before: ReturnType<typeof consistencySummary>;
+    after: ReturnType<typeof consistencySummary>;
+  };
   backupPath?: string;
   status: 'dry-run' | 'regenerated' | 'preview-failed' | 'failed';
 }
+
+const consistencySummary = (doc: DesignerDoc) => {
+  const consistency = analyzeImageFormatConsistency(doc);
+  return {
+    offCanvasText: consistency.offCanvasText.length,
+    missingLinkedElements: consistency.missingLinkedElements.length,
+    unassessed: consistency.unassessed.length,
+  };
+};
 
 const outputElements = (output: DesignerOutput) => [
   ...output.children,
@@ -113,6 +127,7 @@ export class ReseedTemplateFormats {
     for (const template of templates) {
       let outputs: string[] = [];
       let changes: ReseedFormatChange[] = [];
+      let consistency: ReseedTemplateResult['consistency'];
       let backupPath: string | undefined;
       try {
         const before = this._designerDoc.validate(template.doc as unknown as DesignerDoc);
@@ -123,13 +138,14 @@ export class ReseedTemplateFormats {
         const validated = this._designerDoc.validate(doc);
         outputs = validated.outputs.map((output) => output.name);
         changes = formatChanges(before, validated);
+        consistency = { before: consistencySummary(before), after: consistencySummary(validated) };
         for (const change of changes) {
           this._logger.log(
             `Template ${template.id} format ${change.name}: changedElements=${change.changedElements} before=${change.beforeElements} after=${change.afterElements}`
           );
         }
         if (dryRun) {
-          results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, status: 'dry-run' });
+          results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, consistency, status: 'dry-run' });
           continue;
         }
         backupPath = await this.backupDocument(template);
@@ -145,13 +161,13 @@ export class ReseedTemplateFormats {
         });
         if (previews.templates.failed > 0) {
           failed++;
-          results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, backupPath, status: 'preview-failed' });
+          results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, consistency, backupPath, status: 'preview-failed' });
           continue;
         }
-        results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, backupPath, status: 'regenerated' });
+        results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, consistency, backupPath, status: 'regenerated' });
       } catch (error) {
         failed++;
-        results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, backupPath, status: 'failed' });
+        results.push({ id: template.id, name: template.name, outputs, formatChanges: changes, consistency, backupPath, status: 'failed' });
         this._logger.warn(`Template ${template.id} was not fully reseeded: ${(error as Error)?.message}`);
       }
     }

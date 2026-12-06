@@ -951,3 +951,60 @@ describe('OutputTabs text-layout warnings', () => {
     expect(analyzePreflight).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('OutputTabs KAN-111 scope and missing elements', () => {
+  beforeAll(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const sourceElement = (id: string, type: 'text' | 'image' = 'text') => ({
+    id, type, x: 20, y: 30, width: 200, height: 100, rotation: 0, opacity: 1,
+    locked: false, hidden: false,
+    ...(type === 'text' ? { text: 'Original', fontSize: 32 } : { src: '/qr.png' }),
+  }) as any;
+
+  it('shows both scope choices and reports where elements were added', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement(sourceElement('source'));
+    store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    render(<OutputTabs store={store} />);
+    expect(screen.getByRole('button', { name: 'All formats' }).getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'This format only' }));
+    toasterShow.mockClear();
+    act(() => { store.getState().addElement(sourceElement('local')); });
+    await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Added to this format only', 'success'));
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([2, 1]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume linked editing' }));
+    act(() => { store.getState().addElement(sourceElement('linked')); });
+    await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Added to 2 linked formats', 'success'));
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([3, 2]);
+  });
+
+  it('restores a missing QR from the marked format menu and clears the warning', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement(sourceElement('source'));
+    store.getState().addElement(sourceElement('qr', 'image'));
+    store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(1);
+    store.getState().setEditFormatOnly(true);
+    const target = store.getState().doc.outputs[1] as any;
+    store.getState().removeElement(target.children.find((element: any) => element.type === 'image').id);
+    store.getState().setEditFormatOnly(false);
+    store.getState().setCurrentOutput(0);
+    preflightFindings.push({ rule: 'missing-elements', outputIndex: 1, vars: { count: 1 } });
+    render(<OutputTabs store={store} />);
+
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Needs a check' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Format actions for X' }));
+    expect(screen.getByText('1 linked element(s) missing')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add missing elements' }));
+    preflightFindings.splice(0);
+
+    expect((store.getState().doc.outputs[1] as any).children.some((element: any) => element.type === 'image')).toBe(true);
+    expect(toasterShow).toHaveBeenCalledWith('1 missing element(s) added to X', 'success');
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull());
+  });
+});
