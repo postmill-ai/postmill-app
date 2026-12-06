@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({
   date: null as string | null,
@@ -106,21 +106,16 @@ describe('CreatePostPage', () => {
     expect(h.composerProps.date.format('YYYY-MM-DDTHH:mm:ss')).toBe(h.date);
   });
 
-  it('renders an empty state with Add Channel when no channels exist', () => {
+  it('renders the composer when no channels exist', () => {
     stubSWR({ data: [] });
     render(<CreatePostPage />);
-    expect(screen.getByText('No channels connected')).toBeTruthy();
-    fireEvent.click(screen.getByText('Add Channel'));
-    expect(mockAddChannel).toHaveBeenCalled();
+    expect(screen.getByTestId('composer')).toBeTruthy();
   });
 
-  it('hides the Add Channel action for users without channels:create', () => {
+  it('allows draft composition without channels:create', () => {
     stubSWR({ data: [] });
     stubPermissions({ hasPermission: () => false });
     render(<CreatePostPage />);
-    expect(
-      screen.getByText('Ask an admin to connect a channel before composing posts.')
-    ).toBeTruthy();
-    expect(screen.queryByText('Add Channel')).toBeNull();
+    expect(screen.getByTestId('composer')).toBeTruthy();
   });
 });
