@@ -237,6 +237,7 @@ export class PostsRepository {
         group: true,
         creationMethod: true,
         campaignId: true,
+        campaign: { select: { color: true } },
         approvalStatus: true,
         image: true,
         settings: true,
@@ -292,7 +293,7 @@ export class PostsRepository {
     // heading colour from `settings`, then strip the raw `image`/`settings` so the
     // calendar payload stays lean.
     return posts.map((post) => {
-      const { image, settings, ...rest } = post;
+      const { image, settings, campaign, ...rest } = post;
       let color: string | null = null;
       if (settings) {
         try {
@@ -305,6 +306,7 @@ export class PostsRepository {
         ...rest,
         mediaType: this._computeMediaType(image),
         color,
+        campaignColor: campaign?.color ?? null,
         thumb: this._computeThumb(image),
       };
     });
@@ -343,7 +345,7 @@ export class PostsRepository {
   }
 
   // Sets the heading colour on every post in a group (stored in `settings` JSON).
-  // A null/empty colour clears it (reverts to the default primary blue).
+  // A null/empty colour clears the post-specific override.
   async setGroupColor(orgId: string, group: string, color: string | null) {
     const posts = await this._post.model.post.findMany({
       where: { organizationId: orgId, group, deletedAt: null },
