@@ -63,8 +63,9 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 
 **There is one tab bar.** `OverflowTabs`
 (`apps/frontend/src/components/ui/overflow-tabs.tsx`) is the only way to render a horizontal
-tab/chip/sub-nav row. Below `mobile:` (≤1025px) it keeps **three items inline and folds the rest into
-a ⋮ menu**; at desktop widths everything stays inline.
+tab/chip/sub-nav row. By default, below `mobile:` (≤1025px) it keeps **three items inline and folds
+the rest into a ⋮ menu**; at desktop widths everything stays inline. Narrow docked panels can opt into
+container-width folding with `containerAware`, without changing the default behavior of other hosts.
 
 ```tsx
 <OverflowTabs
@@ -74,6 +75,8 @@ a ⋮ menu**; at desktop widths everything stays inline.
   variant="underline"        // 'underline' | 'pill' | 'outline'
   semantics="tabs"           // 'tabs' → tablist/tab · 'nav' → aria-current · 'toolbar' → aria-pressed
   ariaLabel={t('more_tabs', 'More tabs')}
+  containerAware             // opt-in: fold from this bar's inline size, not the viewport
+  wrap                       // pill variant only: wrap every desktop chip onto additional rows
   renderItem={…}             // only for a bespoke selected style; must apply `slotProps`
 />
 ```
@@ -82,6 +85,9 @@ a ⋮ menu**; at desktop widths everything stays inline.
   filters (`toolbar`). Don't put `role="tab"` on a `<Link>` that changes the route.
 - **The active item is always one of the three visible** — the component swaps it forward. Never
   re-implement `items.slice(0, 3)` by hand; two copies of that had already drifted apart.
+- Both viewport and `containerAware` folding are pure CSS; never add `matchMedia` or measurement
+  hooks. Use `wrap` only for pill bars such as Designer Elements where every desktop category should
+  remain visible on multiple rows; other variants keep the single-row scroll safety valve.
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
   which can carry 14–47 entries). Pass an **already-translated** label.
 - Using `renderItem`? You must spread `slotProps` (class + `data-overflow-slot`) or your overflow
