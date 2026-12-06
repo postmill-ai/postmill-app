@@ -110,17 +110,23 @@ describe('PicksSocialsComponent', () => {
     ).toBeDefined();
   });
 
-  it('keeps Designer channel selection immediate with more than 4 channels', () => {
+  it('keeps the Designer dropdown searchable and selection immediate with more than 4 channels', () => {
     render(<PicksSocialsComponent transactional={false} />);
-    expect(
-      screen.queryByRole('button', { name: /select channels/i }),
-    ).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'X · Channel 1' }));
+    expect(screen.getByPlaceholderText(/search channels/i)).toBeDefined();
+    expect(screen.getAllByRole('option')).toHaveLength(8);
+    for (const name of ['Select all', 'Clear', 'Cancel', 'Done']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
     expect(
       useLaunchStore.getState().selectedIntegrations[0].integration.id,
-    ).toBe('int-0');
+    ).toBe('int-4');
   });
 
   it('opens dropdown and filters by search', () => {

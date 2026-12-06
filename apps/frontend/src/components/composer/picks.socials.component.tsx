@@ -284,8 +284,7 @@ export const PicksSocialsComponent: FC<{
   }, [open, closePicker]);
 
   const useDropdown =
-    transactional &&
-    (forcePanel || selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD);
+    forcePanel || selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD;
 
   if (useDropdown) {
     return (
@@ -381,34 +380,36 @@ export const PicksSocialsComponent: FC<{
                   className="h-[40px] w-full rounded-[8px] border border-newTableBorder bg-newBgColorInner ps-[38px] pe-[12px] text-[14px] text-textColor outline-hidden focus:border-btnPrimary"
                 />
               </div>
-              <div className="flex items-center gap-[8px]">
-                <Button
-                  secondary
-                  className="h-[30px] px-[10px] text-[12px]"
-                  disabled={filteredIntegrations.every((integration) =>
-                    draftSelectedIds.has(integration.id),
-                  )}
-                  onClick={() =>
-                    setDraftSelectedIds((previous) => {
-                      const next = new Set(previous);
-                      filteredIntegrations.forEach((integration) =>
-                        next.add(integration.id),
-                      );
-                      return next;
-                    })
-                  }
-                >
-                  {t('select_all', 'Select all')}
-                </Button>
-                <Button
-                  secondary
-                  className="h-[30px] px-[10px] text-[12px]"
-                  disabled={draftSelectedIds.size === 0}
-                  onClick={() => void clearDraft()}
-                >
-                  {t('clear', 'Clear')}
-                </Button>
-              </div>
+              {transactional && (
+                <div className="flex items-center gap-[8px]">
+                  <Button
+                    secondary
+                    className="h-[30px] px-[10px] text-[12px]"
+                    disabled={filteredIntegrations.every((integration) =>
+                      draftSelectedIds.has(integration.id),
+                    )}
+                    onClick={() =>
+                      setDraftSelectedIds((previous) => {
+                        const next = new Set(previous);
+                        filteredIntegrations.forEach((integration) =>
+                          next.add(integration.id),
+                        );
+                        return next;
+                      })
+                    }
+                  >
+                    {t('select_all', 'Select all')}
+                  </Button>
+                  <Button
+                    secondary
+                    className="h-[30px] px-[10px] text-[12px]"
+                    disabled={draftSelectedIds.size === 0}
+                    onClick={() => void clearDraft()}
+                  >
+                    {t('clear', 'Clear')}
+                  </Button>
+                </div>
+              )}
             </div>
             <div
               role="listbox"
@@ -427,14 +428,20 @@ export const PicksSocialsComponent: FC<{
                   </div>
                   <div className="flex flex-col gap-[2px]">
                     {group.items.map((integration) => {
-                      const selected = draftSelectedIds.has(integration.id);
+                      const selected = transactional
+                        ? draftSelectedIds.has(integration.id)
+                        : isSelected(integration.id);
                       return (
                         <button
                           key={integration.id}
                           type="button"
                           role="option"
                           aria-selected={selected}
-                          onClick={() => void toggleDraft(integration)}
+                          onClick={() =>
+                            void (transactional
+                              ? toggleDraft(integration)
+                              : toggle(integration))
+                          }
                           className={clsx(
                             'flex w-full items-center gap-[10px] rounded-[8px] px-[8px] py-[8px] text-start transition-colors',
                             selected
@@ -473,26 +480,28 @@ export const PicksSocialsComponent: FC<{
                 </div>
               ))}
             </div>
-            <div className="flex items-center gap-[8px] border-t border-newTableBorder p-[12px]">
-              <span className="flex-1 text-[13px] text-newTableText">
-                {t('channels_selected_count', '{{count}} selected', {
-                  count: draftSelectedIds.size,
-                })}
-              </span>
-              <Button
-                secondary
-                className="h-[32px] px-[12px] text-[13px]"
-                onClick={closePicker}
-              >
-                {t('cancel', 'Cancel')}
-              </Button>
-              <Button
-                className="h-[32px] px-[12px] text-[13px]"
-                onClick={applyDraft}
-              >
-                {t('done', 'Done')}
-              </Button>
-            </div>
+            {transactional && (
+              <div className="flex items-center gap-[8px] border-t border-newTableBorder p-[12px]">
+                <span className="flex-1 text-[13px] text-newTableText">
+                  {t('channels_selected_count', '{{count}} selected', {
+                    count: draftSelectedIds.size,
+                  })}
+                </span>
+                <Button
+                  secondary
+                  className="h-[32px] px-[12px] text-[13px]"
+                  onClick={closePicker}
+                >
+                  {t('cancel', 'Cancel')}
+                </Button>
+                <Button
+                  className="h-[32px] px-[12px] text-[13px]"
+                  onClick={applyDraft}
+                >
+                  {t('done', 'Done')}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>
