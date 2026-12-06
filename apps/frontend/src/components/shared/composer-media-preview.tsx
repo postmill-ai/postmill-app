@@ -1,6 +1,6 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useState } from 'react';
 import { clsx } from 'clsx';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
@@ -18,8 +18,10 @@ export const ComposerMediaPreview: FC<{
   const mediaDirectory = useMediaDirectory();
   const modals = useModals();
   const t = useT();
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const openPreview = () => {
+    setPreviewOpen(true);
     const name =
       media.path.split(/[?#]/, 1)[0].split('/').pop() ||
       t('media_preview', 'Media preview');
@@ -45,6 +47,7 @@ export const ComposerMediaPreview: FC<{
       closeOnClickOutside: true,
       closeOnEscape: true,
       withCloseButton: true,
+      onClose: () => setPreviewOpen(false),
       size: 'min(760px, calc(100vw - 24px))',
       height: 'auto',
       classNames: { modal: 'w-[100%] max-w-[820px] text-textColor' },
@@ -59,6 +62,7 @@ export const ComposerMediaPreview: FC<{
         autoplay
         showControls
         controlsClassName={controlsClassName}
+        suspendPlayback={previewOpen}
         src={mediaDirectory.set(media.path)}
       />
       <button

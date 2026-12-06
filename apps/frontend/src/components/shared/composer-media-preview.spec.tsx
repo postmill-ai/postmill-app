@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 const { mockOpenModal, mockVideoOrImage } = vi.hoisted(() => ({
   mockOpenModal: vi.fn(),
@@ -17,13 +17,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 vi.mock('@postmill-ai/react/helpers/video.or.image', () => ({
-  VideoOrImage: (props: { src: string; showControls?: boolean }) => {
+  VideoOrImage: (props: {
+    src: string;
+    showControls?: boolean;
+    suspendPlayback?: boolean;
+  }) => {
     mockVideoOrImage(props);
     return (
       <div
         data-testid="inline-media"
         data-src={props.src}
         data-controls={props.showControls}
+        data-suspended={props.suspendPlayback}
       />
     );
   },
@@ -81,4 +86,27 @@ describe('ComposerMediaPreview', () => {
       });
     },
   );
+
+  it('suspends inline playback on every viewer open and resets on close', () => {
+    render(
+      <ComposerMediaPreview
+        media={{ id: 'file-1', path: '/uploads/clip.mp4' }}
+      />,
+    );
+    const inlineMedia = screen.getByTestId('inline-media');
+    const openButton = screen.getByRole('button', {
+      name: 'Open media preview',
+    });
+    expect(inlineMedia.getAttribute('data-suspended')).toBe('false');
+
+    fireEvent.click(openButton);
+    expect(inlineMedia.getAttribute('data-suspended')).toBe('true');
+    const firstOptions = mockOpenModal.mock.calls[0][0];
+    act(() => firstOptions.onClose());
+    expect(inlineMedia.getAttribute('data-suspended')).toBe('false');
+
+    fireEvent.click(openButton);
+    expect(inlineMedia.getAttribute('data-suspended')).toBe('true');
+    expect(mockOpenModal).toHaveBeenCalledTimes(2);
+  });
 });

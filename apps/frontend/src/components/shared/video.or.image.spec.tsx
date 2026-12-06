@@ -100,6 +100,44 @@ describe('VideoOrImage', () => {
     expect(onParentClick).not.toHaveBeenCalled();
   });
 
+  it('pauses for a viewer without changing mute state or resuming on close', () => {
+    const { container, rerender } = render(
+      <VideoOrImage
+        src="/uploads/clip.mp4"
+        autoplay
+        showControls
+        suspendPlayback={false}
+      />,
+    );
+    const video = container.querySelector('video') as HTMLVideoElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
+    video.currentTime = 4;
+
+    rerender(
+      <VideoOrImage
+        src="/uploads/clip.mp4"
+        autoplay
+        showControls
+        suspendPlayback
+      />,
+    );
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(1);
+    expect(video.muted).toBe(false);
+    expect(video.currentTime).toBe(4);
+
+    rerender(
+      <VideoOrImage
+        src="/uploads/clip.mp4"
+        autoplay
+        showControls
+        suspendPlayback={false}
+      />,
+    );
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    expect(video.muted).toBe(false);
+    expect(video.currentTime).toBe(4);
+  });
+
   it('keeps a stable play state when playback is rejected', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
       new Error('Blocked'),

@@ -10,6 +10,7 @@ export const VideoOrImage: FC<{
   videoClassName?: string;
   showControls?: boolean;
   controlsClassName?: string;
+  suspendPlayback?: boolean;
 }> = (props) => {
   const {
     src,
@@ -19,6 +20,7 @@ export const VideoOrImage: FC<{
     videoClassName,
     showControls,
     controlsClassName,
+    suspendPlayback,
   } = props;
   if (isVideoPath(src)) {
     if (showControls) {
@@ -28,6 +30,7 @@ export const VideoOrImage: FC<{
           autoplay={autoplay}
           videoClassName={videoClassName}
           controlsClassName={controlsClassName}
+          suspendPlayback={suspendPlayback}
         />
       );
     }

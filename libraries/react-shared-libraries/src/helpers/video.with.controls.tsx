@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useRef, useState } from 'react';
+import { FC, useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -9,13 +9,26 @@ export const VideoWithControls: FC<{
   autoplay: boolean;
   videoClassName?: string;
   controlsClassName?: string;
-}> = ({ src, autoplay, videoClassName, controlsClassName }) => {
+  suspendPlayback?: boolean;
+}> = ({
+  src,
+  autoplay,
+  videoClassName,
+  controlsClassName,
+  suspendPlayback,
+}) => {
   const t = useT();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+
+  useEffect(() => {
+    if (suspendPlayback) {
+      videoRef.current?.pause();
+    }
+  }, [suspendPlayback]);
 
   const togglePlayback = async () => {
     const video = videoRef.current;
