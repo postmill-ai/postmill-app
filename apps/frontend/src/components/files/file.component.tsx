@@ -38,12 +38,12 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
-  CloseCircleIcon,
   DragHandleIcon,
   MediaSettingsIcon,
   InsertMediaIcon,
   VerticalDividerIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { useShallow } from 'zustand/react/shallow';
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
@@ -472,9 +472,10 @@ export const MultiFileComponent: FC<{
                       )}
                     </div>
 
-                    <CloseCircleIcon
+                    <RemoveBadge
+                      label={t('remove_media', 'Remove media')}
                       onClick={clearMedia(index)}
-                      className="absolute inset-e-[-4px] top-[-4px] z-20 rounded-full bg-white"
+                      className="absolute inset-e-[-4px] top-[-4px] z-20"
                     />
                   </div>
               ))}
@@ -485,9 +486,10 @@ export const MultiFileComponent: FC<{
                   title={t('importing', 'Importing…')}
                 >
                   <div className="w-4 h-4 border-2 border-textColor border-t-transparent rounded-full animate-spin" />
-                  <CloseCircleIcon
+                  <RemoveBadge
+                    label={t('remove_media', 'Remove media')}
                     onClick={clearPending(pending.key)}
-                    className="absolute inset-e-[-4px] top-[-4px] z-20 rounded-full bg-white cursor-pointer"
+                    className="absolute inset-e-[-4px] top-[-4px] z-20"
                   />
                 </div>
               ))}

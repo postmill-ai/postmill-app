@@ -10,6 +10,7 @@ import Image from 'next/image';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useShallow } from 'zustand/react/shallow';
 import { GlobalIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import {
@@ -135,13 +136,11 @@ export const SelectCurrent: FC = () => {
                   : 'border-transparent'
               )}
             >
-              <button
-                type="button"
+              <RemoveBadge
+                label={t('remove_from_this_post', 'Remove from this post')}
                 onClick={removeSocial(integration)}
-                className="absolute z-10 justify-center items-center flex w-[8px] h-[8px] -top-px inset-s-[-3px] bg-red-500 rounded-full text-white text-[8px] border-0 p-0 cursor-pointer"
-              >
-                X
-              </button>
+                className="absolute inset-s-[-4px] top-[-4px] z-20"
+              />
               <button
                 type="button"
                 onClick={() => {
