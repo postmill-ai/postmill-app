@@ -2,6 +2,12 @@ import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/design
 import { pageBackground, pageChildren, pageName } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { fitRichTextToBox, fitTextToBox, measureLineWidth } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
 import { layoutVideoText } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
+import {
+  consistencyBoxOutsideCanvas,
+  findMissingLinkedElements,
+  rotatedConsistencyBox,
+  type ConsistencyBox,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/format-consistency';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -13,7 +19,7 @@ import { getContrastRatio } from './contrast';
 import { measureForElement, measureForRichText } from './measure-text';
 
 export type DesignerPreflightFinding = {
-  rule: 'low-contrast' | 'safe-zone' | 'missing-media' | 'text-overflow' | 'text-overlap';
+  rule: 'low-contrast' | 'safe-zone' | 'missing-media' | 'text-overflow' | 'text-overlap' | 'missing-elements';
   key: string;
   vars: Record<string, string | number>;
   outputIndex: number;
@@ -37,29 +43,9 @@ export type DesignerPreflightResult = {
   unassessedItems?: DesignerPreflightFinding[];
 };
 
-type Box = { x: number; y: number; width: number; height: number; pivotX?: number; pivotY?: number };
+type Box = ConsistencyBox;
 
-export const rotatedBox = (box: Box, rotation: number): Box => {
-  const radians = rotation * Math.PI / 180;
-  const cos = Math.cos(radians);
-  const sin = Math.sin(radians);
-  const pivotX = box.pivotX ?? box.x;
-  const pivotY = box.pivotY ?? box.y;
-  const points = [
-    [0, 0], [box.width, 0], [0, box.height], [box.width, box.height],
-  ].map(([x, y]) => ({
-    x: pivotX + (box.x - pivotX + x) * cos - (box.y - pivotY + y) * sin,
-    y: pivotY + (box.x - pivotX + x) * sin + (box.y - pivotY + y) * cos,
-  }));
-  const left = Math.min(...points.map((point) => point.x));
-  const top = Math.min(...points.map((point) => point.y));
-  return {
-    x: left,
-    y: top,
-    width: Math.max(...points.map((point) => point.x)) - left,
-    height: Math.max(...points.map((point) => point.y)) - top,
-  };
-};
+export const rotatedBox = rotatedConsistencyBox;
 
 const intersects = (a: Box, b: Box) =>
   a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
@@ -323,9 +309,19 @@ export const analyzeDesignerPreflight = (
     };
   };
 
+  const missingLinkedElements = findMissingLinkedElements(doc).findings;
+
   doc.outputs.forEach((output, outputIndex) => {
     const pages = selected.get(outputIndex);
     if (!pages) return;
+    const missingCount = missingLinkedElements.filter(
+      (finding) => finding.outputIndex === outputIndex
+    ).length;
+    if (pages.includes(0) && missingCount) {
+      add('missing-elements', 'designer_preflight_missing_linked_elements', {
+        target: targetName(output, 0), count: missingCount,
+      }, outputIndex, 0);
+    }
 
     if ('children' in output) {
       for (const pageNumber of pages) {
@@ -343,6 +339,10 @@ export const analyzeDesignerPreflight = (
           if (element.type !== 'text') return;
           if (!element.text?.trim() && !element.richText?.length) return;
           const layout = staticTextLayout(element);
+          const outsideCanvas = layout && consistencyBoxOutsideCanvas(
+            element.rotation ? rotatedBox(layout.box, element.rotation) : layout.box,
+            output
+          );
           if (layout) textTargets.push({
             box: layout.box,
             rotation: element.rotation,
@@ -377,7 +377,7 @@ export const analyzeDesignerPreflight = (
             });
           }
           if (!layout) unassess('text', 'designer_preflight_unassessed_text_measurement', output, outputIndex, pageNumber, element.id);
-          else if (layout.overflow) add('text-overflow', 'designer_preflight_text_overflow', { target: targetName(output, pageNumber) }, outputIndex, pageNumber, element.id);
+          else if (layout.overflow || outsideCanvas) add('text-overflow', 'designer_preflight_text_overflow', { target: targetName(output, pageNumber) }, outputIndex, pageNumber, element.id);
         });
         addTextOverlaps(textTargets, output, outputIndex, pageNumber);
       }
@@ -402,6 +402,10 @@ export const analyzeDesignerPreflight = (
         }
         if (!['text', 'caption'].includes(track.type) || !clip.text?.trim()) return;
         const layout = videoTextLayout(clip);
+        const outsideCanvas = layout && consistencyBoxOutsideCanvas(
+          clip.rotation ? rotatedBox(layout.box, clip.rotation) : layout.box,
+          output
+        );
         const clipTarget = { trackId: track.id, clipId: clip.id };
         if (layout) textTargets.push({
           box: layout.box,
@@ -415,7 +419,7 @@ export const analyzeDesignerPreflight = (
         if (visualMedia) unassess('contrast', 'designer_preflight_unassessed_contrast_image', output, outputIndex, 0, undefined, clipTarget);
         else contrast(output, 0, outputIndex, { id: clip.id, fill: clip.fill }, clipTarget);
         if (!layout) unassess('text', 'designer_preflight_unassessed_text_measurement', output, outputIndex, 0, undefined, clipTarget);
-        else if (layout.overflow) add('text-overflow', 'designer_preflight_text_overflow', { target: output.name }, outputIndex, 0, undefined, clipTarget);
+        else if (layout.overflow || outsideCanvas) add('text-overflow', 'designer_preflight_text_overflow', { target: output.name }, outputIndex, 0, undefined, clipTarget);
       });
     });
     addTextOverlaps(textTargets, output, outputIndex, 0);

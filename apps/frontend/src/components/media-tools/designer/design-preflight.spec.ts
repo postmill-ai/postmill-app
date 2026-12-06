@@ -421,3 +421,40 @@ describe('analyzeDesignerPreflight', () => {
     expect(quiet.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
   });
 });
+
+describe('KAN-111 format consistency preflight', () => {
+  beforeEach(() => {
+    measureForElement.mockReset();
+    measureForElement.mockImplementation(() => (value: string, size: number) => value.length * size * 0.5);
+  });
+
+  it('flags measured text extending beyond the canvas even when it fits its own box', () => {
+    const result = analyze(doc([output([text('edge', { x: 990, width: 200 })])]));
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overflow', elementId: 'edge' }),
+    ]));
+  });
+
+  it('reports missing primary origins only for selected linked outputs', () => {
+    const primary = output([
+      text('headline', { originId: 'headline' }),
+      { ...text('qr', { originId: 'qr' }), type: 'image', text: undefined, src: '/qr.png' },
+    ], { id: 'primary', contentLinkGroup: 'linked' });
+    const linked = output([
+      text('headline-copy', { originId: 'headline' }),
+    ], { id: 'linked', contentLinkGroup: 'linked' });
+    const independent = output([], { id: 'independent', contentLinkGroup: 'independent' });
+    const result = analyzeDesignerPreflight(doc([primary, linked, independent]), [
+      { outputIndex: 0, pages: [0] },
+      { outputIndex: 1, pages: [0] },
+      { outputIndex: 2, pages: [0] },
+    ]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'missing-elements', outputIndex: 1, pageNumber: 0,
+        key: 'designer_preflight_missing_linked_elements', vars: expect.objectContaining({ count: 1 }),
+      }),
+    ]));
+    expect(result.findings.some((finding) => finding.rule === 'missing-elements' && finding.outputIndex === 2)).toBe(false);
+  });
+});

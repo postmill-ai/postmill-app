@@ -110,6 +110,68 @@ export const seedChildren = (
   });
 };
 
+/** Restore only visible primary origins absent from a linked target's first page. */
+export const restoreMissingPrimaryElements = (
+  primary: DesignerOutput,
+  target: DesignerOutput
+): { output: DesignerOutput; restored: number } => {
+  const targetOrigins = new Set(
+    target.children.flatMap((element) => element.originId ? [element.originId] : [])
+  );
+  const missingIndexes = primary.children.flatMap((element, index) =>
+    element.originId && !element.hidden && (element.opacity ?? 1) > 0 && !targetOrigins.has(element.originId)
+      ? [index]
+      : []
+  );
+  if (!missingIndexes.length) return { output: target, restored: 0 };
+
+  const missing = new Set(missingIndexes);
+  const seeded = seedChildren(primary.children, primary, target, (element) => element.originId);
+  const targetByOrigin = new Map(
+    target.children.flatMap((element) => element.originId ? [[element.originId, element] as const] : [])
+  );
+  const idMap = new Map<string, string>();
+  primary.children.forEach((element, index) => {
+    const existing = element.originId ? targetByOrigin.get(element.originId) : undefined;
+    idMap.set(element.id, existing?.id ?? seeded[index].id);
+  });
+
+  const additions = new Map<number, DesignerElement>();
+  missingIndexes.forEach((index) => {
+    const copy = { ...seeded[index] };
+    if (copy.parentId) copy.parentId = idMap.get(copy.parentId) ?? copy.parentId;
+    if (copy.productSceneProductId) {
+      const productId = idMap.get(copy.productSceneProductId);
+      if (productId) copy.productSceneProductId = productId;
+      else delete copy.productSceneProductId;
+    }
+    additions.set(index, copy);
+  });
+
+  const children = [...target.children];
+  for (let index = primary.children.length - 1; index >= 0; index--) {
+    const addition = additions.get(index);
+    if (!addition) continue;
+    const following = primary.children.slice(index + 1)
+      .map((element) => idMap.get(element.id))
+      .find((id): id is string => !!id && children.some((element) => element.id === id));
+    if (following) {
+      children.splice(children.findIndex((element) => element.id === following), 0, addition);
+      continue;
+    }
+    const preceding = primary.children.slice(0, index).reverse()
+      .map((element) => idMap.get(element.id))
+      .find((id): id is string => !!id && children.some((element) => element.id === id));
+    if (preceding) {
+      children.splice(children.findIndex((element) => element.id === preceding) + 1, 0, addition);
+    } else {
+      children.push(addition);
+    }
+  }
+
+  return { output: { ...target, children }, restored: missing.size };
+};
+
 /** Rebuild a stored static template's variants from its unchanged primary output. */
 export const reseedImageOutputsFromPrimary = (doc: DesignerDoc): DesignerDoc => {
   const primary = doc.outputs[0];

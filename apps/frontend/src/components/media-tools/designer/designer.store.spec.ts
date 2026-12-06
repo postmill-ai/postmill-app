@@ -4176,3 +4176,101 @@ describe('unique output names', () => {
     expect(duplicateLongName?.endsWith(' 2')).toBe(true);
   });
 });
+
+describe('scoped element deletion and restoration', () => {
+  const makeElement = (id: string, type: 'text' | 'image' = 'text') => ({
+    id, type, x: 20, y: 30, width: 200, height: 100, rotation: 0, opacity: 1,
+    locked: false, hidden: false,
+    ...(type === 'text' ? { text: 'Original', fontSize: 32 } : { src: '/qr.png' }),
+  }) as any;
+
+  const linkedStore = () => {
+    const store = createDesignerStore();
+    store.getState().addElement(makeElement('source'));
+    store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
+    store.getState().addOutput(
+      { formatId: 'ig-story', name: 'Independent', width: 1080, height: 1920 },
+      { linkContent: false }
+    );
+    store.getState().setCurrentOutput(0);
+    return store;
+  };
+
+  it('reports linked insertion and skipped frozen formats', () => {
+    const store = linkedStore();
+    store.getState().setOutputFrozen(1, true);
+    const result = store.getState().addElement(makeElement('added'));
+    expect(result).toEqual({ affectedOutputs: [0], skippedFrozenOutputs: [1] });
+    expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'add', ...result });
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([2, 1, 1]);
+  });
+
+  it('deletes linked origins with one Undo and preserves independent outputs', () => {
+    const store = linkedStore();
+    const historyLength = store.getState().history.length;
+    const result = store.getState().removeElement('source');
+    expect(result.affectedOutputs).toEqual([0, 1]);
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 0, 1]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'remove', affectedOutputs: [0, 1] });
+    store.getState().undo();
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+  });
+
+  it('keeps local, later-page, frozen, and independent deletion protected', () => {
+    const local = linkedStore();
+    local.getState().setEditFormatOnly(true);
+    local.getState().removeElement('source');
+    expect(local.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
+
+    const frozen = linkedStore();
+    frozen.getState().setOutputFrozen(1, true);
+    expect(frozen.getState().removeElement('source')).toEqual({
+      affectedOutputs: [0], skippedFrozenOutputs: [1],
+    });
+    expect(frozen.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
+
+    const laterPage = linkedStore();
+    laterPage.getState().addPage();
+    laterPage.getState().addElement(makeElement('page-two'));
+    laterPage.getState().removeElement('page-two');
+    expect(laterPage.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+    expect((laterPage.getState().doc.outputs[0] as DesignerOutput).pages?.[0].children).toEqual([]);
+  });
+
+  it('removes a multi-selection across linked outputs in one history entry', () => {
+    const store = linkedStore();
+    store.getState().addElement(makeElement('second'));
+    const historyLength = store.getState().history.length;
+    const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id);
+    store.getState().removeElements(ids);
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 0, 1]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([2, 2, 1]);
+  });
+
+  it('restores missing elements only on the requested linked output with one Undo', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(makeElement('source'));
+    store.getState().addElement(makeElement('qr', 'image'));
+    store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(1);
+    store.getState().setEditFormatOnly(true);
+    const target = store.getState().doc.outputs[1] as DesignerOutput;
+    store.getState().removeElement(target.children.find((element) => element.type === 'image')!.id);
+    store.getState().setEditFormatOnly(false);
+    store.getState().setCurrentOutput(0);
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().restoreMissingElements(1)).toBe(1);
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(2);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('Add missing elements');
+    store.getState().undo();
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(1);
+
+    store.getState().setOutputFrozen(1, true);
+    expect(store.getState().restoreMissingElements(1)).toBe(0);
+  });
+});
