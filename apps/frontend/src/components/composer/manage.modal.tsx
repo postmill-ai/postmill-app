@@ -125,7 +125,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   // picker and submits minutes later hits a 400 "Cannot schedule a post in the
   // past" (seen live 2026-08-28). Track deliberate picks so submit can snap an
   // untouched, expired default to the current minute instead of dead-ending.
-  const dateUserPicked = useRef(false);
+  const dateUserPicked = useRef(
+    Boolean(existingData?.posts?.[0]?.publishDate)
+  );
 
   const {
     selectedIntegrations,
@@ -432,6 +434,20 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+      if (
+        type === 'draft' &&
+        !addEditSets &&
+        !dummy &&
+        !dateUserPicked.current &&
+        !props.dateExplicit
+      ) {
+        toaster.show(
+          t('choose_draft_date', 'Choose a date before saving this draft'),
+          'warning'
+        );
+        setLoading(false);
+        return;
+      }
       if (
         (type === 'now' || type === 'schedule') &&
         (existingData?.posts?.[0]?.state === 'PUBLISHED' ||
@@ -752,6 +768,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       mutate,
       runPreflight,
       selectedIntegrations,
+      props.dateExplicit,
       t,
       toaster,
     ]
