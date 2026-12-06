@@ -445,7 +445,7 @@ export const DecisionModal: FC<{
   const { closeCurrent } = useModals();
   return (
     <div className="flex flex-col">
-      <div>{description}</div>
+      <div className="whitespace-pre-line">{description}</div>
       <div className="flex gap-[12px] mt-[16px]">
         <Button
           onClick={() => {
