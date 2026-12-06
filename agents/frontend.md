@@ -56,8 +56,8 @@ New authenticated pages go under `(app)/(site)/<feature>/page.tsx`.
 What the fetch wrapper does automatically:
 
 - Returns a **raw `Response`** — you must call `.json()` (or `.text()`) yourself.
-- `credentials: 'include'` when `isSecured` from `useVariables()`; `Accept`/`Content-Type: application/json`
-  (Content-Type skipped for `FormData` bodies).
+- `credentials: 'include'` on every request, including local `NOT_SECURED` development;
+  `Accept`/`Content-Type: application/json` (Content-Type skipped for `FormData` bodies).
 - `showorg` header (impersonation) when configured.
 - CSRF: on mutating verbs (`POST`/`PUT`/`PATCH`/`DELETE`) without an explicit `auth` header, reads the
   `csrf_token` cookie and sends `x-csrf-token`.

@@ -7631,7 +7631,9 @@ describe('AiDesignerConductorService video scene generation + media revise', () 
     const savedDoc = designService.updateDesign.mock.calls[0][2].doc;
     const videoTrack = savedDoc.outputs[0].tracks.find((t: any) => t.type === 'video');
     expect(videoTrack).toBeDefined();
-    expect(videoTrack.clips[0].src).toBe('/uploads/scene.mp4');
+    expect(videoTrack.clips[0].src).toBe(
+      `${(process.env.FRONTEND_URL || '').replace(/\/$/, '')}/uploads/scene.mp4`,
+    );
     expect(videoTrack.clips[0].fitMode).toBe('cover');
     expect(videoTrack.clips[0].endMs).toBe(10000);
     // Directly above the background image track.
@@ -7687,7 +7689,9 @@ describe('AiDesignerConductorService video scene generation + media revise', () 
 
     const savedDoc = designService.updateDesign.mock.calls[0][2].doc;
     const clip = savedDoc.outputs[0].tracks.find((t: any) => t.type === 'video').clips[0];
-    expect(clip.src).toBe('/uploads/scene-async.mp4');
+    expect(clip.src).toBe(
+      `${(process.env.FRONTEND_URL || '').replace(/\/$/, '')}/uploads/scene-async.mp4`,
+    );
     expect(clip.fileId).toBe('file-scene');
     expect(mediaJobs.processJob).toHaveBeenCalledWith('job-1');
   });
