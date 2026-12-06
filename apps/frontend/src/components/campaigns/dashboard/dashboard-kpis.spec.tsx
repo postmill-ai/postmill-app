@@ -69,7 +69,7 @@ describe('DashboardKpis', () => {
     mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
     const { container } = render(<DashboardKpis dashboard={baseDashboard} />);
     expect(screen.getByText('5,000')).toBeTruthy();
-    expect(screen.getByText('Views')).toBeTruthy();
+    expect(screen.getAllByText('Views')).toHaveLength(2);
     expect(container.querySelector('canvas')).toBeNull();
   });
 });

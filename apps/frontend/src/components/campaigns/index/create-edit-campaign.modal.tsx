@@ -144,7 +144,7 @@ export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ edit
 
   return (
     <FormProvider {...form}>
-      <form className="flex h-full min-h-0 flex-1 flex-col" onSubmit={form.handleSubmit(save)}>
+      <form className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" onSubmit={form.handleSubmit(save)}>
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-[24px] overflow-y-auto pe-[4px] md:grid-cols-2">
           <div className="flex flex-col gap-[16px]">
             <Input
