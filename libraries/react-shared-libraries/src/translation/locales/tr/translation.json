@@ -329,6 +329,7 @@
   "can_t_change_date_remove_post_from_publication": "Tarihi değiştiremiyorsunuz, gönderiyi yayından kaldırın",
   "predicted_github_trending_change": "Tahmini GitHub Trend Değişimi",
   "duplicate_post": "Yinelenen Gönderi",
+  "duplicate_as_new_post": "Yeni gönderi olarak çoğalt",
   "preview_post": "Gönderiyi Önizle",
   "post_statistics": "Gönderi İstatistikleri",
   "draft": "Taslak",

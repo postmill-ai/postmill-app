@@ -83,7 +83,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { State } from '@prisma/client';
+import { Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
 
 describe('PostsService.enrichPostsWithLatestStats', () => {
@@ -1141,6 +1141,30 @@ describe('4.1b — changeDate guards', () => {
       false,
       'update'
     );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when the post becomes published before the conditional write', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'x' },
+    });
+    postRepository.changeDate.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Record not found', {
+        code: 'P2025',
+        clientVersion: '6.5.0',
+      })
+    );
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Published posts cannot be rescheduled; duplicate the post instead',
+    });
     expect(startSpy).not.toHaveBeenCalled();
   });
 });

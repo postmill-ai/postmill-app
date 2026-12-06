@@ -225,10 +225,7 @@ const CalendarColumn: FC<{
           return;
         }
         if (whatToDo === 'duplicate') {
-          await editPost(
-            { ...post, actualDate: targetDate.utc().toISOString() },
-            true
-          )();
+          await editPost(post, true, targetDate.utc().toISOString())();
           return;
         }
         action = whatToDo;

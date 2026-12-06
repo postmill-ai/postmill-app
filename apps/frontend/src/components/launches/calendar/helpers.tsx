@@ -234,7 +234,11 @@ export const usePostActions = (onMutate?: () => void) => {
   }, [reloadCalendarView, onMutate]);
 
   const editPost = useCallback(
-    (loadPost: Post & { actualDate?: string }, isDuplicate?: boolean) =>
+    (
+      loadPost: Post & { actualDate?: string },
+      isDuplicate?: boolean,
+      duplicateAt?: string
+    ) =>
       async () => {
       if (!isDuplicate) {
         router.push(`/posts/post/${loadPost.group}`);
@@ -247,8 +251,8 @@ export const usePostActions = (onMutate?: () => void) => {
       };
 
       const data = await (await fetch(`/posts/group/${post.group}`)).json();
-      const publishDate = loadPost.actualDate
-        ? dayjs.utc(post.publishDate).local()
+      const publishDate = duplicateAt
+        ? dayjs.utc(duplicateAt).local()
         : dayjs.utc(
             (await (await fetch('/posts/find-slot')).json()).date
           ).local();

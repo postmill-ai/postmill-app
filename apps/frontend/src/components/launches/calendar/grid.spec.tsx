@@ -158,11 +158,9 @@ describe('CalendarColumn published-post drops', () => {
     await dropPromise;
 
     expect(mocks.editPost).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'post-1',
-        actualDate: '2030-01-02T10:00:00.000Z',
-      }),
-      true
+      expect.objectContaining({ id: 'post-1' }),
+      true,
+      '2030-01-02T10:00:00.000Z'
     );
     expect(mocks.runEditPost).toHaveBeenCalledTimes(1);
     expect(mocks.changeDate).not.toHaveBeenCalled();

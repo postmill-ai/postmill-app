@@ -98,8 +98,9 @@ describe('usePostActions duplicate date', () => {
     const { result } = renderHook(() => usePostActions());
 
     await result.current.editPost(
-      { ...sourcePost, actualDate: '2030-01-02T10:00:00.000Z' },
-      true
+      sourcePost,
+      true,
+      '2030-01-02T10:00:00.000Z'
     )();
     render(<>{mocks.openModal.mock.calls[0][0].children}</>);
 
@@ -112,6 +113,23 @@ describe('usePostActions duplicate date', () => {
     const { result } = renderHook(() => usePostActions());
 
     await result.current.editPost(sourcePost, true)();
+    render(<>{mocks.openModal.mock.calls[0][0].children}</>);
+
+    expect(mocks.composerProps.date.toISOString()).toBe('2030-02-03T11:00:00.000Z');
+    expect(mocks.fetch).toHaveBeenCalledWith('/posts/find-slot');
+  });
+
+  it('keeps next-free-slot behavior when duplicating a recurring occurrence', async () => {
+    const { result } = renderHook(() => usePostActions());
+
+    await result.current.editPost(
+      {
+        ...sourcePost,
+        publishDate: new Date('2030-01-29T09:00:00.000Z'),
+        actualDate: '2029-06-05T09:00:00.000Z',
+      },
+      true
+    )();
     render(<>{mocks.openModal.mock.calls[0][0].children}</>);
 
     expect(mocks.composerProps.date.toISOString()).toBe('2030-02-03T11:00:00.000Z');
