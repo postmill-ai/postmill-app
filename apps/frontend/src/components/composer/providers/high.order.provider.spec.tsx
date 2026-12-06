@@ -4,6 +4,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
+import { useFormContext } from 'react-hook-form';
 import { withProvider } from './high.order.provider';
 
 const fetchMock = vi.fn();
@@ -52,6 +53,18 @@ const TestProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const TestSettings = () => {
+  const { register } = useFormContext();
+  return <input aria-label="Title" {...register('title')} />;
+};
+
+const TestProviderWithSettings = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: TestSettings,
+  maximumCharacters: 100,
+});
+
 const selectChannel = () => {
   useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
 };
@@ -80,5 +93,21 @@ describe('withProvider selection lifecycle', () => {
     act(() => selectChannel());
     expect(container.firstChild).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('focuses the requested provider settings field', () => {
+    vi.useFakeTimers();
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    render(<TestProviderWithSettings id={channel.id} ref={ref} />);
+
+    act(() => ref?.current.fix('title'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(document.querySelector('input[aria-label="Title"]'));
+    settingsRoot.remove();
+    vi.useRealTimers();
   });
 });
