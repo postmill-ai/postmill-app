@@ -48,6 +48,7 @@ model Organization {
   aiOrgProviderConfigs AIOrgProviderConfig[]
   orgDefaultModels    OrgDefaultModel[]
   aiBrandProfiles     AIBrandProfile[]
+  brandHashtagSets    BrandHashtagSet[]
   aiPromptTemplates   AIPromptTemplate[]
   aiSpendLogs         AISpendLog[]     // only includes rows where organizationId IS NOT null (nullable FK means null-org rows are excluded from back-relation)
   aiMediaJobs         AIMediaJob[]
@@ -1585,8 +1586,25 @@ model AIBrandProfile {
   posts             Post[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
+  hashtagSets       BrandHashtagSet[]
 
   @@index([organizationId])
+}
+
+model BrandHashtagSet {
+  id             String        @id @default(cuid())
+  organizationId String
+  brandProfileId String
+  name           String
+  hashtags       String[]      @default([])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brandProfile   AIBrandProfile @relation(fields: [brandProfileId], references: [id], onDelete: Cascade)
+
+  @@unique([brandProfileId, name])
+  @@index([organizationId, brandProfileId])
 }
 
 // Editable prompt templates — NOT seeded; in-code PROMPT_CONSTANTS is canonical

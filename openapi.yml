@@ -7215,6 +7215,82 @@ paths:
                 type: object
       tags:
         - Brands
+  /brands/{id}/hashtag-sets:
+    get:
+      operationId: BrandsController_listHashtagSets
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    post:
+      operationId: BrandsController_createHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets/{setId}:
+    put:
+      operationId: BrandsController_updateHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    delete:
+      operationId: BrandsController_deleteHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
   /brands/{id}:
     put:
       operationId: BrandsController_update
@@ -13241,6 +13317,25 @@ components:
     RotateApiKeyDto:
       type: object
       properties: {}
+    HashtagSetDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          example: Launch hashtags
+        hashtags:
+          minItems: 1
+          maxItems: 50
+          example:
+            - launch
+            - product
+          type: array
+          items:
+            type: string
+      required:
+        - name
+        - hashtags
     CreateBrandDto:
       type: object
       properties: {}

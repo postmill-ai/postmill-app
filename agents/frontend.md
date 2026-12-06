@@ -171,6 +171,14 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
+  saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
+  Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only
+  `SocialTextContent`; neither may enter the document or published payload. Move to first comment
+  removes only the trailing hashtag run and writes each target provider's real `settings.firstComment`
+  through its form ref. Global moves are all-or-nothing across selected channels without separate
+  caption overrides, so unsupported channels never lose shared caption text; overridden channels keep
+  their own captions and first comments and are edited from their own editors.
 
 ## AI Designer chat attachments
 

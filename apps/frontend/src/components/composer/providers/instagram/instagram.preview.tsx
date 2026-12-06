@@ -8,7 +8,7 @@ import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const InstagramPreview: FC<{
@@ -90,7 +90,7 @@ export const InstagramPreview: FC<{
           className="bg-cover! w-full aspect-[calc(16/9)] rounded-[8px] overflow-hidden"
         />
       )}
-      <SafeContent
+      <SocialTextContent
         className="text-[14px] font-[400] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />
@@ -188,7 +188,7 @@ export const InstagramPreview: FC<{
                 </div>
                 <div className="flex flex-col gap-[6px] flex-1">
                   <div className="flex gap-[4px] py-[8px]">
-                    <SafeContent
+                    <SocialTextContent
                       className="whitespace-pre-line text-[14px] font-[400] flex-1"
                       content={value.text}
                     />
