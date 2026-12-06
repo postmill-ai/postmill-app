@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   pdf: vi.fn(),
   upload: vi.fn(),
   toast: vi.fn(),
+  picks: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -32,7 +33,19 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => {
-  const state = { selectedIntegrations: [] };
+  const state: any = {
+    integrations: [],
+    selectedIntegrations: [],
+    setAllIntegrations: (integrations: any[]) => {
+      state.integrations = integrations;
+    },
+    setSelectedIntegrations: (selected: any[]) => {
+      state.selectedIntegrations = selected.map((item) => ({
+        integration: item.selectedIntegrations,
+        settings: item.settings,
+      }));
+    },
+  };
   return {
     useLaunchStore: Object.assign(
       (selector: (value: typeof state) => unknown) => selector(state),
@@ -41,7 +54,10 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   };
 });
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: (props: any) => {
+    mocks.picks(props);
+    return null;
+  },
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
   default: () => null,
@@ -132,6 +148,7 @@ beforeEach(() => {
   mocks.pdf.mockReset().mockResolvedValue(new Blob(['pdf']));
   mocks.upload.mockReset();
   mocks.toast.mockReset();
+  mocks.picks.mockReset();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   Object.assign(URL, {
     createObjectURL: vi.fn((blob: Blob) => `blob:${blob.size}`),
@@ -162,6 +179,54 @@ describe('ExportDialog previews', () => {
 
     rerender(dialog());
     await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('ExportDialog Create Post channels', () => {
+  it('uses immediate selection for more than four matching channels', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: state.doc.outputs.map((output) => ({
+          ...output,
+          formatId: 'x-post',
+        })),
+      },
+    }));
+    mocks.fetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === '/integrations/list'
+          ? {
+              integrations: Array.from({ length: 5 }, (_, index) => ({
+                id: `channel-${index}`,
+                identifier: 'x',
+                name: `Channel ${index}`,
+                disabled: false,
+                inBetweenSteps: false,
+              })),
+            }
+          : [],
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog
+          store={store}
+          initialAction="create-post"
+          onClose={vi.fn()}
+        />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Channels' }));
+
+    await waitFor(() => expect(mocks.picks).toHaveBeenCalled());
+    expect(mocks.picks).toHaveBeenLastCalledWith({
+      allowedIdentifiers: ['x'],
+      transactional: false,
+    });
   });
 });
 

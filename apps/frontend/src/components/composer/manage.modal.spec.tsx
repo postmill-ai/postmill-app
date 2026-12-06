@@ -48,7 +48,15 @@ const res = (ok: boolean, status: number, body: any) => ({
 // Module mocks
 // ---------------------------------------------------------------------------
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback || _key,
+  useT: () =>
+    (key: string, fallback?: string, params?: Record<string, string | number>) =>
+      Object.entries(params || {}).reduce(
+        (text, [name, value]) =>
+          text.replaceAll(`{{${name}}}`, String(value)),
+        key === 'platform_needs_details' && params?.count === 1
+          ? '{{platform}} needs {{count}} detail'
+          : fallback || key
+      ),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -142,13 +150,20 @@ vi.mock(
 
 // Lightweight stubs for the remaining heavy children.
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: ({ onOpenChange }: any) => (
+    <button
+      data-testid="close-channel-picker"
+      onClick={() => onOpenChange?.(false)}
+    />
+  ),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
   EditorWrapper: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
-  SelectCurrent: () => null,
+  SelectCurrent: ({ onEditChannels }: any) => (
+    <button data-testid="open-channel-picker" onClick={onEditChannels} />
+  ),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
   DatePicker: () => null,
@@ -188,7 +203,9 @@ vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
 }));
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, ...p }: any) => <button {...p}>{children}</button>,
+  Button: ({ children, secondary, innerClassName, ...p }: any) => (
+    <button {...p}>{children}</button>
+  ),
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: () => null,
@@ -260,11 +277,11 @@ describe('ManageModal', () => {
       return res(true, 200, {});
     });
     h.state = {
-      hide: false,
-      setHide: vi.fn(),
       date: dayjs(),
       setDate: vi.fn(),
       current: 'global',
+      setCurrent: vi.fn(),
+      providerValidation: {},
       repeater: undefined,
       setRepeater: vi.fn(),
       tags: [],
@@ -518,5 +535,79 @@ describe('ManageModal', () => {
     expect(h.toasterShow).not.toHaveBeenCalled();
     // The assistant dialog header renders (portal to document.body).
     expect(await screen.findByText('Your Assistant')).toBeTruthy();
+  });
+
+  it('keeps the settings outlet in the editor scroll area without the legacy blue panel', () => {
+    const { container } = renderModal();
+    const content = container.querySelector('#social-content');
+    const settings = container.querySelector('#social-settings');
+
+    expect(content?.contains(settings)).toBe(true);
+    expect(container.querySelector('#wrapper-settings')).toBeNull();
+    expect(container.querySelector('#social-settings style')).toBeNull();
+  });
+
+  it('lists invalid platforms in All mode and selects the channel on demand', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': { valid: false, errors: ['Title is required'] },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 1 detail/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
+    expect(screen.queryByText('Design account Settings')).toBeNull();
+  });
+
+  it('uses the plural issue label when a platform needs multiple details', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': {
+        valid: false,
+        errors: ['Title is required', 'Description is required'],
+      },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 2 details/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
+  });
+
+  it('restores the composer scroll position when the channel picker closes', () => {
+    renderModal();
+    const content = document.querySelector<HTMLDivElement>('#social-content')!;
+    content.scrollTop = 40;
+    fireEvent.click(screen.getByTestId('open-channel-picker'));
+
+    content.scrollTop = 120;
+    fireEvent.click(screen.getByTestId('close-channel-picker'));
+
+    expect(content.scrollTop).toBe(40);
   });
 });

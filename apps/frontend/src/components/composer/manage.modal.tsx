@@ -40,8 +40,6 @@ import {
   DEFAULT_POST_COLOR,
 } from '@postmill-ai/frontend/components/ui/color-picker';
 import {
-  SettingsIcon,
-  ChevronDownIcon,
   TrashIcon,
   DropdownArrowSmallIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
@@ -53,8 +51,9 @@ import { usePreflight, PreflightResponse } from '@postmill-ai/frontend/component
 import { PreflightPanel } from '@postmill-ai/frontend/components/composer/content-qa/preflight.panel';
 import dayjs from 'dayjs';
 import { Button } from '@postmill-ai/react/form/button';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useRouter } from 'next/navigation';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
 
 const ColorPick: FC<{
@@ -81,7 +80,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
-  const [showSettings, setShowSettings] = useState(false);
+  const [channelPickerOpen, setChannelPickerOpen] = useState(false);
+  const socialContentRef = useRef<HTMLDivElement>(null);
+  const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
   const [pendingScheduleType, setPendingScheduleType] = useState<'draft' | 'now' | 'schedule' | 'update' | null>(null);
@@ -129,43 +130,39 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const {
     selectedIntegrations,
-    hide,
     date,
     setDate,
     repeater,
     setRepeater,
     tags,
     setTags,
-    integrations,
-    setSelectedIntegrations,
     locked,
     current,
+    setCurrent,
     activateExitButton,
-    setHide,
     brandId,
     campaignId,
     global,
     internal,
+    providerValidation,
   } = useLaunchStore(
     useShallow((state) => ({
-      hide: state.hide,
-      setHide: state.setHide,
       date: state.date,
       setDate: state.setDate,
-      current: state.current,
       repeater: state.repeater,
       setRepeater: state.setRepeater,
       tags: state.tags,
       setTags: state.setTags,
       selectedIntegrations: state.selectedIntegrations,
-      integrations: state.integrations,
-      setSelectedIntegrations: state.setSelectedIntegrations,
       locked: state.locked,
+      current: state.current,
+      setCurrent: state.setCurrent,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
       global: state.global,
       internal: state.internal,
+      providerValidation: state.providerValidation,
     }))
   );
 
@@ -177,11 +174,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     [setDate]
   );
 
-  useEffect(() => {
-    if (hide) {
-      setHide(false);
+  const handleChannelPickerOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      channelPickerScrollTop.current = socialContentRef.current?.scrollTop ?? 0;
     }
-  }, [hide, setHide]);
+    setChannelPickerOpen(open);
+  }, []);
+
+  useEffect(() => {
+    if (!channelPickerOpen && socialContentRef.current) {
+      socialContentRef.current.scrollTop = channelPickerScrollTop.current;
+    }
+  }, [channelPickerOpen]);
 
   // The short-link picker only makes sense once there's something to shorten.
   // `hasLinks` shares its pattern with the short-link service, so the pill shows
@@ -202,39 +206,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     setShortLinkEnabled(shortlinkPreferenceData?.shortlink === 'YES');
   }, [shortlinkPreferenceData, dummy, addEditSets]);
 
-  const currentIntegrationText = useMemo(() => {
-    if (current === 'global') {
-      return (
-        <div className="flex items-center gap-[10px]">
-          <div className="relative">
-            <SettingsIcon size={15} className="text-white" />
-          </div>
-          <div>{t('settings', 'Settings')}</div>
-        </div>
-      );
-    }
-
-    const currentIntegration = integrations.find((p) => p.id === current)!;
-
-    return (
-      <div className="flex items-center gap-[10px]">
-        <div className="relative">
-          <SafeImage
-            src={`/icons/platforms/${currentIntegration.identifier}.png`}
-            className="w-[20px] h-[20px] rounded-[4px]"
-            alt={currentIntegration.identifier}
-          />
-          <SettingsIcon
-            size={15}
-            className="text-white absolute inset-e-[-5px] bottom-[-5px]"
-          />
-        </div>
-        <div>
-          {currentIntegration.name} {t('channel_settings', 'Settings')}
-        </div>
-      </div>
-    );
-  }, [current, integrations, t]);
+  const invalidIntegrations = selectedIntegrations.filter(
+    ({ integration }) => providerValidation[integration.id]?.valid === false
+  );
 
   // "Started composing" = any editor has real text or attached media. Drives both nav guards
   // below so we only warn when there's actual unsaved work — not on an empty composer.
@@ -621,7 +595,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'fix');
               setLoading(false);
-              setShowSettings(true);
               return;
             }
 
@@ -634,7 +607,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
-              setShowSettings(false);
               return;
             }
 
@@ -803,11 +775,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             </div>
             <div className="flex-1 flex flex-col gap-[16px] min-h-0">
-              <div
-                className={clsx('flex-1 relative', showSettings && 'hidden')}
-              >
+              <div className="flex-1 relative">
                 <div
                   id="social-content"
+                  ref={socialContentRef}
                   className="gap-[12px] md:gap-[32px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] ps-[20px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
                 >
                   {/* Two groups, reordered below 2xl: the destination pickers
@@ -821,7 +792,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
                       <div className="flex min-w-0">
-                        <PicksSocialsComponent toolTip={true} />
+                        {existingData.integration && (
+                          <PicksSocialsComponent toolTip={true} />
+                        )}
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
                     </div>
@@ -892,62 +865,78 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
-                    <div>{!existingData.integration && <SelectCurrent />}</div>
-                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
-                      {!hide && <EditorWrapper totalPosts={1} value="" />}
-                    </div>
-                    <div
-                      id="social-empty"
-                      className={clsx(
-                        'pb-[16px]'
-                        // current !== 'global' && 'hidden'
+                    <div className="relative">
+                      {!existingData.integration && (
+                        <>
+                          <SelectCurrent
+                            onEditChannels={() =>
+                              handleChannelPickerOpenChange(true)
+                            }
+                          />
+                          <PicksSocialsComponent
+                            toolTip={true}
+                            open={channelPickerOpen}
+                            onOpenChange={handleChannelPickerOpenChange}
+                            hideTrigger
+                            forcePanel
+                          />
+                        </>
                       )}
+                    </div>
+                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
+                      <EditorWrapper totalPosts={1} value="" />
+                    </div>
+                    {current === 'global' && invalidIntegrations.length > 0 && (
+                      <section
+                        aria-label={t(
+                          'channels_needing_details',
+                          'Channels needing details'
+                        )}
+                        className="flex flex-col gap-[8px] rounded-[12px] border border-newTableBorder bg-newSettings p-[12px]"
+                      >
+                        <h2 className="text-[14px] font-[600] text-textColor">
+                          {t(
+                            'channels_needing_details',
+                            'Channels needing details'
+                          )}
+                        </h2>
+                        {invalidIntegrations.map(({ integration }) => {
+                          const count =
+                            providerValidation[integration.id]?.errors.length || 1;
+                          const platform = getChannelPlatformName(integration);
+                          return (
+                            <Button
+                              key={integration.id}
+                              secondary
+                              className="w-full justify-start px-[12px]"
+                              innerClassName="justify-start gap-[10px]"
+                              onClick={() => setCurrent(integration.id)}
+                            >
+                              <span aria-hidden="true" className="flex shrink-0">
+                                <PlatformIcon
+                                  identifier={integration.identifier}
+                                  name={platform}
+                                  size={20}
+                                  rounded
+                                />
+                              </span>
+                              <span>
+                                {t(
+                                  'platform_needs_details',
+                                  '{{platform}} needs {{count}} details',
+                                  { platform, count }
+                                )}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                      </section>
+                    )}
+                    <div
+                      id="social-settings"
+                      className="flex flex-col gap-[12px] text-[14px] text-textColor"
                     />
                   </div>
-                </div>
-              </div>
-              <div
-                id="wrapper-settings"
-                className={clsx(
-                  'pb-[20px] px-[20px] select-none',
-                  showSettings && 'flex-1 flex pt-[20px]',
-                  current === 'global' && 'hidden'
-                )}
-              >
-                <div className="flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings">
-                  <div
-                    onClick={() => setShowSettings(!showSettings)}
-                    className={clsx(
-                      'bg-[#2B5CD3] rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px]',
-                      showSettings ? 'rounded-b-none!' : ''
-                    )}
-                  >
-                    <div className="flex-1 text-[14px] font-[600] text-white">
-                      {currentIntegrationText}
-                    </div>
-                    <div>
-                      <ChevronDownIcon
-                        rotated={showSettings}
-                        className="text-white"
-                      />
-                    </div>
-                  </div>
-                  <div
-                    className={clsx(
-                      !showSettings ? 'hidden' : 'flex-1',
-                      'text-[14px] text-textColor font-[500] relative'
-                    )}
-                  >
-                    <div className="absolute left-0 top-0 w-full h-full flex flex-col overflow-x-hidden overflow-y-auto scrollbar scrollbar-thumb-newBgColorInner scrollbar-track-newColColor">
-                      <div
-                        id="social-settings"
-                        className="flex flex-col gap-[20px] bg-newBgColor"
-                      />
-                    </div>
-                  </div>
-                  <style>
-                    {`#social-settings [data-id="${current}"] {display: block !important;}`}
-                  </style>
                 </div>
               </div>
             </div>
