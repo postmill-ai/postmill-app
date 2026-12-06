@@ -329,6 +329,7 @@
   "can_t_change_date_remove_post_from_publication": "لا يمكن تغيير التاريخ، أزل المنشور من النشر",
   "predicted_github_trending_change": "التغير المتوقع في ترند GitHub",
   "duplicate_post": "منشور مكرر",
+  "duplicate_as_new_post": "تكرار كمنشور جديد",
   "preview_post": "معاينة المنشور",
   "post_statistics": "إحصائيات المنشور",
   "draft": "مسودة",

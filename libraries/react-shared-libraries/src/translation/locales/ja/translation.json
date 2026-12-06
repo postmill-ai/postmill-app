@@ -329,6 +329,7 @@
   "can_t_change_date_remove_post_from_publication": "日付を変更できません。投稿を公開から削除してください。",
   "predicted_github_trending_change": "GitHubトレンド予測の変化",
   "duplicate_post": "重複した投稿",
+  "duplicate_as_new_post": "新しい投稿として複製",
   "preview_post": "投稿をプレビュー",
   "post_statistics": "投稿の統計",
   "draft": "下書き",

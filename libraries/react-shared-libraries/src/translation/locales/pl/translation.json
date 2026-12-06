@@ -332,6 +332,7 @@
   "can_t_change_date_remove_post_from_publication": "Nie można zmienić daty, wycofaj post z publikacji",
   "predicted_github_trending_change": "Przewidywana zmiana w GitHub Trending",
   "duplicate_post": "Duplikuj post",
+  "duplicate_as_new_post": "Duplikuj jako nowy post",
   "preview_post": "Podgląd posta",
   "post_statistics": "Statystyki posta",
   "draft": "Szkic",

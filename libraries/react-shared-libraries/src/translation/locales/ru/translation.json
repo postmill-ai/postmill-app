@@ -329,6 +329,7 @@
   "can_t_change_date_remove_post_from_publication": "Нельзя изменить дату, удалите пост из публикации",
   "predicted_github_trending_change": "Прогнозируемое изменение трендов GitHub",
   "duplicate_post": "Дублировать пост",
+  "duplicate_as_new_post": "Дублировать как новый пост",
   "preview_post": "Предпросмотр поста",
   "post_statistics": "Статистика поста",
   "draft": "Черновик",
