@@ -20,6 +20,7 @@ vi.mock('@postmill-ai/nestjs-libraries/analytics/analytics.service', () => ({
     getDayDetail = vi.fn();
     getChannelMetric = vi.fn();
     getBestTimeData = vi.fn();
+    getRecommendations = vi.fn();
     exportData = vi.fn();
     getLinksForOrg = vi.fn();
     getAggregatedClicks = vi.fn();
@@ -441,6 +442,15 @@ describe('PublicAnalyticsV1Controller', () => {
       (service.getBestTimeData as any).mockResolvedValue({ heatmap: [], bestSlots: [] });
       await controller.getBestTime(mockOrg, 'i1,i2', undefined, undefined);
       expect(service.getBestTimeData).toHaveBeenCalledWith('test-org-id', ['i1', 'i2'], undefined);
+    });
+
+    it('passes the recommendations timezone through', async () => {
+      (service.getRecommendations as any).mockResolvedValue({ recommendations: [] });
+      await controller.getRecommendations(mockOrg, 'Asia/Shanghai');
+      expect(service.getRecommendations).toHaveBeenCalledWith(
+        mockOrg,
+        'Asia/Shanghai',
+      );
     });
   });
 

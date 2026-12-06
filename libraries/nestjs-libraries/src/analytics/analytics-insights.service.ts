@@ -71,7 +71,9 @@ export class AnalyticsInsightsService {
 
   async getRecommendations(
     org: Organization,
+    tz?: string,
   ) {
+    const timeZone = tz && this.isValidTz(tz) ? tz : 'UTC';
     const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
     const integrations = await this.analyticsRepository.getBestTimeIntegrations(org.id);
     const integrationIds = integrations.map((i) => i.id);
@@ -104,6 +106,12 @@ export class AnalyticsInsightsService {
       action: string;
       link: string;
       priority: number;
+      bestTime?: {
+        day: number;
+        hour: number;
+        tz: string;
+        sampleSize: number;
+      };
     }[] = [];
 
     // Underperforming channels — channels with >20% decline in primary metric
@@ -143,17 +151,22 @@ export class AnalyticsInsightsService {
     }
 
     // Best-time opportunity
-    const bestTime = await this.getBestTimeData(org.id, integrationIds);
+    const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
     if (bestTime.bestSlots.length > 0) {
       const slot = bestTime.bestSlots[0];
-      const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       recommendations.push({
         type: 'best_time',
-        title: `Best time to post: ${dayNames[slot.day]} at ${slot.hour}:00`,
-        description: `Your content gets the highest engagement when posted at this time. Try scheduling more posts here.`,
+        title: 'Best time to post',
+        description: 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.',
         action: 'Schedule a post',
         link: `/posts`,
         priority: 2,
+        bestTime: {
+          day: slot.day,
+          hour: slot.hour,
+          tz: bestTime.tz || timeZone,
+          sampleSize: slot.postCount || 0,
+        },
       });
     }
 

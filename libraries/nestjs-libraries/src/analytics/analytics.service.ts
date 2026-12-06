@@ -313,8 +313,8 @@ export class AnalyticsService {
     return this.insightsService.getBestTimeAnalyticsContext(orgId);
   }
 
-  async getRecommendations(org: Organization) {
-    return this.insightsService.getRecommendations(org);
+  async getRecommendations(org: Organization, tz?: string) {
+    return this.insightsService.getRecommendations(org, tz);
   }
 
   async getBestTimeData(orgId: string, integrationIds?: string[], tz?: string) {

@@ -1584,6 +1584,34 @@ describe('AnalyticsService', () => {
       const { recommendations: recs } = await service.getRecommendations(mockOrg as any);
       expect(recs.some((r: any) => r.type === 'underperforming')).toBe(false);
     });
+
+    it('returns a structured best-time recommendation in the requested timezone', async () => {
+      seedCurrent(500);
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        {
+          id: 'p1',
+          publishDate: new Date('2024-01-07T20:00:00.000Z'),
+          integrationId: 'i1',
+          lastViews: 10,
+          lastLikes: 0,
+          lastComments: 0,
+        },
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'Asia/Shanghai',
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.title).toBe('Best time to post');
+      expect(recommendation.bestTime).toEqual({
+        day: 1,
+        hour: 4,
+        tz: 'Asia/Shanghai',
+        sampleSize: 1,
+      });
+    });
   });
 
   // ── 6.2: engagement-rate derived metrics (pure math) ──
