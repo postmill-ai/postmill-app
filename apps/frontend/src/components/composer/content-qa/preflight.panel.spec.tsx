@@ -238,20 +238,33 @@ describe('PreflightPanel', () => {
     expect(screen.getByText('1 account ready')).toBeTruthy();
   });
 
-  it('deduplicates Instagram Business and Standalone by displayed name', () => {
-    const results = ['instagram', 'instagram-standalone'].map(
-      (providerIdentifier, index) =>
-        item({
-          integrationId: `int-${index + 1}`,
-          identifier: providerIdentifier,
-          platform: 'Instagram',
-          findings: [
-            finding({
-              integrationId: `int-${index + 1}`,
-              providerIdentifier,
-            }),
-          ],
-        }),
+  it('deduplicates Instagram Business and Standalone by providerName, not account name', () => {
+    const results = [
+      {
+        integrationId: 'business-1',
+        identifier: 'instagram',
+        accountName: 'Business account',
+      },
+      {
+        integrationId: 'standalone-1',
+        identifier: 'instagram-standalone',
+        accountName: 'Standalone account',
+      },
+    ].map(({ integrationId, identifier, accountName }) =>
+      item({
+        integrationId,
+        identifier,
+        name: accountName,
+        providerName: 'Instagram',
+        platform: 'Legacy platform label',
+        findings: [
+          finding({
+            integrationId,
+            providerIdentifier: identifier,
+            params: { platform: 'Legacy platform label' },
+          }),
+        ],
+      }),
     );
 
     renderPanel(response(results));
@@ -264,6 +277,40 @@ describe('PreflightPanel', () => {
       screen.getByRole('button', { name: 'Add media: Instagram' }),
     ).toBeTruthy();
     expect(screen.queryByText('Instagram, Instagram')).toBeNull();
+    expect(screen.queryByText(/Business account|Standalone account/)).toBeNull();
+    expect(screen.queryByText(/Legacy platform label/)).toBeNull();
+  });
+
+  it('supports legacy platform labels and final identifier fallbacks', () => {
+    const view = renderPanel(
+      response([
+        item({
+          providerName: undefined,
+          findings: [finding()],
+        }),
+      ]),
+    );
+    expect(screen.getByText('Instagram')).toBeTruthy();
+    expect(
+      screen.getByText(/Instagram\s+72\s*\/\s*2,200/),
+    ).toBeTruthy();
+
+    view.unmount();
+    renderPanel(
+      response([
+        item({
+          providerName: undefined,
+          platform: undefined,
+          findings: [finding({ params: { platform: undefined } })],
+        }),
+      ]),
+    );
+    expect(screen.getByText('instagram')).toBeTruthy();
+    expect(
+      screen.getByText('instagram: at least one image or video required'),
+    ).toBeTruthy();
+    expect(screen.getByText(/instagram\s+72\s*\/\s*2,200/)).toBeTruthy();
+    expect(screen.queryByText('My connected account')).toBeNull();
   });
 
   it('shows provider reasons for media, settings, and generic findings', () => {

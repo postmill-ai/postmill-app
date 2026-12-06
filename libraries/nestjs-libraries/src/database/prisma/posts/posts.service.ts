@@ -59,6 +59,7 @@ import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.serv
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AnalyticsData } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { normalizeMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { getSocialProviderDisplayName } from '@postmill-ai/nestjs-libraries/integrations/social/provider-display-name';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
@@ -1373,8 +1374,10 @@ export class PostsService {
           )
         : null;
       const providerAny = provider as any;
-      const platform =
-        providerAny?.name?.split(/\r?\n/)[0] || result.identifier;
+      const providerName = getSocialProviderDisplayName(
+        provider,
+        result.identifier
+      );
       const post = body.posts?.find((p) => p.integration?.id === result.id);
 
       const addFinding = (
@@ -1390,7 +1393,7 @@ export class PostsService {
           integrationId: result.id,
           providerIdentifier: result.identifier,
           ...(field ? { field } : {}),
-          params: { platform, ...params },
+          params: { platform: providerName, ...params },
         };
         const key = JSON.stringify([
           finding.code,
@@ -1522,7 +1525,8 @@ export class PostsService {
         integrationId: result.id,
         identifier: result.identifier,
         name: result.name,
-        platform,
+        providerName,
+        platform: providerName,
         valid: blocks.length === 0,
         warnings,
         blocks,

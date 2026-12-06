@@ -95,6 +95,60 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
     );
   });
 
+  it('uses one providerName for Instagram Business and Standalone without replacing account names', async () => {
+    const rows = await (manager as any)._integrationRepository.getIntegrationsList(
+      'org-1'
+    );
+    (manager as any)._integrationRepository.getIntegrationsList.mockResolvedValue([
+      {
+        ...rows[0],
+        id: 'business-1',
+        name: 'Business account',
+        providerIdentifier: 'instagram',
+      },
+      {
+        ...rows[0],
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerIdentifier: 'instagram-standalone',
+      },
+    ]);
+    (manager as any)._providerResolutionService.resolveProvider.mockImplementation(
+      (_domain: string, identifier: string) => ({
+        capability: {
+          rawProvider: makeProvider(identifier, {
+            name:
+              identifier === 'instagram'
+                ? 'Instagram\n(Facebook Business)'
+                : 'Instagram\n(Standalone)',
+          }),
+        },
+        module: { manifest: { status: 'active' } },
+      })
+    );
+
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(
+      res.integrations.map(({ id, name, providerName }) => ({
+        id,
+        name,
+        providerName,
+      }))
+    ).toEqual([
+      {
+        id: 'business-1',
+        name: 'Business account',
+        providerName: 'Instagram',
+      },
+      {
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerName: 'Instagram',
+      },
+    ]);
+  });
+
   it('serves a cached result without recomputing', async () => {
     redis.store.set('integrations:list:org-1', JSON.stringify({ integrations: [] }));
 

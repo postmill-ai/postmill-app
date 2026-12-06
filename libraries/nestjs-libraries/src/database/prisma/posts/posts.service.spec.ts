@@ -1365,7 +1365,9 @@ describe('PostsService.preflightCheck structured findings', () => {
   const runPreflight = async (
     results: Record<string, any>[],
     posts: Record<string, any>[],
-    provider: Record<string, any> = { name: 'Instagram\n(Facebook Business)' }
+    provider: Record<string, any> | null = {
+      name: 'Instagram\n(Facebook Business)',
+    }
   ) => {
     const integrationService = {
       getIntegrationsByIds: vi.fn().mockResolvedValue(
@@ -1415,7 +1417,64 @@ describe('PostsService.preflightCheck structured findings', () => {
       'Should have at least one media',
     ]);
     expect(response.results[0].name).toBe('Connected account');
+    expect(response.results[0].providerName).toBe('Instagram');
+    expect(response.results[0].platform).toBe('Instagram');
     expect(response.blocking).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      identifier: 'instagram',
+      providerName: 'Instagram\n(Facebook Business)',
+      accountName: 'Business account',
+    },
+    {
+      identifier: 'instagram-standalone',
+      providerName: 'Instagram\n(Standalone)',
+      accountName: 'Standalone account',
+    },
+  ])(
+    'returns the shared providerName for $identifier without using the account name',
+    async ({ identifier, providerName, accountName }) => {
+      const response = await runPreflight(
+        [baseResult({ identifier, name: accountName })],
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'Caption', image: [] }],
+          },
+        ],
+        { name: providerName }
+      );
+
+      expect(response.results[0]).toEqual(
+        expect.objectContaining({
+          identifier,
+          name: accountName,
+          providerName: 'Instagram',
+          platform: 'Instagram',
+        })
+      );
+    }
+  );
+
+  it('falls back to the provider identifier when the adapter is unavailable', async () => {
+    const response = await runPreflight(
+      [baseResult({ identifier: 'instagram-standalone' })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      null
+    );
+
+    expect(response.results[0].providerName).toBe('instagram-standalone');
+    expect(response.results[0].platform).toBe('instagram-standalone');
+    expect(response.results[0].name).toBe('Connected account');
   });
 
   it('does not report a non-media provider error as missing media', async () => {

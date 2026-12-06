@@ -4,12 +4,13 @@ import { FC } from 'react';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 
-export type ChannelPlatform = Pick<
+export type ChannelPlatformName = Pick<
   Integrations,
-  'identifier' | 'name' | 'providerName'
+  'identifier' | 'providerName'
 >;
+export type ChannelPlatform = ChannelPlatformName & Pick<Integrations, 'name'>;
 
-export const getChannelPlatformName = (integration: ChannelPlatform) =>
+export const getChannelPlatformName = (integration: ChannelPlatformName) =>
   integration.providerName?.trim() || integration.identifier;
 
 export const ChannelPlatformLabel: FC<{

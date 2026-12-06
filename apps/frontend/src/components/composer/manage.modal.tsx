@@ -720,6 +720,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
+      const platformForValidation = (item: any) => {
+        const integration = integrationById(item.id)?.integration;
+        return integration?.identifier
+          ? getChannelPlatformName(integration)
+          : capitalize(item.identifier.split('-')[0]);
+      };
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -745,7 +751,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
         for (const item of notEnoughChars) {
           toaster.show(
-            `${capitalize(item.identifier.split('-')[0])} (${item.name}):` +
+            `${platformForValidation(item)} (${item.name}):` +
               ' ' +
               t(
                 'post_needs_content_or_image',
@@ -762,7 +768,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           for (const item of checkAllValid) {
             if (item.valid === false) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.settingsError ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`,
@@ -775,7 +781,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
             if (item.errors !== true) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.errors
                 }`,
                 'warning'
@@ -790,7 +796,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 t(
                   'post_name_identifier_too_long',
                   '{{name}} ({{identifier}}) post is too long, please fix it',
-                  { name: item.name, identifier: item.identifier }
+                  {
+                    name: platformForValidation(item),
+                    identifier: item.name,
+                  }
                 ),
                 'warning'
               );
