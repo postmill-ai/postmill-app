@@ -392,8 +392,9 @@ export class PostsRepository {
             },
           };
 
+    // Published and draft lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' ? 'desc' : 'asc';
+      stateFilter === 'published' || stateFilter === 'draft' ? 'desc' : 'asc';
 
     const where = {
       AND: [

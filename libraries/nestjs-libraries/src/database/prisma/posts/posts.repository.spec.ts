@@ -299,6 +299,7 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(findMany.mock.calls[0][0].where.state).toBe('DRAFT');
     expect(findMany.mock.calls[0][0].where).not.toHaveProperty('publishDate');
     expect(count.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'desc' });
     expect(result.posts).toEqual([pastDraft]);
   });
 
