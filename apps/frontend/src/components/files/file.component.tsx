@@ -401,7 +401,13 @@ export const MultiFileComponent: FC<{
   return (
     <>
       <div className="b1 flex flex-col gap-[8px] rounded-bl-[8px] select-none w-full">
-        <div className="flex gap-[10px] px-[12px]">
+        <div
+          className="flex gap-[10px] px-[12px] rounded-[5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+          role="group"
+          aria-label={t('media', 'Media')}
+          tabIndex={-1}
+          data-composer-media-list
+        >
           {!!value && (
             <ReactSortable
               list={value}
@@ -478,7 +484,7 @@ export const MultiFileComponent: FC<{
                       onClick={clearMedia(index)}
                       aria-label={t('remove', 'Remove')}
                       data-composer-media-remove
-                      className="absolute inset-e-[-4px] top-[-4px] z-20 cursor-pointer rounded-full bg-white opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      className="absolute inset-e-[-4px] top-[-4px] z-20 cursor-pointer rounded-full bg-white"
                     >
                       <CloseCircleIcon />
                     </button>
