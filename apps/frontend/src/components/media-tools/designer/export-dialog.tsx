@@ -1296,9 +1296,11 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     async (blob: Blob, task: StaticExportTask): Promise<{ id: string; path: string }> => {
       const formData = new FormData();
       formData.append('file', blob, task.fileName);
-      // Attribution is deliberately omitted from this export upload; Unsplash's
-      // download obligation is discharged separately by pingDownload(). Designer
-      // provenance is independent metadata supported by both upload DTOs.
+      // Attribution fields are deliberately not sent: the upload DTOs don't
+      // declare them, so the global validation pipe (forbidNonWhitelisted)
+      // would reject the whole request. The Unsplash download obligation is
+      // discharged separately by pingDownload(). Designer provenance is
+      // independent metadata supported by both upload DTOs.
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
       const designId = store.getState().designId;
       const output = doc.outputs.find((candidate) => candidate.id === task.outputId);
