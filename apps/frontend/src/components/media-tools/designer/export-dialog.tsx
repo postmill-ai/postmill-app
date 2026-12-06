@@ -635,10 +635,16 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [pageSelection]
   );
 
-  const exportFileCount = selectedOutputs.reduce((total, output) => {
-    const format = outputFormats[output.id] || 'png';
-    return total + (format === 'pdf' || !('children' in output) ? 1 : pagesForOutput(output).length);
-  }, 0);
+  // Every output as PDF exports one combined PDF (see the allPdf branch below).
+  const allPdfOutputs =
+    selectedOutputs.length > 0 &&
+    selectedOutputs.every((output) => (outputFormats[output.id] || 'png') === 'pdf');
+  const exportFileCount = allPdfOutputs
+    ? 1
+    : selectedOutputs.reduce((total, output) => {
+        const format = outputFormats[output.id] || 'png';
+        return total + (format === 'pdf' || !('children' in output) ? 1 : pagesForOutput(output).length);
+      }, 0);
 
   const preflight = useMemo(
     () => analyzeDesignerPreflight(
