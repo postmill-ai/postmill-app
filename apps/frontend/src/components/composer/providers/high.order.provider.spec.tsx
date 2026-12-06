@@ -1,31 +1,61 @@
 import 'reflect-metadata';
 import React from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { withProvider } from './high.order.provider';
 
-const fetchMock = vi.fn();
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  swr: vi.fn(),
+  openModal: vi.fn(),
+  mutate: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
+  const dayjs = (await import('dayjs')).default;
+  return { newDayjs: () => dayjs() };
+});
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => fetchMock,
+  useFetch: () => mocks.fetch,
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: { internalPlugs: [] }, isLoading: false }),
+  default: (key: string) => mocks.swr(key),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (key: string, fallback: string) => fallback || key,
+}));
+
+vi.mock('@copilotkit/react-textarea', () => ({
+  CopilotTextarea: (props: any) => <textarea {...props} />,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    hasPermission: () => true,
+  }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({
+    openModal: mocks.openModal,
+    closeAll: vi.fn(),
+  }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
   GeneralPreviewComponent: () => <div data-testid="preview" />,
-}));
-
-vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', () => ({
-  ChannelGlobalPlugs: () => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
@@ -45,6 +75,36 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const threadsChannel = {
+  ...channel,
+  id: 'threads-channel-1',
+  identifier: 'threads',
+  name: 'Threads channel',
+} as any;
+
+const autoPlug = {
+  title: 'Auto plug post',
+  description: 'Plug a follow-up post',
+  runEveryMilliseconds: 21600000,
+  methodName: 'autoPlugPost',
+  fields: [
+    {
+      name: 'likesAmount',
+      type: 'number',
+      placeholder: 'Amount of likes',
+      description: 'The amount of likes to trigger the plug',
+      validation: '/^\\d+$/',
+    },
+    {
+      name: 'post',
+      type: 'richtext',
+      placeholder: 'Post to plug',
+      description: 'Message content to plug',
+      validation: '/^[\\s\\S]{3,}$/g',
+    },
+  ],
+};
+
 const TestProvider = withProvider({
   postComment: PostComment.ALL,
   minimumCharacters: [],
@@ -52,21 +112,68 @@ const TestProvider = withProvider({
   maximumCharacters: 100,
 });
 
-const selectChannel = () => {
-  useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
+const ThreadsTestProvider = withProvider({
+  postComment: PostComment.POST,
+  minimumCharacters: [],
+  SettingsComponent: () => <div>Threads settings</div>,
+  maximumCharacters: 500,
+});
+
+const selectChannel = (integration = channel) => {
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const renderThreadsSettings = (savedPlugs: any[] = []) => {
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([threadsChannel]);
+  useLaunchStore.getState().setDummy(false);
+  selectChannel(threadsChannel);
+  useLaunchStore.getState().setCurrent(threadsChannel.id);
+
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+
+  mocks.swr.mockImplementation((key: string) => ({
+    data:
+      key === '/integrations/plug/list'
+        ? {
+            plugs: [
+              {
+                identifier: 'threads',
+                name: 'Threads',
+                plugs: [autoPlug],
+              },
+            ],
+          }
+        : key === `plugs-${threadsChannel.id}`
+          ? savedPlugs
+          : { internalPlugs: [] },
+    isLoading: false,
+    mutate: mocks.mutate,
+  }));
+
+  return render(<ThreadsTestProvider id={threadsChannel.id} />);
 };
 
 describe('withProvider selection lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fetch.mockResolvedValue({ ok: true });
+    mocks.swr.mockImplementation(() => ({
+      data: { internalPlugs: [] },
+      isLoading: false,
+      mutate: mocks.mutate,
+    }));
     useLaunchStore.getState().reset();
-    useLaunchStore.getState().setAllIntegrations([channel]);
+    useLaunchStore.getState().setAllIntegrations([channel, threadsChannel]);
     useLaunchStore.getState().setDummy(true);
     selectChannel();
   });
 
   afterEach(() => {
     cleanup();
+    document.querySelector('#social-settings')?.remove();
     useLaunchStore.getState().reset();
   });
 
@@ -79,6 +186,57 @@ describe('withProvider selection lifecycle', () => {
 
     act(() => selectChannel());
     expect(container.firstChild).not.toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('shows fresh plug controls and carries the inline threshold into setup', () => {
+    renderThreadsSettings();
+
+    const threshold = screen.getByLabelText(
+      'The amount of likes to trigger the plug'
+    ) as HTMLInputElement;
+    const activate = screen.getByRole('button', { name: 'Activate plug' });
+    expect(threshold.value).toBe('');
+
+    fireEvent.change(threshold, { target: { value: '25' } });
+    fireEvent.click(activate);
+
+    expect(mocks.openModal).toHaveBeenCalledTimes(1);
+    const modal = mocks.openModal.mock.calls[0][0];
+    expect(modal.children.props.draft).toMatchObject({ likesAmount: '25' });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps saved plug values and uses the existing activation endpoint', async () => {
+    renderThreadsSettings([
+      {
+        id: 'saved-plug-1',
+        activated: false,
+        plugFunction: 'autoPlugPost',
+        data: JSON.stringify([
+          { name: 'likesAmount', value: '10' },
+          { name: 'post', value: 'Saved follow-up' },
+        ]),
+      },
+    ]);
+
+    const threshold = screen.getByLabelText(
+      'The amount of likes to trigger the plug'
+    ) as HTMLInputElement;
+    expect(threshold.value).toBe('10');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Activate plug' }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith(
+        '/integrations/plugs/saved-plug-1/activate',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ status: true }),
+        })
+      )
+    );
+    expect(mocks.openModal).not.toHaveBeenCalled();
+    expect(mocks.mutate).toHaveBeenCalled();
   });
 });
