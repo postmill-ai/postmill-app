@@ -480,7 +480,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   node-canvas, SVG, preflight, previews and Bulk Create consume the shared result; curved/on-path and
   video/caption layout stay separate.
 - **Desktop/mobile workspace shares one store and tool registry.** Desktop docks Inspector, Layers,
-  Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; Elements, AI, and Brand mount on their first visible
+  Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; the open desktop panel is a
+  320px flex item beside `data-designer-canvas-area`, not an overlay above it. That remaining-width
+  wrapper owns the canvas, SelectionToolbar, and collaboration cursors. SelectionToolbar centres in
+  the same unobstructed area and wraps within its width, so Delete and image AI actions remain
+  pointer-accessible beside the panel at desktop widths; collapsing the panel returns the full width. Elements, AI, and Brand mount on their first visible
   activation, then stay mounted under hidden wrappers so results and in-flight work survive tab and
   collapse changes without eager fetches or hidden job adoption. Selection never changes the user's tab
   or collapsed state; Layers multi-select/rename and Brand/AI workflows stay sticky, and Expand restores
