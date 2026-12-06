@@ -130,6 +130,26 @@ export class DesignService {
     return design;
   }
 
+  async getExportedFormatsBatch(
+    orgId: string,
+    fileIds: string[],
+  ): Promise<Record<string, DesignExportedFormatsResponse>> {
+    const entries = await Promise.all(fileIds.map(async (fileId) => {
+      try {
+        return [fileId, await this.getExportedFormats(orgId, fileId)] as const;
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+        return [fileId, {
+          design: null,
+          sourceFileId: fileId,
+          sourceOutputId: null,
+          formats: [],
+        }] as const;
+      }
+    }));
+    return Object.fromEntries(entries);
+  }
+
   async getExportedFormats(orgId: string, fileId: string): Promise<DesignExportedFormatsResponse> {
     const empty: DesignExportedFormatsResponse = {
       design: null,
@@ -144,7 +164,10 @@ export class DesignService {
     const sourceMetadata = source.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata)
       ? source.metadata as Record<string, unknown>
       : {};
-    const { designId, outputId, formatId } = sourceMetadata;
+    const { designId, outputId, formatId, pageNumber } = sourceMetadata;
+    const sourcePageNumber = typeof pageNumber === 'number' && Number.isInteger(pageNumber) && pageNumber >= 0
+      ? pageNumber
+      : null;
     if (typeof designId !== 'string' || typeof outputId !== 'string' || typeof formatId !== 'string') {
       return empty;
     }
@@ -168,7 +191,7 @@ export class DesignService {
     }
 
     const exportedFiles = await this._fileService.getDesignExportFiles(orgId, designId);
-    const fileByOutput = new Map<string, (typeof exportedFiles)[number]>();
+    const fileByOutputAndPage = new Map<string, (typeof exportedFiles)[number]>();
     for (const file of exportedFiles) {
       const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
         ? file.metadata as Record<string, unknown>
@@ -176,14 +199,20 @@ export class DesignService {
       const output = outputs.find((candidate) =>
         candidate.id === metadata.outputId && candidate.formatId === metadata.formatId
       );
-      if (output && !fileByOutput.has(output.id)) {
-        fileByOutput.set(output.id, file);
-      }
+      if (!output) continue;
+      const filePageNumber = typeof metadata.pageNumber === 'number' && Number.isInteger(metadata.pageNumber)
+        ? metadata.pageNumber
+        : null;
+      if (sourcePageNumber !== null && filePageNumber !== sourcePageNumber) continue;
+      const key = `${output.id}:${filePageNumber ?? 'legacy'}`;
+      if (!fileByOutputAndPage.has(key)) fileByOutputAndPage.set(key, file);
     }
 
     const formats: DesignExportedFormat[] = [];
     for (const output of outputs) {
-      const file = fileByOutput.get(output.id);
+      const file = output.id === sourceOutput.id
+        ? source
+        : fileByOutputAndPage.get(`${output.id}:${sourcePageNumber ?? 'legacy'}`);
       if (!file) continue;
       const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === output.formatId);
       formats.push({

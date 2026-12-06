@@ -1296,6 +1296,9 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     async (blob: Blob, task: StaticExportTask): Promise<{ id: string; path: string }> => {
       const formData = new FormData();
       formData.append('file', blob, task.fileName);
+      // Attribution is deliberately omitted from this export upload; Unsplash's
+      // download obligation is discharged separately by pingDownload(). Designer
+      // provenance is independent metadata supported by both upload DTOs.
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
       const designId = store.getState().designId;
       const output = doc.outputs.find((candidate) => candidate.id === task.outputId);
@@ -1303,6 +1306,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         formData.append('designId', designId);
         formData.append('outputId', output.id);
         formData.append('formatId', output.formatId);
+        formData.append('pageNumber', String(task.pageNumber));
       }
 
       // upload-simple is capped at 10 MB; fall back to the server-side endpoint for larger files.

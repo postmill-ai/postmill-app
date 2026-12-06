@@ -25,3 +25,7 @@ export interface DesignExportedFormatsResponse {
   sourceOutputId: string | null;
   formats: DesignExportedFormat[];
 }
+
+export interface DesignExportedFormatsBatchResponse {
+  results: Record<string, DesignExportedFormatsResponse>;
+}

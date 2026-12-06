@@ -76,6 +76,71 @@ describe('Designer format matching', () => {
     expect(manual[0].media[0]).toMatchObject({ id: 'file-story', designFormat: { manual: true } });
   });
 
+  it('matches TikTok to its static story-category preset', () => {
+    const tiktokCatalog: DesignExportedFormatsResponse = {
+      ...catalog,
+      formats: [{
+        outputId: 'tiktok', formatId: 'tiktok', name: 'TikTok', width: 1080, height: 1920,
+        provider: 'tiktok', category: 'story', file: { id: 'file-tiktok', path: '/tiktok.png' },
+      }],
+    };
+
+    expect(matchDesignFormat(tiktokCatalog, 'tiktok', 'post')?.format.file.id).toBe('file-tiktok');
+  });
+
+  it('keeps three attached pages distinct on every matched channel', () => {
+    const media = [0, 1, 2].map((page) => ({ id: `ig-page-${page}`, path: `/ig-${page}.png` }));
+    const catalogs = Object.fromEntries(media.map((item, page) => [
+      designAttachmentKey('value-1', item.id),
+      {
+        ...catalog,
+        sourceFileId: item.id,
+        formats: catalog.formats.map((format) => ({
+          ...format,
+          file: { id: `${format.outputId}-page-${page}`, path: `/${format.outputId}-${page}.png` },
+        })),
+      },
+    ]));
+    const values = [{ id: 'value-1', media }];
+
+    expect(applyDesignFormatMatches(values, catalogs, 'ig', 'instagram', 'post', {})[0].media.map((item) => item.id))
+      .toEqual(['ig-page-0', 'ig-page-1', 'ig-page-2']);
+    expect(applyDesignFormatMatches(values, catalogs, 'fb', 'facebook', 'post', {})[0].media.map((item) => item.id))
+      .toEqual(['fb-page-0', 'fb-page-1', 'fb-page-2']);
+  });
+
+  it('keeps the attached file when the sibling format has no matching page', () => {
+    const withoutFacebook = {
+      ...catalog,
+      formats: catalog.formats.filter((format) => format.provider !== 'facebook'),
+    };
+    const values = [{ id: 'value-1', media: [{ id: 'file-ig', path: '/ig.png' }] }];
+    const catalogs = { [designAttachmentKey('value-1', 'file-ig')]: withoutFacebook };
+
+    expect(applyDesignFormatMatches(values, catalogs, 'fb', 'facebook', 'post', {})[0].media)
+      .toEqual(values[0].media);
+  });
+
+  it('does not duplicate a channel format when two design formats are attached', () => {
+    const values = [{
+      id: 'value-1',
+      media: [{ id: 'file-ig', path: '/ig.png' }, { id: 'file-fb', path: '/fb.png' }],
+    }];
+    const catalogs = {
+      [designAttachmentKey('value-1', 'file-ig')]: catalog,
+      [designAttachmentKey('value-1', 'file-fb')]: {
+        ...catalog,
+        sourceFileId: 'file-fb',
+        sourceOutputId: 'fb',
+      },
+    };
+
+    expect(applyDesignFormatMatches(values, catalogs, 'ig', 'instagram', 'post', {})[0].media.map((item) => item.id))
+      .toEqual(['file-ig']);
+    expect(applyDesignFormatMatches(values, catalogs, 'fb', 'facebook', 'post', {})[0].media.map((item) => item.id))
+      .toEqual(['file-fb']);
+  });
+
   it('leaves media without a catalog unchanged', () => {
     const values = [{ id: 'value-1', media: [{ id: 'plain', path: '/plain.png' }] }];
     expect(applyDesignFormatMatches(values, {}, 'channel', 'instagram', 'post', {})[0].media)

@@ -1,4 +1,4 @@
-import { IsBoolean, IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class UploadSimpleBodyDto {
@@ -67,6 +67,12 @@ export class UploadSimpleBodyDto {
   @IsString()
   @MaxLength(64)
   formatId?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === '' || value == null ? undefined : Number(value))
+  @IsInt()
+  @Min(0)
+  pageNumber?: number;
 
   @IsOptional()
   @IsIn(['reference'])

@@ -9,42 +9,38 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { useShallow } from 'zustand/react/shallow';
 import {
   designAttachmentKey,
+  designProviderName,
   designSelectionKey,
   hasDesignChannelPresets,
   matchDesignFormat,
   type DesignMedia,
 } from '@postmill-ai/frontend/components/composer/design-format-matching';
 import { useDesignExportedFormats } from '@postmill-ai/frontend/components/composer/use-design-exported-formats';
+import type { DesignExportedFormatsResponse } from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
 
-export const DesignFormatAttachment: FC<{
+const DesignFormatAttachmentCard: FC<{
   valueId: string;
   media: DesignMedia;
+  data: DesignExportedFormatsResponse;
   onRemove: () => void;
-}> = ({ valueId, media, onRemove }) => {
+}> = ({ valueId, media, data, onRemove }) => {
   const t = useT();
   const modals = useModals();
   const mediaDirectory = useMediaDirectory();
-  const { data } = useDesignExportedFormats(media.id);
   const {
     selectedIntegrations,
     internal,
     manualSelections,
     channelPostTypes,
-    setDesignAttachment,
     setDesignManualSelection,
   } = useLaunchStore(useShallow((state) => ({
     selectedIntegrations: state.selectedIntegrations,
     internal: state.internal,
     manualSelections: state.designManualSelections,
     channelPostTypes: state.channelPostTypes,
-    setDesignAttachment: state.setDesignAttachment,
     setDesignManualSelection: state.setDesignManualSelection,
   })));
   const attachmentKey = designAttachmentKey(valueId, media.id);
-
-  useEffect(() => {
-    if (data) setDesignAttachment(attachmentKey, data);
-  }, [attachmentKey, data, setDesignAttachment]);
 
   const channels = useMemo(() => {
     const internalIds = internal.map((item) => item.integration.id);
@@ -100,9 +96,10 @@ export const DesignFormatAttachment: FC<{
       postType,
       manualSelections[designSelectionKey(attachmentKey, integration.id)],
     );
-    return { integration, match };
+    return { integration, match, platform: designProviderName(integration.identifier) };
   });
   const allMatched = matches.length > 0 && matches.every(({ match }) => match);
+  const matchedCount = matches.filter(({ match }) => match).length;
 
   return (
     <div className="mx-[12px] mb-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[12px] text-textColor">
@@ -112,7 +109,7 @@ export const DesignFormatAttachment: FC<{
         </span>
         <span className="text-[13px] font-[600]">{data.design.name}</span>
         <span className="text-[12px] text-newTableText">
-          {t('designer_n_formats_matched', '{{count}} formats · matched to each platform', { count: data.formats.length })}
+          {t('designer_n_formats_matched', '{{count}} platform formats matched', { count: matchedCount })}
         </span>
         <a
           href={`/media/designer?designId=${data.design.id}`}
@@ -128,7 +125,7 @@ export const DesignFormatAttachment: FC<{
       </div>
 
       <div className="mt-[12px] flex flex-col gap-[10px]">
-        {matches.map(({ integration, match }) => (
+        {matches.map(({ integration, match, platform }) => (
           <div key={integration.id} className="flex flex-wrap items-center gap-[12px] border-b border-newSep pb-[10px] last:border-0 last:pb-0">
             {match ? (
               <>
@@ -144,13 +141,13 @@ export const DesignFormatAttachment: FC<{
                   />
                 </div>
                 <div className="min-w-[140px] flex-1">
-                  <div className="text-[13px] font-[600]">{integration.name} → {match.format.name}</div>
+                  <div className="text-[13px] font-[600]">{platform} → {match.format.name}</div>
                   <div className="text-[12px] text-newTableText">
-                    {match.format.width}×{match.format.height}
+                    {match.format.width}×{match.format.height} · {integration.name}
                     {match.manual ? ` · ${t('designer_manual_format', 'manual selection')}` : ''}
                   </div>
                 </div>
-                <Button secondary onClick={() => openFormatPicker(integration.id, integration.name)}>
+                <Button secondary onClick={() => openFormatPicker(integration.id, platform)}>
                   {t('change_format', 'Change format')}
                 </Button>
               </>
@@ -158,7 +155,7 @@ export const DesignFormatAttachment: FC<{
               <div className="flex flex-1 flex-wrap items-center gap-[8px] text-[13px]">
                 <span className="font-[600]">{t('good_to_check', 'Good to check')}</span>
                 <span>
-                  {t('designer_platform_has_no_format', '{{platform}} has no format yet in this design.', { platform: integration.name })}
+                  {t('designer_platform_has_no_format', '{{platform}} has no format yet in this design.', { platform })}
                 </span>
                 <a
                   href={`/media/designer?designId=${data.design!.id}`}
@@ -166,7 +163,7 @@ export const DesignFormatAttachment: FC<{
                   rel="noreferrer"
                   className="font-[600] text-btnPrimaryAccent underline"
                 >
-                  {t('designer_add_platform_format', 'Add {{platform}} format', { platform: integration.name })}
+                  {t('designer_add_platform_format', 'Add {{platform}} format', { platform })}
                 </a>
               </div>
             )}
@@ -180,5 +177,43 @@ export const DesignFormatAttachment: FC<{
         </div>
       )}
     </div>
+  );
+};
+
+export const DesignFormatAttachments: FC<{
+  valueId: string;
+  media: DesignMedia[];
+  onRemove: (mediaId: string) => void;
+}> = ({ valueId, media, onRemove }) => {
+  const { data } = useDesignExportedFormats(media.map((item) => item.id));
+  const setDesignAttachment = useLaunchStore((state) => state.setDesignAttachment);
+
+  useEffect(() => {
+    if (!data) return;
+    for (const item of media) {
+      setDesignAttachment(
+        designAttachmentKey(valueId, item.id),
+        data.results[item.id] ?? null,
+      );
+    }
+  }, [data, media, setDesignAttachment, valueId]);
+
+  if (!data) return null;
+  return (
+    <>
+      {media.map((item) => {
+        const catalog = data.results[item.id];
+        if (!catalog?.design) return null;
+        return (
+          <DesignFormatAttachmentCard
+            key={item.id}
+            valueId={valueId}
+            media={item}
+            data={catalog}
+            onRemove={() => onRemove(item.id)}
+          />
+        );
+      })}
+    </>
   );
 };

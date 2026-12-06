@@ -7668,6 +7668,20 @@ paths:
           description: ""
       tags:
         - Design
+  /media/designs/exported-formats:
+    get:
+      operationId: DesignController_getExportedFormatsBatch
+      parameters:
+        - name: ids
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Design
   /media/designs/exported-formats/{fileId}:
     get:
       operationId: DesignController_getExportedFormats
@@ -12248,6 +12262,9 @@ components:
         formatId:
           type: string
           maxLength: 64
+        pageNumber:
+          type: number
+          minimum: 0
     UploadSimpleBodyDto:
       type: object
       properties:
@@ -12274,6 +12291,9 @@ components:
         formatId:
           type: string
           maxLength: 64
+        pageNumber:
+          type: number
+          minimum: 0
         aiDesigner:
           type: string
           enum:

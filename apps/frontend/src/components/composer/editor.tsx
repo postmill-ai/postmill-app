@@ -78,7 +78,7 @@ import {
   DelayIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
-import { DesignFormatAttachment } from '@postmill-ai/frontend/components/composer/design-format-attachment';
+import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 
@@ -496,16 +496,15 @@ export const EditorWrapper: FC<{
                   </>
                 }
               />
-              {!internal && g.media.map((media) => (
-                <DesignFormatAttachment
-                  key={media.id}
+              {!internal && (
+                <DesignFormatAttachments
                   valueId={g.id}
-                  media={media}
-                  onRemove={() => changeImages(index)(
-                    g.media.filter((candidate) => candidate.id !== media.id)
+                  media={g.media}
+                  onRemove={(mediaId) => changeImages(index)(
+                    g.media.filter((candidate) => candidate.id !== mediaId)
                   )}
                 />
-              ))}
+              )}
             </div>
             {comments && (
               <div className="flex flex-col items-center gap-[10px] pe-[12px]">

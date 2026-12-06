@@ -136,6 +136,7 @@ export class FileRepository {
       designId?: string;
       outputId?: string;
       formatId?: string;
+      pageNumber?: number;
     }
   ) {
     const mimeType = mimeFromName(fileName);
@@ -155,6 +156,7 @@ export class FileRepository {
       meta.designId = options.designId;
       meta.outputId = options.outputId;
       meta.formatId = options.formatId;
+      if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
     }
 
     let resolvedFileSize = fileSize ?? 0;

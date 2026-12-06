@@ -513,9 +513,50 @@ describe('ExportDialog duplicate output names', () => {
       designId: formData.get('designId'),
       outputId: formData.get('outputId'),
       formatId: formData.get('formatId'),
+      pageNumber: formData.get('pageNumber'),
     }))).toEqual([
-      { designId: 'design-1', outputId: 'out-a', formatId: 'custom' },
-      { designId: 'design-1', outputId: 'out-b', formatId: 'custom' },
+      { designId: 'design-1', outputId: 'out-a', formatId: 'custom', pageNumber: '0' },
+      { designId: 'design-1', outputId: 'out-b', formatId: 'custom', pageNumber: '0' },
+    ]);
+  });
+
+  it('stamps every exported page with its own page number', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      designId: 'design-1',
+      doc: {
+        ...state.doc,
+        outputs: [{
+          ...state.doc.outputs[0],
+          formatId: 'ig-portrait',
+          pages: [{ id: 'page-two', children: [] }],
+        }],
+      },
+    }));
+    mocks.upload.mockImplementation((_endpoint, formData) => {
+      const name = (formData.get('file') as File).name;
+      return Promise.resolve({ id: name, path: `/files/${name}` });
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: /Next: Export \d+ file/ }));
+    await screen.findByRole('img', { name: 'Output 1' });
+    fireEvent.click(screen.getByRole('button', { name: /^Export \d+ file$/ }));
+    expect(await screen.findByText('Saved to /files')).toBeTruthy();
+
+    expect(mocks.upload.mock.calls.map(([, formData]) => ({
+      designId: formData.get('designId'),
+      outputId: formData.get('outputId'),
+      formatId: formData.get('formatId'),
+      pageNumber: formData.get('pageNumber'),
+    }))).toEqual([
+      { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '0' },
+      { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '1' },
     ]);
   });
 });

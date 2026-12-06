@@ -66,6 +66,7 @@ import {
   UpdateTemplateFolderDto,
 } from '@postmill-ai/nestjs-libraries/dtos/design/template-folder.dto';
 import { ValidateDocDto } from '@postmill-ai/nestjs-libraries/dtos/design/validate-doc.dto';
+import { GetFilesByIdsQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { ApplyOpsDto } from '@postmill-ai/nestjs-libraries/dtos/design/apply-ops.dto';
 import { RenderProgressDto } from '@postmill-ai/nestjs-libraries/dtos/design/render-progress.dto';
 import { reportRenderProgress, renderPayloadKey } from '@postmill-ai/nestjs-libraries/media/design-render/render-progress';
@@ -172,6 +173,18 @@ export class DesignController {
     const batch = await this._designService.getBatch(org.id, id);
     if (!batch) throw new NotFoundException('Design batch not found');
     return batch;
+  }
+
+  @Get('/exported-formats')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  async getExportedFormatsBatch(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: GetFilesByIdsQueryDto,
+  ) {
+    const ids = [...new Set((query.ids || '').split(',').map((id) => id.trim()).filter(Boolean))];
+    if (ids.length > 100) throw new BadRequestException('At most 100 file ids may be requested');
+    return { results: await this._designService.getExportedFormatsBatch(org.id, ids) };
   }
 
   @Get('/exported-formats/:fileId')

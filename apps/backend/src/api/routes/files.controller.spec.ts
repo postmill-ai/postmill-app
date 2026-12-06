@@ -266,13 +266,14 @@ describe('FilesController', () => {
       await controller[method](
         org,
         { originalname: 'launch.png', mimetype: 'image/png', size: 100 } as any,
-        { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait' } as any,
+        { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 } as any,
       );
 
       expect(mockSaveFile.mock.calls[0][6]).toEqual(expect.objectContaining({
         designId: 'design-1',
         outputId: 'output-1',
         formatId: 'ig-portrait',
+        pageNumber: 0,
       }));
     });
 

@@ -78,6 +78,7 @@ describe('DesignController', () => {
     getBatch: ReturnType<typeof vi.fn>;
     getDesign: ReturnType<typeof vi.fn>;
     getExportedFormats: ReturnType<typeof vi.fn>;
+    getExportedFormatsBatch: ReturnType<typeof vi.fn>;
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
     deleteDesign: ReturnType<typeof vi.fn>;
@@ -126,6 +127,7 @@ describe('DesignController', () => {
       getBatch: vi.fn(),
       getDesign: vi.fn(),
       getExportedFormats: vi.fn(),
+      getExportedFormatsBatch: vi.fn(),
       createDesign: vi.fn(),
       updateDesign: vi.fn(),
       deleteDesign: vi.fn(),
@@ -367,6 +369,27 @@ describe('DesignController', () => {
         .toEqual({ resource: 'media', action: 'read' });
       expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormats))
         .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+  });
+
+  describe('GET /media/designs/exported-formats', () => {
+    it('deduplicates ids, delegates with the organization, and applies media-read gates', async () => {
+      const results = { plain: { design: null, sourceFileId: 'plain', sourceOutputId: null, formats: [] } };
+      designService.getExportedFormatsBatch.mockResolvedValue(results);
+
+      await expect(controller.getExportedFormatsBatch(org, { ids: ' plain,design-1,plain,, ' }))
+        .resolves.toEqual({ results });
+      expect(designService.getExportedFormatsBatch).toHaveBeenCalledWith('org-1', ['plain', 'design-1']);
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignController.prototype.getExportedFormatsBatch))
+        .toEqual({ resource: 'media', action: 'read' });
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormatsBatch))
+        .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+
+    it('rejects more than 100 ids', async () => {
+      const ids = Array.from({ length: 101 }, (_, index) => `file-${index}`).join(',');
+      await expect(controller.getExportedFormatsBatch(org, { ids })).rejects.toBeInstanceOf(BadRequestException);
+      expect(designService.getExportedFormatsBatch).not.toHaveBeenCalled();
     });
   });
 

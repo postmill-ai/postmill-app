@@ -214,6 +214,63 @@ describe('DesignService', () => {
       expect(result.formats.map((format) => format.provider)).toEqual(['instagram', 'facebook', 'instagram']);
     });
 
+    it('keeps the exact attached source export when a newer export exists', async () => {
+      const fileOld = {
+        ...source,
+        id: 'file-old',
+        path: '/old.png',
+        alt: 'Original',
+        metadata: { ...source.metadata, pageNumber: 0 },
+      };
+      fileService.getFileById.mockResolvedValue(fileOld);
+      repository.findById.mockResolvedValue({
+        id: 'design-1', name: 'Launch', doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([
+        { id: 'file-new', path: '/new.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 0 } },
+        { id: 'file-old', path: '/old.png', alt: 'Original', thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 0 } },
+      ]);
+
+      const result = await service.getExportedFormats('org-1', 'file-old');
+
+      expect(result.formats.find((format) => format.outputId === 'ig')?.file).toMatchObject({
+        id: 'file-old',
+        path: '/old.png',
+        alt: 'Original',
+      });
+    });
+
+    it('matches two pages per output and omits a sibling missing the source page', async () => {
+      const sources = [
+        { ...source, id: 'ig-page-1', metadata: { ...source.metadata, pageNumber: 0 } },
+        { ...source, id: 'ig-page-2', metadata: { ...source.metadata, pageNumber: 1 } },
+      ];
+      fileService.getFileById.mockImplementation((_orgId, id) =>
+        Promise.resolve(sources.find((candidate) => candidate.id === id))
+      );
+      repository.findById.mockResolvedValue({
+        id: 'design-1', name: 'Launch', doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([
+        { id: 'fb-page-2-new', path: '/fb-2-new.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post', pageNumber: 1 } },
+        { id: 'ig-page-2', path: '/ig-2.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 1 } },
+        { id: 'fb-page-2-old', path: '/fb-2-old.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post', pageNumber: 1 } },
+        { id: 'fb-page-1', path: '/fb-1.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post', pageNumber: 0 } },
+        { id: 'ig-page-1', path: '/ig-1.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 0 } },
+        { id: 'story-page-1', path: '/story-1.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'story', formatId: 'ig-story', pageNumber: 0 } },
+      ]);
+
+      const pageOne = await service.getExportedFormats('org-1', 'ig-page-1');
+      const pageTwo = await service.getExportedFormats('org-1', 'ig-page-2');
+
+      expect(pageOne.formats.map((format) => [format.outputId, format.file.id])).toEqual([
+        ['ig', 'ig-page-1'], ['fb', 'fb-page-1'], ['story', 'story-page-1'],
+      ]);
+      expect(pageTwo.formats.map((format) => [format.outputId, format.file.id])).toEqual([
+        ['ig', 'ig-page-2'], ['fb', 'fb-page-2-new'],
+      ]);
+    });
+
     it('treats legacy files without provenance as plain media', async () => {
       fileService.getFileById.mockResolvedValue({ id: 'plain', deletedAt: null, metadata: null });
 
@@ -238,6 +295,26 @@ describe('DesignService', () => {
         formats: [],
       });
       expect(fileService.getDesignExportFiles).not.toHaveBeenCalled();
+    });
+
+    it('batch resolves design and plain media without failing on missing files', async () => {
+      fileService.getFileById.mockImplementation((_orgId, id) => Promise.resolve(
+        id === 'file-ig'
+          ? source
+          : id === 'plain'
+            ? { id: 'plain', deletedAt: null, metadata: null }
+            : null
+      ));
+      repository.findById.mockResolvedValue({
+        id: 'design-1', name: 'Launch', doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([source]);
+
+      const results = await service.getExportedFormatsBatch('org-1', ['file-ig', 'plain', 'foreign']);
+
+      expect(results['file-ig'].design).toEqual({ id: 'design-1', name: 'Launch' });
+      expect(results.plain).toEqual({ design: null, sourceFileId: 'plain', sourceOutputId: null, formats: [] });
+      expect(results.foreign).toEqual({ design: null, sourceFileId: 'foreign', sourceOutputId: null, formats: [] });
     });
 
     it('returns 404 for a missing or foreign file', async () => {

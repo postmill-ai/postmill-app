@@ -40,6 +40,24 @@ const PROVIDER_ALIASES: Record<string, string> = {
 export const normalizeDesignProvider = (identifier: string) =>
   PROVIDER_ALIASES[identifier] || identifier;
 
+const PROVIDER_CATEGORY_OVERRIDES: Record<string, 'social' | 'story'> = {
+  tiktok: 'story',
+};
+
+export const designProviderName = (identifier: string) => {
+  const provider = normalizeDesignProvider(identifier);
+  return {
+    instagram: 'Instagram',
+    facebook: 'Facebook',
+    x: 'X (Twitter)',
+    linkedin: 'LinkedIn',
+    threads: 'Threads',
+    tiktok: 'TikTok',
+    youtube: 'YouTube',
+    pinterest: 'Pinterest',
+  }[provider] || provider;
+};
+
 export const hasDesignChannelPresets = (identifier: string) => {
   const provider = normalizeDesignProvider(identifier);
   return CHANNEL_PRESETS.some((preset) => preset.provider === provider);
@@ -64,7 +82,7 @@ export const matchDesignFormat = (
   }
 
   const provider = normalizeDesignProvider(identifier);
-  const category = postType === 'story' ? 'story' : 'social';
+  const category = PROVIDER_CATEGORY_OVERRIDES[provider] || (postType === 'story' ? 'story' : 'social');
   const eligible = catalog.formats.filter(
     (format) => format.provider === provider && format.category === category,
   );
@@ -80,9 +98,9 @@ export const applyDesignFormatMatches = <T extends DesignValueLike>(
   identifier: string,
   postType: string | undefined,
   manualSelections: Record<string, string>,
-): T[] => values.map((value) => ({
-  ...value,
-  media: value.media.map((media) => {
+): T[] => values.map((value) => {
+  const seenDesignFiles = new Set<string>();
+  const media = value.media.map((media) => {
     const attachmentKey = designAttachmentKey(value.id, media.id);
     const catalog = catalogs[attachmentKey];
     if (!catalog?.design) return media;
@@ -112,5 +130,12 @@ export const applyDesignFormatMatches = <T extends DesignValueLike>(
         manual: match.manual,
       },
     };
-  }),
-}));
+  }).filter((media) => {
+    if (!media.designFormat) return true;
+    const key = `${media.designFormat.designId}:${media.id}`;
+    if (seenDesignFiles.has(key)) return false;
+    seenDesignFiles.add(key);
+    return true;
+  });
+  return { ...value, media };
+});
