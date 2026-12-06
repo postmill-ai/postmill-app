@@ -1382,8 +1382,10 @@ export class PostsService {
           )
         : null;
       const providerAny = provider as any;
-      const platform =
-        providerAny?.name?.split(/\r?\n/)[0] || result.identifier;
+      const providerName = this._integrationManager.getSocialProviderName(
+        result.identifier,
+        { provider, fallback: result.identifier }
+      );
       const post = body.posts?.find((p) => p.integration?.id === result.id);
 
       const addFinding = (
@@ -1399,7 +1401,7 @@ export class PostsService {
           integrationId: result.id,
           providerIdentifier: result.identifier,
           ...(field ? { field } : {}),
-          params: { platform, ...params },
+          params: { platform: providerName, ...params },
         };
         const key = JSON.stringify([
           finding.code,
@@ -1531,7 +1533,8 @@ export class PostsService {
         integrationId: result.id,
         identifier: result.identifier,
         name: result.name,
-        platform,
+        providerName,
+        platform: providerName,
         valid: blocks.length === 0,
         warnings,
         blocks,

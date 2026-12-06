@@ -349,6 +349,141 @@ describe('ManageModal', () => {
     (h.fetchImpl as any).mock.calls.filter((c: any[]) => c[0] === '/posts')
       .length;
 
+  const validationCases = [
+    {
+      kind: 'empty content',
+      result: {
+        valid: true,
+        errors: true,
+        emptyContent: true,
+        tooLong: false,
+      },
+      expected:
+        'Your post should have at least one character or one image.',
+    },
+    {
+      kind: 'invalid settings',
+      result: {
+        valid: false,
+        settingsError: 'Title is required',
+        errors: true,
+        emptyContent: false,
+        tooLong: false,
+      },
+      expected: 'Title is required',
+    },
+    {
+      kind: 'provider error',
+      result: {
+        valid: true,
+        errors: 'Should have at least one media',
+        emptyContent: false,
+        tooLong: false,
+      },
+      expected: 'Should have at least one media',
+    },
+    {
+      kind: 'too long',
+      result: {
+        valid: true,
+        errors: true,
+        emptyContent: false,
+        tooLong: true,
+      },
+      expected: 'post is too long, please fix it',
+    },
+  ];
+  const instagramAccounts = [
+    { identifier: 'instagram', accountName: 'Business account' },
+    {
+      identifier: 'instagram-standalone',
+      accountName: 'Standalone account',
+    },
+  ];
+
+  it.each(
+    instagramAccounts.flatMap((account) =>
+      validationCases.map((validation) => ({ ...account, ...validation })),
+    ),
+  )(
+    'uses the shared Instagram label for $identifier $kind validation',
+    async ({ identifier, accountName, kind, result, expected }) => {
+      h.state.selectedIntegrations = [
+        {
+          integration: {
+            id: 'int1',
+            identifier,
+            providerName: 'Instagram',
+            name: accountName,
+          },
+          settings: {},
+          ref: { current: {} },
+        },
+      ];
+      h.fetchImpl = vi.fn(async (url: string) => {
+        if (url === '/posts/valid') {
+          return res(true, 200, [
+            {
+              id: 'int1',
+              identifier,
+              name: accountName,
+              ...result,
+            },
+          ]);
+        }
+        return res(true, 200, {});
+      });
+
+      renderModal();
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      const platformMessage =
+        kind === 'too long'
+          ? `Instagram (${accountName}) ${expected}`
+          : `Instagram (${accountName}): ${expected}`;
+      await waitFor(() =>
+        expect(h.toasterShow).toHaveBeenCalledWith(platformMessage, 'warning'),
+      );
+      expect(platformMessage).not.toContain(identifier);
+    },
+  );
+
+  it('preserves the legacy validation fallback for an unmatched channel', async () => {
+    h.state.selectedIntegrations = [
+      { integration: { id: 'int1' }, settings: {}, ref: { current: {} } },
+    ];
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            id: 'int1',
+            identifier: 'instagram-standalone',
+            name: 'Unmatched account',
+            valid: true,
+            errors: true,
+            emptyContent: true,
+            tooLong: false,
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'Instagram (Unmatched account): Your post should have at least one character or one image.',
+        'warning',
+      ),
+    );
+  });
+
   it('shows a literal apostrophe in an account name on the too-long toast', async () => {
     h.fetchImpl = vi.fn(async (url: string) => {
       if (url === '/posts/valid') {
@@ -370,7 +505,7 @@ describe('ManageModal', () => {
 
     await waitFor(() =>
       expect(h.toasterShow).toHaveBeenCalledWith(
-        "Rick's page (x-provider) post is too long, please fix it",
+        "X (Rick's page) post is too long, please fix it",
         'warning'
       )
     );

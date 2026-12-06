@@ -9,14 +9,15 @@ export interface PreflightFinding {
   integrationId: string;
   providerIdentifier: string;
   field?: string;
-  params: Record<string, any> & { platform: string };
+  params: Record<string, any> & { platform?: string };
 }
 
 export interface PreflightResultItem {
   integrationId: string;
   identifier: string;
   name: string;
-  platform: string;
+  providerName?: string;
+  platform?: string;
   valid: boolean;
   warnings: string[];
   blocks: string[];
