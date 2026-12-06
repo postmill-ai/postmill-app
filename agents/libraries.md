@@ -158,7 +158,12 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   `apps/backend/dev.cjs` documents):
   `pnpm build && pnpm exec dotenv -e ../../.env -- pnpm start <command> [args]`
   (from `apps/commands`, with a localhost `DATABASE_URL` for host runs).
-  Touch when adding an operator/maintenance command; **never** put request-path logic here.
+  Standalone command bootstrap sets `POSTMILL_DISABLE_DATABASE_SEED_ON_INIT=1` before creating the
+  Nest context. The shared `RBAC_SEED_ON_INIT` provider therefore skips RBAC seeding, backfills,
+  featured-provider writes, and DesignTemplate reseeding for every CLI invocation (including
+  audit/dry-run commands); ordinary backend bootstrap leaves the flag unset and retains the normal
+  RBAC → backfill → featured → DesignTemplate sequence. Explicit command tasks still perform their
+  own documented writes. Touch this directory when adding an operator/maintenance command; **never** put request-path logic here.
 - **`apps/extension`** (`postmill-extension`) — Vite + `@crxjs` browser extension for cookie-based
   platform auth. `src/background.ts` is the service worker; `src/providers/` holds the per-site
   cookie providers (`providers/list/`, e.g. `skool.provider.ts`), `cookie-provider.interface.ts`,
