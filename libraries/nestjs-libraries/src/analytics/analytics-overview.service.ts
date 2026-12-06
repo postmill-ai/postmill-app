@@ -1,8 +1,7 @@
 // Overview / channel / posts / post-detail compute extracted from
-// analytics.service.ts (5.3). Behaviour-neutral: identical logic, now injected
-// with the repo + live-fallback + posts + redis it needs. Uses the pure
-// aggregation helpers so there is no DI cycle. The facade delegates its
-// getOverview/getChannel/getPosts/getPostDetail to this service unchanged.
+// analytics.service.ts (5.3). Injected with the repo + live-fallback + posts +
+// redis it needs. Uses the pure aggregation helpers so there is no DI cycle.
+// The facade delegates getOverview/getChannel/getPosts/getPostDetail here.
 
 import {
   BadGatewayException,
@@ -94,6 +93,7 @@ export class AnalyticsOverviewService {
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsOverviewResponse> {
     const campaignIds = opts.campaignIds ?? [];
+    const orderedIntegrations = [...integrations].sort();
     // G4: hot-path span. `trace.getTracer` returns a no-op tracer when no OTel SDK
     // is started, so the whole wrapper is zero-cost and behaviour-neutral on the
     // production default (spans/attributes are dropped).
@@ -113,7 +113,7 @@ export class AnalyticsOverviewService {
         // `campaignIds` MUST be in the hashed object — campaign-scoped results are
         // a different dataset (post metrics only) and would otherwise collide with
         // the unscoped overview in the 60s cache.
-        const cacheKey = `analytics:overview:${org.id}:${createHash('sha256').update(JSON.stringify({ from, to, integrations, compare, campaignIds })).digest('hex')}`;
+        const cacheKey = `analytics:overview:${org.id}:${createHash('sha256').update(JSON.stringify({ from, to, integrations: orderedIntegrations, compare, campaignIds })).digest('hex')}`;
         try {
           const cached = await this._redisService.get(cacheKey);
           if (cached) {
@@ -130,6 +130,8 @@ export class AnalyticsOverviewService {
         // Redis remains the cross-replica cache layer. `liveFallback` reflects the
         // originating compute only (piggyback callers report false — telemetry-only).
         let liveFallback = false;
+        const fallbackIntegrationIds = new Set<string>();
+        const failedIntegrationIds = new Set<string>();
         const overview = await singleFlight<AnalyticsOverviewResponse>(
           cacheKey,
           async () => {
@@ -141,10 +143,10 @@ export class AnalyticsOverviewService {
               // campaign-wide provider fan-out would be a provider hammer, and
               // post snapshots keep their own per-post fallback in getPostDetail).
               result = await this.computeCampaignOverview(
-                org, from, to, fromDate, toDate, integrations, campaignIds, compare
+                org, from, to, fromDate, toDate, orderedIntegrations, campaignIds, compare
               );
             } else {
-              const dbIntegrations = await this.getIntegrations(org.id, integrations);
+              const dbIntegrations = await this.getIntegrations(org.id, orderedIntegrations);
 
               if (dbIntegrations.length === 0) {
                 return {
@@ -166,11 +168,16 @@ export class AnalyticsOverviewService {
                 toDate
               );
 
-              const snapshotsBefore = snapshots;
-              snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+              const currentFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
                 org, integrationIds, dbIntegrations, fromDate, toDate, snapshots
               );
-              if (snapshots !== snapshotsBefore) liveFallback = true;
+              snapshots = currentFallback.snapshots;
+              for (const id of currentFallback.fallbackIntegrationIds) {
+                fallbackIntegrationIds.add(id);
+              }
+              for (const id of currentFallback.failedIntegrationIds) {
+                failedIntegrationIds.add(id);
+              }
 
               let previousSnapshots: SnapshotLike[] = [];
               if (compare) {
@@ -191,16 +198,28 @@ export class AnalyticsOverviewService {
                   prevToDate
                 );
 
-                const previousBefore = previousSnapshots;
-                previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+                const previousFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
                   org, integrationIds, dbIntegrations, prevFromDate, prevToDate, previousSnapshots
                 );
-                if (previousSnapshots !== previousBefore) liveFallback = true;
+                previousSnapshots = previousFallback.snapshots;
+                for (const id of previousFallback.fallbackIntegrationIds) {
+                  fallbackIntegrationIds.add(id);
+                }
+                for (const id of previousFallback.failedIntegrationIds) {
+                  failedIntegrationIds.add(id);
+                }
               }
 
               result = this.assembleOverview(
                 from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare
               );
+              liveFallback = fallbackIntegrationIds.size > 0;
+              if (fallbackIntegrationIds.size > 0 || failedIntegrationIds.size > 0) {
+                result.refresh = {
+                  fallbackUsed: fallbackIntegrationIds.size > 0,
+                  failed: failedIntegrationIds.size > 0,
+                };
+              }
             }
 
             this._redisService.set(cacheKey, JSON.stringify(result), 60).catch(() => {});

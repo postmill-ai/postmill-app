@@ -18,7 +18,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
   const t = useT();
   if (!data) return null;
 
-  const isPositive = data.percentageChange >= 0;
+  const isPositive = (data.percentageChange ?? 0) >= 0;
 
   const displayTotal = (() => {
     if (data.format === 'percent') return data.total.toFixed(1) + '%';
@@ -47,7 +47,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
         <div className="p-[20px] space-y-[20px]">
           <div className="flex items-baseline gap-[12px]">
             <div className="text-[40px] font-semibold leading-tight tabular-nums">{displayTotal}</div>
-            {data.percentageChange !== 0 && (
+            {data.percentageChange != null && data.percentageChange !== 0 && (
               <div className={`flex items-center gap-[4px] text-[14px] font-medium ${isPositive ? 'text-(--positive,#32d583)' : 'text-(--negative,#f97066)'}`}>
                 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" className={isPositive ? '' : 'rotate-180'}>
                   <path d="M6 2.5L10 7.5H2L6 2.5Z" fill="currentColor" />
