@@ -5434,5 +5434,6 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "channel_will_crop_image_to_4_5": "{{channel}} akan memangkas gambar ini ke rasio 4:5"
 }

@@ -49,6 +49,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { useComposerImportFolder } from '@postmill-ai/frontend/components/composer/use-composer-import-folder';
+import {
+  ComposerMedia,
+  getValidMediaDimensions,
+} from '@postmill-ai/frontend/components/composer/media';
 const Designer = dynamic(
   () => import('@postmill-ai/frontend/components/media-tools/designer/designer').then(
     (m) => m.Designer
@@ -174,7 +178,7 @@ export const Pagination: FC<{
   );
 };
 type MediaSlot =
-  | { kind: 'media'; data: { id: string; path: string; thumbnail?: string } }
+  | { kind: 'media'; data: ComposerMedia }
   | { kind: 'pending'; key: string; url: string; thumbnail?: string };
 
 export const MultiFileComponent: FC<{
@@ -185,15 +189,9 @@ export const MultiFileComponent: FC<{
   allData: {
     content: string;
     id?: string;
-    image?: Array<{
-      id: string;
-      path: string;
-    }>;
+    image?: ComposerMedia[];
   }[];
-  value?: Array<{
-    path: string;
-    id: string;
-  }>;
+  value?: ComposerMedia[];
   text: string;
   name: string;
   error?: any;
@@ -204,13 +202,7 @@ export const MultiFileComponent: FC<{
   onChange: (event: {
     target: {
       name: string;
-      value?: Array<{
-        id: string;
-        path: string;
-        alt?: string;
-        thumbnail?: string;
-        thumbnailTimestamp?: number;
-      }>;
+      value?: ComposerMedia[];
     };
   }) => void;
 }> = (props) => {
@@ -242,19 +234,7 @@ export const MultiFileComponent: FC<{
 
   const mediaDirectory = useMediaDirectory();
   const changeMedia = useCallback(
-    (
-      m:
-        | {
-            path: string;
-            id: string;
-            thumbnail?: string;
-          }
-        | {
-            path: string;
-            id: string;
-            thumbnail?: string;
-          }[]
-    ) => {
+    (m: ComposerMedia | ComposerMedia[]) => {
       const mediaArray = Array.isArray(m) ? m : [m];
       onChange({
         target: {
@@ -308,6 +288,7 @@ export const MultiFileComponent: FC<{
             id: i.fileId!,
             path: i.url,
             thumbnail: i.thumbnail,
+            ...getValidMediaDimensions(i),
           }))
         );
       }
@@ -346,7 +327,14 @@ export const MultiFileComponent: FC<{
           try {
             const imported = await importStock(item, folderId);
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
-            changeMedia([{ id: imported.id, path: imported.path, thumbnail: item.thumbnail }]);
+            changeMedia([
+              {
+                id: imported.id,
+                path: imported.path,
+                thumbnail: item.thumbnail,
+                ...getValidMediaDimensions(item),
+              },
+            ]);
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
             toaster.show(
