@@ -10,6 +10,7 @@ dayjs.extend(utc);
 
 const pushMock = vi.fn();
 const fetchMock = vi.fn();
+const composerPropsMock = vi.fn();
 
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'group-1' }),
@@ -25,7 +26,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => <div data-testid="composer" />,
+  Composer: (props: any) => {
+    composerPropsMock(props);
+    return <div data-testid="composer" />;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
@@ -42,10 +46,14 @@ const renderPage = () =>
     </SWRConfig>
   );
 
-const stubGroup = (ok: boolean, body: unknown) => {
+const stubGroup = (
+  ok: boolean,
+  body: unknown,
+  integrations = [{ id: 'channel-1' }]
+) => {
   fetchMock.mockImplementation(async (path: string) => {
     if (path === '/integrations/list') {
-      return response(true, { integrations: [{ id: 'channel-1' }] });
+      return response(true, { integrations });
     }
     if (path === '/posts/group/group-1') {
       return response(ok, body);
@@ -87,6 +95,24 @@ describe('EditPostPage', () => {
     stubGroup(true, validGroup);
     renderPage();
     expect(await screen.findByTestId('composer')).toBeTruthy();
+  });
+
+  it('opens an undated channel-less draft without requiring channels', async () => {
+    stubGroup(
+      true,
+      {
+        ...validGroup,
+        integration: null,
+        posts: [{ ...validGroup.posts[0], publishDate: null }],
+      },
+      []
+    );
+    renderPage();
+
+    expect(await screen.findByTestId('composer')).toBeTruthy();
+    expect(composerPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ date: undefined, integrations: [] })
+    );
   });
 
   it('renders Post not found for a non-OK group response', async () => {

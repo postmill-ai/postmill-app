@@ -16,7 +16,14 @@ describe('PostsRepository', () => {
 
       expect(count).toBe(1);
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'post-1', organizationId: 'org-1', state: 'QUEUE', deletedAt: null },
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: 'QUEUE',
+          deletedAt: null,
+          publishDate: { not: null },
+          integrationId: { not: null },
+        },
         data: { state: 'PUBLISHING' },
       });
     });
@@ -37,7 +44,14 @@ describe('PostsRepository', () => {
       await repository.claimForPublish('post-1', 'org-a');
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'post-1', organizationId: 'org-a', state: 'QUEUE', deletedAt: null },
+        where: {
+          id: 'post-1',
+          organizationId: 'org-a',
+          state: 'QUEUE',
+          deletedAt: null,
+          publishDate: { not: null },
+          integrationId: { not: null },
+        },
         data: { state: 'PUBLISHING' },
       });
     });
@@ -131,6 +145,7 @@ describe('PostsRepository', () => {
       repository.searchForMissingThreeHoursPosts();
 
       const where = findMany.mock.calls[0][0].where;
+      expect(where.integrationId).toEqual({ not: null });
       const upper = dayjs.utc(where.publishDate.lt);
       const lower = dayjs.utc(where.publishDate.gte);
 
@@ -143,6 +158,28 @@ describe('PostsRepository', () => {
       const fourHoursOverdue = dayjs.utc().subtract(4, 'hour');
       expect(fourHoursOverdue.isBefore(upper)).toBe(true);
       expect(fourHoursOverdue.isAfter(lower)).toBe(true);
+    });
+  });
+
+  describe('getUndatedDrafts', () => {
+    it('scopes root undated drafts to the organization', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getUndatedDrafts('org-1');
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            state: 'DRAFT',
+            publishDate: null,
+            deletedAt: null,
+            parentPostId: null,
+          },
+        })
+      );
     });
   });
 
@@ -340,6 +377,25 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       expect(posts[0].mediaType).toBe('image');
       expect(posts[0]).not.toHaveProperty('image');
       expect(posts[0]).not.toHaveProperty('settings');
+    });
+
+    it('keeps dated channel-less drafts visible in the calendar query', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getPosts('org-1', query);
+
+      const clauses = findMany.mock.calls[0][0].where.AND;
+      expect(clauses).toContainEqual({ publishDate: { not: null } });
+      expect(clauses).toContainEqual({
+        OR: [
+          {
+            integration: { deletedAt: null, organizationId: 'org-1' },
+          },
+          { state: 'DRAFT', integration: null },
+        ],
+      });
     });
 
     it('returns a null thumb when there is no usable media path', async () => {

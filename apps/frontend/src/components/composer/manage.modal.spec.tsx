@@ -351,19 +351,26 @@ describe('ManageModal', () => {
     ]);
   });
 
-  it('asks for a deliberate date instead of silently saving the fallback time', async () => {
+  it('saves global content without a channel or fallback date', async () => {
+    h.state.selectedIntegrations = [];
+    h.getAllValues = [];
     renderModal();
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
     });
 
-    expect(h.toasterShow).toHaveBeenCalledWith(
-      'Choose a date before saving this draft',
-      'warning'
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
     );
-    expect(h.fetchImpl).not.toHaveBeenCalled();
-    expect(h.closeAll).not.toHaveBeenCalled();
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody).not.toHaveProperty('date');
+    expect(postedBody.posts[0]).not.toHaveProperty('integration');
+    expect(postedBody.posts[0].value[0]).toMatchObject({
+      id: 'g1',
+      content: '<p>hi</p>',
+    });
   });
 
   it('accepts the stored date when re-saving an existing draft', async () => {
@@ -405,6 +412,25 @@ describe('ManageModal', () => {
     );
     const postedBody = JSON.parse(postCall[1].body);
     expect(dayjs.utc(postedBody.date).isAfter(dayjs.utc())).toBe(true);
+  });
+
+  it('requires an explicit date before scheduling an undated existing draft', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: null }],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^schedule$/i }));
+    });
+
+    expect(h.toasterShow).toHaveBeenCalledWith(
+      'Choose a date before scheduling this draft',
+      'warning'
+    );
+    expect(h.fetchImpl).not.toHaveBeenCalled();
   });
 
   it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
