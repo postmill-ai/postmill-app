@@ -284,10 +284,8 @@ describe('video timeline workspace', () => {
 
     await waitFor(() => expect(store.getState().timelineDensity).toBe('comfortable'));
     const otherOrgWrites = writeSpy.mock.calls
-      .filter(([key]) => key === 'designer-video-timeline-org-b')
-      .map(([, value]) => JSON.parse(String(value)));
-    expect(otherOrgWrites.length).toBeGreaterThan(0);
-    expect(otherOrgWrites.every((preference) => preference.density === 'comfortable')).toBe(true);
+      .filter(([key]) => key === 'designer-video-timeline-org-b');
+    expect(otherOrgWrites).toEqual([]);
   });
 
   it('keeps trim and split working on a compact selected clip', () => {
