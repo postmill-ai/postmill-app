@@ -741,6 +741,61 @@ export class PostsRepository {
     });
   }
 
+  getPostRootsByGroup(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        state: true,
+        publishDate: true,
+        integrationId: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+    });
+  }
+
+  async changeGroupDate(
+    orgId: string,
+    posts: { id: string; state: State }[],
+    date: string,
+    action: 'schedule' | 'update'
+  ) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const updated: Post[] = [];
+      for (const post of posts) {
+        updated.push(
+          await tx.post.update({
+            where: {
+              organizationId: orgId,
+              id: post.id,
+            },
+            data: {
+              publishDate: dayjs(date).toDate(),
+              ...(action === 'schedule'
+                ? {
+                    state: post.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
+                    releaseId: null,
+                    releaseURL: null,
+                  }
+                : {}),
+            },
+          })
+        );
+      }
+      return updated;
+    });
+  }
+
   countPostsFromDay(orgId: string, date: Date) {
     return this._post.model.post.count({
       where: {

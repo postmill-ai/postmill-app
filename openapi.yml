@@ -3056,6 +3056,26 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/group/{group}/date:
+    put:
+      operationId: PostsController_changeGroupDate
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePostDateDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
   /posts/{id}/date:
     put:
       operationId: PostsController_changeDate
@@ -11810,10 +11830,10 @@ components:
         date:
           type: string
         action:
-          type: string
           enum:
             - update
             - schedule
+          type: string
       required:
         - date
     BulkCreatePostRowDto:

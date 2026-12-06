@@ -34,6 +34,7 @@ import { MonthView } from './month.view';
 import { ListView } from './list.view';
 import { RangeView } from './range.view';
 import { MobileView } from './mobile.view';
+import { CalendarLegend } from './legend';
 
 extend(isSameOrAfter);
 extend(isSameOrBefore);
@@ -107,29 +108,25 @@ export const Calendar = () => {
 
   // List is honored first on every screen size — mobile must never override the
   // user's list view (it paginates any window itself).
+  let content: React.ReactNode;
   if (display === 'list') {
-    return <ListView />;
+    content = <ListView />;
+  } else if (isMobile) {
+    // On mobile the grid displays collapse to the dense, floating-header MobileView.
+    content = <MobileView />;
+  } else if (customRange) {
+    // Desktop: a custom date range renders as its own range grid (exact selected days).
+    content = <RangeView />;
+  } else {
+    content =
+      display === 'day' ? <DayView /> : display === 'week' ? <WeekView /> : <MonthView />;
   }
 
-  // On mobile the grid displays collapse to the dense, floating-header MobileView.
-  if (isMobile) {
-    return <MobileView />;
-  }
-
-  // Desktop: a custom date range renders as its own range grid (exact selected days).
-  if (customRange) {
-    return <RangeView />;
-  }
   return (
-    <>
-      {display === 'day' ? (
-        <DayView />
-      ) : display === 'week' ? (
-        <WeekView />
-      ) : (
-        <MonthView />
-      )}
-    </>
+    <div className="flex flex-col flex-1 min-h-0">
+      <div className="flex flex-1 min-h-0">{content}</div>
+      <CalendarLegend />
+    </div>
   );
 };
 
@@ -153,3 +150,5 @@ export {
 } from './helpers';
 export { CalendarHeader } from './header';
 export { CalendarSidebar } from './sidebar';
+export { CalendarLegend } from './legend';
+export type { CalendarPost, CalendarCardModel } from './model';

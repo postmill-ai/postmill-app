@@ -22,12 +22,14 @@ import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/sh
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
+  let postsService: { changeGroupDate: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
+    postsService = { changeGroupDate: vi.fn() };
     controller = new PostsController(
-      {} as PostsService,
+      postsService as unknown as PostsService,
       {} as AgentGraphService,
       shortLinkService,
     );
@@ -61,6 +63,36 @@ describe('PostsController', () => {
       const result = await controller.shouldShortlink(org, body);
 
       expect(result).toEqual({ ask: false });
+    });
+  });
+
+  describe('changeGroupDate', () => {
+    it('delegates the org, group, date, and explicit action', async () => {
+      const org = { id: 'org-1' } as any;
+      await controller.changeGroupDate(org, 'group-1', {
+        date: '2030-01-01T10:00:00.000Z',
+        action: 'update',
+      });
+
+      expect(postsService.changeGroupDate).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        '2030-01-01T10:00:00.000Z',
+        'update'
+      );
+    });
+
+    it('defaults to the schedule action', async () => {
+      await controller.changeGroupDate({ id: 'org-1' } as any, 'group-1', {
+        date: '2030-01-01T10:00:00.000Z',
+      });
+
+      expect(postsService.changeGroupDate).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        '2030-01-01T10:00:00.000Z',
+        'schedule'
+      );
     });
   });
 });

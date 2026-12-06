@@ -4,7 +4,7 @@ import React, { FC, memo, useCallback } from 'react';
 import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
-import { Post, State, Tags, Integration } from '@prisma/client';
+import { State } from '@prisma/client';
 import type { Integrations } from './context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
@@ -28,6 +28,12 @@ import {
   KebabMenuItem,
 } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import dayjs from 'dayjs';
+import {
+  CalendarCardModel,
+  CalendarPost,
+  calendarPostStatus,
+  createCalendarCard,
+} from './model';
 
 export const CalendarItem: FC<{
   date: dayjs.Dayjs;
@@ -44,20 +50,10 @@ export const CalendarItem: FC<{
   state: State;
   display: 'day' | 'week' | 'month';
   showTime?: boolean;
-  post: Post & {
-    integration: Integration;
-    color?: string | null;
-    campaignColor?: string | null;
-    tags: {
-      tag: Tags;
-    }[];
-    lastViews?: number | null;
-    lastLikes?: number | null;
-    lastComments?: number | null;
-    commentCount?: number;
-    unreadComments?: number;
-    thumb?: { path: string; count: number } | null;
-  };
+  card?: CalendarCardModel;
+  campaignName?: string;
+  platformNames?: Record<string, string>;
+  post: CalendarPost;
 }> = memo(function CalendarItem(props) {
   const t = useT();
   const {
@@ -76,6 +72,13 @@ export const CalendarItem: FC<{
     openPostDetail,
     changeColor,
   } = props;
+  const card = props.card || createCalendarCard(post);
+  const cardPosts = card.posts;
+  const statusPost =
+    cardPosts.find((candidate) => calendarPostStatus(candidate) === card.status) ||
+    post;
+  const platformName = (identifier: string) =>
+    props.platformNames?.[identifier] || identifier;
   // Post colour wins, then campaign colour, then the first tag colour.
   const headerColor = post.color || post.campaignColor || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,
@@ -96,14 +99,20 @@ export const CalendarItem: FC<{
       type: 'post',
       item: {
         id: post.id,
-        interval: !!post.intervalInDays,
+        group: card.group,
+        interval: cardPosts.some((candidate) => !!candidate.intervalInDays),
+        states: cardPosts.map((candidate) => ({
+          id: candidate.id,
+          state: candidate.state,
+          publishDate: candidate.publishDate,
+        })),
         date,
       },
       collect: (monitor) => ({
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    [post.id, post.intervalInDays, date]
+    [card, date]
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
@@ -153,35 +162,49 @@ export const CalendarItem: FC<{
       : `@${profile}`
     : undefined;
 
-  // Publishing status as a coloured dot in the header band — green is published,
-  // red is failed (tooltip carries the error), blue is scheduled/publishing.
-  const statusDot = (() => {
-    switch (state) {
+  const status = (() => {
+    switch (card.status) {
       case 'PUBLISHED':
-        return { cls: 'bg-green-500', tip: t('published', 'Published') };
-      case 'QUEUE':
-        return { cls: 'bg-blue-500', tip: t('scheduled', 'Scheduled') };
+        return { cls: 'bg-green-500', label: t('published', 'Published') };
+      case 'SCHEDULED':
+        return { cls: 'bg-blue-500', label: t('scheduled', 'Scheduled') };
       case 'PUBLISHING':
         return {
           cls: 'bg-blue-500 animate-pulse',
-          tip: t('publishing', 'Publishing'),
+          label: t('publishing', 'Publishing'),
         };
-      case 'ERROR':
-        return {
-          cls: 'bg-red-500',
-          tip:
-            post.error ||
-            t(
-              'post_error_occurred',
-              'An error occurred while publishing this post'
-            ),
-        };
+      case 'FAILED':
+        return { cls: 'bg-red-500', label: t('failed', 'Failed') };
+      case 'IN_REVIEW':
+        return { cls: 'bg-amber-500', label: t('in_review', 'In review') };
       case 'DRAFT':
-        return { cls: 'bg-amber-500', tip: t('draft', 'Draft') };
-      default:
-        return null;
+        return { cls: 'bg-amber-500', label: t('draft', 'Draft') };
     }
   })();
+  const statusTip =
+    card.status === 'FAILED'
+      ? statusPost.error ||
+        t(
+          'post_error_occurred',
+          'An error occurred while publishing this post'
+        )
+      : status.label;
+  const statusLabelFor = (candidate: CalendarPost) => {
+    switch (calendarPostStatus(candidate)) {
+      case 'FAILED':
+        return t('failed', 'Failed');
+      case 'IN_REVIEW':
+        return t('in_review', 'In review');
+      case 'PUBLISHING':
+        return t('publishing', 'Publishing');
+      case 'SCHEDULED':
+        return t('scheduled', 'Scheduled');
+      case 'DRAFT':
+        return t('draft', 'Draft');
+      case 'PUBLISHED':
+        return t('published', 'Published');
+    }
+  };
 
   const hasStats =
     (post.lastViews !== undefined && post.lastViews !== null) ||
@@ -198,7 +221,10 @@ export const CalendarItem: FC<{
         // keep every row of the mini post left-aligned regardless. No
         // overflow-hidden here: the unread/error/creation badges hang over the
         // card edges; the band and body carry the rounding instead.
-        'w-full flex flex-col group relative rounded-[10px] text-left',
+        'w-full flex flex-col group relative rounded-[10px] text-left border',
+        cardPosts.some((candidate) => candidate.state === 'DRAFT')
+          ? 'border-dashed border-priorityMedium'
+          : 'border-transparent',
         state === 'ERROR' && 'ring-2 ring-red-500'
       )}
       style={{
@@ -239,25 +265,38 @@ export const CalendarItem: FC<{
           />
         </div>
       )}
-      {/* Header band: tag names · status dot · time · actions. */}
+      {post.campaignColor && (
+        <div
+          aria-label={props.campaignName || t('campaign', 'Campaign')}
+          className="h-[5px] min-h-[5px] w-full rounded-tr-[9px] rounded-tl-[9px]"
+          style={{ backgroundColor: post.campaignColor }}
+        />
+      )}
+      {/* Header band: status · tag names · time · actions. */}
       <div
-        className="h-[20px] min-h-[20px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-between gap-[4px] ps-[6px] pe-[2px] bg-btnPrimary"
+        className={clsx(
+          'h-[22px] min-h-[22px] w-full flex items-center justify-between gap-[4px] ps-[6px] pe-[2px] bg-btnPrimary',
+          !post.campaignColor && 'rounded-tr-[9px] rounded-tl-[9px]'
+        )}
         style={{
           backgroundColor: headerColor,
           color: headerTextColor,
         }}
       >
-        <div className="truncate min-w-0 text-[9px] font-medium leading-[20px]">
-          {post.tags.map((p) => p.tag.name).join(', ')}
+        <div className="flex items-center gap-[4px] min-w-0 text-[9px] font-medium leading-[20px]">
+          <span className="flex items-center gap-[3px] shrink-0 rounded-[4px] bg-black/15 px-[4px] py-[1px] leading-[12px]">
+            <span
+              className={clsx('w-[6px] h-[6px] rounded-full', status.cls)}
+              data-tooltip-id="tooltip"
+              data-tooltip-content={statusTip}
+            />
+            <span>{status.label}</span>
+          </span>
+          <span className="truncate min-w-0">
+            {post.tags.map((p) => p.tag.name).join(', ')}
+          </span>
         </div>
         <div className="flex items-center gap-[3px] shrink-0">
-          {statusDot && (
-            <span
-              className={clsx('w-[6px] h-[6px] rounded-full', statusDot.cls)}
-              data-tooltip-id="tooltip"
-              data-tooltip-content={statusDot.tip}
-            />
-          )}
           {showTime && (
             <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
               {newDayjs(post.publishDate)
@@ -291,35 +330,88 @@ export const CalendarItem: FC<{
           isBeforeNow && (state === 'QUEUE' || state === 'DRAFT') && 'grayscale!'
         )}
       >
-        <div className="flex items-center gap-[4px] min-w-0">
-          <div className="relative shrink-0 w-[18px] h-[18px]">
-            {/* eslint-disable-next-line @next/next/no-img-element -- external channel avatar */}
-            <img
-              alt=""
-              className="w-[18px] h-[18px] rounded-full"
-              src={post.integration.picture! || '/no-picture.jpg'}
-            />
-            <Image
-              alt=""
-              className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
-              src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
-              width={9}
-              height={9}
-            />
+        <div className="flex items-center gap-[5px] min-w-0 text-[10px] font-semibold leading-[14px]">
+          <div className="flex items-center shrink-0">
+            {cardPosts.map((candidate, index) => {
+              const identifier = candidate.integration.providerIdentifier;
+              const name = platformName(identifier);
+              const tooltip = `${name}: ${statusLabelFor(candidate)}${
+                candidate.state === 'ERROR' && candidate.error
+                  ? ` — ${candidate.error}`
+                  : ''
+              }`;
+              return (
+                <Image
+                  key={candidate.id}
+                  alt={name}
+                  className={clsx(
+                    'w-[16px] h-[16px] rounded-[4px] border border-newTableBorder bg-newBgColorInner',
+                    index > 0 && '-ms-[5px]'
+                  )}
+                  src={`/icons/platforms/${identifier}.${
+                    identifier === 'youtube' ? 'svg' : 'png'
+                  }`}
+                  width={16}
+                  height={16}
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={tooltip}
+                />
+              );
+            })}
           </div>
-          <div className="shrink-0 max-w-[55%] truncate text-[10px] font-semibold leading-[12px]">
-            {post.integration.name}
-          </div>
-          {handle && (
-            <div className="flex-1 min-w-0 truncate text-[9px] leading-[12px] text-textColor/60">
-              {handle}
-            </div>
+          <span className="truncate min-w-0">
+            {[
+              ...new Set(
+                cardPosts.map((candidate) =>
+                  platformName(candidate.integration.providerIdentifier)
+                )
+              ),
+            ].join(', ')}
+          </span>
+          {cardPosts.length > 1 && (
+            <span className="shrink-0 text-[9px] font-medium text-textColor/65">
+              {t('channel_count', '{{count}} channels', {
+                count: cardPosts.length,
+              })}
+            </span>
           )}
         </div>
+        {cardPosts.length === 1 && (
+          <div className="flex items-center gap-[4px] min-w-0">
+            <div className="relative shrink-0 w-[18px] h-[18px]">
+              {/* eslint-disable-next-line @next/next/no-img-element -- external channel avatar */}
+              <img
+                alt=""
+                className="w-[18px] h-[18px] rounded-full"
+                src={post.integration.picture! || '/no-picture.jpg'}
+              />
+              <Image
+                alt=""
+                className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
+                src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
+                width={9}
+                height={9}
+              />
+            </div>
+            <div className="shrink-0 max-w-[55%] truncate text-[10px] font-semibold leading-[12px]">
+              {post.integration.name}
+            </div>
+            {handle && (
+              <div className="flex-1 min-w-0 truncate text-[9px] leading-[12px] text-textColor/60">
+                {handle}
+              </div>
+            )}
+          </div>
+        )}
         <div className="min-w-0 text-[10px] leading-[13px] whitespace-pre-wrap wrap-break-word line-clamp-3">
           {stripHtmlValidation('none', post.content, false, true, false) ||
             t('no_content', 'no content')}
         </div>
+        {props.campaignName && (
+          <div className="truncate text-[9px] leading-[12px] font-medium text-textColor/65">
+            {props.campaignName}
+          </div>
+        )}
         {post.thumb && (
           <div className="relative shrink-0 w-full h-[56px] rounded-[6px] overflow-hidden border border-newTableBorder">
             <VideoOrImage
@@ -403,6 +495,9 @@ function arePropsEqual(
 ) {
   return (
     prev.post === next.post &&
+    prev.card === next.card &&
+    prev.campaignName === next.campaignName &&
+    prev.platformNames === next.platformNames &&
     prev.state === next.state &&
     prev.display === next.display &&
     prev.isBeforeNow === next.isBeforeNow &&

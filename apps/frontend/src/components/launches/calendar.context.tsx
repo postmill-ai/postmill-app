@@ -14,8 +14,9 @@ import {
 import dayjs from 'dayjs';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import type { Post, Integration, Tags } from '@prisma/client';
 import { useSearchParams } from 'next/navigation';
+import { CalendarPost, matchesCampaignFilter } from './calendar/model';
+import { useProviderCatalog } from '@postmill-ai/frontend/components/settings/shared/use-provider-catalog';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
 import { extend } from 'dayjs';
@@ -58,21 +59,9 @@ export const CalendarContext = createContext({
   integrations: [] as (Integrations & {
     refreshNeeded?: boolean;
   })[],
+  platformNames: {} as Record<string, string>,
   trendings: [] as string[],
-  posts: [] as Array<
-    Post & {
-      integration: Integration;
-      campaignColor?: string | null;
-      tags: {
-        tag: Tags;
-      }[];
-      lastViews?: number | null;
-      lastLikes?: number | null;
-      lastComments?: number | null;
-      commentCount?: number;
-      unreadComments?: number;
-    }
-  >,
+  posts: [] as CalendarPost[],
   reloadCalendarView: () => {
     /** empty **/
   },
@@ -221,6 +210,17 @@ export const CalendarWeekProvider: FC<{
   integrations: Integrations[];
 }> = ({ children, integrations }) => {
   const fetch = useFetch();
+  const { data: socialProviderCatalog } = useProviderCatalog('social');
+  const platformNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (socialProviderCatalog || []).map((provider) => [
+          provider.providerId,
+          provider.displayName,
+        ])
+      ),
+    [socialProviderCatalog]
+  );
   const [dateOverrides, setDateOverrides] = useState<Record<string, string>>({});
   const [trendings] = useState<string[]>([]);
   const searchParams = useSearchParams();
@@ -454,11 +454,11 @@ export const CalendarWeekProvider: FC<{
       base = base.filter((post: any) => set.has(post.integration?.id));
     }
 
-    // Multi-select campaign filter (campaign ids).
-    if (campaignFilter.length) {
-      const set = new Set(campaignFilter);
-      base = base.filter((post: any) => set.has(post.campaignId));
-    }
+    // Multi-select campaign filter (campaign ids), including the legend's
+    // explicit no-campaign entry.
+    base = base.filter((post: any) =>
+      matchesCampaignFilter(post, campaignFilter)
+    );
 
     // Multi-select post-tag filter — post matches if it has any selected tag.
     if (tagFilter.length) {
@@ -649,6 +649,7 @@ export const CalendarWeekProvider: FC<{
         loading,
         error: calendarError,
         integrations,
+        platformNames,
         setFilters: setFiltersWrapper,
         changeDate,
         comments,

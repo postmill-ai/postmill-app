@@ -386,3 +386,74 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     });
   });
 });
+
+describe('group date changes', () => {
+  it('loads only org-scoped, live thread roots without credentials', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany } } };
+
+    await repository.getPostRootsByGroup('org-1', 'group-1');
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        group: 'group-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        state: true,
+        publishDate: true,
+        integrationId: true,
+        integration: {
+          select: { providerIdentifier: true, providerVersion: true },
+        },
+      },
+    });
+  });
+
+  it('updates every root in one transaction with per-row draft semantics', async () => {
+    const update = vi.fn().mockImplementation(async ({ where }) => ({ id: where.id }));
+    const $transaction = vi.fn(async (callback) => callback({ post: { update } }));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+
+    const result = await repository.changeGroupDate(
+      'org-1',
+      [
+        { id: 'p1', state: 'QUEUE' },
+        { id: 'p2', state: 'DRAFT' },
+      ],
+      '2030-01-01T10:00:00.000Z',
+      'schedule'
+    );
+
+    expect($transaction).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[0][0].data.state).toBe('QUEUE');
+    expect(update.mock.calls[1][0].data.state).toBe('DRAFT');
+    expect(update.mock.calls[0][0].data.releaseId).toBeNull();
+    expect(update.mock.calls[0][0].data.releaseURL).toBeNull();
+    expect(result.map((post) => post.id)).toEqual(['p1', 'p2']);
+  });
+
+  it('changes only the date for update actions', async () => {
+    const update = vi.fn().mockResolvedValue({ id: 'p1' });
+    const $transaction = vi.fn(async (callback) => callback({ post: { update } }));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+
+    await repository.changeGroupDate(
+      'org-1',
+      [{ id: 'p1', state: 'PUBLISHED' }],
+      '2030-01-01T10:00:00.000Z',
+      'update'
+    );
+
+    expect(update.mock.calls[0][0].data).toEqual({
+      publishDate: new Date('2030-01-01T10:00:00.000Z'),
+    });
+  });
+});

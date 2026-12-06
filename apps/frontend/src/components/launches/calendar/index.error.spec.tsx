@@ -21,6 +21,7 @@ vi.mock('./month.view', () => ({ MonthView: () => <div data-testid="month-view" 
 vi.mock('./list.view', () => ({ ListView: () => <div data-testid="list-view" /> }));
 vi.mock('./range.view', () => ({ RangeView: () => <div data-testid="range-view" /> }));
 vi.mock('./mobile.view', () => ({ MobileView: () => <div data-testid="mobile-view" /> }));
+vi.mock('./legend', () => ({ CalendarLegend: () => null }));
 
 // index.tsx re-exports these leaf modules (which pull heavy deps like @mui through
 // the sidebar/header); stub them so importing `Calendar` stays light.

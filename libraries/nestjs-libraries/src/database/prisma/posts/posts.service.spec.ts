@@ -661,9 +661,11 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPost: vi.fn(),
     getPostById: vi.fn(),
     getPostsByGroup: vi.fn(),
+    getPostRootsByGroup: vi.fn(),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
+    changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
@@ -1118,6 +1120,128 @@ describe('4.1b — changeDate guards', () => {
     await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
 
     expect(postRepository.changeDate).toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('changeGroupDate', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const roots = () => [
+    {
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'instagram', providerVersion: 'v1' },
+    },
+    {
+      id: 'p2',
+      state: 'DRAFT',
+      integration: { providerIdentifier: 'facebook', providerVersion: 'v1' },
+    },
+  ];
+
+  it('rejects an unknown or inaccessible group before writing', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue([]);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.changeGroupDate('org-1', 'missing', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Post not found');
+    expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects the whole group when scheduling any published root', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue([
+      roots()[0],
+      { ...roots()[1], state: 'PUBLISHED' },
+    ]);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Cannot reschedule a published post');
+    expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects incomplete non-drafts before writing', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue([
+      { id: 'p1', state: 'QUEUE', integration: null },
+    ]);
+
+    await expect(
+      service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('All posts must have an integration id');
+    expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+  });
+
+  it('updates every root before starting any workflows', async () => {
+    const { service, postRepository } = makePostsService();
+    const posts = roots();
+    const order: string[] = [];
+    postRepository.getPostRootsByGroup.mockResolvedValue(posts);
+    postRepository.changeGroupDate.mockImplementation(async () => {
+      order.push('write');
+      return posts;
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockImplementation(
+      async (provider: string, postId: string) => {
+        order.push(`workflow:${postId}`);
+      }
+    );
+
+    await service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule');
+
+    expect(order).toEqual(['write', 'workflow:p1', 'workflow:p2']);
+    expect(postRepository.changeGroupDate).toHaveBeenCalledWith(
+      'org-1',
+      posts,
+      '2030-01-01',
+      'schedule'
+    );
+    expect(startSpy).toHaveBeenNthCalledWith(
+      1,
+      'instagram',
+      'p1',
+      'org-1',
+      'QUEUE',
+      'v1'
+    );
+  });
+
+  it('does not start workflows for updates or incomplete drafts', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue([
+      { id: 'p1', state: 'PUBLISHED', integration: null },
+    ]);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'update');
+    expect(startSpy).not.toHaveBeenCalled();
+
+    postRepository.getPostRootsByGroup.mockResolvedValue([
+      { id: 'p2', state: 'DRAFT', integration: null },
+    ]);
+    await service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule');
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(postRepository.changeGroupDate).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts no workflows when the group transaction fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue(roots());
+    postRepository.changeGroupDate.mockRejectedValue(new Error('write failed'));
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('write failed');
     expect(startSpy).not.toHaveBeenCalled();
   });
 });
