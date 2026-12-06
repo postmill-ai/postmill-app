@@ -73,6 +73,10 @@ function makeService(overrides: any = {}) {
     getFollowerGrowth: vi.fn().mockResolvedValue(0),
     ...overrides.analyticsService,
   };
+  const brandsService = {
+    getBrandOwnedStrict: vi.fn().mockResolvedValue({ id: 'b1', name: 'Acme' }),
+    ...overrides.brandsService,
+  };
 
   const service = new CampaignsService(
     campaignsRepository as any,
@@ -84,9 +88,10 @@ function makeService(overrides: any = {}) {
     usersService as any,
     socialCommentsService as any,
     fileService as any,
-    analyticsService as any
+    analyticsService as any,
+    brandsService as any
   );
-  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, audit, analyticsService };
+  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, audit, analyticsService, brandsService };
 }
 
 describe('CampaignsService', () => {
@@ -102,6 +107,37 @@ describe('CampaignsService', () => {
     expect(campaignsRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({ client: 'Acme', project: 'v4', tags: ['paid', 'launch'] })
     );
+  });
+
+  it('validates and passes brandId through create and update', async () => {
+    const { service, campaignsRepository, brandsService } = makeService();
+    await service.create({ organizationId: 'org1', name: 'Launch', brandId: 'b1' });
+    await service.update('c1', 'org1', { brandId: 'b1' });
+    await service.update('c1', 'org1', { brandId: null });
+
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledTimes(2);
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledWith('org1', 'b1');
+    expect(campaignsRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({ brandId: 'b1' }),
+    );
+    expect(campaignsRepository.update).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.objectContaining({ brandId: null }),
+    );
+  });
+
+  it('rejects a brand outside the organization before writing', async () => {
+    const { service, campaignsRepository, brandsService } = makeService({
+      brandsService: {
+        getBrandOwnedStrict: vi.fn().mockRejectedValue(new Error('Brand not found')),
+      },
+    });
+
+    await expect(
+      service.create({ organizationId: 'org1', name: 'Launch', brandId: 'foreign' }),
+    ).rejects.toThrow('Brand not found');
+    expect(campaignsRepository.create).not.toHaveBeenCalled();
   });
 
   it('validates goals on create and rejects non-array shapes', async () => {
@@ -370,6 +406,7 @@ describe('CampaignsService', () => {
           endDate: new Date('2024-02-01'),
           goals: null,
           createdById: 'u1',
+          brandId: 'b1',
           utmEnabled: true,
           client: 'Acme',
           project: 'v4',
@@ -381,6 +418,7 @@ describe('CampaignsService', () => {
     expect(campaignsRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({
         utmEnabled: true,
+        brandId: 'b1',
         client: 'Acme',
         project: 'v4',
         tags: ['paid'],

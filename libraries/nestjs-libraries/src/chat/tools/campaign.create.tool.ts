@@ -37,6 +37,7 @@ export class CampaignCreateTool implements AgentToolInterface {
           .boolean()
           .optional()
           .describe('Auto-append UTM params to links in campaign posts'),
+        brandId: z.string().optional().describe('Optional Brand Kit id'),
         client: z.string().optional().describe('Optional client name'),
         project: z.string().optional().describe('Optional project name'),
         tags: z.array(z.string()).optional().describe('Optional tags'),
@@ -76,6 +77,7 @@ export class CampaignCreateTool implements AgentToolInterface {
             : undefined,
           endDate: inputData.endDate ? new Date(inputData.endDate) : undefined,
           utmEnabled: inputData.utmEnabled,
+          brandId: inputData.brandId,
           client: inputData.client,
           project: inputData.project,
           tags: inputData.tags,

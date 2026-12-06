@@ -46,16 +46,18 @@ export const CampaignsPage: FC = () => {
   // Full filtered + sorted result set (pagination is applied after).
   const results = useMemo(() => {
     if (!campaigns) return [];
-    const { search, status, client, tags, sort } = filters;
+    const { search, status, brandId, client, tags, sort } = filters;
     let list = campaigns.filter((c) => {
       if (status === 'active' && c.archived) return false;
       if (status === 'archived' && !c.archived) return false;
+      if (brandId && c.brandId !== brandId) return false;
       if (client && c.client !== client) return false;
       if (tags.length && !tags.every((tag) => c.tags?.includes(tag))) return false;
       if (search) {
         const q = search.toLowerCase();
         const haystack = [
           c.name,
+          c.brand?.name,
           c.description,
           c.client,
           c.project,

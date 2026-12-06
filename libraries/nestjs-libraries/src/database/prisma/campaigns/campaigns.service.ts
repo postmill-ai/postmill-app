@@ -14,6 +14,7 @@ import {
   resolveCampaignGoalWindow,
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { randomBytes } from 'crypto';
 import { z } from 'zod';
 
@@ -41,6 +42,7 @@ export class CampaignsService {
     private _socialCommentsService: SocialCommentsService,
     private _fileService: FileService,
     private _analyticsService: AnalyticsService,
+    private _brandsService: BrandsService,
   ) {}
 
   // Full file records for a campaign's tagged files (newest-tagged first,
@@ -135,8 +137,15 @@ export class CampaignsService {
     tags?: string[];
     goals?: CampaignGoal[] | unknown;
     createdById?: string;
+    brandId?: string;
   }) {
     const goals = this._validateGoals(params.goals);
+    if (params.brandId) {
+      await this._brandsService.getBrandOwnedStrict(
+        params.organizationId,
+        params.brandId,
+      );
+    }
     this._validateDateOrder(params.startDate, params.endDate);
     return this._campaignsRepository.create({ ...params, goals });
   }
@@ -148,6 +157,7 @@ export class CampaignsService {
     startDate?: Date | null;
     endDate?: Date | null;
     archived?: boolean;
+    brandId?: string | null;
     utmEnabled?: boolean;
     client?: string;
     project?: string;
@@ -155,6 +165,12 @@ export class CampaignsService {
     goals?: CampaignGoal[] | unknown;
   }) {
     const goals = this._validateGoals(data.goals);
+    if (data.brandId) {
+      await this._brandsService.getBrandOwnedStrict(
+        organizationId,
+        data.brandId,
+      );
+    }
     this._validateDateOrder(data.startDate, data.endDate);
     return this._campaignsRepository.update(id, organizationId, { ...data, goals });
   }
@@ -434,6 +450,7 @@ export class CampaignsService {
       endDate: shiftDate(source.endDate),
       goals: source.goals,
       createdById: userId,
+      brandId: source.brandId,
       utmEnabled: source.utmEnabled,
       client: source.client,
       project: source.project,

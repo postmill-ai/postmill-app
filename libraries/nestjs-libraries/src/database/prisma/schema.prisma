@@ -1583,6 +1583,7 @@ model AIBrandProfile {
 
   organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts             Post[]
+  campaigns         Campaign[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
 
@@ -1820,6 +1821,7 @@ model Campaign {
   endDate        DateTime?
   archived       Boolean  @default(false)
   createdById    String?              // user who created the campaign
+  brandId        String?
   client         String?              // optional: which client this campaign is for
   project        String?              // optional: which project this campaign belongs to
   tags           Json?                // optional: string[] of free-form tags
@@ -1831,6 +1833,7 @@ model Campaign {
   updatedAt      DateTime @updatedAt
   deletedAt      DateTime?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brand          AIBrandProfile? @relation(fields: [brandId], references: [id], onDelete: SetNull)
   posts          Post[]
   designs        Design[]
   items          CampaignItem[]
@@ -1839,6 +1842,7 @@ model Campaign {
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])
+  @@index([brandId])
 }
 
 // Jira-style internal "Discussion" thread on a campaign: org members post rich-HTML

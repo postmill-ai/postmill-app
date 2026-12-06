@@ -39,6 +39,7 @@ export class CampaignUpdateTool implements AgentToolInterface {
           .boolean()
           .optional()
           .describe('Auto-append UTM params to links in campaign posts'),
+        brandId: z.string().nullish().describe('Optional Brand Kit id; null clears the brand'),
         client: z.string().optional().describe('Optional client name'),
         project: z.string().optional().describe('Optional project name'),
         tags: z.array(z.string()).optional().describe('Optional tags'),

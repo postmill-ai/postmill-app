@@ -16,6 +16,7 @@ export class CampaignsRepository {
       take,
       skip,
       include: {
+        brand: { select: { id: true, name: true } },
         _count: { select: { posts: true } },
         // Distinct channels the campaign publishes to — lets the analytics
         // campaign filter scope by channel without an extra request per campaign.
@@ -27,7 +28,10 @@ export class CampaignsRepository {
   findById(id: string, organizationId: string) {
     return this._prisma.campaign.findFirst({
       where: { id, organizationId, deletedAt: null },
-      include: { _count: { select: { posts: true } } },
+      include: {
+        brand: { select: { id: true, name: true } },
+        _count: { select: { posts: true } },
+      },
     });
   }
 
@@ -61,6 +65,7 @@ export class CampaignsRepository {
     startDate?: Date;
     endDate?: Date;
     createdById?: string;
+    brandId?: string;
     goals?: any;
     utmEnabled?: boolean;
     client?: string;
@@ -80,6 +85,7 @@ export class CampaignsRepository {
       startDate?: Date | null;
       endDate?: Date | null;
       archived?: boolean;
+      brandId?: string | null;
       goals?: any;
       shareToken?: string;
       shareEnabled?: boolean;

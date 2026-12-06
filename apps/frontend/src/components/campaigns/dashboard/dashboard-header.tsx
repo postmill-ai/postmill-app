@@ -191,6 +191,11 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
                 {campaign.endDate ? dayjs(campaign.endDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('ongoing', 'Ongoing')}
               </span>
             )}
+            {campaign.brand && (
+              <span>
+                {t('brand', 'Brand')}: <Link href={`/brands/${campaign.brand.id}`} className="text-btnPrimaryAccent hover:underline">{campaign.brand.name}</Link>
+              </span>
+            )}
             {campaign.client && (
               <span>{t('client', 'Client')}: {campaign.client}</span>
             )}

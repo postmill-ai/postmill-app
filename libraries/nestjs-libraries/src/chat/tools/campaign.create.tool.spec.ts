@@ -22,6 +22,7 @@ describe('CampaignCreateTool', () => {
         name: 'Launch',
         startDate: '2026-01-01T00:00:00.000Z',
         endDate: '2026-01-31T00:00:00.000Z',
+        brandId: 'b1',
         tags: ['paid'],
         goals: [{ metric: 'views', target: 1000 }],
       },
@@ -37,6 +38,7 @@ describe('CampaignCreateTool', () => {
         name: 'Launch',
         startDate: new Date('2026-01-01T00:00:00.000Z'),
         endDate: new Date('2026-01-31T00:00:00.000Z'),
+        brandId: 'b1',
         tags: ['paid'],
         goals: [{ metric: 'views', target: 1000 }],
       })

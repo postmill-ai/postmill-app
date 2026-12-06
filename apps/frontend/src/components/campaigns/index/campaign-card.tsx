@@ -95,6 +95,9 @@ export const CampaignCard: FC<CampaignCardProps> = ({
           {campaign.startDate && (
             <span>{dayjs(campaign.startDate).format(t('campaign_card_start_date_format', 'MMM D'))} - {campaign.endDate ? dayjs(campaign.endDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('ongoing', 'Ongoing')}</span>
           )}
+          {campaign.brand && (
+            <span>{t('brand', 'Brand')}: {campaign.brand.name}</span>
+          )}
           {campaign.client && (
             <span>{t('client', 'Client')}: {campaign.client}</span>
           )}
