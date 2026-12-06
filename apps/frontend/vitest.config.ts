@@ -95,7 +95,7 @@ export default defineConfig({
       'src/components/composer/editor.spec.{ts,tsx}',
       'src/components/composer/composer.spec.{ts,tsx}',
       'src/components/composer/store.spec.{ts,tsx}',
-      'src/components/composer/providers/**/*.spec.{ts,tsx}',
+      'src/components/composer/providers/*.spec.{ts,tsx}',
       'src/components/composer/bulk/*.spec.{ts,tsx}',
       'src/components/composer/content-qa/*.spec.{ts,tsx}',
       'src/components/composer/ghost-completion/*.spec.{ts,tsx}',

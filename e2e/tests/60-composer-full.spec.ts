@@ -283,6 +283,7 @@ test.describe('composer — full UI walkthrough', () => {
 
   test('validates mounted defaults and keeps the picker open above a dismissed confirmation', async ({ page }) => {
     const errors: string[] = [];
+    let teamRequests = 0;
     page.on('pageerror', (error) => errors.push(error.message));
     await page.route(/\/integrations\/list(?:\?.*)?$/, async (route) => {
       const response = await route.fetch();
@@ -308,6 +309,15 @@ test.describe('composer — full UI walkthrough', () => {
       ];
       await route.fulfill({ response, json: { integrations } });
     });
+    await page.route(/\/integrations\/function(?:\?.*)?$/, async (route) => {
+      const data = route.request().postDataJSON();
+      if (data.name === 'teams' && data.id === 'browser-dribbble') {
+        teamRequests += 1;
+        await route.fulfill({ json: [] });
+        return;
+      }
+      await route.fallback();
+    });
 
     await page.goto('/posts/post');
     await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
@@ -321,6 +331,7 @@ test.describe('composer — full UI walkthrough', () => {
       .filter({ hasText: 'Design account' })
       .click();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect.poll(() => teamRequests).toBeGreaterThan(0);
 
     const tiktokSettings = page.locator(
       '#social-settings section[data-id="browser-tiktok"]',
