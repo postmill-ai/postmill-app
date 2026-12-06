@@ -253,6 +253,8 @@ export class PostsRepository {
           select: {
             id: true,
             providerIdentifier: true,
+            providerConfigId: true,
+            refreshNeeded: true,
             name: true,
             picture: true,
             // Channel handle — the calendar's mini-post cards render it as @handle.
@@ -529,6 +531,11 @@ export class PostsRepository {
       },
       include: {
         integration: true,
+        analyticsSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true },
+        },
         tags: {
           select: {
             tag: true,
@@ -554,6 +561,11 @@ export class PostsRepository {
         ...(includeIntegration
           ? {
               integration: true,
+              analyticsSnapshots: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { createdAt: true },
+              },
               tags: {
                 select: {
                   tag: true,
@@ -764,6 +776,29 @@ export class PostsRepository {
         ],
       },
     });
+  }
+
+  async hasPublishedPostForUpdate(
+    orgId: string,
+    postIds: string[],
+    groups: string[]
+  ) {
+    if (!postIds.length && !groups.length) {
+      return false;
+    }
+    const post = await this._post.model.post.findFirst({
+      where: {
+        organizationId: orgId,
+        state: State.PUBLISHED,
+        deletedAt: null,
+        OR: [
+          ...(postIds.length ? [{ id: { in: postIds } }] : []),
+          ...(groups.length ? [{ group: { in: groups } }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    return !!post;
   }
 
   async createOrUpdatePost(
@@ -1439,6 +1474,68 @@ export class PostsRepository {
         approvedAt: status === 'approved' ? new Date() : null,
       },
     });
+  }
+
+  async updatePostMetadata(
+    orgId: string,
+    postId: string,
+    campaignId?: string | null,
+    tagIds?: string[]
+  ) {
+    const root = await this._post.model.post.findFirst({
+      where: {
+        id: postId,
+        organizationId: orgId,
+        parentPostId: null,
+        deletedAt: null,
+      },
+      select: { group: true },
+    });
+    if (!root) {
+      return null;
+    }
+
+    const roots = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        group: root.group,
+        parentPostId: null,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    const rootIds = roots.map((post) => post.id);
+    const operations: Prisma.PrismaPromise<any>[] = [];
+
+    if (campaignId !== undefined) {
+      operations.push(
+        this._post.model.post.updateMany({
+          where: { organizationId: orgId, group: root.group, deletedAt: null },
+          data: { campaignId },
+        })
+      );
+    }
+
+    if (tagIds !== undefined) {
+      operations.push(
+        this._tagsPosts.model.tagsPosts.deleteMany({
+          where: { postId: { in: rootIds } },
+        })
+      );
+      if (tagIds.length && rootIds.length) {
+        operations.push(
+          this._tagsPosts.model.tagsPosts.createMany({
+            data: rootIds.flatMap((id) => tagIds.map((tagId) => ({ postId: id, tagId }))),
+            skipDuplicates: true,
+          })
+        );
+      }
+    }
+
+    if (operations.length) {
+      await this._transaction.model.$transaction(operations);
+    }
+    return { group: root.group, channels: rootIds.length };
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {

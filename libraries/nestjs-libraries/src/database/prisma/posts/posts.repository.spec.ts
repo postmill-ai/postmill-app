@@ -159,6 +159,76 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('published update guard and metadata', () => {
+    it('checks both direct ids and every supplied group for published rows', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ id: 'published-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst } } };
+
+      await expect(
+        repository.hasPublishedPostForUpdate('org-1', ['post-1'], ['group-1'])
+      ).resolves.toBe(true);
+      expect(findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          state: 'PUBLISHED',
+          deletedAt: null,
+          OR: [{ id: { in: ['post-1'] } }, { group: { in: ['group-1'] } }],
+        },
+        select: { id: true },
+      });
+    });
+
+    it('updates campaign and replaces root tags in one transaction without delivery fields', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1' });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
+      const updateMany = vi.fn();
+      const deleteMany = vi.fn();
+      const createMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._tagsPosts = { model: { tagsPosts: { deleteMany, createMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await expect(
+        repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', ['tag-1'])
+      ).resolves.toEqual({ group: 'group-1', channels: 2 });
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        data: { campaignId: 'campaign-1' },
+      });
+      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('publishDate');
+      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('integrationId');
+      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('image');
+      expect(deleteMany).toHaveBeenCalledWith({
+        where: { postId: { in: ['post-1', 'post-2'] } },
+      });
+      expect(createMany).toHaveBeenCalledWith({
+        data: [
+          { postId: 'post-1', tagId: 'tag-1' },
+          { postId: 'post-2', tagId: 'tag-1' },
+        ],
+        skipDuplicates: true,
+      });
+      expect(transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not write metadata for a missing or foreign post', async () => {
+      const findFirst = vi.fn().mockResolvedValue(null);
+      const transaction = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await expect(
+        repository.updatePostMetadata('org-1', 'foreign', null, [])
+      ).resolves.toBeNull();
+      expect(transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe('searchForMissingThreeHoursPosts (2.1)', () => {
     it('only recovers posts overdue by more than 3 hours', () => {
       const findMany = vi.fn().mockResolvedValue([]);

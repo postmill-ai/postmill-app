@@ -294,11 +294,9 @@ describe('CalendarItem', () => {
   });
 
   describe('state status dots', () => {
-    it('renders a green Published dot for PUBLISHED state', () => {
-      const { container } = render(<CalendarItem {...baseProps()} />);
-      const dot = container.querySelector('[data-tooltip-content="Published"]');
-      expect(dot).toBeTruthy();
-      expect(dot!.className).toContain('bg-green-500');
+    it('renders a visible Published label for PUBLISHED state', () => {
+      render(<CalendarItem {...baseProps()} />);
+      expect(screen.getByText('Published')).toBeTruthy();
     });
 
     it('renders a blue Scheduled dot for QUEUE state', () => {

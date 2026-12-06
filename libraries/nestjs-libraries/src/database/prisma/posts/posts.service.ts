@@ -13,6 +13,7 @@ import { PostValidationException } from '@postmill-ai/nestjs-libraries/errors/po
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
+import { UpdatePostMetadataDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-post-metadata.dto';
 import { sanitizeProviderSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/sanitize.settings';
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto, BulkCreatePostRowDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
@@ -676,6 +677,8 @@ export class PostsService {
       posts: await Promise.all(
         (posts || []).map(async (post) => ({
           ...post,
+          analyticsUpdatedAt: post.analyticsSnapshots?.[0]?.createdAt || null,
+          analyticsSnapshots: undefined,
           image: await this.updateMedia(
             post.id,
             JSON.parse(post.image || '[]'),
@@ -720,11 +723,26 @@ export class PostsService {
       if (!post?.integration) {
         return post;
       }
-      const { id, providerIdentifier, name, picture, profile } =
-        post.integration;
+      const {
+        id,
+        providerIdentifier,
+        providerConfigId,
+        refreshNeeded,
+        name,
+        picture,
+        profile,
+      } = post.integration;
       return {
         ...post,
-        integration: { id, providerIdentifier, name, picture, profile },
+        integration: {
+          id,
+          providerIdentifier,
+          providerConfigId,
+          refreshNeeded,
+          name,
+          picture,
+          profile,
+        },
       };
     });
   }
@@ -738,6 +756,8 @@ export class PostsService {
       posts: await Promise.all(
         (posts || []).map(async (post) => ({
           ...post,
+          analyticsUpdatedAt: post.analyticsSnapshots?.[0]?.createdAt || null,
+          analyticsSnapshots: undefined,
           image: await this.updateMedia(
             post.id,
             JSON.parse(post.image || '[]'),
@@ -1245,6 +1265,18 @@ export class PostsService {
   ): Promise<any[]> {
     const body = await this.mapTypeToPost(rawBody, orgId, replaceDraft);
 
+    if (body.type === 'update') {
+      const postIds = body.posts.flatMap((post) =>
+        post.value.map((value) => value.id).filter(Boolean)
+      );
+      const groups = body.posts.map((post) => post.group).filter(Boolean);
+      if (await this._postRepository.hasPublishedPostForUpdate(orgId, postIds, groups)) {
+        throw new BadRequestException(
+          'Published posts cannot change their time, channel, content, or media. Update campaign, tags, or notes instead, or duplicate the post.'
+        );
+      }
+    }
+
     if (replaceDraft) {
       (body as any).type = rawBody.type;
     }
@@ -1252,7 +1284,7 @@ export class PostsService {
     // Reject scheduling in the past — a past publishDate publishes immediately
     // (the worker clamps the sleep to 0) rather than at the intended time.
     // `now` is current by definition; `draft`/`update` legitimately carry
-    // historical dates (draft promotion / editing an already-published post).
+    // historical dates (draft promotion / editing existing non-published posts).
     if (
       body.type === 'schedule' &&
       body.date &&
@@ -1472,6 +1504,43 @@ export class PostsService {
 
   async setPostCampaign(orgId: string, postId: string, campaignId: string | null) {
     return this._postRepository.setPostCampaign(postId, orgId, campaignId);
+  }
+
+  async updatePostMetadata(
+    orgId: string,
+    postId: string,
+    body: UpdatePostMetadataDto
+  ) {
+    if (body.campaignId) {
+      const campaign = await this._campaignsRepository.findById(
+        body.campaignId,
+        orgId
+      );
+      if (!campaign) {
+        throw new NotFoundException('Campaign not found');
+      }
+    }
+
+    let tagIds: string[] | undefined;
+    if (body.tags !== undefined) {
+      const availableTags = await this._postRepository.getTags(orgId);
+      const tagIdsByName = new Map(availableTags.map((tag) => [tag.name, tag.id]));
+      tagIds = body.tags.map((tag) => tagIdsByName.get(tag.label) || '');
+      if (tagIds.some((id) => !id)) {
+        throw new BadRequestException('One or more tags were not found');
+      }
+    }
+
+    const result = await this._postRepository.updatePostMetadata(
+      orgId,
+      postId,
+      body.campaignId,
+      tagIds
+    );
+    if (!result) {
+      throw new NotFoundException('Post not found');
+    }
+    return { success: true, ...result };
   }
 
   async setCampaign(orgId: string, postId: string, campaignId: string | null) {
