@@ -68,9 +68,13 @@ vi.mock(
     );
     return {
       GeneralPreviewComponent: () => {
-        const { value } = ReactActual.useContext(IntegrationContext);
+        const { value, date, postState } = ReactActual.useContext(IntegrationContext);
         return (
-          <div data-testid="general-preview">
+          <div
+            data-testid="general-preview"
+            data-date={date.toISOString()}
+            data-post-state={postState}
+          >
             {(value || []).map((v: any) => (
               <div key={v.id}>
                 <div>{v.content || 'no content'}</div>
@@ -242,6 +246,17 @@ describe('PostDetailModal', () => {
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByTestId('general-preview')).toBeTruthy();
     expect(screen.getByText('Hello world')).toBeTruthy();
+  });
+
+  it('feeds the active post state and publish date into the preview context', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    const preview = screen.getByTestId('general-preview');
+    expect(preview.getAttribute('data-post-state')).toBe('PUBLISHED');
+    expect(new Date(preview.getAttribute('data-date')!).toISOString()).toBe(
+      '2024-01-15T12:00:00.000Z'
+    );
   });
 
   it('shows "no content" in the preview when main post content is empty', () => {
