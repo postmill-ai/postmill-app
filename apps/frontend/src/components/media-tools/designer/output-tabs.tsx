@@ -221,7 +221,7 @@ const useFormatsNeedingCheck = (doc: any) => {
       })));
       if (cancelled) return;
       const relevant = result.findings.filter((finding) =>
-        ['text-overlap', 'text-overflow', 'missing-elements'].includes(finding.rule)
+        ['text-overlap', 'text-overflow', 'missing-elements', 'safe-zone'].includes(finding.rule)
       );
       const next = new Set<number>(relevant.map((finding) => finding.outputIndex));
       const nextFindings = new Map<number, any[]>();
@@ -583,12 +583,38 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
     : outputs[formatActionsIndex];
   const needsCheckText = t('designer_needs_a_check', 'Needs a check');
   const needsCheckHint = t('designer_needs_a_check_hint', 'Needs a check. Open Format actions to review.');
+  const safeZoneFinding = (index: number) => {
+    const findings = findingsByOutput.get(index)?.filter(
+      (finding) => finding.rule === 'safe-zone'
+    );
+    return findings?.find((finding) => finding.vars.zone === 'Profile Photo') ??
+      findings?.find((finding) => finding.vars.zone !== 'Title Safe (5%)') ??
+      findings?.[0];
+  };
+  const safeZoneText = (finding: any): string => String(
+    finding.vars.zone === 'Profile Photo'
+      ? t('designer_format_profile_photo_safe_zone', 'Text is under the profile photo area')
+      : t(finding.key, 'Text overlaps {{zone}} on {{target}}', finding.vars)
+  );
+  const formatCheckLabel = (index: number) => {
+    const finding = safeZoneFinding(index);
+    return finding ? safeZoneText(finding) : needsCheckText;
+  };
+  const formatCheckHint = (index: number) => {
+    const finding = safeZoneFinding(index);
+    return finding ? safeZoneText(finding) : needsCheckHint;
+  };
   const formatActionsFindings = formatActionsIndex === null
     ? []
     : findingsByOutput.get(formatActionsIndex) || [];
   const formatActionsTextIssues = formatActionsFindings.filter((finding) =>
     ['text-overlap', 'text-overflow'].includes(finding.rule)
   ).length;
+  const formatActionsSafeZoneFindings = formatActionsFindings.filter((finding, index, findings) =>
+    finding.rule === 'safe-zone' && findings.findIndex((candidate) =>
+      candidate.rule === 'safe-zone' && candidate.vars.zone === finding.vars.zone
+    ) === index
+  );
   const formatActionsMissingCount = formatActionsFindings.reduce(
     (count, finding) => count + (finding.rule === 'missing-elements' ? Number(finding.vars.count) || 1 : 0),
     0
@@ -683,9 +709,9 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 {formatsNeedingCheck.has(i) && (
                   <span
                     role="img"
-                    aria-label={needsCheckText}
+                    aria-label={formatCheckLabel(i)}
                     data-tooltip-id="tooltip"
-                    data-tooltip-content={needsCheckHint}
+                    data-tooltip-content={formatCheckHint(i)}
                     className="h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
                   />
                 )}
@@ -810,9 +836,9 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                       {formatsNeedingCheck.has(i) && (
                         <span
                           role="img"
-                          aria-label={needsCheckText}
+                          aria-label={formatCheckLabel(i)}
                           data-tooltip-id="tooltip"
-                          data-tooltip-content={needsCheckHint}
+                          data-tooltip-content={formatCheckHint(i)}
                           className="ms-1 inline-block h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
                         />
                       )}
@@ -1102,6 +1128,11 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                     {t('designer_format_text_issues', '{{count}} text overflow or overlap issue(s)', { count: formatActionsTextIssues })}
                   </div>
                 )}
+                {formatActionsSafeZoneFindings.map((finding) => (
+                  <div key={`${finding.key}-${finding.vars.zone}`} className="mt-0.5 text-textColor/60">
+                    {safeZoneText(finding)}
+                  </div>
+                ))}
                 {formatActionsMissingCount > 0 && (
                   <div className="mt-0.5 text-textColor/60">
                     {t('designer_format_missing_elements', '{{count}} linked element(s) missing', { count: formatActionsMissingCount })}

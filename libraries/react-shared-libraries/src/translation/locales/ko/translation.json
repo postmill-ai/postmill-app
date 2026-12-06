@@ -4736,6 +4736,7 @@
   "designer_format_limit": "포맷 수 한도에 도달했습니다",
   "designer_needs_a_check": "확인 필요",
   "designer_needs_a_check_hint": "확인이 필요합니다. 검토하려면 포맷 작업을 여세요.",
+  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
   "designer_format_text_issues": "텍스트 오버플로우 또는 겹침 문제 {{count}}개",
   "designer_format_missing_elements": "링크된 요소 {{count}}개 누락",
   "designer_add_missing_elements": "누락된 요소 추가",

@@ -901,15 +901,12 @@ describe('OutputTabs text-layout warnings', () => {
     const store = createDesignerStore();
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     const outputId = store.getState().doc.outputs[1].id;
-    preflightFindings.push(
-      { rule: 'low-contrast', outputIndex: 1 },
-      { rule: 'safe-zone', outputIndex: 1 }
-    );
+    preflightFindings.push({ rule: 'low-contrast', outputIndex: 1 });
     const { rerender } = render(<OutputTabs store={store} />);
     await waitFor(() => expect(analyzePreflight).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull();
 
-    preflightFindings.splice(0, 2, { rule: 'text-overlap', outputIndex: 1 });
+    preflightFindings.splice(0, 1, { rule: 'text-overlap', outputIndex: 1 });
     act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
     rerender(<OutputTabs store={store} />);
     const card = document.querySelector(`[data-format-card="${outputId}"]`)!;
@@ -921,16 +918,53 @@ describe('OutputTabs text-layout warnings', () => {
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull());
   });
 
+  it('surfaces the Profile Photo finding on the card and in Format actions, then clears it', async () => {
+    const store = createDesignerStore();
+    store.getState().addOutput({ formatId: 'linkedin-banner', name: 'LinkedIn Banner', width: 1584, height: 396 });
+    preflightFindings.push({
+      rule: 'safe-zone',
+      key: 'designer_preflight_safe_zone',
+      outputIndex: 1,
+      vars: { zone: 'Title Safe (5%)', target: 'LinkedIn Banner / Page 1' },
+    }, {
+      rule: 'safe-zone',
+      key: 'designer_preflight_safe_zone',
+      outputIndex: 1,
+      vars: { zone: 'Profile Photo', target: 'LinkedIn Banner / Page 1' },
+    });
+    const { rerender } = render(<OutputTabs store={store} />);
+
+    await waitFor(() => expect(screen.getByRole('img', {
+      name: 'Text is under the profile photo area',
+    })).toBeTruthy());
+    expect(screen.getByRole('img', { name: 'Text is under the profile photo area' })
+      .getAttribute('data-tooltip-content')).toBe('Text is under the profile photo area');
+    fireEvent.click(screen.getByRole('button', { name: 'Format actions for LinkedIn Banner' }));
+    expect(screen.getAllByText('Text is under the profile photo area')).toHaveLength(1);
+
+    preflightFindings.splice(0);
+    act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
+    rerender(<OutputTabs store={store} />);
+    await waitFor(() => expect(screen.queryByRole('img', {
+      name: 'Text is under the profile photo area',
+    })).toBeNull());
+  });
+
   it('shows the warning on both the inline card and its More formats row', async () => {
     const store = createDesignerStore();
     ['A', 'B', 'C', 'D', 'E', 'F'].forEach((name, index) =>
       store.getState().addOutput({ formatId: `custom-${index}`, name, width: 1000 + index, height: 1000 }));
-    preflightFindings.push({ rule: 'text-overflow', outputIndex: 6 });
+    preflightFindings.push({
+      rule: 'safe-zone',
+      key: 'designer_preflight_safe_zone',
+      outputIndex: 6,
+      vars: { zone: 'Profile Photo', target: 'F / Page 1' },
+    });
     render(<OutputTabs store={store} />);
 
-    await waitFor(() => expect(screen.getByRole('img', { name: 'Needs a check' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Text is under the profile photo area' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'More formats' }));
-    expect(screen.getAllByRole('img', { name: 'Needs a check' })).toHaveLength(2);
+    expect(screen.getAllByRole('img', { name: 'Text is under the profile photo area' })).toHaveLength(2);
   });
 
   it('runs one analysis after a burst of document changes', () => {

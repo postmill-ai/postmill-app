@@ -4735,6 +4735,7 @@
   "designer_format_limit": "Batas format tercapai",
   "designer_needs_a_check": "Perlu diperiksa",
   "designer_needs_a_check_hint": "Perlu diperiksa. Buka tindakan Format untuk meninjau.",
+  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
   "designer_format_text_issues": "{{count}} masalah overflow atau tumpang tindih teks",
   "designer_format_missing_elements": "{{count}} elemen tertaut yang hilang",
   "designer_add_missing_elements": "Tambahkan elemen yang hilang",

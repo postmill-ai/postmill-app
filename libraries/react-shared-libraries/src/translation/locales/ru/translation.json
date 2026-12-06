@@ -4738,6 +4738,7 @@
   "designer_format_limit": "Достигнут лимит форматов",
   "designer_needs_a_check": "Требует проверки",
   "designer_needs_a_check_hint": "Требует проверки. Откройте действия формата для проверки.",
+  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
   "designer_format_text_issues": "{{count}} проблема/проблемы с переполнением или наложением текста",
   "designer_format_missing_elements": "{{count}} связанный/связанных элемент/элементов отсутствует",
   "designer_add_missing_elements": "Добавить отсутствующие элементы",

@@ -4736,6 +4736,7 @@
   "designer_format_limit": "Formatlimit erreicht",
   "designer_needs_a_check": "Prüfung erforderlich",
   "designer_needs_a_check_hint": "Prüfung erforderlich. Öffne die Format-Aktionen zur Überprüfung.",
+  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
   "designer_format_text_issues": "{{count}} Textüberlauf- oder Überlappungsproblem(e)",
   "designer_format_missing_elements": "{{count}} verknüpfte(s) Element(e) fehlt/fehlen",
   "designer_add_missing_elements": "Fehlende Elemente hinzufügen",
