@@ -17,6 +17,11 @@ import {
 } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { createRoot } from 'react-dom/client';
+import { EditorContent, useEditor } from '@tiptap/react';
+import Document from '@tiptap/extension-document';
+import Paragraph from '@tiptap/extension-paragraph';
+import Text from '@tiptap/extension-text';
 
 dayjs.extend(utc);
 
@@ -102,9 +107,11 @@ vi.mock(
   })
 );
 
-vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: any) => selector(h.state),
-}));
+vi.mock('@postmill-ai/frontend/components/composer/store', () => {
+  const useLaunchStore = (selector: any) => selector(h.state);
+  useLaunchStore.getState = () => h.state;
+  return { useLaunchStore };
+});
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.existing.data', () => ({
   useExistingData: () => h.existing,
@@ -230,6 +237,15 @@ vi.mock('@copilotkit/react-ui', () => ({
 // Import AFTER mocks are registered.
 import { ManageModal } from './manage.modal';
 
+const RealTiptapEditor = () => {
+  const editor = useEditor({
+    extensions: [Document, Paragraph, Text],
+    content: '<p>Caption</p>',
+    immediatelyRender: false,
+  });
+  return <EditorContent editor={editor} data-composer-content />;
+};
+
 const PASSING_PREFLIGHT = {
   passed: true,
   results: [
@@ -312,6 +328,9 @@ describe('ManageModal', () => {
       setSelectedIntegrations: vi.fn(),
       locked: false,
       activateExitButton: false,
+      setActivateExitButton: vi.fn(),
+      setGlobalValueMedia: vi.fn(),
+      setInternalValueMedia: vi.fn(),
       brandId: undefined,
       campaignId: undefined,
       global: [{ id: 'g1', content: '<p>hi</p>', delay: 0, media: [] }],
@@ -667,6 +686,251 @@ describe('ManageModal', () => {
     root.remove();
     vi.useRealTimers();
   });
+
+  it('focuses the real Tiptap contenteditable from Edit caption', async () => {
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Post is too long'],
+          findings: [
+            {
+              code: 'too_long',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'x-provider',
+              field: 'content',
+              params: { platform: 'X' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const host = document.createElement('div');
+    root.appendChild(host);
+    document.body.appendChild(root);
+    const editorRoot = createRoot(host);
+    await act(async () => {
+      editorRoot.render(<RealTiptapEditor />);
+    });
+    const editable = await waitFor(() => {
+      const element = host.querySelector<HTMLElement>(
+        '[data-composer-content] [contenteditable="true"]'
+      );
+      if (!element) throw new Error('Tiptap contenteditable not mounted');
+      return element;
+    });
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+
+    await waitFor(() => expect(document.activeElement).toBe(editable));
+    await act(async () => editorRoot.unmount());
+    root.remove();
+  });
+
+  it('focuses an existing remove control for too many media without opening the picker or deleting', () => {
+    vi.useFakeTimers();
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'instagram',
+          name: 'Account name',
+          platform: 'Instagram',
+          valid: true,
+          warnings: ['Too many'],
+          blocks: [],
+          findings: [
+            {
+              code: 'too_many_media',
+              severity: 'check',
+              integrationId: 'int1',
+              providerIdentifier: 'instagram',
+              field: 'media',
+              params: { platform: 'Instagram', maxMedia: 1 },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const picker = document.createElement('button');
+    picker.setAttribute('data-composer-media-picker', '');
+    const open = vi.fn();
+    picker.onclick = open;
+    const remove = document.createElement('button');
+    remove.setAttribute('data-composer-media-remove', '');
+    const removeMedia = vi.fn();
+    remove.onclick = removeMedia;
+    root.append(picker, remove);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(remove);
+    expect(open).not.toHaveBeenCalled();
+    expect(removeMedia).not.toHaveBeenCalled();
+    root.remove();
+    vi.useRealTimers();
+  });
+
+  it('opens existing media settings for invalid media instead of the add picker', () => {
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'pinterest',
+          name: 'Account name',
+          platform: 'Pinterest',
+          valid: false,
+          warnings: [],
+          blocks: ['Invalid media'],
+          findings: [
+            {
+              code: 'media_invalid',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'pinterest',
+              field: 'media',
+              params: { platform: 'Pinterest', message: 'Invalid media' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    h.state.global[0].media = [{ id: 'media-1', path: 'video.mp4' }];
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const picker = document.createElement('button');
+    picker.setAttribute('data-composer-media-picker', '');
+    const open = vi.fn();
+    picker.onclick = open;
+    root.appendChild(picker);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+
+    expect(h.openModal).toHaveBeenCalledTimes(1);
+    expect(h.openModal.mock.calls[0][0].title).toBe('Media Settings');
+    expect(open).not.toHaveBeenCalled();
+    root.remove();
+  });
+
+  it.each([false, true])(
+    'opens and saves alt text for the first missing item (override: %s)',
+    async (hasOverride) => {
+      h.preflightData = {
+        passed: false,
+        results: [
+          {
+            integrationId: 'int1',
+            identifier: 'instagram',
+            name: 'Account name',
+            platform: 'Instagram',
+            valid: true,
+            warnings: ['Missing alt'],
+            blocks: [],
+            findings: [
+              {
+                code: 'missing_alt_text',
+                severity: 'check',
+                integrationId: 'int1',
+                providerIdentifier: 'instagram',
+                field: 'alt',
+                params: { platform: 'Instagram' },
+              },
+            ],
+          },
+        ],
+        blocking: [],
+      };
+      const values = [
+        {
+          id: 'g1',
+          content: '<p>hi</p>',
+          delay: 0,
+          media: [
+            { id: 'media-1', path: 'one.png', alt: 'Existing' },
+            { id: 'media-2', path: 'two.png', alt: '' },
+          ],
+        },
+      ];
+      h.state.global = hasOverride ? [] : values;
+      h.state.internal = hasOverride
+        ? [{ integration: { id: 'int1' }, integrationValue: values }]
+        : [];
+      h.fetchImpl = vi.fn(async (url: string) => {
+        if (url === '/files/information') {
+          return res(true, 200, {
+            id: 'media-2',
+            path: 'two.png',
+            alt: 'Described',
+            thumbnail: '',
+          });
+        }
+        return res(true, 200, {});
+      });
+      renderModal();
+
+      fireEvent.click(screen.getByTestId('preflight-fix'));
+
+      expect(h.openModal).toHaveBeenCalledTimes(1);
+      const modal = h.openModal.mock.calls[0][0];
+      expect(modal.title).toBe('Media Settings');
+      const close = vi.fn();
+      render(<>{modal.children(close)}</>);
+      const input = await screen.findByLabelText('Alt Text (for accessibility)');
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      fireEvent.change(input, { target: { value: 'Described' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+      const expected = [
+        { id: 'media-1', path: 'one.png', alt: 'Existing' },
+        {
+          id: 'media-2',
+          path: 'two.png',
+          alt: 'Described',
+          thumbnail: '',
+        },
+      ];
+      await waitFor(() => {
+        if (hasOverride) {
+          expect(h.state.setInternalValueMedia).toHaveBeenCalledWith(
+            'int1',
+            0,
+            expected
+          );
+          expect(h.state.setGlobalValueMedia).not.toHaveBeenCalled();
+        } else {
+          expect(h.state.setGlobalValueMedia).toHaveBeenCalledWith(0, expected);
+          expect(h.state.setInternalValueMedia).not.toHaveBeenCalled();
+        }
+      });
+      const informationCall = (h.fetchImpl as any).mock.calls.find(
+        (call: any[]) => call[0] === '/files/information'
+      );
+      expect(JSON.parse(informationCall[1].body).id).toBe('media-2');
+      expect(close).toHaveBeenCalled();
+    }
+  );
 
   // B4 — Assistant button must guide instead of silently no-op'ing when the
   // org has no active AI provider.

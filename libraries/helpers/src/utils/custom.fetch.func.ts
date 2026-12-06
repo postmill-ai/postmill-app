@@ -17,6 +17,7 @@ function hasAuthHeader(options: RequestInit): boolean {
 
 export interface FetchRequestInit extends RequestInit {
   suppressPaymentDialog?: boolean;
+  suppressRateLimitToast?: boolean;
 }
 
 export interface Params {

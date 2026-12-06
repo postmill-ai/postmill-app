@@ -51,8 +51,7 @@ export const groupPreflightFindings = (
   return [...groups.values()];
 };
 
-const platformKey = (finding: PreflightFinding) =>
-  `${finding.providerIdentifier}:${finding.params.platform}`;
+const platformKey = (finding: PreflightFinding) => finding.params.platform;
 
 export const PreflightPanel: FC<PreflightPanelProps> = ({
   data,
@@ -72,6 +71,24 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
     (item) => item.findings.length === 0,
   ).length;
   const number = (value: number) => new Intl.NumberFormat().format(value);
+  const characterResults = useMemo(() => {
+    const seen = new Set<string>();
+    return data.results.filter((item) => {
+      if (!item.maximumCharacters) {
+        return false;
+      }
+      const key = JSON.stringify([
+        item.platform,
+        item.characterCount || 0,
+        item.maximumCharacters,
+      ]);
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+  }, [data.results]);
 
   const summary = [
     blocks.length > 0
@@ -83,7 +100,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
         })
       : null,
     ready > 0
-      ? t('before_post_platforms_ready', '{{count}} platforms ready', {
+      ? t('before_post_accounts_ready', '{{count}} accounts ready', {
           count: ready,
         })
       : null,
@@ -110,47 +127,33 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
       case 'empty_content':
         return t(
           'before_post_empty_content',
-          '{{platform}} needs text or an image',
-          {
-            platform,
-          },
+          '{{platform}}: text or an image required',
+          { platform },
         );
       case 'too_long':
-        return t('before_post_too_long', '{{platform}} caption is too long', {
+        return t('before_post_too_long', '{{platform}}: caption too long', {
           platform,
         });
       case 'invalid_settings':
         return group.field === 'title'
-          ? group.findings.every(
-              (finding) => finding.providerIdentifier === 'dribbble',
-            )
-            ? t(
-                'before_post_dribbble_title',
-                '{{platform}} needs a shot title',
-                {
-                  platform,
-                },
-              )
-            : t('before_post_title_required', '{{platform}} needs a title', {
-                platform,
-              })
+          ? t('before_post_title_required', '{{platform}}: title required', {
+              platform,
+            })
           : t(
               'before_post_invalid_settings',
-              '{{platform}} has a setting to fix',
-              {
-                platform,
-              },
+              '{{platform}}: setting to fix',
+              { platform },
             );
       case 'media_required':
         return t(
           'before_post_media_required',
-          '{{platform}} needs at least one image or video',
+          '{{platform}}: at least one image or video required',
           { platform },
         );
       case 'media_invalid':
         return t(
           'before_post_media_invalid',
-          '{{platform}} has an incompatible image or video',
+          '{{platform}}: incompatible image or video',
           { platform },
         );
       case 'missing_alt_text':
@@ -158,8 +161,8 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
       case 'too_many_media':
         return t(
           'before_post_too_many_media',
-          '{{platform}} supports up to {{count}} media items',
-          { platform, count: group.params.maxMedia },
+          '{{platform}}: up to {{count}} media items',
+          { platform, count: Number(group.params.maxMedia) },
         );
       case 'links_present':
         return t(
@@ -169,19 +172,24 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
       case 'first_comment_unsupported':
         return t(
           'before_post_first_comment',
-          '{{platform}} does not support a first comment',
+          '{{platform}}: first comment unsupported',
           { platform },
         );
       default:
         return t(
           'before_post_generic_finding',
-          '{{platform}} needs attention',
-          {
-            platform,
-          },
+          '{{platform}}: attention required',
+          { platform },
         );
     }
   };
+
+  const detailFor = (group: GroupedFinding) =>
+    ['invalid_settings', 'media_invalid', 'provider_error'].includes(
+      group.code,
+    ) && typeof group.params.message === 'string'
+      ? group.params.message
+      : null;
 
   const actionFor = (group: GroupedFinding) => {
     if (group.code === 'invalid_settings') {
@@ -208,6 +216,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
 
   const renderGroup = (group: GroupedFinding) => {
     const platforms = platformsFor(group);
+    const detail = detailFor(group);
     return (
       <div
         key={group.key}
@@ -233,6 +242,11 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
             <div className="text-[14px] text-textColor">
               {messageFor(group)}
             </div>
+            {detail && (
+              <div className="text-[12px] text-newTableText mt-[4px]">
+                {detail}
+              </div>
+            )}
           </div>
         </div>
         <div>
@@ -280,8 +294,8 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
               {ready > 0 && (
                 <span className="rounded-full bg-positive/10 text-positive px-[8px] py-[3px]">
                   {t(
-                    'before_post_platforms_ready',
-                    '{{count}} platforms ready',
+                    'before_post_accounts_ready',
+                    '{{count}} accounts ready',
                     {
                       count: ready,
                     },
@@ -339,24 +353,21 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
               )}
             </p>
           )}
-          {data.results.some((item) => !!item.maximumCharacters) && (
+          {characterResults.length > 0 && (
             <div>
               <h3 className="text-[13px] font-[600] text-textColor mb-[8px]">
                 {t('before_post_characters', 'Characters')}
               </h3>
               <div className="flex gap-[6px] flex-wrap">
-                {data.results.map((item) => {
-                  const platform = item.platform;
-                  return item.maximumCharacters ? (
-                    <span
-                      key={item.integrationId}
-                      className="rounded-full border border-newTableBorder px-[9px] py-[4px] text-[12px] text-newTableText"
-                    >
-                      {platform} {number(item.characterCount || 0)} /{' '}
-                      {number(item.maximumCharacters)}
-                    </span>
-                  ) : null;
-                })}
+                {characterResults.map((item) => (
+                  <span
+                    key={item.integrationId}
+                    className="rounded-full border border-newTableBorder px-[9px] py-[4px] text-[12px] text-newTableText"
+                  >
+                    {item.platform} {number(item.characterCount || 0)} /{' '}
+                    {number(item.maximumCharacters)}
+                  </span>
+                ))}
               </div>
             </div>
           )}

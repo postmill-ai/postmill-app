@@ -56,6 +56,7 @@ import { useRouter } from 'next/navigation';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
+import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -152,6 +153,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     global,
     internal,
     providerValidation,
+    setGlobalValueMedia,
+    setInternalValueMedia,
   } = useLaunchStore(
     useShallow((state) => ({
       date: state.date,
@@ -171,6 +174,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       global: state.global,
       internal: state.internal,
       providerValidation: state.providerValidation,
+      setGlobalValueMedia: state.setGlobalValueMedia,
+      setInternalValueMedia: state.setInternalValueMedia,
     }))
   );
 
@@ -192,7 +197,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       return allValues.map((post: any) => ({
         integration: { id: post.id },
         group,
+        // Per-post `type` mirrors the submit mode. Required for drafts: create.post.dto skips
+        // per-provider settings validation only when the POST's own `type === 'draft'`
+        // (@ValidateIf on Post.settings) — without it, a draft with X/provider settings is
+        // rejected by forbidNonWhitelisted and silently fails to save (data loss).
         ...(type === 'draft' ? { type: 'draft' } : {}),
+        // `__type` discriminates the per-provider settings on the server;
+        // getAllValues returns `identifier` per post.
         settings: { ...colorize(post.settings), __type: post.identifier },
         value: post.values.map((value: any) => ({
           ...(value.id ? { id: value.id } : {}),
@@ -255,7 +266,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       },
       { background: true, signal: controller.signal }
     );
-  }, 500);
+  }, 2000);
 
   useEffect(() => {
     runInlinePreflight.cancel();
@@ -515,32 +526,96 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setShowSettings(false);
       setCurrent(target);
 
+      const openMediaSettings = (
+        valueIndex: number,
+        mediaIndex: number,
+        focusAltText: boolean
+      ) => {
+        const media = values[valueIndex]?.media?.[mediaIndex];
+        if (!media) return;
+        modal.openModal({
+          title: t('media_settings', 'Media Settings'),
+          children: (close) => (
+            <MediaComponentInner
+              media={media as any}
+              focusAltText={focusAltText}
+              onClose={close}
+              onSelect={(selectedValue) => {
+                const latest = useLaunchStore.getState();
+                const latestValues = hasOverride
+                  ? latest.internal.find(
+                      (item) => item.integration.id === finding.integrationId
+                    )?.integrationValue || []
+                  : latest.global;
+                const nextMedia = (latestValues[valueIndex]?.media || []).map(
+                  (item, index) =>
+                    index === mediaIndex ? { ...item, ...selectedValue } : item
+                );
+                if (hasOverride) {
+                  setInternalValueMedia(
+                    finding.integrationId,
+                    valueIndex,
+                    nextMedia
+                  );
+                } else {
+                  setGlobalValueMedia(valueIndex, nextMedia);
+                }
+              }}
+            />
+          ),
+        });
+      };
+
+      if (finding.code === 'media_invalid') {
+        openMediaSettings(0, 0, false);
+        return;
+      }
+      if (finding.field === 'alt') {
+        const valueIndex = values.findIndex((item) =>
+          item.media?.some((media: any) => !media.alt)
+        );
+        const mediaIndex =
+          valueIndex < 0
+            ? -1
+            : values[valueIndex].media?.findIndex((media: any) => !media.alt) ??
+              -1;
+        if (valueIndex >= 0 && mediaIndex >= 0) {
+          openMediaSettings(valueIndex, mediaIndex, true);
+        }
+        return;
+      }
+
       setTimeout(() => {
         const root = document.querySelector('#social-content');
-        if (finding.field === 'media') {
+        if (finding.code === 'media_required') {
           root
             ?.querySelector<HTMLButtonElement>('[data-composer-media-picker]')
             ?.click();
           return;
         }
-        if (finding.field === 'alt') {
-          const media = values.flatMap((item) => item.media || []);
-          const missingIndex = media.findIndex((item: any) => !item.alt);
-          const buttons = root?.querySelectorAll<HTMLButtonElement>(
-            '[data-composer-media-settings]'
-          );
-          buttons?.[Math.max(0, missingIndex)]?.click();
-          setTimeout(() => {
-            document.querySelector<HTMLInputElement>('#media-alt-text')?.focus();
-          }, 0);
+        if (finding.code === 'too_many_media') {
+          root
+            ?.querySelector<HTMLElement>('[data-composer-media-remove]')
+            ?.focus();
           return;
         }
         root
-          ?.querySelector<HTMLElement>('[data-composer-content]')
+          ?.querySelector<HTMLElement>(
+            '[data-composer-content] [contenteditable="true"]'
+          )
           ?.focus();
       }, 0);
     },
-    [global, internal, selectedIntegrations, setCurrent]
+    [
+      global,
+      internal,
+      selectedIntegrations,
+      setCurrent,
+      setGlobalValueMedia,
+      setInternalValueMedia,
+      modal,
+      t,
+    ]
   );
 
   const schedule = useCallback(
@@ -612,6 +687,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         setDate(effectiveDate);
       }
 
+      // Pull the local values to build the payload, but rely on the server
+      // (`/posts/valid`) for the actual validation — checkValidity now lives
+      // server-side so it can't be bypassed.
       const posts = await buildPosts(type);
       if (type === 'schedule' || type === 'now') {
         const preflightResult = await runPreflight({

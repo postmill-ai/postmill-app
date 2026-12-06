@@ -54,14 +54,13 @@ export const usePreflight = () => {
       const generation = ++requestGeneration.current;
       setLoading(true);
       setError(null);
-      if (!options.background) {
-        setData(null);
-      }
       try {
         const res = await fetch('/posts/preflight', {
           method: 'POST',
           body: JSON.stringify(params),
-          ...(options.background ? { suppressPaymentDialog: true } : {}),
+          ...(options.background
+            ? { suppressPaymentDialog: true, suppressRateLimitToast: true }
+            : {}),
           ...(options.signal ? { signal: options.signal } : {}),
         });
         if (!res.ok) {

@@ -473,10 +473,15 @@ export const MultiFileComponent: FC<{
                       )}
                     </div>
 
-                    <CloseCircleIcon
+                    <button
+                      type="button"
                       onClick={clearMedia(index)}
-                      className="absolute inset-e-[-4px] top-[-4px] z-20 rounded-full bg-white"
-                    />
+                      aria-label={t('remove', 'Remove')}
+                      data-composer-media-remove
+                      className="absolute inset-e-[-4px] top-[-4px] z-20 cursor-pointer rounded-full bg-white opacity-0 group-hover:opacity-100 focus:opacity-100"
+                    >
+                      <CloseCircleIcon />
+                    </button>
                   </div>
               ))}
               {pendingMedia.map((pending) => (
