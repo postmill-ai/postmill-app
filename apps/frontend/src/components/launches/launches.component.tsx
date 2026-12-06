@@ -16,6 +16,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { PauseBanner } from '@postmill-ai/frontend/components/launches/post-pause';
 
 // Kept as a shared export — imported by agents/agent.tsx.
 export const SVGLine = () => {
@@ -256,6 +257,7 @@ export const LaunchesComponent = () => {
             </div>
           ) : (
             <>
+              <PauseBanner />
               <Filters />
               <div className="flex-1 flex">
                 <Calendar />

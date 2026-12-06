@@ -26,6 +26,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
@@ -177,6 +178,7 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     IntegrationService,
     IntegrationRepository,
     PostsService,
+    PostPauseService,
     PostsRepository,
     SignatureRepository,
     AutopostRepository,

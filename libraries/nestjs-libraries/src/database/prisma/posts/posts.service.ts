@@ -961,6 +961,41 @@ export class PostsService {
     }
   }
 
+  async startRepeatWorkflow(
+    providerIdentifier: string,
+    postId: string,
+    orgId: string,
+    scheduledAt: string,
+    providerVersion?: string
+  ) {
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      providerIdentifier,
+      providerVersion ?? undefined
+    );
+    const taskQueue = providerIdentifier.split('-')[0].toLowerCase();
+    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
+
+    if (!isInngestEnabled()) {
+      this._warnInngestDisabledOnce();
+      return;
+    }
+
+    await inngest.send({ name: 'post/cancel', data: { postId } });
+    await inngest.send({
+      name: 'post/publish',
+      data: {
+        postId,
+        organizationId: orgId,
+        taskQueue,
+        maxConcurrentJob,
+        postNow: true,
+        repeat: true,
+        scheduledAt,
+      },
+      id: `post_${postId}_resume_${uuidv4()}`,
+    });
+  }
+
   private static _inngestDisabledWarned = false;
 
   /** One-time boot warning so silent no-op scheduling (USE_INNGEST !== 'true') is visible. */
@@ -1616,6 +1651,27 @@ export class PostsService {
     const getPostById = await this._postRepository.getPostById(id, orgId);
     if (!getPostById) {
       throw new BadRequestException('Post not found');
+    }
+
+    if (
+      action === 'schedule' &&
+      getPostById.state === 'PUBLISHED' &&
+      getPostById.pausedAt &&
+      getPostById.intervalInDays
+    ) {
+      const newDate = await this._postRepository.changeHeldRepeatDate(
+        orgId,
+        id,
+        date
+      );
+      await this.startRepeatWorkflow(
+        getPostById.integration.providerIdentifier,
+        id,
+        orgId,
+        newDate.publishDate.toISOString(),
+        getPostById.integration.providerVersion ?? undefined
+      );
+      return newDate;
     }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)

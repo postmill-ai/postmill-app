@@ -16,7 +16,14 @@ describe('PostsRepository', () => {
 
       expect(count).toBe(1);
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'post-1', organizationId: 'org-1', state: 'QUEUE', deletedAt: null },
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          organization: { pausedAt: null },
+          state: 'QUEUE',
+          pausedAt: null,
+          deletedAt: null,
+        },
         data: { state: 'PUBLISHING' },
       });
     });
@@ -37,7 +44,14 @@ describe('PostsRepository', () => {
       await repository.claimForPublish('post-1', 'org-a');
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'post-1', organizationId: 'org-a', state: 'QUEUE', deletedAt: null },
+        where: {
+          id: 'post-1',
+          organizationId: 'org-a',
+          organization: { pausedAt: null },
+          state: 'QUEUE',
+          pausedAt: null,
+          deletedAt: null,
+        },
         data: { state: 'PUBLISHING' },
       });
     });
@@ -131,6 +145,8 @@ describe('PostsRepository', () => {
       repository.searchForMissingThreeHoursPosts();
 
       const where = findMany.mock.calls[0][0].where;
+      expect(where.pausedAt).toBeNull();
+      expect(where.organization).toEqual({ pausedAt: null });
       const upper = dayjs.utc(where.publishDate.lt);
       const lower = dayjs.utc(where.publishDate.gte);
 

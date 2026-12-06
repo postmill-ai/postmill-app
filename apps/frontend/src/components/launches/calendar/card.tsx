@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
 import { Post, State, Tags, Integration } from '@prisma/client';
+import { useCalendar } from './context';
 import type { Integrations } from './context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
@@ -59,6 +60,7 @@ export const CalendarItem: FC<{
   };
 }> = memo(function CalendarItem(props) {
   const t = useT();
+  const { pauseStatus } = useCalendar();
   const {
     editPost,
     statistics,
@@ -75,6 +77,9 @@ export const CalendarItem: FC<{
     openPostDetail,
     changeColor,
   } = props;
+  const isPaused =
+    state === 'QUEUE' && (!!pauseStatus?.paused || !!post.pausedAt);
+
   // Per-post heading colour (falls back to a tag colour, then the default primary blue).
   const headerColor = post.color || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,
@@ -250,6 +255,11 @@ export const CalendarItem: FC<{
           {post.tags.map((p) => p.tag.name).join(', ')}
         </div>
         <div className="flex items-center gap-[3px] shrink-0">
+          {isPaused && (
+            <span className="text-[8px] font-[600] uppercase leading-none">
+              {t('paused', 'Paused')}
+            </span>
+          )}
           {statusDot && (
             <span
               className={clsx('w-[6px] h-[6px] rounded-full', statusDot.cls)}
@@ -287,7 +297,8 @@ export const CalendarItem: FC<{
           'w-full flex flex-col gap-[3px] p-[5px] rounded-br-[10px] rounded-bl-[10px] bg-newColColor cursor-pointer',
           // Muted style only for missed QUEUE/DRAFT slots — published and
           // failed posts keep full colour.
-          isBeforeNow && (state === 'QUEUE' || state === 'DRAFT') && 'grayscale!'
+          isBeforeNow && (state === 'QUEUE' || state === 'DRAFT') && 'grayscale!',
+          isPaused && 'grayscale! opacity-70'
         )}
       >
         <div className="flex items-center gap-[4px] min-w-0">

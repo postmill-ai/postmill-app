@@ -87,6 +87,8 @@ export class PostsRepository {
           lt: dayjs.utc().subtract(3, 'hour').toDate(),
         },
         state: 'QUEUE',
+        pausedAt: null,
+        organization: { pausedAt: null },
         deletedAt: null,
         parentPostId: null,
       },
@@ -233,6 +235,7 @@ export class PostsRepository {
         releaseId: true,
         state: true,
         error: true,
+        pausedAt: true,
         intervalInDays: true,
         group: true,
         creationMethod: true,
@@ -607,13 +610,123 @@ export class PostsRepository {
     });
   }
 
+  getFutureQueuedPosts(orgId: string, after: Date) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        state: 'QUEUE',
+        pausedAt: null,
+        publishDate: { gt: after },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        content: true,
+        publishDate: true,
+        state: true,
+        pausedAt: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: {
+            name: true,
+            picture: true,
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
+
+  getHeldPosts(orgId: string) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        pausedAt: { not: null },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        content: true,
+        publishDate: true,
+        state: true,
+        pausedAt: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: {
+            name: true,
+            picture: true,
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
+
+  getRecurringPublishedPosts(orgId: string) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        publishDate: true,
+        intervalInDays: true,
+        integration: {
+          select: { providerIdentifier: true, providerVersion: true },
+        },
+      },
+    });
+  }
+
+  async markMissedQueuedPosts(orgId: string, before: Date, pausedAt: Date) {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        organizationId: orgId,
+        state: 'QUEUE',
+        pausedAt: null,
+        publishDate: { lte: before },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      data: { pausedAt },
+    });
+    return count;
+  }
+
+  async markPostPaused(id: string, orgId: string, pausedAt: Date) {
+    const { count } = await this._post.model.post.updateMany({
+      where: { id, organizationId: orgId, pausedAt: null, deletedAt: null },
+      data: { pausedAt },
+    });
+    return count;
+  }
+
   // 0.7: atomic publish state-claim. Flips exactly one QUEUE post to PUBLISHING and
   // returns the affected row count — the worker aborts the run when count === 0 so a
   // recovery enqueue racing a live run (or a "post now" during sleep) can't double-post.
   // D2: org-scoped so a leaked id cannot claim another tenant's post.
   async claimForPublish(id: string, orgId: string): Promise<number> {
     const { count } = await this._post.model.post.updateMany({
-      where: { id, organizationId: orgId, state: 'QUEUE', deletedAt: null },
+      where: {
+        id,
+        organizationId: orgId,
+        organization: { pausedAt: null },
+        state: 'QUEUE',
+        pausedAt: null,
+        deletedAt: null,
+      },
       data: { state: 'PUBLISHING' },
     });
     return count;
@@ -712,6 +825,18 @@ export class PostsRepository {
     });
   }
 
+  changeHeldRepeatDate(orgId: string, id: string, date: string) {
+    return this._post.model.post.update({
+      where: {
+        organizationId: orgId,
+        id,
+        state: 'PUBLISHED',
+        pausedAt: { not: null },
+      },
+      data: { publishDate: dayjs(date).toDate(), pausedAt: null },
+    });
+  }
+
   async changeDate(
     orgId: string,
     id: string,
@@ -726,6 +851,7 @@ export class PostsRepository {
       },
       data: {
         publishDate: dayjs(date).toDate(),
+        pausedAt: null,
         // schedule: set state to QUEUE (or DRAFT if it was a draft)
         // update: don't change the state
         ...(action === 'schedule'

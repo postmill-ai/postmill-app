@@ -20,6 +20,7 @@ const POST_ITEM_KEYS: Record<string, string> = {
   releaseURL: 'u',
   releaseId: 'ri',
   state: 's',
+  pausedAt: 'pa',
   group: 'g',
   campaignId: 'ci',
   approvalStatus: 'as',

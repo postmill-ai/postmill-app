@@ -24,6 +24,7 @@ import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
 
 // Helper function to get start and end dates based on display type
 function getDateRange(
@@ -727,6 +728,7 @@ export const Filters = () => {
             </button>
           )}
         </div>
+        <PauseHeaderAction />
         {viewToggle}
         <button
           type="button"
