@@ -1041,9 +1041,10 @@ export class PostsRepository {
     );
   }
 
-  async getComments(postId: string) {
+  async getComments(orgId: string, postId: string) {
     return this._comments.model.comments.findMany({
       where: {
+        organizationId: orgId,
         postId,
         deletedAt: null,
       },

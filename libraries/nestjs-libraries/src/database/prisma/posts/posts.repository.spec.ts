@@ -146,6 +146,21 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('getComments', () => {
+    it('returns only comments belonging to the requested org and post', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._comments = { model: { comments: { findMany } } };
+
+      await repository.getComments('org-1', 'post-1');
+
+      expect(findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', postId: 'post-1', deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
+    });
+  });
+
   describe('_redactSensitive (4.1a)', () => {
     it('redacts compound sensitive keys like client_secret', () => {
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
