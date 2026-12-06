@@ -171,6 +171,48 @@ describe('OverflowTabs', () => {
     expect(within(menu).getByText('Content Pack')).toBeTruthy();
   });
 
+  it('applies rich labels and accessible names to inline and overflow navigation', () => {
+    const richItems: OverflowTabItem[] = [
+      {
+        key: 'first',
+        label: <span>First destination</span>,
+        ariaLabel: 'First destination (leaves Settings)',
+        href: '/first',
+      },
+      ...items(3).slice(1).map((item) => ({ ...item, href: `/${item.key}` })),
+      {
+        key: 'last',
+        label: (
+          <span>
+            <span>Last destination</span>
+            <span>Opens Last destination</span>
+          </span>
+        ),
+        ariaLabel: 'Last destination (leaves Settings)',
+        href: '/last',
+      },
+    ];
+    render(
+      <OverflowTabs
+        items={richItems}
+        semantics="nav"
+        mobileOnly
+        ariaLabel="More sections"
+      />,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'First destination (leaves Settings)' }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More sections' }));
+    const last = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: 'Last destination (leaves Settings)',
+    });
+    expect(last.getAttribute('href')).toBe('/last');
+    expect(within(last).getByText('Opens Last destination')).toBeTruthy();
+  });
+
   it('skips the desktop copies entirely when the host is mobile-only', () => {
     // SubmenuStrip is `hidden mobile:block`; 44 unreachable nodes would be waste.
     render(<OverflowTabs items={items(47)} activeKey="k0" mobileOnly ariaLabel="More" />);

@@ -11,6 +11,12 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useSidebarCollapse } from '@postmill-ai/frontend/components/layout/use-sidebar-collapse';
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import { SubmenuStrip } from '@postmill-ai/frontend/components/new-layout/submenu-strip';
+import { ArrowUpRightIcon } from '@postmill-ai/frontend/components/ui/icons';
+import {
+  SettingsNavExternalLabel,
+  settingsNavAccessibleLabel,
+  settingsNavLabel,
+} from '@postmill-ai/frontend/components/settings/settings-nav-label';
 import {
   visibleSettingsNav,
   type SettingsNavItem,
@@ -73,15 +79,20 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           ? t('settings_section_automation', 'Automation')
           : t('settings_section_developer', 'Developer');
 
-  const stripItems = items.map((item) => ({
-    label: t(item.labelKey, item.labelDefault),
-    icon: item.icon,
-    section: sectionLabel(item.section),
-    active: isActive(item),
-    // A real href, not router.push: in the overflow menu these become links, so
-    // middle-click and open-in-new-tab work for all 14 destinations.
-    href: item.href,
-  }));
+  const stripItems = items.map((item) => {
+    const label = settingsNavLabel(item, t);
+    return {
+      label,
+      labelContent: item.external ? <SettingsNavExternalLabel item={item} t={t} /> : undefined,
+      ariaLabel: item.external ? settingsNavAccessibleLabel(item, t) : undefined,
+      icon: item.icon,
+      section: sectionLabel(item.section),
+      active: isActive(item),
+      // A real href, not router.push: in the overflow menu these become links, so
+      // middle-click and open-in-new-tab work for all 14 destinations.
+      href: item.href,
+    };
+  });
 
   return (
     <>
@@ -147,12 +158,14 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
                 );
               }
               const active = isActive(item);
-              const label = t(item.labelKey, item.labelDefault);
+              const label = settingsNavLabel(item, t);
+              const accessibleLabel = settingsNavAccessibleLabel(item, t);
               elements.push(
                 <Link
                   href={item.href}
                   key={item.key}
-                  title={label}
+                  title={accessibleLabel}
+                  aria-label={item.external ? accessibleLabel : undefined}
                   aria-current={active ? 'page' : undefined}
                   className={clsx(
                     'group/rail relative w-full text-start flex items-center gap-[10px] rounded-e-[6px] text-[13px] text-textColor transition-colors',
@@ -167,10 +180,26 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
                       collapsed && 'hidden'
                     )}
                   />
-                  <span className="w-[18px] h-[18px] flex items-center justify-center shrink-0">
+                  <span className="relative w-[18px] h-[18px] flex items-center justify-center shrink-0">
                     {item.icon}
+                    {collapsed && item.external && (
+                      <ArrowUpRightIcon
+                        size={10}
+                        className="absolute end-[-6px] top-[-6px] rounded-full bg-newBgColorInner text-newTableText"
+                        aria-hidden="true"
+                        data-slot="settings-nav-external-icon"
+                      />
+                    )}
                   </span>
-                  {!collapsed && <span className="truncate">{label}</span>}
+                  {!collapsed && (
+                    <span className="min-w-0 flex-1">
+                      {item.external ? (
+                        <SettingsNavExternalLabel item={item} t={t} />
+                      ) : (
+                        <span className="block truncate">{label}</span>
+                      )}
+                    </span>
+                  )}
                 </Link>
               );
             });

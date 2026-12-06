@@ -14,6 +14,7 @@ export type KebabMenuItem =
       divider?: false;
       header?: undefined;
       label: ReactNode;
+      ariaLabel?: string;
       onClick?: () => void;
       /** Render as a link (e.g. a download) instead of a button. */
       href?: string;
@@ -149,6 +150,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
                   key={itemKey}
                   role="menuitem"
                   href={it.href}
+                  aria-label={it.ariaLabel}
                   download={it.download}
                   onClick={(e) => {
                     if (insideLink) e.stopPropagation();
@@ -166,6 +168,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
                 key={itemKey}
                 type="button"
                 role="menuitem"
+                aria-label={it.ariaLabel}
                 onClick={(e) => {
                   cancel(e);
                   setOpen(false);

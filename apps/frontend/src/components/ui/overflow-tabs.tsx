@@ -28,6 +28,7 @@ import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/ke
 export interface OverflowTabItem {
   key: string;
   label: ReactNode;
+  ariaLabel?: string;
   id?: string;
   icon?: ReactNode;
   /** Renders a `Link` (navigation strips). Mutually exclusive with `onClick`. */
@@ -120,8 +121,8 @@ const toMenuItems = (
 ): KebabMenuItem[] =>
   items.flatMap((item, i) => {
     const entry: KebabMenuItem = item.href
-      ? { label: item.label, href: item.href }
-      : { label: item.label, onClick: () => select(item) };
+      ? { label: item.label, ariaLabel: item.ariaLabel, href: item.href }
+      : { label: item.label, ariaLabel: item.ariaLabel, onClick: () => select(item) };
     const startsSection = !!item.section && item.section !== items[i - 1]?.section;
     return startsSection ? [{ header: item.section }, entry] : [entry];
   });
@@ -218,13 +219,21 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     const slot = { 'data-overflow-slot': hideOnMobile ? 'desktop-only' : 'inline' };
 
     return item.href ? (
-      <Link key={item.key} href={item.href} className={cls} {...a11y} {...slot}>
+      <Link
+        key={item.key}
+        href={item.href}
+        aria-label={item.ariaLabel}
+        className={cls}
+        {...a11y}
+        {...slot}
+      >
         {inner}
       </Link>
     ) : (
       <button
         key={item.key}
         type="button"
+        aria-label={item.ariaLabel}
         onClick={() => select(item)}
         className={cls}
         {...a11y}
