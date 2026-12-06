@@ -5097,6 +5097,7 @@
   "templates_panel_custom_category": "Personalizzato",
   "templates_panel_ig_post_category": "Post IG",
   "templates_panel_preview_template": "Anteprima di {{name}}",
+  "templates_panel_more_actions": "Altre azioni per {{name}}",
   "template_folder_unfiled": "Nessuna cartella",
   "designer_bulk_card_description": "Trasforma un foglio di calcolo in varianti di design modificabili",
   "designer_bulk_choose_source": "Scegli un design di immagine o un modello da usare come origine.",

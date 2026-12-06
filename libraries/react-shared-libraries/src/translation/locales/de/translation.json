@@ -5097,6 +5097,7 @@
   "templates_panel_custom_category": "Benutzerdefiniert",
   "templates_panel_ig_post_category": "IG-Beitrag",
   "templates_panel_preview_template": "Vorschau von {{name}}",
+  "templates_panel_more_actions": "Weitere Aktionen für {{name}}",
   "template_folder_unfiled": "Kein Ordner",
   "designer_bulk_card_description": "Verwandle eine Tabelle in bearbeitbare Designvarianten",
   "designer_bulk_choose_source": "Wähle ein Bilddesign oder eine Vorlage als Quelle.",

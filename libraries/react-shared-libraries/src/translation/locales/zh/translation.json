@@ -5097,6 +5097,7 @@
   "templates_panel_custom_category": "自定义",
   "templates_panel_ig_post_category": "IG 帖子",
   "templates_panel_preview_template": "预览{{name}}",
+  "templates_panel_more_actions": "{{name}} 的更多操作",
   "template_folder_unfiled": "无文件夹",
   "designer_bulk_card_description": "将电子表格转换为可编辑的设计变体",
   "designer_bulk_choose_source": "选择要用作源的图片设计或模板。",

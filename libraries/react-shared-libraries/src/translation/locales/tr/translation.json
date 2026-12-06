@@ -5097,6 +5097,7 @@
   "templates_panel_custom_category": "Özel",
   "templates_panel_ig_post_category": "IG gönderisi",
   "templates_panel_preview_template": "{{name}} önizlemesi",
+  "templates_panel_more_actions": "{{name}} için diğer işlemler",
   "template_folder_unfiled": "Klasör yok",
   "designer_bulk_card_description": "Elektronik tabloyu düzenlenebilir tasarım varyasyonlarına dönüştürün",
   "designer_bulk_choose_source": "Kaynak olarak kullanılacak bir görsel tasarımı veya şablon seçin.",

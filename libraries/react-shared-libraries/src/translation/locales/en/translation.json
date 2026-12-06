@@ -5096,6 +5096,7 @@
   "templates_panel_custom_category": "Custom",
   "templates_panel_ig_post_category": "IG Post",
   "templates_panel_preview_template": "Preview {{name}}",
+  "templates_panel_more_actions": "More actions for {{name}}",
   "template_folder_unfiled": "No folder",
   "designer_bulk_card_description": "Turn a spreadsheet into editable design variations",
   "designer_bulk_choose_source": "Choose an image design or template to use as the source.",

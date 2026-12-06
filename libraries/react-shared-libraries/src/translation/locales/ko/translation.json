@@ -5097,6 +5097,7 @@
   "templates_panel_custom_category": "사용자 지정",
   "templates_panel_ig_post_category": "IG 게시물",
   "templates_panel_preview_template": "{{name}} 미리보기",
+  "templates_panel_more_actions": "{{name}}에 대한 추가 작업",
   "template_folder_unfiled": "폴더 없음",
   "designer_bulk_card_description": "스프레드시트를 편집 가능한 디자인 변형으로 변환",
   "designer_bulk_choose_source": "소스로 사용할 이미지 디자인이나 템플릿을 선택하세요.",

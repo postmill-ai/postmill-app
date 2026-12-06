@@ -5101,6 +5101,7 @@
   "templates_panel_custom_category": "مخصص",
   "templates_panel_ig_post_category": "منشور إنستغرام",
   "templates_panel_preview_template": "معاينة {{name}}",
+  "templates_panel_more_actions": "إجراءات إضافية لـ {{name}}",
   "template_folder_unfiled": "بلا مجلد",
   "designer_bulk_card_description": "حوّل جدول بيانات إلى تصميمات متعددة قابلة للتحرير",
   "designer_bulk_choose_source": "اختر تصميم صورة أو قالبًا لاستخدامه كمصدر.",

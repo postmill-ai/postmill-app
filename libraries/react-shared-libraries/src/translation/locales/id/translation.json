@@ -5096,6 +5096,7 @@
   "templates_panel_custom_category": "Khusus",
   "templates_panel_ig_post_category": "Posting IG",
   "templates_panel_preview_template": "Pratinjau {{name}}",
+  "templates_panel_more_actions": "Tindakan lainnya untuk {{name}}",
   "template_folder_unfiled": "Tanpa folder",
   "designer_bulk_card_description": "Ubah spreadsheet menjadi variasi desain yang dapat diedit",
   "designer_bulk_choose_source": "Pilih desain gambar atau template untuk digunakan sebagai sumber.",

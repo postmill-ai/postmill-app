@@ -144,7 +144,8 @@ const galleryDesigns = [
 
 const galleryTemplates = [
   ...Array.from({ length: 25 }, (_, index) => ({
-    id: `gallery-template-${index + 1}`, name: `Gallery template ${String(index + 1).padStart(2, '0')}`,
+    id: `gallery-template-${index + 1}`,
+    name: index === 0 ? 'Christmas party invitation' : `Gallery template ${String(index + 1).padStart(2, '0')}`,
     category: 'Social', isSystem: false, folderId: null, brandProfileId: null,
     doc: { mode: 'image' }, thumbnail: PNG_DATA_URL, createdAt: new Date(Date.UTC(2026, 0, 25 - index)).toISOString(),
   })),
@@ -2744,6 +2745,44 @@ async function openTemplateGallery(page: Page) {
   return page.getByRole('dialog', { name: 'Browse templates', exact: true });
 }
 
+async function openTemplateBulkCreate(page: Page) {
+  const card = page.locator('[data-template-id="template-1"]');
+  await card.getByRole('button', { name: 'More actions for Catalog Template', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Bulk Create from this template', exact: true }).click();
+}
+
+async function expectCompactTemplateCard(card: Locator, withBulkAction: boolean) {
+  await card.hover();
+  const thumbnail = card.locator(':scope > div').first();
+  const preview = card.getByRole('button', { name: 'Preview Christmas party invitation', exact: true });
+  const actions = preview.locator('..');
+  await expect(actions).toHaveCSS('opacity', '1');
+  const thumbnailBox = await thumbnail.boundingBox();
+  const actionsBox = await actions.boundingBox();
+  expect(thumbnailBox).not.toBeNull();
+  expect(actionsBox).not.toBeNull();
+  expect(actionsBox!.height / thumbnailBox!.height).toBeLessThanOrEqual(0.3);
+
+  const controls = [
+    card.getByRole('button', { name: 'Apply template Christmas party invitation', exact: true }),
+    preview,
+    ...(withBulkAction ? [card.getByRole('button', { name: 'More actions for Christmas party invitation', exact: true })] : []),
+  ];
+  for (const control of controls) {
+    await expect(control).toBeVisible();
+    const box = await control.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(thumbnailBox!.x);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(thumbnailBox!.x + thumbnailBox!.width + 1);
+    expect(box!.y).toBeGreaterThanOrEqual(thumbnailBox!.y);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(thumbnailBox!.y + thumbnailBox!.height + 1);
+  }
+
+  const title = card.getByText('Christmas party invitation', { exact: true });
+  await expect.poll(() => title.evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
+  await expect(title).not.toHaveAttribute('data-tooltip-content', 'Christmas party invitation');
+}
+
 const galleryColumnCount = (list: Locator) => list.evaluate((element) =>
   getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length
 );
@@ -2801,6 +2840,14 @@ test('Browse Templates filters canonical categories and records Apply for recent
   expect(await galleryColumnCount(list)).toBe(5);
   await expect(dialog.getByRole('button', { name: 'No folder', exact: true })).toBeVisible();
 
+  const christmasCard = list.locator('[data-template-id="gallery-template-1"]');
+  await expectCompactTemplateCard(christmasCard, true);
+  await dialog.getByRole('button', { name: 'Size S', exact: true }).click();
+  await expectCompactTemplateCard(christmasCard, true);
+  await dialog.getByRole('button', { name: 'Size L', exact: true }).click();
+  await expectCompactTemplateCard(christmasCard, true);
+  await dialog.getByRole('button', { name: 'Size M', exact: true }).click();
+
   await dialog.locator('button[data-overflow-slot="inline"]').filter({ hasText: /^IG Post$/ }).click();
   await expect.poll(() => state.templateRequests.some((request) => request.includes('category=ig-post'))).toBe(true);
   await dialog.locator('button[data-overflow-slot="inline"]').filter({ hasText: /^All$/ }).click();
@@ -2827,6 +2874,48 @@ test('Browse Templates filters canonical categories and records Apply for recent
   await expect(list.getByRole('listitem').first()).toContainText('Unloaded launch');
 });
 
+test('Start-screen Templates keep compact cards without a bulk card menu', async ({ page }) => {
+  await installMocks(page);
+  await page.goto('/media/designer');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
+  const list = dialog.getByRole('list');
+  await expect(list.getByRole('listitem')).toHaveCount(24);
+  const card = list.locator('[data-template-id="gallery-template-1"]');
+
+  await expectCompactTemplateCard(card, false);
+  await dialog.getByRole('button', { name: 'Size S', exact: true }).click();
+  await expectCompactTemplateCard(card, false);
+  await dialog.getByRole('button', { name: 'Size L', exact: true }).click();
+  await expectCompactTemplateCard(card, false);
+  await expect(card.getByRole('button', { name: 'More actions for Christmas party invitation', exact: true })).toHaveCount(0);
+});
+
+test('Template card actions remain visible without hover on touch devices', async ({ browser }) => {
+  const context = await browser.newContext({
+    baseURL: process.env.E2E_BASE || 'http://localhost:4201',
+    ignoreHTTPSErrors: true,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 1200, height: 900 },
+  });
+  try {
+    const page = await context.newPage();
+    await installMocks(page);
+    await page.goto('/media/designer');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Templates', exact: true }).tap();
+    const preview = dialog.getByRole('button', { name: 'Preview Christmas party invitation', exact: true });
+    await expect(preview).toBeVisible();
+    expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+    await expect(preview.locator('..')).toHaveCSS('opacity', '1');
+    await preview.tap();
+    await expect(page.getByRole('dialog', { name: 'Christmas party invitation', exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {
   const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
   await openDesigner(page);
@@ -2848,7 +2937,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
   await page.getByRole('button', { name: 'Close', exact: true }).click();
 
   await page.getByRole('button', { name: 'Browse templates', exact: true }).click();
-  await page.locator('[data-template-id="template-1"]').getByRole('button', { name: 'Bulk Create from this template' }).click();
+  await openTemplateBulkCreate(page);
   const dialog = page.getByRole('dialog', { name: 'Bulk Create' });
   await expect(dialog).toContainText('Source: Catalog Template');
   await dialog.locator('input[type="file"]').setInputFiles({
@@ -2900,7 +2989,7 @@ test('Bulk Create from an image template works over an unrelated video canvas', 
   await openDesigner(page);
 
   await page.getByRole('button', { name: 'Browse templates', exact: true }).click();
-  await page.locator('[data-template-id="template-1"]').getByRole('button', { name: 'Bulk Create from this template' }).click();
+  await openTemplateBulkCreate(page);
 
   await expect(page.getByRole('dialog', { name: 'Bulk Create' })).toContainText('Source: Catalog Template');
   await expect(page.getByText('Bulk Create is available for image designs.')).toHaveCount(0);
@@ -2913,7 +3002,7 @@ test('Start dialog Bulk Create keeps the selected template in the editor after c
 
   await page.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Templates', exact: true }).click();
-  await page.locator('[data-template-id="template-1"]').getByRole('button', { name: 'Bulk Create from this template' }).click();
+  await openTemplateBulkCreate(page);
 
   const dialog = page.getByRole('dialog', { name: 'Bulk Create' });
   await expect(dialog).toContainText('Source: Catalog Template');
