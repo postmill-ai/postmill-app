@@ -533,7 +533,7 @@ export class NotificationService {
       message += ` — likely driven by "${topPostTitle}"`;
     }
 
-    const link = `/analytics?tab=insights&integrations=${integrationId}&metric=${encodeURIComponent(
+    const link = `/analytics?tab=insights&section=alerts&integrations=${integrationId}&metric=${encodeURIComponent(
       metricKey
     )}`;
 
