@@ -28,6 +28,7 @@ import { UsageTab } from './views/usage.tab';
 import { PostAnalyticsDrawer } from './post-analytics.drawer';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 function getDefaultFrom(): string {
   return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
@@ -183,6 +184,7 @@ export const AnalyticsDashboard: FC = () => {
           dir: (searchParams.get('dir') as 'asc' | 'desc') || 'desc',
           page: +(searchParams.get('page') || 1),
           limit: 25,
+          tz: getTimezone(),
           campaigns: selectedCampaigns,
         }
       : undefined
@@ -502,6 +504,7 @@ export const AnalyticsDashboard: FC = () => {
                 limit={25}
                 sort={searchParams.get('sort') || 'publishedAt'}
                 dir={(searchParams.get('dir') as 'asc' | 'desc') || 'desc'}
+                overviewHasActivity={overviewData?.kpis.some((kpi) => kpi.total > 0)}
                 onPageChange={handlePageChange}
                 onSortChange={handleSortChange}
               />
