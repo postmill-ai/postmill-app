@@ -18,6 +18,7 @@ vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   CalendarWeekProvider: ({ children }: any) => <>{children}</>,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/calendar', () => ({
+  UndatedDraftsTray: () => null,
   useCalendar: () => ({ startDate: '', endDate: '', posts: [] }),
 }));
 // `LaunchesAgentContext` pulls useCalendar from the aliased path, which resolves
@@ -26,6 +27,7 @@ vi.mock('@postmill-ai/frontend/components/launches/calendar', () => ({
 // something that has already loaded the alias.
 vi.mock('./calendar', () => ({
   Calendar: () => null,
+  UndatedDraftsTray: () => null,
   useCalendar: () => ({ startDate: null, endDate: null, posts: [] }),
 }));
 vi.mock('@postmill-ai/frontend/components/agent/agent-context-bridge', () => ({

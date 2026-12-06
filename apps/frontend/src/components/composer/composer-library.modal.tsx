@@ -28,7 +28,7 @@ interface DraftItem {
   group: string;
   content: string;
   state: string;
-  publishDate: string;
+  publishDate: string | null;
   integration?: {
     id: string;
     name: string;
@@ -416,7 +416,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                         {draft.integration?.name || t('no_channel', 'No channel')}
                       </span>
                       <span className="text-[12px] text-newTableText">
-                        · {dayjs(draft.publishDate).format('MMM D, YYYY')}
+                        · {draft.publishDate
+                          ? dayjs(draft.publishDate).format('MMM D, YYYY')
+                          : t('no_date', 'No date')}
                       </span>
                     </div>
                   </div>

@@ -84,29 +84,9 @@ export default function EditPostPage() {
     );
   }
 
-  if (!integrations.length) {
-    return (
-      <div className="flex justify-center p-[40px]">
-        <EmptyState
-          className="w-full max-w-[480px]"
-          title={t('composer_no_channels_title', 'No channels connected')}
-          description={t(
-            'composer_no_channels_desc',
-            'Connect a channel to start composing and scheduling posts.'
-          )}
-          action={
-            <Button onClick={() => router.push('/settings/channels')}>
-              {t('manage_channels', 'Manage channels')}
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
-  const publishDate = dayjs
-    .utc(postData.posts[0].publishDate)
-    .local();
+  const publishDate = postData.posts[0].publishDate
+    ? dayjs.utc(postData.posts[0].publishDate).local()
+    : undefined;
 
   return (
     <ExistingDataContextProvider value={postData}>
