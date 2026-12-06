@@ -135,6 +135,7 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  onMobileSheetDismiss?: () => void;
   onAddImage?: () => void;
   onInsertMedia?: InsertDesignerMedia;
   sendImageAwareness?: (
@@ -165,6 +166,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  onMobileSheetDismiss,
   onAddImage,
   onInsertMedia,
   sendImageAwareness,
@@ -2083,11 +2085,22 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // fold — matching the server, where drawBackground composites it over the base.
   const bgTexture = bg?.texture ? textureFillProps(bg.texture) : null;
 
+  const dismissMobileSheet = (event: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
+    if (!mobileSheetOpen || !onMobileSheetDismiss) return false;
+    if (event.type === 'mousedown' && (event as React.MouseEvent<HTMLDivElement>).button !== 0) return false;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.konva-stage')) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    onMobileSheetDismiss();
+    return true;
+  };
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       ref={containerRef}
-      className={`flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container ${mobileSheetOpen ? 'mobile:min-h-0' : 'mobile:min-h-[24dvh]'}`}
+      className="flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container mobile:min-h-0"
       // Space-to-pan always wins over the tool's own cursor, so the transient
       // Hand reads correctly no matter which tool is selected.
       style={{
@@ -2104,7 +2117,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       role="application"
       aria-label={t('design_canvas', 'Design canvas')}
       onKeyDown={handleKeyDown}
-      onTouchStartCapture={handlePinchStart}
+      onMouseDownCapture={dismissMobileSheet}
+      onTouchStartCapture={(event) => {
+        if (!dismissMobileSheet(event)) handlePinchStart(event);
+      }}
       onTouchMoveCapture={handlePinchMove}
       onTouchEndCapture={handlePinchEnd}
       onTouchCancelCapture={handlePinchEnd}

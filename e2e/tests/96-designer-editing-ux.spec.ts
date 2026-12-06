@@ -1690,10 +1690,119 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
 
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Layers', exact: true })).toHaveCount(0);
+});
+
+test('narrow Designer enters immersive mode and sheets overlay an invariant canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 800 });
+  const portraitDoc: any = structuredClone(initialDoc);
+  portraitDoc.outputs[0] = {
+    ...portraitDoc.outputs[0],
+    name: 'IG Portrait',
+    width: 1080,
+    height: 1350,
+  };
+  const state = await installMocks(page, portraitDoc);
+  await openDesigner(page);
+
+  const surface = page.locator('[data-designer-surface]');
+  await expect(surface).toHaveCSS('position', 'fixed');
+  const surfaceBox = await surface.boundingBox();
+  expect(surfaceBox).toMatchObject({ x: 0, y: 0, width: 720, height: 800 });
+  const isCovered = (locator: Locator) => locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return hit !== element && !element.contains(hit);
+  });
+  expect(await isCovered(page.getByRole('heading', { name: 'Media', exact: true }))).toBe(true);
+  expect(await isCovered(page.getByRole('navigation', { name: 'Media tools', exact: true }))).toBe(true);
+  await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeHidden();
+  await expect(page.getByRole('menuitem', { name: 'More menus', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true })).toBeVisible();
+  const nameBox = await page.getByRole('textbox', { name: 'Design name' }).boundingBox();
+  expect(nameBox!.width).toBeGreaterThan(110);
+
+  const zoomLabel = page.getByRole('button', { name: 'Zoom out' }).locator('xpath=following-sibling::span[1]');
+  const readZoom = async () => Number.parseInt((await zoomLabel.textContent()) || '0', 10);
+  await expect.poll(readZoom).toBeGreaterThanOrEqual(40);
+  const initialZoom = await readZoom();
+  const stage = page.locator('.konva-stage').first();
+  const initialStageBox = await stage.boundingBox();
+  expect(initialStageBox).not.toBeNull();
+  expect(initialStageBox!.height / 1350 * 0.85).toBeGreaterThanOrEqual(0.4);
+
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  const tools = page.getByRole('region', { name: 'Tools', exact: true });
+  await expect(tools).toBeVisible();
+  expect((await tools.boundingBox())!.height).toBeLessThanOrEqual(400);
+  expect(await readZoom()).toBe(initialZoom);
+  expect(await stage.boundingBox()).toEqual(initialStageBox);
+
+  await tools.getByRole('button', { name: 'Expand', exact: true }).click();
+  expect((await tools.boundingBox())!.height).toBeGreaterThan(400);
+  await tools.getByRole('button', { name: 'Half', exact: true }).click();
+  expect((await tools.boundingBox())!.height).toBeLessThanOrEqual(400);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await tools.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  const docBeforeDismiss = JSON.stringify(state.doc);
+  await stage.click({ position: { x: initialStageBox!.width / 2, y: 40 } });
+  await expect(tools).toHaveCount(0);
+  expect(JSON.stringify(state.doc)).toBe(docBeforeDismiss);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await page.getByRole('button', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Canvas', exact: true })).toBeVisible();
+  expect(await readZoom()).toBe(initialZoom);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Canvas', exact: true })).toHaveCount(0);
+  await expect(surface).toHaveCSS('position', 'fixed');
+
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await tools.getByRole('button', { name: 'Brand', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Brand', exact: true })).toBeVisible();
+  await expect(tools).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  const layers = page.getByRole('region', { name: 'Layers', exact: true });
+  await expect(layers).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Brand', exact: true })).toHaveCount(0);
+  await layers.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(layers).toHaveClass(/h-\[65dvh\]/);
+  await stage.click({ position: { x: initialStageBox!.width / 2, y: 40 } });
+  await expect(layers).toHaveCount(0);
+  expect(JSON.stringify(state.doc)).toBe(docBeforeDismiss);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeInViewport();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toBeVisible();
+  await page.setViewportSize({ width: 760, height: 850 });
+  await expect.poll(readZoom).not.toBe(initialZoom);
+  await page.getByRole('button', { name: '← Back to designs', exact: true }).click();
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(surface).not.toHaveCSS('position', 'fixed');
+});
+
+test('wide Designer keeps desktop chrome and manual fullscreen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installMocks(page);
+  await openDesigner(page);
+
+  const surface = page.locator('[data-designer-surface]');
+  await expect(surface).not.toHaveCSS('position', 'fixed');
+  await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'More menus', exact: true })).toBeHidden();
+  await expect(page.locator('[data-workspace-panel="inspector"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).click();
+  await expect(surface).toHaveCSS('position', 'fixed');
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect(surface).not.toHaveCSS('position', 'fixed');
 });
 
 test('font-size shortcuts respect selection, text focus, bounds and help', async ({ page }) => {
@@ -2815,12 +2924,12 @@ for (const source of ['New Photo', 'Template', 'Recent Design'] as const) {
   }
 }
 
-test('Designer start navigation returns from Recent Design via mobile Designer nav', async ({ page }) => {
+test('Designer start navigation returns from Recent Design via mobile Back control', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installMocks(page);
   const recentName = await openDesignerStartSource(page, 'Recent Design');
   await expect(page.getByRole('button', { name: '← Back to designs', exact: true })).toBeVisible();
-  await returnToDesignerStart(page, 'Designer nav', recentName);
+  await returnToDesignerStart(page, 'top bar', recentName);
 });
 
 test('Designer start navigation replaces the editor history entry', async ({ page }) => {
