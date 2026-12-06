@@ -295,6 +295,24 @@ describe('UsageWidget', () => {
     expect(channelsBar.querySelector('[class*="h-[6px]"]')).toBeNull();
   });
 
+  it('shows the skeleton during the initial AI load when no plan is available', () => {
+    mockedUseUsage.mockReturnValue({
+      data: { billingEnabled: false },
+      isLoading: false,
+      error: undefined,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('tab-skeleton')).toBeTruthy();
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+  });
+
   it('shows the AI loading pulse while AI usage is still loading but already has data', () => {
     mockedUseUsage.mockReturnValue({
       data: { billingEnabled: false },
