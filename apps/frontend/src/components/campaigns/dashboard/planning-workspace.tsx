@@ -368,8 +368,10 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     const groupIds = posts.map((p) => p.id);
     const handleGroupSelectionChange = (ids: string[]) => {
       setSelectedIds((prev) => [
-        ...prev.filter((id) => !groupIds.includes(id)),
-        ...ids,
+        ...new Set([
+          ...prev.filter((id) => !groupIds.includes(id)),
+          ...ids,
+        ]),
       ]);
     };
 
