@@ -283,6 +283,36 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(args.select.campaign).toBeDefined();
   });
 
+  it('getPostsList keeps drafts visible after their publish date', async () => {
+    const pastDraft = {
+      id: 'past-draft',
+      content: 'Still a draft',
+      publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+    };
+    const findMany = vi.fn().mockResolvedValue([pastDraft]);
+    const count = vi.fn().mockResolvedValue(1);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    const result = await repository.getPostsList('org-1', { state: 'draft' } as any);
+
+    expect(findMany.mock.calls[0][0].where.state).toBe('DRAFT');
+    expect(findMany.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(count.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(result.posts).toEqual([pastDraft]);
+  });
+
+  it('getPostsList keeps scheduled posts restricted to upcoming dates', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    await repository.getPostsList('org-1', { state: 'scheduled' } as any);
+
+    expect(findMany.mock.calls[0][0].where.publishDate.gte).toBeInstanceOf(Date);
+  });
+
   it('getScheduledPostDates selects only publishDate in the window', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;
