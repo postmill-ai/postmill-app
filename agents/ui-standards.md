@@ -80,6 +80,10 @@ a ⋮ menu**; at desktop widths everything stays inline.
 
 - Pick `semantics` by what the bar *does*: swaps an in-page panel (`tabs`), navigates (`nav`), or
   filters (`toolbar`). Don't put `role="tab"` on a `<Link>` that changes the route.
+- Default-rendered `tabs` have roving focus: Left/Right arrows select the previous/next tab with
+  wrapping, and Home/End select the first/last. The selected tab is scrolled fully into view. Set
+  item `id` and `panelId` to connect each tab to its labelled `tabpanel` with
+  `aria-controls`/`aria-labelledby`.
 - **The active item is always one of the three visible** — the component swaps it forward. Never
   re-implement `items.slice(0, 3)` by hand; two copies of that had already drifted apart.
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
