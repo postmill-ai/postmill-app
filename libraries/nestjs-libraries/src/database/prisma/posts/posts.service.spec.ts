@@ -660,6 +660,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const postRepository = {
     getPost: vi.fn(),
     getPostById: vi.fn(),
+    getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn(),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
@@ -713,6 +714,30 @@ function makePostsService(overrides: Record<string, any> = {}) {
 
   return { service, postRepository, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService };
 }
+
+describe('internal post comments', () => {
+  it('loads comments after verifying post ownership', async () => {
+    const comments = [{ id: 'comment-1', content: 'Internal note' }];
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue({ id: 'post-1', organizationId: 'org-1' });
+    postRepository.getComments.mockResolvedValue(comments);
+
+    await expect(service.getComments('org-1', 'post-1')).resolves.toEqual(comments);
+    expect(postRepository.getPost).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(postRepository.getComments).toHaveBeenCalledWith('org-1', 'post-1');
+  });
+
+  it('rejects a missing or foreign post without reading comments', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue(null);
+
+    await expect(service.getComments('org-1', 'foreign-post')).rejects.toMatchObject({
+      status: 400,
+      message: 'Post not found',
+    });
+    expect(postRepository.getComments).not.toHaveBeenCalled();
+  });
+});
 
 describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
   beforeEach(() => {
