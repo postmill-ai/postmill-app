@@ -1034,6 +1034,7 @@ test('shape insertion stays on an independent format through save, reload, and e
   };
   await openDesigner(page);
   await page.locator('[data-format-select="independent-output"]').click();
+  await expect(page.locator('[data-format-select="independent-output"]')).toHaveAttribute('aria-current', 'true');
 
   const stage = page.locator('.konva-stage').first();
   // The canvas menu opens only on the bare stage: right of the 20px ruler,
@@ -1049,6 +1050,7 @@ test('shape insertion stays on an independent format through save, reload, and e
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
   await expect(page.locator('.konva-stage').first()).toBeVisible();
   await page.locator('[data-format-select="independent-output"]').click();
+  await expect(page.locator('[data-format-select="independent-output"]')).toHaveAttribute('aria-current', 'true');
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Save to Files' }).click();
   await page.getByRole('button', { name: 'Next: Choose Folder' }).click();
