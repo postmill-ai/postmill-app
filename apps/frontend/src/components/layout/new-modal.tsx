@@ -27,6 +27,7 @@ import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
 
 interface OpenModalInterface {
   title?: any;
+  ariaLabel?: string;
   closeOnClickOutside?: boolean;
   removeLayout?: boolean;
   /** Strip the container padding/gap (and clip to its rounded corners) so the
@@ -226,6 +227,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         style={{ zIndex }}
         className={clsx(
@@ -267,6 +269,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         onClick={closeModalFunction}
         style={{ zIndex }}
