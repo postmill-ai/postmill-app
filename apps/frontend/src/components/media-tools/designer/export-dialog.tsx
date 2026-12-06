@@ -1983,7 +1983,10 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
 
           {designProviders.length > 0 && !channelsLoading && matchingChannels.length > 0 && (
             <div className="border border-studioBorder rounded-[8px] bg-newBgColorInner p-[8px]">
-              <PicksSocialsComponent allowedIdentifiers={designProviders} />
+              <PicksSocialsComponent
+                allowedIdentifiers={designProviders}
+                transactional={false}
+              />
             </div>
           )}
 

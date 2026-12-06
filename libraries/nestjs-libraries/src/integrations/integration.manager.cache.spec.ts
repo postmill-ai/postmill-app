@@ -43,7 +43,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
     ({
       resolveProvider: vi.fn().mockReturnValue({
         capability: {
-          rawProvider: makeProvider('x'),
+          rawProvider: makeProvider('x', { name: 'X\n(Twitter)' }),
         },
         module: { manifest: { status: 'active' } },
       }),
@@ -82,13 +82,71 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
   it('computes on first call and caches the result for 60s', async () => {
     const res = await manager.getIntegrationListResponse('org-1');
 
-    expect(res).toEqual({ integrations: [expect.objectContaining({ id: 'int-1' })] });
+    expect(res).toEqual({
+      integrations: [
+        expect.objectContaining({ id: 'int-1', providerName: 'X' }),
+      ],
+    });
     expect(redis.set).toHaveBeenCalledWith(
       'integrations:list:org-1',
       expect.any(String),
       'EX',
       60
     );
+  });
+
+  it('uses one providerName for Instagram Business and Standalone without replacing account names', async () => {
+    const rows = await (manager as any)._integrationRepository.getIntegrationsList(
+      'org-1'
+    );
+    (manager as any)._integrationRepository.getIntegrationsList.mockResolvedValue([
+      {
+        ...rows[0],
+        id: 'business-1',
+        name: 'Business account',
+        providerIdentifier: 'instagram',
+      },
+      {
+        ...rows[0],
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerIdentifier: 'instagram-standalone',
+      },
+    ]);
+    (manager as any)._providerResolutionService.resolveProvider.mockImplementation(
+      (_domain: string, identifier: string) => ({
+        capability: {
+          rawProvider: makeProvider(identifier, {
+            name:
+              identifier === 'instagram'
+                ? 'Instagram\n(Facebook Business)'
+                : 'Instagram\n(Standalone)',
+          }),
+        },
+        module: { manifest: { status: 'active' } },
+      })
+    );
+
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(
+      res.integrations.map(({ id, name, providerName }) => ({
+        id,
+        name,
+        providerName,
+      }))
+    ).toEqual([
+      {
+        id: 'business-1',
+        name: 'Business account',
+        providerName: 'Instagram',
+      },
+      {
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerName: 'Instagram',
+      },
+    ]);
   });
 
   it('serves a cached result without recomputing', async () => {

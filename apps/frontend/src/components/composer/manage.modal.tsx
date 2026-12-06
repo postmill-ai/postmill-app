@@ -40,8 +40,6 @@ import {
   DEFAULT_POST_COLOR,
 } from '@postmill-ai/frontend/components/ui/color-picker';
 import {
-  SettingsIcon,
-  ChevronDownIcon,
   TrashIcon,
   DropdownArrowSmallIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
@@ -49,13 +47,16 @@ import { useHasScroll } from '@postmill-ai/frontend/components/ui/is.scroll.hook
 import { useShortlinkPreference } from '@postmill-ai/frontend/components/settings/shortlink-preference.component';
 import { BrandPicker } from '@postmill-ai/frontend/components/launches/brand-picker';
 import { ShortlinkPicker } from '@postmill-ai/frontend/components/composer/shortlink-picker';
-import { usePreflight, PreflightResponse } from '@postmill-ai/frontend/components/composer/content-qa/usePreflight';
+import { usePreflight, PreflightFinding } from '@postmill-ai/frontend/components/composer/content-qa/usePreflight';
 import { PreflightPanel } from '@postmill-ai/frontend/components/composer/content-qa/preflight.panel';
+import { useDebouncedCallback } from 'use-debounce';
 import dayjs from 'dayjs';
 import { Button } from '@postmill-ai/react/form/button';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useRouter } from 'next/navigation';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
+import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -71,6 +72,8 @@ const ColorPick: FC<{
   );
 };
 
+type SubmitType = 'draft' | 'now' | 'schedule' | 'update';
+
 export const ManageModal: FC<AddEditModalProps> = (props) => {
   const t = useT();
   const aiActive = useAiActive();
@@ -81,16 +84,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
-  const [showSettings, setShowSettings] = useState(false);
+  const [channelPickerOpen, setChannelPickerOpen] = useState(false);
+  const socialContentRef = useRef<HTMLDivElement>(null);
+  const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [showPreflight, setShowPreflight] = useState(false);
-  const [pendingScheduleType, setPendingScheduleType] = useState<'draft' | 'now' | 'schedule' | 'update' | null>(null);
-  const [preflightData, setPreflightData] = useState<PreflightResponse | null>(null);
+  const [preflightExpanded, setPreflightExpanded] = useState(true);
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
-  const { runPreflight, loading: preflightLoading, reset: resetPreflight } = usePreflight();
+  const {
+    runPreflight,
+    data: preflightData,
+    reset: resetPreflight,
+  } = usePreflight();
+  const inlinePreflightController = useRef<AbortController | null>(null);
 
   // Per-post heading colour (stored in each post's `settings`). null = default
   // primary blue. A ref keeps the submit callbacks reading the latest value.
@@ -112,12 +120,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const colorUserToggled = useRef(readInitialColor() !== null);
   const groupColorRef = useRef<string | null>(groupColor);
   groupColorRef.current = groupColor;
-  const colorize = (settings: any) => {
+  const colorize = useCallback((settings: any) => {
     const next = { ...(settings || {}) };
     if (groupColorRef.current) next.color = groupColorRef.current;
     else delete next.color;
     return next;
-  };
+  }, []);
 
   const { addEditSets, mutate, customClose, dummy } = props;
 
@@ -129,43 +137,45 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const {
     selectedIntegrations,
-    hide,
     date,
     setDate,
     repeater,
     setRepeater,
     tags,
     setTags,
-    integrations,
-    setSelectedIntegrations,
     locked,
     current,
+    setCurrent,
+    settingsRevision,
     activateExitButton,
-    setHide,
     brandId,
     campaignId,
     global,
     internal,
+    providerValidation,
+    setGlobalValueMedia,
+    setInternalValueMedia,
   } = useLaunchStore(
     useShallow((state) => ({
-      hide: state.hide,
-      setHide: state.setHide,
       date: state.date,
       setDate: state.setDate,
-      current: state.current,
       repeater: state.repeater,
       setRepeater: state.setRepeater,
       tags: state.tags,
       setTags: state.setTags,
       selectedIntegrations: state.selectedIntegrations,
-      integrations: state.integrations,
-      setSelectedIntegrations: state.setSelectedIntegrations,
       locked: state.locked,
+      current: state.current,
+      setCurrent: state.setCurrent,
+      settingsRevision: state.settingsRevision,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
       global: state.global,
       internal: state.internal,
+      providerValidation: state.providerValidation,
+      setGlobalValueMedia: state.setGlobalValueMedia,
+      setInternalValueMedia: state.setInternalValueMedia,
     }))
   );
 
@@ -177,11 +187,56 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     [setDate]
   );
 
-  useEffect(() => {
-    if (hide) {
-      setHide(false);
+  const buildPosts = useCallback(
+    async (type: SubmitType) => {
+      if (!ref.current?.getAllValues) {
+        return [];
+      }
+      const allValues = await ref.current.getAllValues();
+      const group = existingData.group || makeId(10);
+      return allValues.map((post: any) => ({
+        integration: { id: post.id },
+        group,
+        // Per-post `type` mirrors the submit mode. Required for drafts: create.post.dto skips
+        // per-provider settings validation only when the POST's own `type === 'draft'`
+        // (@ValidateIf on Post.settings) — without it, a draft with X/provider settings is
+        // rejected by forbidNonWhitelisted and silently fails to save (data loss).
+        ...(type === 'draft' ? { type: 'draft' } : {}),
+        // `__type` discriminates the per-provider settings on the server;
+        // getAllValues returns `identifier` per post.
+        settings: { ...colorize(post.settings), __type: post.identifier },
+        value: post.values.map((value: any) => ({
+          ...(value.id ? { id: value.id } : {}),
+          content: value.content,
+          delay: value.delay || 0,
+          image:
+            (value?.media || []).map(
+              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
+                id,
+                path,
+                alt,
+                thumbnail,
+                thumbnailTimestamp,
+              })
+            ) || [],
+        })),
+      }));
+    },
+    [colorize, existingData.group]
+  );
+
+  const handleChannelPickerOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      channelPickerScrollTop.current = socialContentRef.current?.scrollTop ?? 0;
     }
-  }, [hide, setHide]);
+    setChannelPickerOpen(open);
+  }, []);
+
+  useEffect(() => {
+    if (!channelPickerOpen && socialContentRef.current) {
+      socialContentRef.current.scrollTop = channelPickerScrollTop.current;
+    }
+  }, [channelPickerOpen]);
 
   // The short-link picker only makes sense once there's something to shorten.
   // `hasLinks` shares its pattern with the short-link service, so the pill shows
@@ -195,6 +250,51 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     [global, internal]
   );
 
+  const runInlinePreflight = useDebouncedCallback(async () => {
+    const posts = await buildPosts('schedule');
+    if (!posts.length) {
+      return;
+    }
+    inlinePreflightController.current?.abort();
+    const controller = new AbortController();
+    inlinePreflightController.current = controller;
+    await runPreflight(
+      {
+        type: 'schedule',
+        posts,
+        date: date.utc().format('YYYY-MM-DDTHH:mm:ss'),
+      },
+      { background: true, signal: controller.signal }
+    );
+  }, 2000);
+
+  useEffect(() => {
+    runInlinePreflight.cancel();
+    inlinePreflightController.current?.abort();
+    if (dummy || addEditSets || selectedIntegrations.length === 0) {
+      resetPreflight();
+      return;
+    }
+    runInlinePreflight();
+  }, [
+    global,
+    internal,
+    selectedIntegrations,
+    settingsRevision,
+    dummy,
+    addEditSets,
+    runInlinePreflight,
+    resetPreflight,
+  ]);
+
+  useEffect(
+    () => () => {
+      runInlinePreflight.cancel();
+      inlinePreflightController.current?.abort();
+    },
+    [runInlinePreflight]
+  );
+
   // Default the short-link picker from the org's saved preference (YES = on)
   // until the user explicitly chooses in the composer.
   useEffect(() => {
@@ -202,39 +302,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     setShortLinkEnabled(shortlinkPreferenceData?.shortlink === 'YES');
   }, [shortlinkPreferenceData, dummy, addEditSets]);
 
-  const currentIntegrationText = useMemo(() => {
-    if (current === 'global') {
-      return (
-        <div className="flex items-center gap-[10px]">
-          <div className="relative">
-            <SettingsIcon size={15} className="text-white" />
-          </div>
-          <div>{t('settings', 'Settings')}</div>
-        </div>
-      );
-    }
-
-    const currentIntegration = integrations.find((p) => p.id === current)!;
-
-    return (
-      <div className="flex items-center gap-[10px]">
-        <div className="relative">
-          <SafeImage
-            src={`/icons/platforms/${currentIntegration.identifier}.png`}
-            className="w-[20px] h-[20px] rounded-[4px]"
-            alt={currentIntegration.identifier}
-          />
-          <SettingsIcon
-            size={15}
-            className="text-white absolute inset-e-[-5px] bottom-[-5px]"
-          />
-        </div>
-        <div>
-          {currentIntegration.name} {t('channel_settings', 'Settings')}
-        </div>
-      </div>
-    );
-  }, [current, integrations, t]);
+  const invalidIntegrations = selectedIntegrations.filter(
+    ({ integration }) => providerValidation[integration.id]?.valid === false
+  );
 
   // "Started composing" = any editor has real text or attached media. Drives both nav guards
   // below so we only warn when there's actual unsaved work — not on an empty composer.
@@ -425,13 +495,150 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         </div>
       ),
     });
-  }, [fetch, modal, toaster, t]);
+  }, [fetch, modal, toaster, t, colorize]);
+
+  const fixPreflightFinding = useCallback(
+    (finding: PreflightFinding) => {
+      const selected = selectedIntegrations.find(
+        (item) => item.integration.id === finding.integrationId
+      );
+      if (!selected) {
+        return;
+      }
+
+      if (
+        finding.code === 'invalid_settings' ||
+        finding.code === 'first_comment_unsupported'
+      ) {
+        selected.ref?.current?.fix(finding.field);
+        return;
+      }
+
+      const hasOverride = internal.some(
+        (item) => item.integration.id === finding.integrationId
+      );
+      const target = hasOverride ? finding.integrationId : 'global';
+      const values = hasOverride
+        ? internal.find((item) => item.integration.id === finding.integrationId)
+            ?.integrationValue || []
+        : global;
+      setCurrent(target);
+
+      const openMediaSettings = (
+        valueIndex: number,
+        mediaIndex: number,
+        focusAltText: boolean
+      ) => {
+        const media = values[valueIndex]?.media?.[mediaIndex];
+        if (!media) return;
+        modal.openModal({
+          title: t('media_settings', 'Media Settings'),
+          children: (close) => (
+            <MediaComponentInner
+              media={media as any}
+              focusAltText={focusAltText}
+              onClose={close}
+              onSelect={(selectedValue) => {
+                const latest = useLaunchStore.getState();
+                const latestValues = hasOverride
+                  ? latest.internal.find(
+                      (item) => item.integration.id === finding.integrationId
+                    )?.integrationValue || []
+                  : latest.global;
+                const nextMedia = (latestValues[valueIndex]?.media || []).map(
+                  (item, index) =>
+                    index === mediaIndex ? { ...item, ...selectedValue } : item
+                );
+                if (hasOverride) {
+                  setInternalValueMedia(
+                    finding.integrationId,
+                    valueIndex,
+                    nextMedia
+                  );
+                } else {
+                  setGlobalValueMedia(valueIndex, nextMedia);
+                }
+              }}
+            />
+          ),
+        });
+      };
+
+      if (finding.code === 'media_invalid') {
+        const mediaLocations = values.flatMap((value, valueIndex) =>
+          (value.media || []).map((_, mediaIndex) => ({ valueIndex, mediaIndex }))
+        );
+        if (mediaLocations.length === 1) {
+          openMediaSettings(
+            mediaLocations[0].valueIndex,
+            mediaLocations[0].mediaIndex,
+            false
+          );
+        } else {
+          setTimeout(() => {
+            document
+              .querySelector('#social-content')
+              ?.querySelector<HTMLElement>('[data-composer-media-list]')
+              ?.focus();
+          }, 0);
+        }
+        return;
+      }
+      if (finding.field === 'alt') {
+        const valueIndex = values.findIndex((item) =>
+          item.media?.some((media: any) => !media.alt)
+        );
+        const mediaIndex =
+          valueIndex < 0
+            ? -1
+            : values[valueIndex].media?.findIndex((media: any) => !media.alt) ??
+              -1;
+        if (valueIndex >= 0 && mediaIndex >= 0) {
+          openMediaSettings(valueIndex, mediaIndex, true);
+        }
+        return;
+      }
+
+      setTimeout(() => {
+        const root = document.querySelector('#social-content');
+        if (finding.code === 'media_required') {
+          root
+            ?.querySelector<HTMLButtonElement>('[data-composer-media-picker]')
+            ?.click();
+          return;
+        }
+        if (finding.code === 'too_many_media') {
+          root
+            ?.querySelector<HTMLElement>('[data-composer-media-remove]')
+            ?.focus();
+          return;
+        }
+        root
+          ?.querySelector<HTMLElement>(
+            '[data-composer-content] [contenteditable="true"]'
+          )
+          ?.focus();
+      }, 0);
+    },
+    [
+      global,
+      internal,
+      selectedIntegrations,
+      setCurrent,
+      setGlobalValueMedia,
+      setInternalValueMedia,
+      modal,
+      t,
+    ]
+  );
 
   const schedule = useCallback(
-    (type: 'draft' | 'now' | 'schedule' | 'update', skipPreflight = false) => async () => {
+    (type: SubmitType) => async () => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+      runInlinePreflight.cancel();
+      inlinePreflightController.current?.abort();
       if (
         (type === 'now' || type === 'schedule') &&
         (existingData?.posts?.[0]?.state === 'PUBLISHED' ||
@@ -494,83 +701,31 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         setDate(effectiveDate);
       }
 
-      // 2J: Run preflight check for schedule/now (skip for draft, and when the
-      // user already reviewed the panel and clicked Proceed → skipPreflight).
-      if ((type === 'schedule' || type === 'now') && !skipPreflight) {
-        const allValues = await ref.current.getAllValues();
-        const group = existingData.group || makeId(10);
-        const posts = allValues.map((post: any) => ({
-          integration: { id: post.id },
-          group,
-          // `__type` discriminates the per-provider settings on the server;
-          // getAllValues returns `identifier` per post.
-          settings: { ...colorize(post.settings), __type: post.identifier },
-          value: post.values.map((value: any) => ({
-            ...(value.id ? { id: value.id } : {}),
-            content: value.content,
-            delay: value.delay || 0,
-            image: (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id, path, alt, thumbnail, thumbnailTimestamp,
-              })
-            ) || [],
-          })),
-        }));
-
-        const preflightResult = await runPreflight({ type, posts, date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss') });
-
-        if (
-          preflightResult &&
-          (preflightResult.blocking.length > 0 ||
-            preflightResult.results.some((r) => r.warnings?.length))
-        ) {
-          setShowPreflight(true);
-          setPendingScheduleType(type);
-          setPreflightData(preflightResult);
+      // Pull the local values to build the payload, but rely on the server
+      // (`/posts/valid`) for the actual validation — checkValidity now lives
+      // server-side so it can't be bypassed.
+      const posts = await buildPosts(type);
+      if (type === 'schedule' || type === 'now') {
+        const preflightResult = await runPreflight({
+          type,
+          posts,
+          date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
+        });
+        if (preflightResult?.blocking.length) {
+          setPreflightExpanded(true);
           setLoading(false);
           return;
         }
       }
 
-      // Pull the local values to build the payload, but rely on the server
-      // (`/posts/valid`) for the actual validation — checkValidity now lives
-      // server-side so it can't be bypassed.
-      const allValues = await ref.current.getAllValues();
-
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
-
-      const group = existingData.group || makeId(10);
-
-      const posts = allValues.map((post: any) => ({
-        integration: {
-          id: post.id,
-        },
-        group,
-        // Per-post `type` mirrors the submit mode. Required for drafts: create.post.dto skips
-        // per-provider settings validation only when the POST's own `type === 'draft'`
-        // (@ValidateIf on Post.settings) — without it, a draft with X/provider settings is
-        // rejected by forbidNonWhitelisted and silently fails to save (data loss).
-        ...(type === 'draft' ? { type: 'draft' } : {}),
-        // `__type` discriminates the per-provider settings on the server;
-        // getAllValues returns `identifier` per post.
-        settings: { ...colorize(post.settings), __type: post.identifier },
-        value: post.values.map((value: any) => ({
-          ...(value.id ? { id: value.id } : {}),
-          content: value.content,
-          delay: value.delay || 0,
-          image:
-            (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id,
-                path,
-                alt,
-                thumbnail,
-                thumbnailTimestamp,
-              })
-            ) || [],
-        })),
-      }));
+      const platformForValidation = (item: any) => {
+        const integration = integrationById(item.id)?.integration;
+        return integration?.identifier
+          ? getChannelPlatformName(integration)
+          : capitalize(item.identifier.split('-')[0]);
+      };
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -596,7 +751,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
         for (const item of notEnoughChars) {
           toaster.show(
-            `${capitalize(item.identifier.split('-')[0])} (${item.name}):` +
+            `${platformForValidation(item)} (${item.name}):` +
               ' ' +
               t(
                 'post_needs_content_or_image',
@@ -613,7 +768,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           for (const item of checkAllValid) {
             if (item.valid === false) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.settingsError ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`,
@@ -621,20 +776,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'fix');
               setLoading(false);
-              setShowSettings(true);
               return;
             }
 
             if (item.errors !== true) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.errors
                 }`,
                 'warning'
               );
               focus(item.id, 'preview');
               setLoading(false);
-              setShowSettings(false);
               return;
             }
 
@@ -643,7 +796,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 t(
                   'post_name_identifier_too_long',
                   '{{name}} ({{identifier}}) post is too long, please fix it',
-                  { name: item.name, identifier: item.identifier }
+                  {
+                    name: platformForValidation(item),
+                    identifier: item.name,
+                  }
                 ),
                 'warning'
               );
@@ -735,7 +891,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       }
     },
     [
-      ref,
       repeater,
       tags,
       date,
@@ -750,6 +905,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       fetch,
       modal,
       mutate,
+      buildPosts,
+      runInlinePreflight,
       runPreflight,
       selectedIntegrations,
       t,
@@ -803,11 +960,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             </div>
             <div className="flex-1 flex flex-col gap-[16px] min-h-0">
-              <div
-                className={clsx('flex-1 relative', showSettings && 'hidden')}
-              >
+              <div className="flex-1 relative">
                 <div
                   id="social-content"
+                  ref={socialContentRef}
                   className="gap-[12px] md:gap-[32px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] ps-[20px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
                 >
                   {/* Two groups, reordered below 2xl: the destination pickers
@@ -821,7 +977,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
                       <div className="flex min-w-0">
-                        <PicksSocialsComponent toolTip={true} />
+                        {existingData.integration && (
+                          <PicksSocialsComponent toolTip={true} />
+                        )}
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
                     </div>
@@ -892,62 +1050,86 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
-                    <div>{!existingData.integration && <SelectCurrent />}</div>
-                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
-                      {!hide && <EditorWrapper totalPosts={1} value="" />}
-                    </div>
-                    <div
-                      id="social-empty"
-                      className={clsx(
-                        'pb-[16px]'
-                        // current !== 'global' && 'hidden'
+                    <div className="relative">
+                      {!existingData.integration && (
+                        <>
+                          <SelectCurrent
+                            onEditChannels={() =>
+                              handleChannelPickerOpenChange(true)
+                            }
+                          />
+                          <PicksSocialsComponent
+                            toolTip={true}
+                            open={channelPickerOpen}
+                            onOpenChange={handleChannelPickerOpenChange}
+                            hideTrigger
+                            forcePanel
+                          />
+                        </>
                       )}
+                    </div>
+                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
+                      <EditorWrapper totalPosts={1} value="" />
+                    </div>
+                    {preflightData && (
+                      <PreflightPanel
+                        data={preflightData}
+                        expanded={preflightExpanded}
+                        onToggle={() => setPreflightExpanded((value) => !value)}
+                        onFix={fixPreflightFinding}
+                      />
+                    )}
+                    {current === 'global' && invalidIntegrations.length > 0 && (
+                      <section
+                        aria-label={t(
+                          'channels_needing_details',
+                          'Channels needing details'
+                        )}
+                        className="flex flex-col gap-[8px] rounded-[12px] border border-newTableBorder bg-newSettings p-[12px]"
+                      >
+                        <h2 className="text-[14px] font-[600] text-textColor">
+                          {t(
+                            'channels_needing_details',
+                            'Channels needing details'
+                          )}
+                        </h2>
+                        {invalidIntegrations.map(({ integration }) => {
+                          const count =
+                            providerValidation[integration.id]?.errors.length || 1;
+                          const platform = getChannelPlatformName(integration);
+                          return (
+                            <Button
+                              key={integration.id}
+                              secondary
+                              className="w-full justify-start px-[12px]"
+                              innerClassName="justify-start gap-[10px]"
+                              onClick={() => setCurrent(integration.id)}
+                            >
+                              <span aria-hidden="true" className="flex shrink-0">
+                                <PlatformIcon
+                                  identifier={integration.identifier}
+                                  name={platform}
+                                  size={20}
+                                  rounded
+                                />
+                              </span>
+                              <span>
+                                {t(
+                                  'platform_needs_details',
+                                  '{{platform}} needs {{count}} details',
+                                  { platform, count }
+                                )}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                      </section>
+                    )}
+                    <div
+                      id="social-settings"
+                      className="flex flex-col gap-[12px] text-[14px] text-textColor"
                     />
                   </div>
-                </div>
-              </div>
-              <div
-                id="wrapper-settings"
-                className={clsx(
-                  'pb-[20px] px-[20px] select-none',
-                  showSettings && 'flex-1 flex pt-[20px]',
-                  current === 'global' && 'hidden'
-                )}
-              >
-                <div className="flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings">
-                  <div
-                    onClick={() => setShowSettings(!showSettings)}
-                    className={clsx(
-                      'bg-[#2B5CD3] rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px]',
-                      showSettings ? 'rounded-b-none!' : ''
-                    )}
-                  >
-                    <div className="flex-1 text-[14px] font-[600] text-white">
-                      {currentIntegrationText}
-                    </div>
-                    <div>
-                      <ChevronDownIcon
-                        rotated={showSettings}
-                        className="text-white"
-                      />
-                    </div>
-                  </div>
-                  <div
-                    className={clsx(
-                      !showSettings ? 'hidden' : 'flex-1',
-                      'text-[14px] text-textColor font-[500] relative'
-                    )}
-                  >
-                    <div className="absolute left-0 top-0 w-full h-full flex flex-col overflow-x-hidden overflow-y-auto scrollbar scrollbar-thumb-newBgColorInner scrollbar-track-newColColor">
-                      <div
-                        id="social-settings"
-                        className="flex flex-col gap-[20px] bg-newBgColor"
-                      />
-                    </div>
-                  </div>
-                  <style>
-                    {`#social-settings [data-id="${current}"] {display: block !important;}`}
-                  </style>
                 </div>
               </div>
             </div>
@@ -1175,29 +1357,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
         </div>
       </div>
-      {showPreflight && preflightData && (
-        <PreflightPanel
-          results={preflightData.results}
-          blocking={preflightData.blocking}
-          passed={preflightData.passed}
-          onClose={() => {
-            setShowPreflight(false);
-            setPreflightData(null);
-            setLoading(false);
-          }}
-          onProceed={() => {
-            setShowPreflight(false);
-            setPreflightData(null);
-            const pending = pendingScheduleType;
-            setPendingScheduleType(null);
-            // 3.13: skipPreflight=true so we don't re-run preflight and re-open
-            // the panel (which would loop) — proceed straight to submit.
-            if (pending) {
-              schedule(pending, true)();
-            }
-          }}
-        />
-      )}
       {aiActive &&
         assistantOpen &&
         createPortal(

@@ -78,6 +78,8 @@ import {
   DelayIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { Button } from '@postmill-ai/react/form/button';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 
@@ -382,37 +384,6 @@ export const EditorWrapper: FC<{
           <div className="absolute w-full h-full left-0 top-0 bg-newBackdrop opacity-60 z-100 rounded-[12px]" />
         </>
       )}
-      {!canEdit && !isCreateSet && (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              setMountKey((k) => k + 1);
-              addRemoveInternal(current);
-            }}
-            className="text-center absolute w-full h-full p-[20px] left-0 top-0 items-center justify-center flex z-101 flex-col gap-[16px]"
-          >
-            <div>
-              <div className="w-[54px] h-[54px] rounded-full absolute z-101 flex justify-center items-center">
-                <LockIcon />
-              </div>
-              <div className="w-[54px] h-[54px] rounded-full bg-newSettings opacity-80" />
-            </div>
-            <div className="text-[14px] font-[600] text-textColor">
-              {t(
-                'click_to_exit_global_editing',
-                'Click this button to exit global editing and customize the post for this channel'
-              )}
-            </div>
-            <div>
-              <div className="text-textColor rounded-[8px] h-[44px] px-[20px] bg-btnPrimary flex justify-center items-center">
-                {t('edit_content', 'Edit content')}
-              </div>
-            </div>
-          </button>
-          <div className="absolute w-full h-full left-0 top-0 bg-newBackdrop opacity-60 z-100 rounded-[12px]" />
-        </>
-      )}
       {items.map((g, index) => (
         <div
           key={g.id}
@@ -420,9 +391,9 @@ export const EditorWrapper: FC<{
             'relative flex flex-col gap-[20px] flex-1 min-w-0 bg-newSettings',
             index === 0 && 'rounded-t-[12px]',
             (index === items.length - 1 || !comments) && 'rounded-b-[12px]',
-            !canEdit && !isCreateSet && 'blur-s',
-            ((!canEdit && index > 0) || (!comments && index > 0)) && 'hidden'
+            !comments && index > 0 && 'hidden'
           )}
+          inert={!canEdit || undefined}
         >
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
@@ -444,7 +415,7 @@ export const EditorWrapper: FC<{
                 value={g.content}
                 pictures={g.media}
                 setImages={changeImages(index)}
-                autoComplete={canEdit}
+                editable={canEdit}
                 validateChars={true}
                 identifier={internalFromAll?.identifier || 'global'}
                 totalChars={totalChars}
@@ -522,6 +493,27 @@ export const EditorWrapper: FC<{
           </div>
         </div>
       ))}
+      {!canEdit && !isCreateSet && (
+        <div className="flex flex-wrap items-center justify-between gap-[8px] text-[13px] text-newTableText">
+          <span>
+            {t(
+              'using_same_text_as_all_channels',
+              'Using the same text as All channels'
+            )}
+          </span>
+          <Button
+            secondary
+            className="h-[32px] px-[12px] text-[13px]"
+            onClick={() => addRemoveInternal(current)}
+          >
+            {t('customize_for_platform', 'Customize for {{platform}}', {
+              platform: internalFromAll
+                ? getChannelPlatformName(internalFromAll)
+                : '',
+            })}
+          </Button>
+        </div>
+      )}
       </div>
     </Fragment>
   );
@@ -537,7 +529,7 @@ export const Editor: FC<{
   onChange: (value: string) => void;
   setImages?: (value: any[]) => void;
   appendImages?: (value: any[]) => void;
-  autoComplete?: boolean;
+  editable?: boolean;
   validateChars?: boolean;
   comments: boolean | 'no-media';
   identifier?: string;
@@ -740,6 +732,7 @@ export const Editor: FC<{
               <OnlyEditor
                 value={props.value}
                 editorType={editorType}
+                editable={props.editable ?? true}
                 onChange={props.onChange}
                 paste={paste}
                 ref={editorRef}
@@ -914,10 +907,11 @@ export const OnlyEditor = forwardRef<
   {
     editorType: 'none' | 'normal' | 'markdown' | 'html';
     value: string;
+    editable: boolean;
     onChange: (value: string) => void;
     paste?: (event: ClipboardEvent | File[]) => void;
   }
->(({ editorType, value, onChange, paste }, ref) => {
+>(({ editorType, value, editable, onChange, paste }, ref) => {
   const t = useT();
   const fetch = useFetch();
 
@@ -1087,6 +1081,7 @@ export const OnlyEditor = forwardRef<
       }),
     ],
     content: value || '',
+    editable,
     shouldRerenderOnTransaction: true,
     immediatelyRender: false,
     editorProps: {
@@ -1101,6 +1096,10 @@ export const OnlyEditor = forwardRef<
     },
   });
 
+  useEffect(() => {
+    editor?.setEditable(editable);
+  }, [editor, editable]);
+
   // Owns the debounce + request for the ghost text the extension renders.
   useGhostCompletion(editor);
 
@@ -1108,6 +1107,6 @@ export const OnlyEditor = forwardRef<
     editor,
   }));
 
-  return <EditorContent editor={editor} />;
+  return <EditorContent editor={editor} data-composer-content />;
 });
 OnlyEditor.displayName = 'OnlyEditor';

@@ -34,6 +34,7 @@ import {
   PROVIDER_CAPABILITIES,
   ProviderCapability,
 } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
+import { getSocialProviderDisplayName } from '@postmill-ai/nestjs-libraries/integrations/social/provider-display-name';
 
 @Injectable()
 export class IntegrationManager {
@@ -484,6 +485,10 @@ export class IntegrationManager {
               stripLinks: !!findIntegration?.stripLinks?.(),
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
+              providerName: getSocialProviderDisplayName(
+                findIntegration,
+                p.providerIdentifier
+              ),
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
               isCustomFields: !!findIntegration.customFields,
