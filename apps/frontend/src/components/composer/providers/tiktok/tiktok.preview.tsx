@@ -64,22 +64,32 @@ export const TiktokPreview: FC<{
 
     return { text: finalValue, images: p.image };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
   return (
     <div className="p-[15px] absolute left-0 top-0 w-full h-full flex justify-center bg-newBgColorInner">
       <div className="relative">
-        <SliderComponent
-          list={renderContent?.[0]?.images.map((image, index) => (
-            <a
-              key={`image_${index}`}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
-          ))}
-          className="h-full bg-black aspect-[calc(9/16)] rounded-[3px] overflow-hidden"
-        />
+        <div
+          className={designFormat ? 'h-full' : 'contents'}
+          style={designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : undefined}
+        >
+          <SliderComponent
+            list={renderContent?.[0]?.images.map((image, index) => (
+              <a
+                key={`image_${index}`}
+                className={image.designFormat ? 'block h-full w-full' : 'flex-1'}
+                href={mediaDir.set(image.path)}
+                target="_blank"
+              >
+                <VideoOrImage
+                  autoplay={true}
+                  isContain={!!image.designFormat}
+                  src={mediaDir.set(image.path)}
+                />
+              </a>
+            ))}
+            className={designFormat ? 'h-full bg-black rounded-[3px] overflow-hidden' : 'h-full bg-black aspect-[calc(9/16)] rounded-[3px] overflow-hidden'}
+          />
+        </div>
         <div className="absolute pointer-events-none w-full h-full start-0 top-0 px-[12px] py-[25px] justify-end items-start text-white flex flex-col">
           <div className="text-[14px] font-[500]">@{integration?.name}</div>
           <SafeContent

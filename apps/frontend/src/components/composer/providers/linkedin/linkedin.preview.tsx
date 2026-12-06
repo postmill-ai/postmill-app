@@ -335,11 +335,16 @@ export const LinkedinPreview: FC<{
           {renderContent?.[0]?.images.map((image) => (
             <a
               key={image.id}
-              className="flex-1"
+              className={image.designFormat ? 'h-full shrink-0' : 'flex-1'}
+              style={image.designFormat ? { aspectRatio: `${image.designFormat.width}/${image.designFormat.height}` } : undefined}
               href={mediaDir.set(image.path)}
               target="_blank"
             >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
+              <VideoOrImage
+                autoplay={true}
+                isContain={!!image.designFormat}
+                src={mediaDir.set(image.path)}
+              />
             </a>
           ))}
         </div>

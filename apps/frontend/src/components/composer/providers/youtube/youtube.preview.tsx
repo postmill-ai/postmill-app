@@ -53,18 +53,23 @@ export const YoutubePreview: FC<{
 
     return { text: finalValue, images: p.image };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
 
   return (
     <div className="absolute left-0 top-0 gap-[12px] w-full h-full flex flex-col p-[16px] bg-bgYoutube">
       <div
-        style={{ background: 'url(/no-video-youtube.png)' }}
-        className="bg-cover! w-full aspect-[calc(16/9)] rounded-[4px] overflow-hidden"
+        style={{
+          background: 'url(/no-video-youtube.png)',
+          ...(designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : {}),
+        }}
+        className={designFormat ? 'bg-cover! w-full rounded-[4px] overflow-hidden' : 'bg-cover! w-full aspect-[calc(16/9)] rounded-[4px] overflow-hidden'}
       >
         {!!renderContent?.[0]?.images?.[0]?.path && (
           <VideoOrImage
-            imageClassName="w-full aspect-[calc(16/9)]"
+            imageClassName={designFormat ? 'w-full' : 'w-full aspect-[calc(16/9)]'}
             videoClassName="w-full aspect-[calc(16/9)] bg-black"
             autoplay={true}
+            isContain={!!designFormat}
             src={mediaDir.set(renderContent?.[0]?.images?.[0]?.path || '')}
           />
         )}
