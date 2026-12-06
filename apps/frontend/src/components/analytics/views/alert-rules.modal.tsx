@@ -14,6 +14,7 @@ import {
 } from '../hooks/useAlertRules';
 import { CANONICAL_METRICS } from '../utils';
 import { TabSkeleton, ErrorState } from '../kit/states';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 
 const SELECT_CLS =
   'px-[10px] py-[7px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[13px] outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60';
@@ -51,7 +52,13 @@ export const AlertRulesModal: FC = () => {
 
   const channelName = (id: string | null) => {
     if (!id) return t('alert_any_channel', 'Any channel');
-    return integrations.find((i) => i.id === id)?.name || id;
+    const channel = integrations.find((i) => i.id === id);
+    return channel
+      ? formatChannelCompactLabel({
+          providerName: channel.providerName,
+          accountName: channel.name,
+        })
+      : t('unavailable_platform', 'Unavailable platform');
   };
   const metricLabel = (metric: string) => {
     const found = CANONICAL_METRICS.find((m) => m.key === metric);
@@ -203,7 +210,10 @@ export const AlertRulesModal: FC = () => {
               <option value="">{t('alert_any_channel', 'Any channel')}</option>
               {integrations.map((i) => (
                 <option key={i.id} value={i.id}>
-                  {i.name}
+                  {formatChannelCompactLabel({
+                    providerName: i.providerName,
+                    accountName: i.name,
+                  })}
                 </option>
               ))}
             </select>

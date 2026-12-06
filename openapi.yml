@@ -10329,12 +10329,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10465,6 +10459,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -10514,6 +10512,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
     delete:

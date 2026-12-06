@@ -27,6 +27,7 @@ const makeIntegrations = (count: number) =>
     id: `int-${i}`,
     name: `Channel ${i + 1}`,
     identifier: i < 2 ? 'twitter' : i < 4 ? 'linkedin' : 'facebook',
+    providerName: i < 2 ? 'X' : i < 4 ? 'LinkedIn Page' : 'Facebook',
     picture: '/pic.png',
     inBetweenSteps: false,
     disabled: false,
@@ -73,6 +74,18 @@ describe('PicksSocialsComponent', () => {
     const search = screen.getByPlaceholderText(/search channels/i);
     fireEvent.change(search, { target: { value: 'Channel 1' } });
     expect(screen.getAllByRole('option').length).toBe(1);
+  });
+
+  it('filters by platform name without showing raw group identifiers', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    fireEvent.change(screen.getByPlaceholderText(/search channels/i), {
+      target: { value: 'LinkedIn Page' },
+    });
+
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(screen.getAllByText('LinkedIn Page').length).toBeGreaterThan(0);
+    expect(screen.queryByText('linkedin')).toBeNull();
   });
 
   it('toggles selection via checkboxes and calls store action', () => {

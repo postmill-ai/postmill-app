@@ -7,6 +7,7 @@ import { heatmapColor } from '../kit/palette';
 import { TabSkeleton, EmptyState } from '../kit/states';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 
 interface BestTimeTabProps {
   integrations?: string[];
@@ -76,7 +77,10 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
             <option value="">{t('best_time_all_channels', 'All channels')}</option>
             {channelOptions.map((i) => (
               <option key={i.id} value={i.id}>
-                {i.name}
+                {formatChannelCompactLabel({
+                  providerName: i.providerName,
+                  accountName: i.name,
+                })}
               </option>
             ))}
           </select>

@@ -9,9 +9,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// ChannelAvatar pulls in provider-icon assets; stub to keep the row render lean.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => <div data-testid="channel-avatar">{name}</div>,
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
+  ),
 }));
 
 const mockUseHealth = vi.fn();
@@ -63,6 +64,7 @@ describe('HealthSection', () => {
           integrationId: 'a',
           name: 'Insta',
           identifier: 'instagram',
+          providerName: 'Instagram',
           picture: null,
           supportsAnalytics: true,
           lastSnapshotDate: '2026-07-01',
@@ -73,6 +75,7 @@ describe('HealthSection', () => {
           integrationId: 'b',
           name: 'My Discord',
           identifier: 'discord',
+          providerName: 'Discord',
           picture: null,
           supportsAnalytics: false,
           lastSnapshotDate: null,
@@ -83,6 +86,7 @@ describe('HealthSection', () => {
           integrationId: 'c',
           name: 'Fresh X',
           identifier: 'x',
+          providerName: 'X',
           picture: null,
           supportsAnalytics: true,
           lastSnapshotDate: null,

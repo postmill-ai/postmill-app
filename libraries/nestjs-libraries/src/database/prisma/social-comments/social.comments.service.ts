@@ -826,7 +826,28 @@ Return valid JSON matching the requested schema.`,
   }
 
   async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
-    return this._socialCommentsRepository.getInbox(orgId, userId, filters);
+    const inbox = await this._socialCommentsRepository.getInbox(
+      orgId,
+      userId,
+      filters
+    );
+    return {
+      ...inbox,
+      comments: inbox.comments.map((comment) => ({
+        ...comment,
+        post: comment.post?.integration
+          ? {
+              ...comment.post,
+              integration: {
+                ...comment.post.integration,
+                providerName: this._integrationManager.getSocialProviderName(
+                  comment.post.integration.providerIdentifier
+                ),
+              },
+            }
+          : comment.post,
+      })),
+    };
   }
 
   // ── Comment-sweep passthroughs (used by CommentsActivity, D1) ──

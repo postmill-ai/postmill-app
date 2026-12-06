@@ -18,6 +18,7 @@ import { DerivedMetricTiles } from '../kit/derived-metrics';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { NarrateModal } from './narrate.modal';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 
 interface OverviewTabProps {
   data?: OverviewResponse;
@@ -109,7 +110,8 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   const breakdownData = useMemo(() => {
     if (!data?.breakdown?.byPlatform?.length) return [];
     return data.breakdown.byPlatform.map((b) => ({
-      label: b.identifier,
+      key: b.identifier,
+      label: b.providerName || 'Unavailable platform',
       value: b.value,
     }));
   }, [data]);
@@ -121,8 +123,18 @@ export const OverviewTab: FC<OverviewTabProps> = ({
         values: [] as number[],
         integrationIds: [] as string[],
       };
+    const platformCounts = new Map<string, number>();
+    for (const channel of data.byChannel) {
+      const providerName = channel.providerName || 'Unavailable platform';
+      platformCounts.set(providerName, (platformCounts.get(providerName) || 0) + 1);
+    }
     return {
-      labels: data.byChannel.map((c) => c.name),
+      labels: data.byChannel.map((c) =>
+        formatChannelCompactLabel(
+          { providerName: c.providerName, accountName: c.name },
+          (platformCounts.get(c.providerName || 'Unavailable platform') || 0) > 1
+        )
+      ),
       values: data.byChannel.map((c) => {
         if (!c.kpis?.length) return 0;
         return c.kpis[0]?.total || 0;

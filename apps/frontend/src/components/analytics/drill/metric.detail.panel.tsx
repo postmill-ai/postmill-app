@@ -5,7 +5,7 @@ import { MetricDetailResponse } from '../utils';
 import { AreaChart } from '../charts/area.chart';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface MetricDetailPanelProps {
@@ -69,8 +69,13 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
               <div className="space-y-[6px]">
                 {data.byChannel.map((ch) => (
                   <div key={ch.integrationId} className="flex items-center gap-[10px] px-[12px] py-[8px] bg-newTableHeader rounded-[8px]">
-                    <ChannelAvatar src={ch.picture} name={ch.name} identifier={ch.identifier} size={24} className="rounded-[6px] object-cover" />
-                    <span className="flex-1 text-[13px] truncate">{ch.name}</span>
+                    <ChannelIdentity
+                      identifier={ch.identifier}
+                      providerName={ch.providerName}
+                      accountName={ch.name}
+                      size={24}
+                      className="flex-1"
+                    />
                     <span className="text-[14px] font-semibold tabular-nums">
                       {new Intl.NumberFormat().format(Math.round(ch.value || 0))}
                     </span>
@@ -87,8 +92,16 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                 {data.topPosts.slice(0, 5).map((post) => (
                   <div key={post.postId} className="px-[12px] py-[8px] bg-newTableHeader rounded-[8px]">
                     <div className="text-[13px] truncate">{post.content}</div>
-                    <div className="text-[11px] text-newTableText mt-[4px]">
-                      {post.integration.name} · {new Intl.NumberFormat().format(Math.round(post.metrics[data.metric] || 0))}
+                    <div className="text-[11px] text-newTableText mt-[4px] flex items-center gap-[4px]">
+                      <ChannelIdentity
+                        variant="compact"
+                        identifier={post.integration.identifier}
+                        providerName={post.integration.providerName}
+                        accountName={post.integration.name}
+                        size={14}
+                      />
+                      <span>·</span>
+                      {new Intl.NumberFormat().format(Math.round(post.metrics[data.metric] || 0))}
                     </div>
                   </div>
                 ))}
@@ -102,7 +115,13 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                 <h4 className="text-[13px] font-medium text-(--positive,#32d583) mb-[6px]">{t('biggest_movers_up', 'Biggest Movers ↑')}</h4>
                 {data.movers.up.slice(0, 3).map((m) => (
                   <div key={m.integrationId} className="text-[12px] py-[4px] flex justify-between">
-                    <span className="truncate">{m.name}</span>
+                    <ChannelIdentity
+                      variant="compact"
+                      identifier={m.identifier}
+                      providerName={m.providerName}
+                      accountName={m.name}
+                      size={14}
+                    />
                     <span className="tabular-nums font-medium">+{m.change.toFixed(1)}%</span>
                   </div>
                 ))}
@@ -111,7 +130,13 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                 <h4 className="text-[13px] font-medium text-(--negative,#f97066) mb-[6px]">{t('biggest_movers_down', 'Biggest Movers ↓')}</h4>
                 {data.movers.down.slice(0, 3).map((m) => (
                   <div key={m.integrationId} className="text-[12px] py-[4px] flex justify-between">
-                    <span className="truncate">{m.name}</span>
+                    <ChannelIdentity
+                      variant="compact"
+                      identifier={m.identifier}
+                      providerName={m.providerName}
+                      accountName={m.name}
+                      size={14}
+                    />
                     <span className="tabular-nums font-medium">{m.change.toFixed(1)}%</span>
                   </div>
                 ))}
