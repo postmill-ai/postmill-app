@@ -580,11 +580,11 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
+    const lower = await render(doc([text({ text: 'ß', fontSize: 40 })]));
     const upper = await render(
-      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
+      doc([text({ text: 'ß', fontSize: 40, textTransform: 'uppercase' })])
     );
-    // Same string, wider ink once uppercased.
+    // Uppercasing expands ß to SS, so the ink is wider even in a monospace fallback font.
     const l = lower.inkBox()!;
     const u = upper.inkBox()!;
     expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
