@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import dayjs from 'dayjs';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
 
@@ -62,5 +62,129 @@ describe('convertLiveToSnapshots (R4.1)', () => {
     // instead of adding a second same-day row.
     expect(dayjs(rows[0].date).format('HH:mm:ss')).toBe('00:00:00');
     expect(dayjs(rows[0].date).isSame(dayjs('2026-01-15'), 'day')).toBe(true);
+  });
+});
+
+describe('tryLiveFallback', () => {
+  const from = new Date('2026-01-01T00:00:00.000Z');
+  const to = new Date('2026-01-03T23:59:59.999Z');
+  const org = { id: 'org-1' } as any;
+  const dbIntegrations = [
+    { id: 'i1', providerIdentifier: 'instagram' },
+    { id: 'i2', providerIdentifier: 'tiktok' },
+  ];
+  const persisted = [
+    {
+      integrationId: 'i1',
+      metric: 'likes',
+      value: 4,
+      date: new Date('2026-01-02T00:00:00.000Z'),
+    },
+    {
+      integrationId: 'i1',
+      metric: 'likes',
+      value: 6,
+      date: new Date('2026-01-03T00:00:00.000Z'),
+    },
+    {
+      integrationId: 'i2',
+      metric: 'likes',
+      value: 8,
+      date: new Date('2026-01-02T00:00:00.000Z'),
+    },
+  ];
+
+  const build = (checkAnalytics: ReturnType<typeof vi.fn>) =>
+    new AnalyticsLiveFallbackService(
+      null as any,
+      {
+        getSocialIntegrationUnchecked: vi.fn(() => ({ analytics: vi.fn() })),
+      } as any,
+      { checkAnalytics } as any
+    );
+
+  it('overlays live rows per integration and retains failed-channel snapshots', async () => {
+    const checkAnalytics = vi.fn(async (_org: any, integrationId: string) => {
+      if (integrationId === 'i2') throw new Error('provider unavailable');
+      return [
+        {
+          label: 'Likes',
+          data: [{ date: '2026-01-02T13:45:12.000Z', total: 10 }],
+        },
+      ];
+    });
+    const service = build(checkAnalytics);
+
+    const result = await service.tryLiveFallback(
+      persisted,
+      org,
+      ['i1', 'i2'],
+      dbIntegrations,
+      from,
+      to
+    );
+
+    expect(result.fallbackIntegrationIds).toEqual(['i1', 'i2']);
+    expect(result.failedIntegrationIds).toEqual(['i2']);
+    expect(result.snapshots).toHaveLength(3);
+    expect(result.snapshots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ integrationId: 'i1', value: 10 }),
+        expect.objectContaining({ integrationId: 'i1', value: 6 }),
+        expect.objectContaining({ integrationId: 'i2', value: 8 }),
+      ])
+    );
+    expect(result.snapshots).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ integrationId: 'i1', value: 4 }),
+      ])
+    );
+  });
+
+  it('keeps persisted rows when a successful provider response is empty', async () => {
+    const service = build(vi.fn().mockResolvedValue([]));
+
+    const result = await service.tryLiveFallback(
+      persisted,
+      org,
+      ['i1'],
+      dbIntegrations,
+      from,
+      to
+    );
+
+    expect(result.snapshots).toEqual(persisted);
+    expect(result.fallbackIntegrationIds).toEqual(['i1']);
+    expect(result.failedIntegrationIds).toEqual([]);
+  });
+
+  it('keeps provider fan-out capped at five', async () => {
+    let active = 0;
+    let maximumActive = 0;
+    const checkAnalytics = vi.fn(async () => {
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return [];
+    });
+    const service = build(checkAnalytics);
+    const integrationIds = Array.from({ length: 12 }, (_, index) => `i${index + 1}`);
+
+    await service.fetchLiveFallback(org, integrationIds, from, to);
+
+    expect(maximumActive).toBe(5);
+    expect(checkAnalytics).toHaveBeenCalledTimes(12);
+  });
+
+  it('reports malformed provider data as a failure instead of empty success', async () => {
+    const service = build(vi.fn().mockResolvedValue({ invalid: true }));
+
+    const result = await service.fetchLiveFallback(org, ['i1'], from, to);
+
+    expect(result).toEqual({
+      providerData: {},
+      failedIntegrationIds: ['i1'],
+    });
   });
 });

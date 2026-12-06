@@ -471,6 +471,7 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
       },
+      orderBy: { id: 'asc' },
     }).then((integrations) => integrations.map(decryptIntegrationTokens));
   }
 

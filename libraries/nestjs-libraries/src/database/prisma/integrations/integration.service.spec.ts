@@ -5,6 +5,22 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 
+const redis = vi.hoisted(() => {
+  const store = new Map<string, string>();
+  return {
+    store,
+    get: vi.fn(async (key: string) => store.get(key) ?? null),
+    set: vi.fn(async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+  };
+});
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: redis,
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
   inngest: { send: vi.fn() },
   isInngestEnabled: vi.fn().mockReturnValue(true),
@@ -191,6 +207,66 @@ describe('IntegrationService.refreshTokens', () => {
       'new-a',
       'new-r',
       3600
+    );
+  });
+});
+
+describe('IntegrationService.checkAnalytics', () => {
+  beforeEach(() => {
+    redis.store.clear();
+    vi.clearAllMocks();
+  });
+
+  it('does not cache a rejected provider fetch as empty and allows recovery', async () => {
+    const analytics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce([
+        { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+      ]);
+    const repository = {
+      getIntegrationById: vi.fn().mockResolvedValue({
+        id: 'i1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        type: 'social',
+        token: 'token',
+        tokenExpiration: null,
+        internalId: 'internal-1',
+      }),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn(() => ({ analytics })),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    const org = { id: 'org-1' } as any;
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'provider unavailable'
+    );
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(redis.store.size).toBe(0);
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual([
+      { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+    ]);
+    expect(analytics).toHaveBeenCalledTimes(2);
+    expect(redis.store.get('integration:org-1:i1:30')).toBe(
+      JSON.stringify([
+        { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+      ])
     );
   });
 });

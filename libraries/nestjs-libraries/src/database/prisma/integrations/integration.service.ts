@@ -576,7 +576,7 @@ export class IntegrationService {
         getIntegration
       );
       if (!data) {
-        return [];
+        throw new Error('Failed to refresh integration token');
       }
 
       const { accessToken } = data;
@@ -589,17 +589,7 @@ export class IntegrationService {
         }
       } else {
         await this.disconnectChannel(org.id, getIntegration);
-        // Negative cache: without it, every analytics view re-attempts the
-        // live token refresh (and re-disconnects) for this integration.
-        await ioRedis.set(
-          `integration:${org.id}:${integration}:${date}`,
-          JSON.stringify([]),
-          'EX',
-          !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
-            ? 60
-            : 600
-        );
-        return [];
+        throw new Error('Integration token refresh returned no access token');
       }
     }
 
@@ -645,17 +635,7 @@ export class IntegrationService {
             (e as any)?.message
           }`
         );
-        // Negative cache: the analytics live fallback calls this per dashboard
-        // view, so without it a persistently failing integration re-fires the
-        // full provider fan-out (incl. token refresh) on every view.
-        await ioRedis.set(
-          `integration:${org.id}:${integration}:${date}`,
-          JSON.stringify([]),
-          'EX',
-          !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
-            ? 60
-            : 600
-        );
+        throw e;
       }
     }
 
