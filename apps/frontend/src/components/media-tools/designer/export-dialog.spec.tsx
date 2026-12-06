@@ -310,8 +310,8 @@ describe('ExportDialog static export recovery', () => {
       fireEvent.change(select, { target: { value: 'pdf' } });
     }
     fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export 1 file' }));
     expect(await screen.findByText('Some exports need attention')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
@@ -508,5 +508,41 @@ describe('ExportDialog duplicate output names', () => {
       'Test - Custom_size_400x400_1.png',
       'Test - Custom_size_400x400_2.png',
     ]);
+  });
+
+  it('counts every selected page in the export actions', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: [{
+          ...state.doc.outputs[0],
+          pages: [{ id: 'page-two', children: [] }],
+        }],
+      },
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await screen.findByRole('img', { name: 'Output 1' });
+    expect(screen.getByRole('button', { name: 'Export 2 file' })).toBeTruthy();
+  });
+
+  it('counts one combined file when every selected output is a PDF', async () => {
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+    for (const select of screen.getAllByRole('combobox')) {
+      fireEvent.change(select, { target: { value: 'pdf' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    expect(await screen.findByRole('button', { name: 'Next: Export 1 file' })).toBeTruthy();
   });
 });
