@@ -3,6 +3,7 @@
 import React, { FC, useEffect, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { PanelRightCloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { AiPanel } from './panels/ai-panel';
 import { BrandPanel } from './panels/brand-panel';
 import { CanvasInspector } from './panels/canvas-inspector';
@@ -135,19 +136,21 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
           activeKey={activeTab}
           onSelect={(key) => onTabChange(key as WorkspaceTab)}
           variant="underline"
+          containerAware
           semantics="tabs"
           ariaLabel={t('designer_workspace_tabs', 'Workspace panels')}
           listAriaLabel={t('designer_workspace_tabs', 'Workspace panels')}
-          className="min-w-0 flex-1 border-b-0 [&_button]:px-[10px] [&_button]:text-[12px]"
+          className="min-w-0 flex-1 border-b-0 [&_button]:px-[8px] [&_button]:text-[12px]"
         />
         <button
           type="button"
           onClick={onClose}
-          aria-label={t('collapse_panel', 'Collapse panel')}
-          title={t('collapse_panel', 'Collapse panel')}
+          aria-label={t('hide_panel', 'Hide panel')}
+          data-tooltip-id="tooltip"
+          data-tooltip-content={t('hide_panel', 'Hide panel')}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm text-textColor/60 hover:bg-studioBorder/30 hover:text-textColor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
         >
-          <span className="inline-block rtl:rotate-180">›</span>
+          <PanelRightCloseIcon size={18} aria-hidden="true" className="rtl:rotate-180" />
         </button>
       </div>
 
