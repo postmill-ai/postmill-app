@@ -55,6 +55,14 @@ const initialPlatform = (identifier?: string) => {
   return identifier;
 };
 
+const platformLabel = (identifier: string) =>
+  platforms.find(([, value]) => value === identifier)?.[0] ||
+  identifier
+    .split('-')
+    .filter(Boolean)
+    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+    .join(' ');
+
 interface FirstCommentMoveResult {
   channels: string[];
 }
@@ -427,7 +435,7 @@ const HashtagsPopover: FC<HashtagsProps & { close: () => void }> = ({
             >
               {(platforms.some(([, value]) => value === selectedPlatform)
                 ? platforms
-                : [...platforms, [selectedPlatform, selectedPlatform] as const]
+                : [...platforms, [platformLabel(selectedPlatform), selectedPlatform] as const]
               ).map(([label, value]) => (
                 <option key={value} value={value}>{label}</option>
               ))}

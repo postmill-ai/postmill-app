@@ -30,8 +30,10 @@ afterEach(() => {
 describe('hashtag editor actions', () => {
   it('inserts normalized tags at the end of the focused row', () => {
     const e = make('<p>Hello world</p>');
-    expect(insertHashtagsAtEnd(e, ['#one', 'two', 'ONE'])).toBe(true);
-    expect(e.getText()).toBe('Hello world #one #two');
+    expect(
+      insertHashtagsAtEnd(e, ['#one', 'two', 'ONE', '#cafe', '#100DaysOfCode'])
+    ).toBe(true);
+    expect(e.getText()).toBe('Hello world #one #two #cafe #100DaysOfCode');
     expect(e.state.selection.head).toBe(e.state.doc.content.size - 1);
   });
 
@@ -78,12 +80,19 @@ describe('hashtag editor actions', () => {
     expect(e.getText()).toBe('Our launch is Friday.');
   });
 
-  it('does not move numeric or hex-color tokens or adjacent valid tags', () => {
+  it('moves letter-containing words and digit-leading tags', () => {
+    const e = make('<p>Hello #coffee #cafe</p><p>#100DaysOfCode #5G #fff</p>');
+    const result = moveTrailingHashtagsToComment(e);
+    expect(result?.comment).toBe('#coffee #cafe #100DaysOfCode #5G #fff');
+    expect(e.getHTML()).toBe('<p>Hello</p>');
+  });
+
+  it('does not move numeric-only tokens or adjacent valid tags', () => {
     for (const content of [
       '<p>We are still #1</p>',
-      '<p>Use #fff for the background</p>',
+      '<p>Use #42 for the answer</p>',
       '<p>Hello #one #1</p>',
-      '<p>Hello #one #fff</p>',
+      '<p>Hello #one #42</p>',
     ]) {
       const e = make(content);
       const before = e.getHTML();

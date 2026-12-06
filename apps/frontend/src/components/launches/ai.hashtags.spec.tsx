@@ -98,11 +98,16 @@ describe('AiHashtags', () => {
     expect(screen.getByDisplayValue('Our launch is Friday')).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText('#launch #product #socialmedia'), {
-      target: { value: '#Launch #launch, #day_2' },
+      target: { value: '#Launch #launch, #day_2 #cafe #100DaysOfCode' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add to post' }));
 
-    expect(onSelect).toHaveBeenCalledWith(['Launch', 'day_2']);
+    expect(onSelect).toHaveBeenCalledWith([
+      'Launch',
+      'day_2',
+      'cafe',
+      '100DaysOfCode',
+    ]);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -110,7 +115,9 @@ describe('AiHashtags', () => {
     mocks.aiActive = true;
     mocks.fetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ hashtags: ['#launch', 'launch', '#day_2'] }),
+      json: async () => ({
+        hashtags: ['#launch', 'launch', '#day_2', '#cafe', '#100DaysOfCode'],
+      }),
     });
     const { onSelect } = openPopover();
     const ai = screen.getByRole('region', { name: 'AI suggestions' });
@@ -122,7 +129,12 @@ describe('AiHashtags', () => {
       method: 'POST',
       body: JSON.stringify({ content: 'Our launch is Friday', platform: 'twitter' }),
     });
-    expect(onSelect).toHaveBeenCalledWith(['launch', 'day_2']);
+    expect(onSelect).toHaveBeenCalledWith([
+      'launch',
+      'day_2',
+      'cafe',
+      '100DaysOfCode',
+    ]);
   });
 
   it('allows deselecting automatic suggestions', async () => {
@@ -180,7 +192,7 @@ describe('AiHashtags', () => {
     openPopover();
 
     fireEvent.change(screen.getByPlaceholderText('#launch #product #socialmedia'), {
-      target: { value: '#one #two' },
+      target: { value: '#one #two #cafe #100DaysOfCode' },
     });
     fireEvent.change(screen.getByPlaceholderText('Launch hashtags'), {
       target: { value: ' Launch set ' },
@@ -190,7 +202,10 @@ describe('AiHashtags', () => {
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalled());
     expect(mocks.fetch).toHaveBeenCalledWith('/brands/brand-1/hashtag-sets', {
       method: 'POST',
-      body: JSON.stringify({ name: 'Launch set', hashtags: ['one', 'two'] }),
+      body: JSON.stringify({
+        name: 'Launch set',
+        hashtags: ['one', 'two', 'cafe', '100DaysOfCode'],
+      }),
     });
   });
 
@@ -306,14 +321,19 @@ describe('AiHashtags', () => {
   });
 
   it.each([
-    ['linkedin-page', 'linkedin'],
-    ['new-network', 'new-network'],
-    ['global', 'instagram'],
-  ])('maps the %s platform to %s', async (platform, expected) => {
+    ['linkedin-page', 'linkedin', 'LinkedIn'],
+    ['new-network', 'new-network', 'New Network'],
+    ['mastodon', 'mastodon', 'Mastodon'],
+    ['global', 'instagram', 'Instagram'],
+  ])('maps the %s platform to %s', async (platform, expected, label) => {
     mocks.aiActive = true;
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ hashtags: [] }) });
     openPopover({ platform });
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('option', { name: label })).toHaveProperty(
+      'value',
+      expected
+    );
     expect(mocks.fetch).toHaveBeenCalledWith('/ai/hashtags', {
       method: 'POST',
       body: JSON.stringify({ content: 'Our launch is Friday', platform: expected }),

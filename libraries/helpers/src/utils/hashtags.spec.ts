@@ -12,12 +12,26 @@ describe('hashtag helpers', () => {
     expect(hashtagsToText(['#one', 'two'])).toBe('#one #two');
   });
 
-  it('rejects numeric and CSS-color-like tokens consistently', () => {
-    expect(parseHashtags('#42 #1 #fff #abcdef #launch #day_2 #lancé')).toEqual([
+  it('requires a letter while allowing digits and CSS-color-like words', () => {
+    expect(
+      parseHashtags(
+        '#42 #1 #_ #coffee #cafe #beef #dad #feed #decade #fff #100DaysOfCode #5G #3Dprinting #2026goals #launch #lancé'
+      )
+    ).toEqual([
+      'coffee',
+      'cafe',
+      'beef',
+      'dad',
+      'feed',
+      'decade',
+      'fff',
+      '100DaysOfCode',
+      '5G',
+      '3Dprinting',
+      '2026goals',
       'launch',
-      'day_2',
       'lancé',
     ]);
-    expect(hashtagsToText(['#42', '#fff', '#valid'])).toBe('#valid');
+    expect(hashtagsToText(['#42', '#1', '#fff', '#valid'])).toBe('#fff #valid');
   });
 });

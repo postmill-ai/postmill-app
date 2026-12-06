@@ -40,10 +40,13 @@ describe('SocialTextDecoration', () => {
     expect(e.view.dom.querySelectorAll('.social-text-mention')).toHaveLength(1);
   });
 
-  it('does not decorate numeric hashtags or hex colors', () => {
-    const e = make('<p>We are still #1, use #42 or #fff, not #launch</p>');
-    expect(e.view.dom.querySelectorAll('.social-text-hashtag')).toHaveLength(1);
-    expect(e.view.dom.querySelector('.social-text-hashtag')?.textContent).toBe('#launch');
+  it('decorates letter-containing tags but not numeric-only tokens', () => {
+    const e = make('<p>We are still #1, use #42, #cafe, #100DaysOfCode, #5G or #fff</p>');
+    expect(
+      [...e.view.dom.querySelectorAll('.social-text-hashtag')].map(
+        (node) => node.textContent
+      )
+    ).toEqual(['#cafe', '#100DaysOfCode', '#5G', '#fff']);
   });
 
   it('updates decorations after edits without changing their display-only nature', () => {

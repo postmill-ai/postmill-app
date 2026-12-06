@@ -34,7 +34,7 @@ export const getFirstCommentTargets = <T extends ChannelIdentity>(
   return selected.filter((item) => !overridden.has(item.integration.id));
 };
 
-const HASHTAG = String.raw`#(?!(?:\p{N}+|[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})(?:\s|$))[\p{L}_][\p{L}\p{N}_]*`;
+const HASHTAG = String.raw`#(?=[\p{N}_]*\p{L})[\p{L}\p{N}_]+`;
 const TRAILING_HASHTAGS = new RegExp(`(?:^|\\s)(${HASHTAG}(?:\\s+${HASHTAG})*)\\s*$`, 'iu');
 const ONLY_HASHTAGS = new RegExp(`^\\s*${HASHTAG}(?:\\s+${HASHTAG})*\\s*$`, 'iu');
 

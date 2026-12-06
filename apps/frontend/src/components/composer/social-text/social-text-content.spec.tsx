@@ -16,13 +16,16 @@ describe('SocialTextContent', () => {
     expect(content).toBe('<p>#Launch @team https://example.com/a#part</p>');
   });
 
-  it('does not colour numeric hashtags or hex colors', () => {
+  it('colours letter-containing tags but not numeric-only tokens', () => {
     const { container } = render(
-      <SocialTextContent content={'<p>#42 #fff #1 #launch</p>'} />
+      <SocialTextContent content={'<p>#42 #1 #cafe #100DaysOfCode #5G #fff</p>'} />
     );
-    expect(container.querySelectorAll('.preview-social-hashtag')).toHaveLength(1);
-    expect(container.querySelector('.preview-social-hashtag')?.textContent).toBe('#launch');
-    expect(container.textContent).toBe('#42 #fff #1 #launch');
+    expect(
+      [...container.querySelectorAll('.preview-social-hashtag')].map(
+        (node) => node.textContent
+      )
+    ).toEqual(['#cafe', '#100DaysOfCode', '#5G', '#fff']);
+    expect(container.textContent).toBe('#42 #1 #cafe #100DaysOfCode #5G #fff');
   });
 
   it('keeps sanitization authoritative and preserves existing markup', () => {
