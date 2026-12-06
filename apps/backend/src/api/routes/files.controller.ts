@@ -125,10 +125,7 @@ export class FilesController {
     // pipes also run on @Body() and on custom param decorators (createParamDecorator
     // assigns a string paramtype, which Nest's isPipeable() accepts), so the
     // file-only validation would reject the org/body and 400 every upload.
-    @UploadedFile(new CustomFileValidationPipe({
-      ...UPLOAD_LIMITS,
-      image: { maxBytes: UPLOAD_LIMITS.maxBytes },
-    })) file: Express.Multer.File,
+    @UploadedFile(new CustomFileValidationPipe()) file: Express.Multer.File,
     @Body() body: UploadServerBodyDto
   ) {
     const folderId = body.folderId;
