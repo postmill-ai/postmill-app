@@ -28,7 +28,7 @@ export const customFetch = (
   params: Params,
   auth?: string,
   showorg?: string,
-  _secured: boolean = true
+  secured: boolean = true
 ) => {
   return async function newFetch(url: string, options: RequestInit = {}) {
     const loggedAuth =
@@ -43,7 +43,7 @@ export const customFetch = (
     const csrfToken = isMutating && !hasExplicitAuth ? getCsrfToken() : null;
 
     const fetchRequest = await fetch(params.baseUrl + url, {
-      credentials: 'include',
+      ...(secured ? { credentials: 'include' } : {}),
       ...(newRequestObject || options),
       headers: {
         ...(showorg ? { showorg } : {}),

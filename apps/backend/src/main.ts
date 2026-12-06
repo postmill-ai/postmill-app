@@ -57,7 +57,7 @@ async function start() {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
     cors: {
-      credentials: true,
+      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development' ? { credentials: true } : {}),
       allowedHeaders: [
         'Content-Type',
         'Authorization',

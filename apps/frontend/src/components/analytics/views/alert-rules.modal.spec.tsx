@@ -208,7 +208,7 @@ describe('AlertRulesModal', () => {
     expect(mockUpdate.mock.calls[0][0]).toBe('r1');
     expect(mockToasterShow).toHaveBeenCalledWith('Alert rule saved', 'success');
     // resets back to New rule after save
-    await waitFor(() => expect(screen.getByText('New rule')).toBeTruthy());
+    expect(screen.getByText('New rule')).toBeTruthy();
   });
 
   it('resets an in-progress edit when its rule is deleted', async () => {
