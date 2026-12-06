@@ -9954,6 +9954,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: tz
+          required: false
+          in: query
+          schema:
+            type: string
         - name: sort
           required: false
           in: query

@@ -235,7 +235,7 @@ export class AnalyticsService {
     dir?: string,
     page?: number,
     limit?: number,
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; timezone?: string } = {}
   ) {
     return this.overviewService.getPosts(
       org, from, to, integrationIds, sort, dir, page, limit, opts

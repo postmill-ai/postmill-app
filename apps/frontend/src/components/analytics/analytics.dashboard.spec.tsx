@@ -48,8 +48,13 @@ vi.mock('./views/channels.tab', () => ({
 }));
 
 vi.mock('./views/posts.tab', () => ({
-  PostsTab: ({ loading, error }: any) => (
-    <div data-testid="posts-tab" data-loading={loading} data-error={!!error}>
+  PostsTab: ({ loading, error, overviewHasActivity }: any) => (
+    <div
+      data-testid="posts-tab"
+      data-loading={loading}
+      data-error={!!error}
+      data-overview-activity={overviewHasActivity}
+    >
       {loading ? 'Loading posts...' : error ? 'Posts error' : 'Posts Content'}
     </div>
   ),
@@ -118,6 +123,13 @@ const postsData: PostsResponse = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal('localStorage', {
+    getItem: vi.fn((key: string) =>
+      key === 'timezone' ? 'America/Los_Angeles' : null
+    ),
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  });
   mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07');
 
   mockUseOverview.mockReturnValue({
@@ -223,6 +235,12 @@ describe('AnalyticsDashboard', () => {
     render(<AnalyticsDashboard />);
 
     expect(screen.getByTestId('posts-tab')).toBeTruthy();
+    expect(
+      screen.getByTestId('posts-tab').getAttribute('data-overview-activity')
+    ).toBe('true');
+    expect(mockUsePosts.mock.calls.at(-1)?.[0]).toMatchObject({
+      tz: 'America/Los_Angeles',
+    });
     expect(screen.queryByTestId('overview-tab')).toBeNull();
     expect(screen.queryByTestId('channels-tab')).toBeNull();
   });
