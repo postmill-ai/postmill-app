@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
 import {
   getValidMediaDimensions,
   serializeComposerMedia,
@@ -52,6 +55,39 @@ describe('feed media dimensions', () => {
         ...dimensions,
       })
     ).not.toHaveProperty('height');
+  });
+});
+
+describe('feed media translations', () => {
+  const localeRoot = path.resolve(
+    __dirname,
+    '../../../../../../libraries/react-shared-libraries/src/translation/locales'
+  );
+  const readCatalog = (locale: string) =>
+    JSON.parse(
+      fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8')
+    ) as Record<string, string>;
+  const placeholders = (value: string) =>
+    [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
+  const key = 'channel_will_crop_image_to_4_5';
+  const english = readCatalog('en');
+
+  it('localizes the crop note in every supported catalog', () => {
+    expect(fs.readdirSync(localeRoot).sort()).toEqual(
+      [...SUPPORTED_LANGUAGES].sort()
+    );
+    expect(SUPPORTED_LANGUAGES).toHaveLength(16);
+
+    for (const locale of SUPPORTED_LANGUAGES) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} crop note`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} placeholders`).toEqual(
+        placeholders(english[key])
+      );
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} is translated`).not.toBe(english[key]);
+      }
+    }
   });
 });
 

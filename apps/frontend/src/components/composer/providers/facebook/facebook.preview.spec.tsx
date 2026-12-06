@@ -111,6 +111,23 @@ describe('FacebookPreview feed media', () => {
     ).toBeTruthy();
   });
 
+  it('renders repeated media without duplicate React keys', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const image = {
+      id: 'repeated',
+      path: '/repeated.jpg',
+      width: 1080,
+      height: 1350,
+    };
+    renderPreview([image, image]);
+
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+    expect(
+      error.mock.calls.flat().some((value) => String(value).includes('same key'))
+    ).toBe(false);
+    error.mockRestore();
+  });
+
   it('uses a ratio-aware grid for multiple portrait images', () => {
     renderPreview([
       { id: 'one', path: '/one.jpg', width: 1080, height: 1350 },

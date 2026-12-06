@@ -98,6 +98,10 @@ export class TelemetryService {
 
   private async _getObservabilityLogger(): Promise<any | null> {
     if (this._obsLogger !== null) return this._obsLogger || null;
+    if (process.env.POSTMILL_BACKEND_WATCH === 'true') {
+      this._obsLogger = false;
+      return null;
+    }
     try {
       const { createLogger } = await import('@reaatech/a2a-reference-observability');
       this._obsLogger = createLogger({ name: 'postmill-ai' } as any);

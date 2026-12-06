@@ -63,9 +63,9 @@ export const FeedMediaPreview: FC<{
           items.length > 1 ? 'grid grid-cols-2 gap-[2px]' : 'flex'
         )}
       >
-        {items.map(({ image, src, dimensions }) => (
+        {items.map(({ image, src, dimensions }, index) => (
           <a
-            key={`${image.id}:${image.path}`}
+            key={`${image.id}:${image.path}:${index}`}
             className="block w-full min-w-0 overflow-hidden self-start"
             style={{ aspectRatio: getFeedMediaRatio(dimensions) }}
             href={src}
