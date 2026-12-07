@@ -606,11 +606,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             false
           );
         } else {
+          const listIndex = mediaLocations[0]?.valueIndex ?? 0;
           setTimeout(() => {
             document
               .querySelector('#social-content')
-              ?.querySelector<HTMLElement>('[data-composer-media-list]')
-              ?.focus();
+              ?.querySelectorAll<HTMLElement>('[data-composer-media-list]')
+              [listIndex]?.focus();
           }, 0);
         }
         return;
