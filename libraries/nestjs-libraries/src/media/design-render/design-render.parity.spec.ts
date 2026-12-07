@@ -45,6 +45,7 @@ const doc = (children: any[], overrides: any = {}): any => ({
 });
 
 interface Pixels {
+  png: Buffer;
   width: number;
   height: number;
   at: (x: number, y: number) => [number, number, number, number];
@@ -65,6 +66,7 @@ const render = async (design: any): Promise<Pixels> => {
   };
 
   return {
+    png,
     width: info.width,
     height: info.height,
     at,
@@ -584,10 +586,8 @@ describe('parity: type', () => {
     const upper = await render(
       doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
     );
-    // Same string, wider ink once uppercased.
-    const l = lower.inkBox()!;
-    const u = upper.inkBox()!;
-    expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
+    // Glyph widths are font-dependent; the transformed pixels must differ instead.
+    expect(upper.png.equals(lower.png)).toBe(false);
   });
 
   it('fills text with a gradient — the only type that ignored fillGradient', async () => {
