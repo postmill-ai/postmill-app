@@ -29,6 +29,49 @@ export class AnalyticsRepository {
     });
   }
 
+  async getLatestFollowerBaselines(
+    orgId: string,
+    integrationIds: string[],
+    before: Date,
+  ): Promise<{ integrationId: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<{ integrationId: string; value: number }[]>`
+      SELECT DISTINCT ON ("integrationId") "integrationId", "value"
+      FROM "AnalyticsSnapshot"
+      WHERE "organizationId" = ${orgId}
+        AND "integrationId" IN (${Prisma.join(integrationIds)})
+        AND "metric" = 'followers'
+        AND "date" < ${before}
+      ORDER BY "integrationId", "date" DESC
+    `;
+  }
+
+  getPublishedPostActivity(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+    campaignIds: string[] = [],
+  ) {
+    const campaignScoped = campaignIds.length > 0;
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        publishDate: { gte: from, lte: to },
+        deletedAt: null,
+        state: 'PUBLISHED',
+        ...(campaignScoped
+          ? {
+              campaignId: { in: campaignIds },
+              ...(integrationIds.length > 0 ? { integrationId: { in: integrationIds } } : {}),
+            }
+          : { integrationId: { in: integrationIds } }),
+      },
+      select: { integrationId: true, publishDate: true },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
+
   getPostSnapshots(
     orgId: string,
     integrationIds: string[],

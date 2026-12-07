@@ -32,6 +32,7 @@ import {
 import {
   aggregatePostSnapshotTotal,
   aggregateSnapshots,
+  buildFilledDayMap,
   buildPostSnapshotSeries,
   buildPrevMap,
   buildSeries,
@@ -43,8 +44,26 @@ import {
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import {
+  buildMetricGroups,
+  PublishedPostActivity,
+} from './analytics-groups';
 
 dayjs.extend(utc);
+
+interface OverviewGroupActivity {
+  followerBaselines: Record<string, number>;
+  previousFollowerBaselines: Record<string, number>;
+  publishedPosts: PublishedPostActivity[];
+  previousPublishedPosts: PublishedPostActivity[];
+}
+
+const EMPTY_GROUP_ACTIVITY: OverviewGroupActivity = {
+  followerBaselines: {},
+  previousFollowerBaselines: {},
+  publishedPosts: [],
+  previousPublishedPosts: [],
+};
 
 // Window (days) for a data-health snapshot-coverage read (6.6).
 const HEALTH_WINDOW_DAYS = 7;
@@ -198,8 +217,51 @@ export class AnalyticsOverviewService {
                 if (previousSnapshots !== previousBefore) liveFallback = true;
               }
 
+              const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+              const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+              const prevFromDate = dayjs(prevToDate)
+                .subtract(windowSize, 'day')
+                .startOf('day')
+                .toDate();
+              const [
+                publishedPosts,
+                followerBaselineRows,
+                previousPublishedPosts,
+                previousFollowerBaselineRows,
+              ] = await Promise.all([
+                this.analyticsRepository.getPublishedPostActivity(
+                  org.id, integrationIds, fromDate, toDate
+                ),
+                this.analyticsRepository.getLatestFollowerBaselines(
+                  org.id, integrationIds, fromDate
+                ),
+                compare
+                  ? this.analyticsRepository.getPublishedPostActivity(
+                      org.id, integrationIds, prevFromDate, prevToDate
+                    )
+                  : Promise.resolve([]),
+                compare
+                  ? this.analyticsRepository.getLatestFollowerBaselines(
+                      org.id, integrationIds, prevFromDate
+                    )
+                  : Promise.resolve([]),
+              ]);
+
               result = this.assembleOverview(
-                from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare
+                from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare,
+                undefined,
+                undefined,
+                undefined,
+                {
+                  followerBaselines: Object.fromEntries(
+                    followerBaselineRows.map((row) => [row.integrationId, row.value])
+                  ),
+                  previousFollowerBaselines: Object.fromEntries(
+                    previousFollowerBaselineRows.map((row) => [row.integrationId, row.value])
+                  ),
+                  publishedPosts,
+                  previousPublishedPosts,
+                }
               );
             }
 
@@ -237,7 +299,8 @@ export class AnalyticsOverviewService {
     compare: boolean,
     scope?: 'campaign-posts',
     baselines?: Map<string, Map<string, number>>,
-    prevBaselines?: Map<string, Map<string, number>>
+    prevBaselines?: Map<string, Map<string, number>>,
+    groupActivity: OverviewGroupActivity = EMPTY_GROUP_ACTIVITY
   ): AnalyticsOverviewResponse {
     // R1.4: under campaign scope the rows are PostAnalyticsSnapshot LEVELS, so
     // totals difference against a per-post baseline (level just before the
@@ -477,6 +540,41 @@ export class AnalyticsOverviewService {
       ...(scope ? { scope } : {}),
     };
 
+    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    result.groups = buildMetricGroups({
+      snapshots,
+      previousSnapshots,
+      integrations: dbIntegrations,
+      compare,
+      fromDate,
+      toDate,
+      previousFromDate: prevFromDate,
+      previousToDate: prevToDate,
+      ...groupActivity,
+      totalOf: (rows, metric, previous) =>
+        totalOf(rows, metric, previous ? prevBase : curBaselines),
+      seriesOf: (rows, metric, previous) => {
+        const start = previous ? prevFromDate : fromDate;
+        const end = previous ? prevToDate : toDate;
+        const offset = previous ? windowSize + 1 : 0;
+        if (useLevel) {
+          const base = previous ? prevBase : curBaselines;
+          return Object.entries(
+            buildPostSnapshotSeries(
+              asPost(rows), base.get(metric) ?? EMPTY_BASE, metric, start, end, offset
+            )
+          ).map(([date, value]) => ({ date, value }));
+        }
+        return Object.entries(
+          buildFilledDayMap(rows, metric, start, end, getMetricDef(metric).kind, offset)
+        ).map(([date, value]) => ({ date, value }));
+      },
+    });
+
     return result;
   }
 
@@ -549,6 +647,23 @@ export class AnalyticsOverviewService {
       );
     }
 
+    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    const [publishedPosts, previousPublishedPosts] = await Promise.all([
+      this.analyticsRepository.getPublishedPostActivity(
+        org.id, filterIds || [], fromDate, toDate, campaignIds
+      ),
+      compare
+        ? this.analyticsRepository.getPublishedPostActivity(
+            org.id, filterIds || [], prevFromDate, prevToDate, campaignIds
+          )
+        : Promise.resolve([]),
+    ]);
+
     return this.assembleOverview(
       from,
       to,
@@ -560,7 +675,12 @@ export class AnalyticsOverviewService {
       compare,
       'campaign-posts',
       baselines,
-      prevBaselines
+      prevBaselines,
+      {
+        ...EMPTY_GROUP_ACTIVITY,
+        publishedPosts,
+        previousPublishedPosts,
+      }
     );
   }
 

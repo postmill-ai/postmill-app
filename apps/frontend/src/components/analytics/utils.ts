@@ -1,10 +1,10 @@
 export interface KPI {
   metric: string;
   label: string;
-  format: 'number' | 'percent' | 'currency' | 'time';
+  format: 'number' | 'count' | 'percent' | 'currency' | 'time';
   total: number;
-  previousTotal: number;
-  percentageChange: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
   sparkline: { date: string; value: number }[];
 }
 
@@ -39,10 +39,35 @@ export interface ByPlatform {
   value: number;
 }
 
+export interface OverviewMetricGroup {
+  metric: string;
+  label: string;
+  definition: string;
+  format: KPI['format'];
+  primary: boolean;
+  sources: string[];
+  total: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
+  series: SeriesPoint[];
+  byChannel: {
+    integrationId: string;
+    name: string;
+    identifier: string;
+    picture: string | null;
+    value: number;
+    previousValue: number | null;
+    percentageChange: number | null;
+    reported: boolean;
+    series: SeriesPoint[];
+  }[];
+}
+
 export interface OverviewResponse {
   range: { from: string; to: string };
   kpis: KPI[];
   series: Record<string, SeriesPoint[]>;
+  groups?: OverviewMetricGroup[];
   byChannel: ChannelKPI[];
   breakdown: { byPlatform: ByPlatform[] };
   // Org-wide derived metrics (6.2) — engagement rate + reach-per-follower.
@@ -96,6 +121,7 @@ export interface MetricDetailResponse {
 export interface DayDetailResponse {
   date: string;
   metric: string;
+  label?: string;
   value: number;
   byChannel: { integrationId: string; name: string; identifier: string; picture: string; value: number }[];
   posts: Post[];

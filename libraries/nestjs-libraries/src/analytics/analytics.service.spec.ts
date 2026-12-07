@@ -19,6 +19,8 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
   return {
     AnalyticsRepository: class MockAnalyticsRepository {
       getSnapshots = mkMock();
+      getLatestFollowerBaselines = mkMock();
+      getPublishedPostActivity = mkMock();
       getPostSnapshots = mkMock();
       getPostSnapshotsByCampaigns = mkMock();
       getLatestPostSnapshotsBeforeByCampaigns = mkMock();

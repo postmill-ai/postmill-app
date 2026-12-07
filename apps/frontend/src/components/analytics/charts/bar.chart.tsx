@@ -9,7 +9,7 @@ interface BarChartProps {
   values: number[];
   color?: string;
   height?: number;
-  format?: 'number' | 'percent';
+  format?: 'number' | 'count' | 'percent';
   horizontal?: boolean;
   onBarClick?: (index: number) => void;
 }
@@ -35,6 +35,7 @@ export const BarChart: FC<BarChartProps> = ({
     const c = resolveCSSVar('var(--new-table-border)', '#2b2b2b');
     return hexToRgba(c, 0.4);
   })();
+  const countFormat = format === 'number' || format === 'count';
 
   // Keep the latest click handler in a ref so the chart doesn't have to be
   // destroyed/recreated whenever the parent passes a new inline callback.
@@ -56,6 +57,7 @@ export const BarChart: FC<BarChartProps> = ({
             backgroundColor: resolvedColor,
             borderColor: resolvedColor,
             borderWidth: 0,
+            ...(horizontal ? { maxBarThickness: 36 } : {}),
             borderRadius: 4,
             borderSkipped: false,
           },
@@ -75,14 +77,16 @@ export const BarChart: FC<BarChartProps> = ({
             },
             border: { display: false },
             ticks: {
+              ...(countFormat && !horizontal ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
               maxTicksLimit: 6,
               callback(value) {
+                if (horizontal) return labels[Number(value)] || value;
                 const v = Number(value);
                 if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
                 if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
-                return v.toLocaleString();
+                return countFormat ? Math.round(v).toLocaleString() : v.toLocaleString();
               },
             },
           },
@@ -90,9 +94,17 @@ export const BarChart: FC<BarChartProps> = ({
             grid: { display: false },
             border: { display: false },
             ticks: {
+              ...(countFormat && horizontal ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
               maxRotation: 0,
+              callback(value) {
+                if (!horizontal) return labels[Number(value)] || value;
+                const v = Number(value);
+                if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
+                if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
+                return countFormat ? Math.round(v).toLocaleString() : v.toLocaleString();
+              },
             },
           },
         },
@@ -130,7 +142,7 @@ export const BarChart: FC<BarChartProps> = ({
     return () => {
       chartRef.current?.destroy();
     };
-  }, [labels, values, color, height, format, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
+  }, [labels, values, color, height, format, countFormat, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
 
   return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
 };
