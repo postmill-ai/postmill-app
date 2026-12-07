@@ -584,10 +584,9 @@ describe('parity: type', () => {
     const upper = await render(
       doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
     );
-    // Same string, wider ink once uppercased.
-    const l = lower.inkBox()!;
-    const u = upper.inkBox()!;
-    expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
+    // Case changes the glyph ink even when a substituted font gives both strings
+    // the same width. Transformed-text wrapping is pinned exactly in fit-text.spec.
+    expect(upper.inkBox()).not.toEqual(lower.inkBox());
   });
 
   it('fills text with a gradient — the only type that ignored fillGradient', async () => {
