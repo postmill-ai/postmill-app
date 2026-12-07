@@ -39,7 +39,9 @@ export const MonthView = () => {
     const currentMonth = monthStart.month();
     const currentYear = monthStart.year();
 
-    const startOfMonth = newDayjs(new Date(currentYear, currentMonth, 1));
+    const startOfMonth = newDayjs(
+      `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-01`
+    );
 
     const startDayOfWeek = startOfMonth.isoWeekday();
     const daysBeforeMonth = startDayOfWeek - 1;
