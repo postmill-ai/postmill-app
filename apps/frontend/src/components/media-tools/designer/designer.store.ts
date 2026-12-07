@@ -2031,7 +2031,7 @@ export const createDesignerStore = (
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
-        if (!t) return;
+        if (!t || t.pending) return;
         mutate({
           activeTool: toolId,
           lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },

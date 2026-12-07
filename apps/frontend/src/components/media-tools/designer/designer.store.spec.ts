@@ -4149,3 +4149,13 @@ describe('unique output names', () => {
     expect(duplicateLongName?.endsWith(' 2')).toBe(true);
   });
 });
+
+describe('pending tools', () => {
+  it('does not activate Perspective Crop directly or retain it as last used', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('crop');
+    store.getState().setActiveTool('crop-perspective');
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+});
