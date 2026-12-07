@@ -70,6 +70,24 @@ describe('SocialCommentsService — controller-moved logic', () => {
       ).toThrow(BadRequestException);
     });
 
+    it('accepts a cursor id only with a valid cursor pair', () => {
+      const result = service.parseInboxFilters({
+        cursor: '2024-01-10T00:00:00.000Z',
+        cursorId: '550e8400-e29b-41d4-a716-446655440000',
+      } as any);
+      expect(result.cursorId).toBe('550e8400-e29b-41d4-a716-446655440000');
+
+      expect(() =>
+        service.parseInboxFilters({ cursorId: '550e8400-e29b-41d4-a716-446655440000' } as any)
+      ).toThrow(BadRequestException);
+      expect(() =>
+        service.parseInboxFilters({
+          cursor: '2024-01-10T00:00:00.000Z',
+          cursorId: 'not-a-uuid',
+        } as any)
+      ).toThrow(BadRequestException);
+    });
+
     it('splits and validates campaignId list as UUIDs', () => {
       const result = service.parseInboxFilters({
         campaignId: ' a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 , 550e8400-e29b-41d4-a716-446655440000 ',

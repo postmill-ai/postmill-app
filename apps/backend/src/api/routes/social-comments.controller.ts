@@ -68,10 +68,11 @@ export class SocialCommentsController {
   async getComments(
     @Param('id', ParseCuidPipe) id: string,
     @Query('cursor') cursor: string | undefined,
+    @Query('cursorId') cursorId: string | undefined,
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
   ) {
-    return this._socialCommentsService.getComments(org.id, user.id, id, cursor);
+    return this._socialCommentsService.getComments(org.id, user.id, id, cursor, cursorId);
   }
 
   @Post('/:id/social-comments')

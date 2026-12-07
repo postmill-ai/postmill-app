@@ -1779,6 +1779,12 @@ paths:
           in: query
           schema:
             type: string
+        - name: cursorId
+          required: false
+          in: query
+          schema:
+            format: uuid
+            type: string
         - name: unreadOnly
           required: false
           in: query
@@ -1880,9 +1886,18 @@ paths:
           in: query
           schema:
             type: string
+        - name: cursorId
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - SocialComments
     post:
