@@ -6,7 +6,11 @@ import { ROUTES } from './lib/routes';
  * Every non-public app route must render a NON-EMPTY <title>. Public/auth routes are
  * excluded (some render before the app shell). Runs under the audit config as `admin`.
  */
-const APP_ROUTES = ROUTES.filter((r) => !r.publicRoute).slice(0, 40);
+const APP_ROUTES = [
+  ...new Map(
+    ROUTES.filter((r) => !r.publicRoute).map((route) => [route.path, route])
+  ).values(),
+].slice(0, 40);
 
 for (const route of APP_ROUTES) {
   test(`title present: ${route.path}`, async ({ page }) => {
