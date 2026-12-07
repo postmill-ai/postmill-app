@@ -55,7 +55,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -1046,28 +1046,47 @@ export const createDesignerStore = (
         if (mutate({ doc: nextDoc, isDirty: true, linkedUpdateFlash })) get().pushHistory(label);
       },
 
-      removeElement: (id) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
-        const { selectedIds } = get();
-        mutate({
-          doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => el.id !== id)) },
-          isDirty: true, selectedIds: selectedIds.filter((s) => s !== id),
-        });
-        get().pushHistory();
-        disposeElementBuffers(id);
-      },
+      removeElement: (id) => get().removeElements([id]),
 
       removeElements: (ids) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         if (!ids.length) return;
-        const remove = new Set(ids);
+        const children = activePageChildren();
+        const requested = children.filter((el) => ids.includes(el.id));
+        if (!requested.length) return;
+        const protectedIds = new Set<string>();
+
+        for (const el of requested) {
+          if (el.type === 'group') {
+            const subtree = [el.id, ...descendantIds(children, el.id)];
+            if (subtree.some((id) => {
+              const member = children.find((candidate) => candidate.id === id);
+              return member && isEffectivelyLocked(children, member);
+            })) {
+              subtree.forEach((id) => protectedIds.add(id));
+            }
+          } else if (isEffectivelyLocked(children, el)) {
+            protectedIds.add(el.id);
+          }
+        }
+
+        const remove = new Set<string>();
+        for (const el of requested) {
+          if (protectedIds.has(el.id)) continue;
+          remove.add(el.id);
+          if (el.type === 'group') {
+            descendantIds(children, el.id).forEach((id) => remove.add(id));
+          }
+        }
+        if (!remove.size) return;
         const { selectedIds } = get();
-        mutate({
-          doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => !remove.has(el.id))) },
+        const accepted = mutate({
+          doc: { ...get().doc, outputs: withActiveChildren(children.filter((el) => !remove.has(el.id))) },
           isDirty: true, selectedIds: selectedIds.filter((s) => !remove.has(s)),
         });
+        if (!accepted) return;
         get().pushHistory();
-        ids.forEach(disposeElementBuffers);
+        remove.forEach(disposeElementBuffers);
       },
 
       applyMagicGrab: (id, background, subject) => {
