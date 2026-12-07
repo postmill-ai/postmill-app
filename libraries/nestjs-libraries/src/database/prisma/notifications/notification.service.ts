@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SubscriptionTier } from '@prisma/client';
+import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
+import { renderSubscriptionCancellationEmail } from '@postmill-ai/nestjs-libraries/emails/subscription-cancellation';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 // layering: sanctioned leaf-read — OrganizationService depends on NotificationService
@@ -456,6 +460,56 @@ export class NotificationService {
       metadata: { integrationName, postId },
       channels: { email: true, push: false, inApp: true },
     });
+  }
+
+  async notifySubscriptionCancellation(
+    orgId: string,
+    plan: SubscriptionTier,
+    cancelAt: Date
+  ) {
+    const team = await this._organizationRepository.getTeam(orgId);
+    const owners = (team?.users ?? []).filter(
+      (member) =>
+        member.roleRef?.key === 'owner' &&
+        !member.disabled &&
+        member.user.activated !== false
+    );
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+
+    await Promise.all(
+      owners.map(async (owner) => {
+        const language =
+          normalizeSupportedLanguage(owner.user.profile?.preferredLanguage) || 'en';
+        const catalog = await getTranslationCatalog(language);
+        const translate: Parameters<typeof renderSubscriptionCancellationEmail>[0]['t'] = (
+          key,
+          fallback,
+          options = {}
+        ) => Object.entries(options).reduce(
+          (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
+          catalog[key] || fallback
+        );
+        const email = renderSubscriptionCancellationEmail({
+          t: translate,
+          language,
+          plan,
+          cancelAt,
+          timezone: owner.user.profile?.timezone,
+          manageUrl: `${frontendUrl}/settings/subscription`,
+          feedbackUrl: `${frontendUrl}/settings/subscription?cancellationFeedback=1`,
+        });
+        await this.notify({
+          orgId,
+          category: 'budget',
+          title: email.subject,
+          message: email.html,
+          link: `${frontendUrl}/settings/subscription`,
+          targetUserIds: [owner.user.id],
+          channels: { email: true, push: false, inApp: false, comms: false },
+          override: true,
+        });
+      })
+    );
   }
 
   async notifyMediaProviderQuota(orgId: string, provider: string) {

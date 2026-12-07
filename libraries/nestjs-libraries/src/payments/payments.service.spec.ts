@@ -84,7 +84,10 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     getGracePeriod: vi.fn().mockResolvedValue(null),
     setGracePeriod: vi.fn().mockResolvedValue(undefined),
   };
-  const notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
+  const notificationService = {
+    notify: vi.fn().mockResolvedValue(undefined),
+    notifySubscriptionCancellation: vi.fn().mockResolvedValue(undefined),
+  };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
   const config = {
     tryResolve: vi.fn().mockImplementation((id: string) => (id === capability.name ? capability : null)),
@@ -248,6 +251,43 @@ describe('applyEvent — subscription transitions', () => {
     await service.applyEvent('stripe', { type: 'subscription.canceled', customerRef: 'cus_unknown' });
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_unknown', 'stripe');
     expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('notifies once when cancelAt changes from null to set, with plan and access-end date', async () => {
+    const { service, subscriptionService, notificationService } = build();
+    const cancelAt = new Date('2031-04-05T00:00:00Z');
+    subscriptionService.getSubscription.mockResolvedValue({ cancelAt: null });
+
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { cancelAt }));
+
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledWith('org-1', 'TEAM', cancelAt);
+    notificationService.notifySubscriptionCancellation.mockClear();
+    subscriptionService.getSubscription.mockResolvedValue({ cancelAt });
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { cancelAt }));
+    expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+  });
+
+  it('does not notify on resume or when billing is disabled', async () => {
+    const { service, notificationService, config } = build();
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { cancelAt: null }));
+    expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+
+    config.billingEnabled.mockReturnValue(false);
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { cancelAt: new Date('2031-01-01') }));
+    expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+  });
+
+  it('records webhook events and remains successful when cancellation email fails', async () => {
+    const { service, capability, notificationService, paymentEventRepository } = build();
+    const cancelAt = new Date('2031-01-01');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_cancel', eventType: 'customer.subscription.updated',
+      events: [activated({ type: 'subscription.updated' }, { cancelAt })],
+    });
+    notificationService.notifySubscriptionCancellation.mockRejectedValue(new Error('mail down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe');
   });
 
   it('addons.changed recomputes every extra* column from packs × pack size', async () => {
@@ -582,26 +622,38 @@ describe('native-only deployment fallback', () => {
 });
 
 describe('cancel + expiry', () => {
-  it('toggle cancel passes the vendor cancelAt through; an immediate teardown drops the row', async () => {
-    const { service, capability, subscriptionService } = build();
+  it('explicit cancel passes the vendor cancelAt through; an immediate teardown drops the row', async () => {
+    const { service, capability, subscriptionService, notificationService } = build();
     const cancelAt = new Date('2030-01-01');
     capability.setCancelAtPeriodEnd.mockResolvedValue({ cancelAt, cancelAtPeriodEnd: true, canceledNow: false });
-    expect(await service.setToCancel('org-1')).toEqual({ id: expect.any(String), cancel_at: cancelAt });
-    expect(capability.setCancelAtPeriodEnd).toHaveBeenCalledWith('cus_1', 'toggle');
+    expect(await service.cancelAtPeriodEnd('org-1')).toEqual({ id: expect.any(String), cancel_at: cancelAt });
+    expect(capability.setCancelAtPeriodEnd).toHaveBeenCalledWith('cus_1', true);
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
 
-    capability.setCancelAtPeriodEnd.mockResolvedValue({ cancelAt: new Date(), cancelAtPeriodEnd: false, canceledNow: true });
-    await service.setToCancel('org-1');
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', cancelAt: null });
+    capability.setCancelAtPeriodEnd.mockResolvedValue({ cancelAt: null, cancelAtPeriodEnd: false, canceledNow: true });
+    await service.cancelAtPeriodEnd('org-1');
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledWith('org-1', 'TEAM', expect.any(Date));
+  });
+
+  it('resume explicitly clears the vendor cancellation without notifying', async () => {
+    const { service, capability, notificationService } = build();
+    capability.setCancelAtPeriodEnd.mockResolvedValue({ cancelAt: null, cancelAtPeriodEnd: false, canceledNow: false });
+    await service.resumeSubscription('org-1');
+    expect(capability.setCancelAtPeriodEnd).toHaveBeenCalledWith('cus_1', false);
+    expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
   });
 
   it('a provider without period-end cancel keeps the row with cancelAt for the expiry cron', async () => {
     const cap = fakeCapability({ name: 'paypal', capabilities: { ...fakeCapability().capabilities, periodEndCancel: false } });
-    const { service, capability, subscriptionService } = build(cap, { paymentId: 'I-1', paymentProvider: 'paypal' });
+    const { service, capability, subscriptionService, notificationService } = build(cap, { paymentId: 'I-1', paymentProvider: 'paypal' });
     const cancelAt = new Date('2030-02-01');
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', cancelAt: null });
     capability.setCancelAtPeriodEnd.mockResolvedValue({ cancelAt, cancelAtPeriodEnd: false, canceledNow: false });
-    await service.setToCancel('org-1');
+    await service.cancelAtPeriodEnd('org-1');
     expect(subscriptionService.setCancelAt).toHaveBeenCalledWith('org-1', cancelAt);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledWith('org-1', 'TEAM', cancelAt);
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
   });
 

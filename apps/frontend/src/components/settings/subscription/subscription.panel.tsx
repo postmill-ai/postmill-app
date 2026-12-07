@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -15,6 +15,9 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
+import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import {
   refreshSubscriptionData,
@@ -281,6 +284,11 @@ export const SubscriptionPanel: React.FC = () => {
   const fetch = useFetch();
   const toaster = useToaster();
   const user = useUser();
+  const decision = useDecisionModal();
+  const openCancellationFeedback = useCancellationFeedbackModal();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const feedbackDeepLinkHandled = useRef(false);
 
   const { data: subscription, isLoading: subLoading, error: subError } = useSubscription();
   const { data: usage, isLoading: usageLoading, error: usageError } = useSubscriptionUsage();
@@ -347,11 +355,28 @@ export const SubscriptionPanel: React.FC = () => {
   }, [fetch, selectedTier, currentTier, toaster, t]);
 
   const handleCancel = useCallback(async () => {
+    const resuming = !!subscription?.cancelAt;
+    let feedback = {};
+    if (!resuming) {
+      const confirmed = await decision.open({
+        title: t('cancel_subscription_1', 'Cancel subscription'),
+        description: t(
+          'billing_cancel_subscription_confirmation',
+          'Are you sure you want to cancel your subscription?'
+        ),
+        approveLabel: t('billing_yes_cancel', 'Yes, cancel'),
+      });
+      if (!confirmed) return;
+      const answer = await openCancellationFeedback('cancel');
+      if (answer === null) return;
+      feedback = answer;
+    }
+
     setCancelLoading(true);
     try {
-      const res = await fetch('/billing/cancel', {
+      const res = await fetch(resuming ? '/billing/resume' : '/billing/cancel', {
         method: 'POST',
-        body: JSON.stringify({ feedback: '' }),
+        ...(!resuming ? { body: JSON.stringify(feedback) } : {}),
       });
       const body = await res.json();
       if (!res.ok) {
@@ -362,9 +387,9 @@ export const SubscriptionPanel: React.FC = () => {
         return;
       }
       toaster.show(
-        body.cancel_at
-          ? t('subscription_canceled', 'Subscription canceled at period end')
-          : t('subscription_resumed', 'Subscription resumed'),
+        resuming
+          ? t('subscription_resumed', 'Subscription resumed')
+          : t('subscription_canceled', 'Subscription canceled at period end'),
         'success'
       );
       refreshSubscriptionData();
@@ -373,7 +398,34 @@ export const SubscriptionPanel: React.FC = () => {
     } finally {
       setCancelLoading(false);
     }
-  }, [fetch, toaster, t]);
+  }, [fetch, toaster, t, subscription?.cancelAt, decision, openCancellationFeedback]);
+
+  useEffect(() => {
+    if (searchParams.get('cancellationFeedback') !== '1') {
+      feedbackDeepLinkHandled.current = false;
+      return;
+    }
+    if (feedbackDeepLinkHandled.current) return;
+    feedbackDeepLinkHandled.current = true;
+
+    void (async () => {
+      const feedback = await openCancellationFeedback('feedback');
+      try {
+        if (feedback && (feedback.reason || feedback.feedback)) {
+          const res = await fetch('/billing/cancellation-feedback', {
+            method: 'POST',
+            body: JSON.stringify(feedback),
+          });
+          if (!res.ok) throw new Error('Feedback failed');
+          toaster.show(t('cancellation_feedback_received', 'Thank you for your feedback'), 'success');
+        }
+      } catch {
+        toaster.show(t('cancellation_feedback_failed', 'Failed to save feedback'), 'warning');
+      } finally {
+        router.replace('/settings/subscription');
+      }
+    })();
+  }, [searchParams, openCancellationFeedback, fetch, toaster, t, router]);
 
   const handleUndoPending = useCallback(async () => {
     setChangeLoading(true);

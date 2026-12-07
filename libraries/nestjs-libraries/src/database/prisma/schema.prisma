@@ -38,6 +38,7 @@ model Organization {
   sets                Sets[]
   signatures          Signatures[]
   subscription        Subscription?
+  cancellationFeedback SubscriptionCancellationFeedback[]
   tags                Tags[]
   usedCodes           UsedCodes[]
   users               UserOrganization[]
@@ -149,6 +150,7 @@ model User {
   aiMediaJobs           AIMediaJob[]
   apiKeys               ApiKey[]
   profile               UserProfile?
+  cancellationFeedback  SubscriptionCancellationFeedback[]
   sessions              Session[]
   designs               Design[]
   designBatches         DesignBatch[]
@@ -273,6 +275,21 @@ model Subscription {
 
   @@index([organizationId])
   @@index([deletedAt])
+}
+
+model SubscriptionCancellationFeedback {
+  id             String           @id @default(uuid())
+  organizationId String
+  userId         String
+  plan           SubscriptionTier
+  reason         String
+  feedback       String?
+  createdAt      DateTime         @default(now())
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([userId])
 }
 
 // Webhook idempotency ledger for every payment provider. Mapped onto the

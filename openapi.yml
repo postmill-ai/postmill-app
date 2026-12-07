@@ -4296,6 +4296,34 @@ paths:
           description: ""
       tags:
         - Billing
+  /billing/resume:
+    post:
+      operationId: BillingController_resume
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Billing
+  /billing/cancellation-feedback:
+    post:
+      operationId: BillingController_submitCancellationFeedback
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancellationFeedbackDto"
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Billing
   /billing/prorate:
     post:
       operationId: BillingController_prorate
@@ -12458,8 +12486,33 @@ components:
     CancelSubscriptionDto:
       type: object
       properties:
+        reason:
+          type: string
+          enum:
+            - too_expensive
+            - not_using
+            - missing_features
+            - technical_issues
+            - switching_service
+            - other
         feedback:
           type: string
+          maxLength: 2000
+    CancellationFeedbackDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          enum:
+            - too_expensive
+            - not_using
+            - missing_features
+            - technical_issues
+            - switching_service
+            - other
+        feedback:
+          type: string
+          maxLength: 2000
     LifetimeCodeDto:
       type: object
       properties:

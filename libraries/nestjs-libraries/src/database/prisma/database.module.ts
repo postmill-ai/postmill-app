@@ -22,6 +22,8 @@ import { UsersRepository } from '@postmill-ai/nestjs-libraries/database/prisma/u
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { PaymentEventRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
+import { CancellationFeedbackRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/cancellation-feedback.repository';
+import { CancellationFeedbackService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/cancellation-feedback.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
@@ -167,6 +169,8 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     SubscriptionService,
     SubscriptionRepository,
     PaymentEventRepository,
+    CancellationFeedbackRepository,
+    CancellationFeedbackService,
     NotificationService,
     NotificationsRepository,
     NotificationPreferenceService,
