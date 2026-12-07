@@ -191,6 +191,7 @@
   "post_deleted_successfully": "投稿が正常に削除されました",
   "delete_post": "投稿を削除",
   "save_as_draft": "下書きとして保存",
+  "choose_draft_date": "この下書きを保存する前に日付を選択してください",
   "post_now": "今すぐ投稿",
   "please_add": "追加してください",
   "to_your_telegram_group_channel_and_click_here": "あなたのTelegramグループ／チャンネルに追加し、ここをクリックしてください：",

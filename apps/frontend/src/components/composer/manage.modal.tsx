@@ -433,6 +433,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
       if (
+        type === 'draft' &&
+        !addEditSets &&
+        !dummy &&
+        !existingData?.posts?.[0]?.publishDate &&
+        !dateUserPicked.current &&
+        !props.dateExplicit
+      ) {
+        toaster.show(
+          t('choose_draft_date', 'Choose a date before saving this draft'),
+          'warning'
+        );
+        setLoading(false);
+        return;
+      }
+      if (
         (type === 'now' || type === 'schedule') &&
         (existingData?.posts?.[0]?.state === 'PUBLISHED' ||
           (existingData?.posts?.[0]?.state === 'QUEUE' &&
@@ -752,6 +767,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       mutate,
       runPreflight,
       selectedIntegrations,
+      props.dateExplicit,
       t,
       toaster,
     ]
