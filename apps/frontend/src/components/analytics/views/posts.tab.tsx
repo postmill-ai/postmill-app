@@ -10,6 +10,8 @@ import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
 import type { Column } from '@postmill-ai/frontend/components/ui/data-table';
 import { TabSkeleton } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 interface PostsTabProps {
   posts?: Post[];
@@ -22,6 +24,8 @@ interface PostsTabProps {
   dir: 'asc' | 'desc';
   onPageChange: (page: number) => void;
   onSortChange: (sort: string, dir: 'asc' | 'desc') => void;
+  filtered?: boolean;
+  onClearFilters?: () => void;
 }
 
 export const PostsTab: FC<PostsTabProps> = ({
@@ -35,6 +39,8 @@ export const PostsTab: FC<PostsTabProps> = ({
   dir,
   onPageChange,
   onSortChange,
+  filtered,
+  onClearFilters,
 }) => {
   const t = useT();
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
@@ -128,6 +134,23 @@ export const PostsTab: FC<PostsTabProps> = ({
   // rows exist. Subsequent paginated loads keep the DataTable's own loading row.
   if (loading && !posts) {
     return <TabSkeleton variant="list" />;
+  }
+
+  if (!loading && !error && posts && posts.length === 0) {
+    return (
+      <OnboardingEmptyState
+        panel
+        icon={filtered ? <FilterIcon /> : <ChartIcon />}
+        title={filtered
+          ? t('comment_inbox.no_filtered_results', 'Nothing matches these filters')
+          : t('no_posts_found_period', 'No posts found in this period')}
+        description={filtered
+          ? t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')
+          : t('analytics_posts_empty_description', 'Publish posts to compare their reach and engagement here.')}
+        filtered={filtered}
+        onClearFilters={onClearFilters}
+      />
+    );
   }
 
   return (

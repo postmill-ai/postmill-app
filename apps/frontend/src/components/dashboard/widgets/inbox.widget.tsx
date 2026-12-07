@@ -6,7 +6,9 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import { useRouter } from 'next/navigation';
 import { useInboxPreview } from '../hooks/useInboxPreview';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { InboxIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -24,7 +26,20 @@ export const InboxWidget: FC = () => {
   const comments = data?.comments ?? [];
 
   if (isLoading) return <TabSkeleton variant="list" />;
-  if (!comments.length) return null;
+  if (!comments.length) {
+    return (
+      <OnboardingEmptyState
+        panel
+        icon={<InboxIcon />}
+        title={t('home_inbox_empty_title', 'No unread comments')}
+        description={t(
+          'comment_inbox.no_comments_description',
+          'Comments on your published posts will show up here.'
+        )}
+        topic="inbox"
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col gap-[8px]">

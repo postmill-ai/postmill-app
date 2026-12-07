@@ -4,7 +4,9 @@ import { FC, useMemo } from 'react';
 import dayjs from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -54,14 +56,22 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
     return <TabSkeleton variant="list" />;
   }
 
-  if (!schedule?.days.length) {
+  if (
+    schedule &&
+    (!schedule.days.length ||
+      (schedule.days.every((day) => day.count === 0) && upcomingPosts.length === 0))
+  ) {
     return (
-      <EmptyState
-        title={t('no_schedule_data_title', 'No schedule data')}
+      <OnboardingEmptyState
+        panel
+        icon={<CalendarIcon />}
+        title={t('home_schedule_empty_title', 'No upcoming posts')}
         description={t('no_schedule_data_description', 'Create a post to fill your calendar.')}
       />
     );
   }
+
+  if (!schedule) return null;
 
   return (
     <div className="flex gap-[8px] overflow-x-auto pb-[8px]">

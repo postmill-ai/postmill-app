@@ -7,7 +7,9 @@ import { useRouter } from 'next/navigation';
 import { useMediaJobs, MediaJob } from '../hooks/useMediaJobs';
 import { MEDIA_QUEUE_HREF } from '../destinations';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -96,12 +98,15 @@ export const MediaQueueWidget: FC = () => {
   if (isLoading) return <TabSkeleton variant="list" />;
   if (!data?.jobs.length) {
     return (
-      <EmptyState
+      <OnboardingEmptyState
+        panel
+        icon={<MediaIcon />}
         title={t('no_media_jobs_title', 'No media jobs')}
         description={t(
           'no_media_jobs_description',
           'Render jobs from media studios will show here.'
         )}
+        topic="media"
       />
     );
   }

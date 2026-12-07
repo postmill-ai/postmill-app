@@ -40,7 +40,9 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: () => <div data-testid="tab-skeleton">Loading</div>,
-  EmptyState: () => <div data-testid="empty-state">Empty</div>,
+}));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: () => <div data-testid="empty-state">Empty</div>,
 }));
 
 const mockUseInboxPreview = vi.mocked(useInboxPreview);
@@ -86,15 +88,14 @@ describe('InboxWidget', () => {
     expect(screen.getByTestId('tab-skeleton')).toBeTruthy();
   });
 
-  it('returns null when there are no unread comments', () => {
+  it('renders an empty state when there are no unread comments', () => {
     mockUseInboxPreview.mockReturnValue({
       data: { comments: [] },
       isLoading: false,
     } as ReturnType<typeof useInboxPreview>);
 
-    const { container } = render(<InboxWidget />);
-
-    expect(container.firstChild).toBeNull();
+    render(<InboxWidget />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
   it('renders unread count, author, content, time and channel for each comment', () => {

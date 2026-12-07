@@ -21,6 +21,7 @@ vi.mock('./month.view', () => ({ MonthView: () => <div data-testid="month-view" 
 vi.mock('./list.view', () => ({ ListView: () => <div data-testid="list-view" /> }));
 vi.mock('./range.view', () => ({ RangeView: () => <div data-testid="range-view" /> }));
 vi.mock('./mobile.view', () => ({ MobileView: () => <div data-testid="mobile-view" /> }));
+vi.mock('./posts-empty-state', () => ({ PostsEmptyState: () => <div data-testid="posts-empty-state" /> }));
 
 // index.tsx re-exports these leaf modules (which pull heavy deps like @mui through
 // the sidebar/header); stub them so importing `Calendar` stays light.
@@ -45,6 +46,8 @@ function ctx(overrides?: Record<string, any>) {
     display: 'week',
     customRange: false,
     error: null,
+    loading: false,
+    posts: [{ id: 'post-1' }],
     reloadCalendarView,
     ...overrides,
   };
@@ -72,5 +75,13 @@ describe('Calendar error state (3.7)', () => {
 
     expect(screen.getByTestId('week-view')).toBeTruthy();
     expect(screen.queryByText("Couldn't load posts")).toBeNull();
+  });
+
+  it('renders the shared empty state instead of a blank calendar', () => {
+    useCalendarMock.mockReturnValue(ctx({ posts: [] }));
+    render(<Calendar />);
+
+    expect(screen.getByTestId('posts-empty-state')).toBeTruthy();
+    expect(screen.queryByTestId('week-view')).toBeNull();
   });
 });

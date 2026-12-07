@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo } from 'react';
+import { useRouter } from 'next/navigation';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useShortLinks, useShortLinksTimeseries } from '../hooks/useShortLinks';
 import { StatTile } from '../kit/stat-tile';
@@ -8,19 +9,30 @@ import { TabSkeleton, ErrorState } from '../kit/states';
 import { useShortlinksConfig } from '@postmill-ai/frontend/components/settings/shortlinks/hooks/useShortlinksConfig';
 import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
 import type { Column } from '@postmill-ai/frontend/components/ui/data-table';
+import { EmptyState } from '../kit/states';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { FilterIcon, LinkIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { useOnboardingState } from '@postmill-ai/frontend/components/ui/use-onboarding-state';
+import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 
 interface ShortlinksTabProps {
   from: string;
   to: string;
+  filtered?: boolean;
+  onClearFilters?: () => void;
 }
 
-export const ShortlinksTab = ({ from, to }: ShortlinksTabProps) => {
+export const ShortlinksTab = ({ from, to, filtered, onClearFilters }: ShortlinksTabProps) => {
   const t = useT();
+  const router = useRouter();
+  const addChannel = useAddProvider();
+  const { hasChannels, isLoading: onboardingLoading } = useOnboardingState();
   const { data: links, isLoading, error } = useShortLinks(from, to);
   const { data: timeseries } = useShortLinksTimeseries(from, to);
 
-  const { data: shortlinksConfig } = useShortlinksConfig();
+  const { data: shortlinksConfig, isLoading: shortlinksConfigLoading } = useShortlinksConfig();
   const activeProviderHasStats = shortlinksConfig?.active?.capabilities?.statistics ?? true;
+  const actionStateLoading = onboardingLoading || shortlinksConfigLoading;
 
   const totalClicks = timeseries?.reduce((sum, p) => sum + p.clicks, 0) || 0;
   const totalLinks = links?.length || 0;
@@ -69,14 +81,52 @@ export const ShortlinksTab = ({ from, to }: ShortlinksTabProps) => {
   }
 
   if (!links || links.length === 0) {
+    const title = filtered
+      ? t('shortlinks_no_filtered_results', 'No short links match these filters')
+      : activeProviderHasStats
+        ? t('no_links_yet', 'No short links have been created yet.')
+        : t('no_stats_for_provider', 'Your active short-link provider doesn\'t expose click analytics.');
+    const description = filtered
+      ? t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')
+      : t('shortlinks_empty_description', 'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.');
+    let action: React.ReactNode;
+
+    if (filtered && onClearFilters) {
+      action = (
+        <EmptyStateAction secondary onClick={onClearFilters}>
+          {t('clear_filters', 'Clear filters')}
+        </EmptyStateAction>
+      );
+    } else if (!actionStateLoading && !hasChannels) {
+      action = (
+        <EmptyStateAction permission={['channels', 'create']} onClick={addChannel}>
+          {t('connect_a_channel', 'Connect a channel')}
+        </EmptyStateAction>
+      );
+    } else if (!actionStateLoading && !shortlinksConfig?.active) {
+      action = (
+        <EmptyStateAction
+          permission={['shortlink-config', 'manage']}
+          onClick={() => router.push('/settings/shortlinks')}
+        >
+          {t('set_up_short_links', 'Set up short links')}
+        </EmptyStateAction>
+      );
+    } else if (!actionStateLoading) {
+      action = (
+        <EmptyStateAction permission={['posts', 'create']} onClick={() => router.push('/posts/post')}>
+          {t('create_post_with_link', 'Create a post with a link')}
+        </EmptyStateAction>
+      );
+    }
+
     return (
-      <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] text-center">
-        <div className="text-[14px] text-newTableText">
-          {activeProviderHasStats
-            ? t('no_links_yet', 'No short links have been created yet.')
-            : t('no_stats_for_provider', 'Your active short-link provider doesn\'t expose click analytics.')}
-        </div>
-      </div>
+      <EmptyState
+        icon={filtered ? <FilterIcon /> : <LinkIcon />}
+        title={title}
+        description={description}
+        action={action}
+      />
     );
   }
 

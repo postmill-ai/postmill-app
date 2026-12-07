@@ -299,7 +299,7 @@ describe('AnalyticsDashboard', () => {
     expect(url).not.toContain('metric');
   });
 
-  it('shows only the dashboard-level empty block for an empty org (F9)', () => {
+  it('shows only the dashboard-level filtered empty block and clears the scope (F9)', () => {
     mockUseOverview.mockReturnValue({
       data: emptyOverviewData,
       isLoading: false,
@@ -310,9 +310,17 @@ describe('AnalyticsDashboard', () => {
 
     render(<AnalyticsDashboard />);
 
-    expect(screen.getByText('No analytics data yet')).toBeTruthy();
+    expect(screen.getByText('Nothing matches these filters')).toBeTruthy();
     // The tab content is suppressed — no second empty state beneath the block.
     expect(screen.queryByTestId('overview-tab')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    const url = mockReplace.mock.calls[mockReplace.mock.calls.length - 1][0] as string;
+    expect(url).not.toContain('from=');
+    expect(url).not.toContain('to=');
+    expect(url).not.toContain('integrations=');
+    expect(url).not.toContain('campaigns=');
+    expect(url).not.toContain('page=');
   });
 
   it('shows the campaign-scope note when the overview reports campaign-posts scope (1.6)', () => {

@@ -73,6 +73,9 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: () => <div data-testid="onboarding-empty-state" />,
+}));
 
 import { LaunchesComponent } from './launches.component';
 

@@ -8,6 +8,9 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { BrandIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 export const BrandList = () => {
   const t = useT();
@@ -127,9 +130,16 @@ export const BrandList = () => {
 
       <div className="flex flex-col gap-[8px]">
         {(!brands || brands.length === 0) && (
-          <div className="text-newTableText text-[14px] py-[24px] text-center">
-            {t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
-          </div>
+          <EmptyState
+            icon={<BrandIcon />}
+            title={t('no_brands_yet_title', 'No brands yet')}
+            description={t('no_brands_yet', 'Create your first brand to define your brand voice.')}
+            action={
+              <EmptyStateAction permission={['brands', 'create']} onClick={() => setShowCreate(true)}>
+                {t('create_first_brand', 'Create your first brand')}
+              </EmptyStateAction>
+            }
+          />
         )}
         {brands?.map((brand) => (
           <div

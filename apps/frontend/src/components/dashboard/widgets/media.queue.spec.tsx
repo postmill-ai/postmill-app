@@ -29,6 +29,11 @@ let mockMediaJobs: any = { data: undefined, isLoading: true, error: undefined, m
 vi.mock('../hooks/useMediaJobs', () => ({
   useMediaJobs: () => mockMediaJobs,
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title, description }: { title: string; description: string }) => (
+    <div data-testid="empty-state"><span>{title}</span><span>{description}</span></div>
+  ),
+}));
 
 import { MediaQueueWidget } from './media.queue';
 
