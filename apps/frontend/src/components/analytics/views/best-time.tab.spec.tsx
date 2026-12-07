@@ -22,8 +22,13 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 
 import { BestTimeTab } from './best-time.tab';
 
-const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const HOUR_LABELS = Array.from({ length: 24 }, (_, i) => `${i}`);
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(
+  (fallback) => ({ key: `day_short_${fallback.toLowerCase()}`, fallback })
+);
+const HOUR_LABELS = Array.from({ length: 24 }, (_, i) => {
+  const fallback = i === 0 ? '12a' : i < 12 ? `${i}a` : i === 12 ? '12p' : `${i - 12}p`;
+  return { key: `hour_label_${fallback}`, fallback };
+});
 
 describe('BestTimeTab', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -50,10 +55,13 @@ describe('BestTimeTab', () => {
       avgEngagement: ratio * 100,
     }));
     mockUseBestTime.mockReturnValue({ data: { heatmap }, isLoading: false, DAY_LABELS, HOUR_LABELS });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     render(<BestTimeTab integrations={['i1']} />);
 
     expect(mockUseBestTime).toHaveBeenCalledWith(['i1'], undefined);
     expect(screen.getByText(/Best Time to Post/i)).toBeTruthy();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 
   it('shows a "based on N posts" caption and mutes low-confidence cells (6.4)', () => {
