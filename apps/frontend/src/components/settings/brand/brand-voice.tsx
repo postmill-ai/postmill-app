@@ -2,11 +2,17 @@
 
 import React, { useCallback, useMemo, useState } from 'react';
 import useSWR from 'swr';
+import { Autocomplete, MantineProvider } from '@mantine/core';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { Slider } from '@postmill-ai/react/form/slider';
 import { Select } from '@postmill-ai/react/form/select';
+import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  ChannelIdentity,
+  formatChannelCompactLabel,
+} from '@postmill-ai/frontend/components/shared/channel-identity';
 
 interface LanguageProfile {
   instructions?: string;
@@ -20,6 +26,17 @@ interface BrandProfile {
   platformInstructions?: Record<string, string>;
   languageProfiles?: Record<string, LanguageProfile>;
 }
+
+interface BrandVoiceChannel {
+  id: string;
+  name?: string | null;
+  display?: string | null;
+  identifier: string;
+  providerName?: string | null;
+  disabled?: boolean;
+}
+
+const NO_CHANNELS_FOUND = '__brand_voice_no_channels_found__';
 
 const LANGUAGES = [
   { value: 'en', label: 'English' },
@@ -82,6 +99,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
   );
   // The channel currently selected to add/edit an override (within this language).
   const [selectedChannel, setSelectedChannel] = useState('');
+  const [channelQuery, setChannelQuery] = useState('');
 
   // The dataset for the active language.
   const current = useMemo(
@@ -90,7 +108,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
   );
 
   // The org's connected (active) channels populate the override dropdown.
-  const { data: channelData } = useSWR(
+  const { data: channelData, isLoading: channelsLoading } = useSWR<BrandVoiceChannel[]>(
     'brand-voice-channels',
     async () => {
       const res = await fetch('/integrations/list');
@@ -99,10 +117,59 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
     },
     { revalidateOnFocus: false, revalidateOnReconnect: false }
   );
-  const channels: { id: string; name: string; disabled?: boolean }[] = (
-    channelData || []
-  ).filter((c: any) => !c.disabled);
-  const channelName = (id: string) => channels.find((c) => c.id === id)?.name || id;
+  const channels = useMemo<BrandVoiceChannel[]>(
+    () => (Array.isArray(channelData) ? channelData : []),
+    [channelData]
+  );
+  const selectableChannels = useMemo(
+    () => channels.filter((channel) => !channel.disabled),
+    [channels]
+  );
+  const channelsById = useMemo(
+    () => new Map(channels.map((channel) => [channel.id, channel])),
+    [channels]
+  );
+  const accountName = useCallback(
+    (channel: BrandVoiceChannel) =>
+      channel.name?.trim() || channel.display?.trim() || t('unnamed_channel', 'Unnamed channel'),
+    [t]
+  );
+  const platformName = useCallback(
+    (channel: BrandVoiceChannel) =>
+      channel.providerName || t('unavailable_platform', 'Unavailable platform'),
+    [t]
+  );
+  const channelLabel = useCallback(
+    (channel: BrandVoiceChannel) =>
+      formatChannelCompactLabel({
+        providerName: platformName(channel),
+        accountName: accountName(channel),
+      }),
+    [accountName, platformName]
+  );
+  const overrideLabel = useCallback(
+    (channelId: string) => {
+      const channel = channelsById.get(channelId);
+      return channel
+        ? channelLabel(channel)
+        : t('unavailable_channel_id', 'Unavailable channel ({{id}})', {
+            id: channelId,
+            interpolation: { escapeValue: false },
+          });
+    },
+    [channelLabel, channelsById, t]
+  );
+  const channelOptions = useMemo(
+    () => selectableChannels.map((channel) => ({ value: channel.id, label: channelLabel(channel) })),
+    [channelLabel, selectableChannels]
+  );
+  const selectedIntegration = selectedChannel ? channelsById.get(selectedChannel) : undefined;
+  const selectedInstructionsLabel = selectedIntegration
+    ? t('channel_instructions', 'Instructions for {{channel}}', {
+        channel: channelLabel(selectedIntegration),
+        interpolation: { escapeValue: false },
+      })
+    : '';
 
   const setInstructions = useCallback((value: string) => {
     setLanguageProfiles((prev) => {
@@ -209,6 +276,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
             onChange={(e) => {
               setLanguage(e.target.value);
               setSelectedChannel('');
+              setChannelQuery('');
             }}
           >
             {/* Display-only guard: a brand saved with a now-removed language
@@ -245,33 +313,75 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
           {t('channel_overrides_description_v2', "Most people can skip this. If you want a different style on one channel — say, more formal on LinkedIn or more playful on TikTok — pick the channel and add special instructions just for it.")}
         </div>
 
-        <div className="w-[250px]">
-          <Select
-            name="channelSelector"
-            label=""
-            aria-label={t('select_channel', 'Select Channel')}
-            disableForm={true}
-            hideErrors={true}
-            value={selectedChannel}
-            onChange={(e) => setSelectedChannel(e.target.value)}
-          >
-            <option value="">{t('select_channel', 'Select Channel')}</option>
-            {channels.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </Select>
+        <div className="w-full md:w-[360px]">
+          <MantineProvider>
+            <Autocomplete
+              aria-label={t('select_channel', 'Select Channel')}
+              placeholder={t(
+                'search_channels_by_account_or_platform',
+                'Search by account or platform'
+              )}
+              value={channelQuery}
+              onChange={setChannelQuery}
+              onOptionSubmit={(channelId) => {
+                if (channelId !== NO_CHANNELS_FOUND) setSelectedChannel(channelId);
+              }}
+              data={channelOptions}
+              selectFirstOptionOnChange
+              autoComplete="off"
+              maxDropdownHeight={300}
+              filter={({ options, search }) => {
+                const query = search.trim().toLowerCase();
+                const matches = (options as { value: string; label: string }[]).filter(
+                  (option) => option.label.toLowerCase().includes(query)
+                );
+                return matches.length
+                  ? matches
+                  : [{
+                      value: NO_CHANNELS_FOUND,
+                      label: channelsLoading
+                        ? t('loading_channels', 'Loading channels…')
+                        : t('no_channels_found', 'No channels found'),
+                      disabled: true,
+                    }];
+              }}
+              renderOption={({ option }) => {
+                const value = typeof option === 'string' ? option : option.value;
+                const channel = channelsById.get(value);
+                return channel ? (
+                  <>
+                    <span aria-hidden="true" className="block">
+                      <ChannelIdentity
+                        identifier={channel.identifier}
+                        providerName={platformName(channel)}
+                        accountName={accountName(channel)}
+                      />
+                    </span>
+                    <span className="sr-only">{channelLabel(channel)}</span>
+                  </>
+                ) : (
+                  channelsLoading
+                    ? t('loading_channels', 'Loading channels…')
+                    : t('no_channels_found', 'No channels found')
+                );
+              }}
+              classNames={{
+                input:
+                  'w-full h-[40px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary',
+                dropdown: 'bg-newBgColorInner border-newTableBorder shadow-menu',
+                option: 'text-textColor',
+              }}
+            />
+          </MantineProvider>
         </div>
 
-        {selectedChannel && (
+        {selectedIntegration && (
           <div className="flex flex-col gap-[4px]">
-            <div className="text-[13px] text-newTableText">
-              {t('channel_instructions', 'Instructions for {{channel}}', {
-                channel: channelName(selectedChannel),
-              })}
-            </div>
+            <label htmlFor="channel-override-instructions" className="text-[13px] text-newTableText">
+              {selectedInstructionsLabel}
+            </label>
             <textarea
+              id="channel-override-instructions"
               className="bg-newBgColorInner border border-newTableBorder rounded-[8px] min-h-[80px] p-[12px] text-textColor resize-y bg-newBgColor text-[13px]"
               value={current.overrides[selectedChannel] || ''}
               onChange={(e) => setOverride(selectedChannel, e.target.value)}
@@ -280,36 +390,59 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
           </div>
         )}
 
-        {Object.keys(current.overrides).length > 0 && (
+        {channelsLoading && Object.keys(current.overrides).length > 0 && (
+          <div className="text-[12px] text-newTableText">
+            {t('loading_channels', 'Loading channels…')}
+          </div>
+        )}
+        {!channelsLoading && Object.keys(current.overrides).length > 0 && (
           <div className="flex flex-wrap gap-[6px]">
-            {Object.entries(current.overrides).map(([channelId, instr]) =>
-              instr ? (
+            {Object.entries(current.overrides).map(([channelId, instr]) => {
+              if (!instr) return null;
+              const channel = channelsById.get(channelId);
+              const label = overrideLabel(channelId);
+              return (
                 <div
                   key={channelId}
-                  className="bg-newTableHeader border border-newTableBorder rounded-[4px] px-[8px] py-[4px] text-[12px] flex items-center gap-[4px]"
+                  className="bg-newTableHeader border border-newTableBorder rounded-[4px] px-[8px] py-[4px] text-[12px] flex items-center gap-[6px]"
                 >
-                  <span className="font-medium">{channelName(channelId)}</span>
-                  <button
+                  {channel ? (
+                    <>
+                      <ChannelIdentity
+                        variant="compact"
+                        identifier={channel.identifier}
+                        providerName={platformName(channel)}
+                        accountName={accountName(channel)}
+                      />
+                      {channel.disabled && (
+                        <span className="text-newTableText">
+                          ({t('disabled', 'Disabled')})
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="font-medium">{label}</span>
+                  )}
+                  <Button
+                    secondary
                     onClick={() => removeOverride(channelId)}
-                    className="text-red-500 hover:opacity-80 ml-[4px]"
-                    aria-label={`Remove ${channelName(channelId)} override`}
+                    className="ms-[4px] h-[28px]! px-[8px]! text-[12px]!"
+                    aria-label={t('remove_channel_override', 'Remove {{channel}} override', {
+                      channel: label,
+                      interpolation: { escapeValue: false },
+                    })}
                   >
                     ×
-                  </button>
+                  </Button>
                 </div>
-              ) : null
-            )}
+              );
+            })}
           </div>
         )}
       </div>
 
       <div className="flex justify-end">
-        <button
-          className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[14px] hover:opacity-90"
-          onClick={handleSave}
-        >
-          {t('save', 'Save')}
-        </button>
+        <Button onClick={handleSave}>{t('save', 'Save')}</Button>
       </div>
     </div>
   );
