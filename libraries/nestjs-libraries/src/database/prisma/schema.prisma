@@ -251,6 +251,8 @@ model Subscription {
   subscriptionTier  SubscriptionTier
   identifier        String?
   cancelAt          DateTime?
+  trialEndsAt       DateTime?
+  currentPeriodEnd  DateTime?
   period            String          @default("MONTHLY")
   totalChannels     Int
   isLifetime        Boolean          @default(false)
@@ -273,6 +275,8 @@ model Subscription {
 
   @@index([organizationId])
   @@index([deletedAt])
+  @@index([trialEndsAt])
+  @@index([currentPeriodEnd])
 }
 
 // Webhook idempotency ledger for every payment provider. Mapped onto the

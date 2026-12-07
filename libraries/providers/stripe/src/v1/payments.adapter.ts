@@ -102,7 +102,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const object: any = event.data?.object ?? {};
     const metadata: Record<string, string> = object.metadata || {};
     const isInvoiceEvent =
-      event.type === 'invoice.payment_succeeded' || event.type === 'invoice.payment_failed';
+      event.type === 'invoice.payment_succeeded' ||
+      event.type === 'invoice.payment_failed' ||
+      event.type === 'invoice.upcoming';
 
     // Maybe it comes from another app on the same Stripe account — ignore and
     // don't even ledger it (invoice events carry no metadata and always pass).
@@ -137,6 +139,38 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           // and a non-incomplete state — see NormalizedPaymentEvent.
           requiresCardCheck: true,
         });
+        break;
+      }
+      case 'customer.subscription.trial_will_end': {
+        const sub = event.data.object as Stripe.Subscription;
+        if (sub.status !== 'trialing' || sub.cancel_at || sub.cancel_at_period_end) {
+          break;
+        }
+        const invoice = await this.stripe.invoices.createPreview({ subscription: sub.id });
+        const reminder = this._toReminder(sub, invoice, 'trial_end');
+        if (reminder) {
+          events.push(reminder);
+        }
+        break;
+      }
+      case 'invoice.upcoming': {
+        const invoice = event.data.object as Stripe.Invoice;
+        const subscriptionId = this._invoiceSubscriptionId(invoice);
+        if (!subscriptionId) {
+          break;
+        }
+        const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
+        if (sub.metadata?.service !== SERVICE_TAG) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
+        const reminder = this._toReminder(
+          sub,
+          invoice,
+          sub.status === 'trialing' ? 'trial_end' : 'renewal',
+        );
+        if (reminder) {
+          events.push(reminder);
+        }
         break;
       }
       case 'invoice.payment_succeeded': {
@@ -179,6 +213,49 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return { eventId: event.id, eventType: event.type, events };
   }
 
+  private _currentPeriodEnd(sub: Stripe.Subscription): Date | null {
+    const timestamp = sub.items?.data?.[0]?.current_period_end;
+    return timestamp ? new Date(timestamp * 1000) : null;
+  }
+
+  private _toReminder(
+    sub: Stripe.Subscription,
+    invoice: Stripe.Invoice,
+    kind: 'trial_end' | 'renewal',
+  ): NormalizedPaymentEvent | null {
+    if (
+      sub.metadata?.addon ||
+      sub.cancel_at ||
+      sub.cancel_at_period_end ||
+      (sub.status !== 'active' && sub.status !== 'trialing')
+    ) {
+      return null;
+    }
+    const currentPeriodEnd = this._currentPeriodEnd(sub);
+    const timestamp =
+      kind === 'trial_end'
+        ? sub.trial_end
+        : invoice.next_payment_attempt ??
+          invoice.period_end ??
+          (currentPeriodEnd ? currentPeriodEnd.getTime() / 1000 : undefined);
+    const tier = sub.metadata?.billing as PaymentsTier | undefined;
+    const period = sub.metadata?.period as PaymentsPeriod | undefined;
+    if (!timestamp || !tier || !period || !Number.isFinite(invoice.amount_due)) {
+      return null;
+    }
+    return {
+      type: 'subscription.renewal_upcoming',
+      customerRef: sub.customer as string,
+      providerSubscriptionRef: sub.id,
+      kind,
+      amountCents: invoice.amount_due,
+      currency: invoice.currency,
+      chargeDate: new Date(timestamp * 1000),
+      tier,
+      period,
+    };
+  }
+
   private _invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
     const ref = (invoice as any).parent?.subscription_details?.subscription;
     if (!ref) {
@@ -215,6 +292,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       isTrialing: sub.status !== 'active',
       cancelAt: sub.cancel_at ? new Date(sub.cancel_at * 1000) : null,
       pendingTier: (md.pendingTier as PaymentsTier) || null,
+      trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
+      currentPeriodEnd: this._currentPeriodEnd(sub),
     };
   }
 
@@ -810,7 +889,7 @@ export const stripePaymentsModule: ProviderModule<any, any> = {
     platformConnect: 'env',
     docsUrl: 'https://docs.stripe.com/billing/subscriptions/overview',
     webhookInstructions:
-      'Stripe Dashboard → Developers → Webhooks → add `https://<backend>/payments/webhooks/stripe` for customer.subscription.created/updated/deleted and invoice.payment_succeeded/payment_failed; paste the signing secret into STRIPE_SIGNING_KEY.',
+      'Stripe Dashboard → Developers → Webhooks → add `https://<backend>/payments/webhooks/stripe` for customer.subscription.created/updated/deleted/trial_will_end and invoice.upcoming/payment_succeeded/payment_failed; paste the signing secret into STRIPE_SIGNING_KEY. Set Billing → Subscriptions and emails → Upcoming renewal events to 7 days.',
   },
   create: () => new StripePaymentsAdapter(),
 };

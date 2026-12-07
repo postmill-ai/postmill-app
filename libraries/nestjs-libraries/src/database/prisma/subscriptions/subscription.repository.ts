@@ -115,7 +115,8 @@ export class SubscriptionRepository {
     cancelAt: number | null,
     code?: string,
     org?: { id: string },
-    provider = 'stripe'
+    provider = 'stripe',
+    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -142,6 +143,12 @@ export class SubscriptionRepository {
         cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
         deletedAt: null,
         provider,
+        ...(schedule
+          ? {
+              trialEndsAt: schedule.trialEndsAt,
+              currentPeriodEnd: schedule.currentPeriodEnd,
+            }
+          : {}),
       },
       create: {
         organizationId: findOrg.id,
@@ -153,6 +160,12 @@ export class SubscriptionRepository {
         identifier,
         deletedAt: null,
         provider,
+        ...(schedule
+          ? {
+              trialEndsAt: schedule.trialEndsAt,
+              currentPeriodEnd: schedule.currentPeriodEnd,
+            }
+          : {}),
       },
     });
 
@@ -301,6 +314,64 @@ export class SubscriptionRepository {
       }),
     ]);
     return { count, sample };
+  }
+
+  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit = 200) {
+    return this._subscription.model.subscription.findMany({
+      where: {
+        deletedAt: null,
+        cancelAt: null,
+        isLifetime: false,
+        provider: { notIn: ['manual', 'stripe'] },
+        OR: [
+          { trialEndsAt: { gte: now, lte: trialBefore } },
+          {
+            period: 'YEARLY',
+            currentPeriodEnd: { gte: now, lte: renewalBefore },
+          },
+        ],
+      },
+      include: {
+        organization: {
+          select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
+        },
+      },
+      orderBy: [{ currentPeriodEnd: 'asc' }, { trialEndsAt: 'asc' }],
+      take: limit,
+    });
+  }
+
+  findSubscriptionsMissingSchedule(now: Date, limit = 200) {
+    return this._subscription.model.subscription.findMany({
+      where: {
+        deletedAt: null,
+        cancelAt: null,
+        isLifetime: false,
+        provider: { notIn: ['manual', 'stripe'] },
+        OR: [
+          { currentPeriodEnd: null },
+          { currentPeriodEnd: { lt: now } },
+          { trialEndsAt: null, organization: { isTrailing: true } },
+        ],
+      },
+      include: {
+        organization: {
+          select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  updateSchedule(
+    organizationId: string,
+    schedule: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+  ) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: schedule,
+    });
   }
 
   findExpiredCancellations(before: Date, limit = 200) {
