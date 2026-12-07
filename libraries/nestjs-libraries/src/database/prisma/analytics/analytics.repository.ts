@@ -192,6 +192,27 @@ export class AnalyticsRepository {
     return rows.map((r) => ({ integrationId: r.integrationId, date: r._max.date }));
   }
 
+  async getLastSyncedDates(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+  ): Promise<{ integrationId: string; createdAt: Date | null }[]> {
+    if (integrationIds.length === 0) return [];
+    const rows = await this._analyticsSnapshot.model.analyticsSnapshot.groupBy({
+      by: ['integrationId'],
+      where: {
+        organizationId: orgId,
+        integrationId: { in: integrationIds },
+        date: { gte: from },
+      },
+      _max: { createdAt: true },
+    });
+    return rows.map((r) => ({
+      integrationId: r.integrationId,
+      createdAt: r._max.createdAt,
+    }));
+  }
+
   // 90-day published posts + the denormalized engagement counters written by the
   // sweep, in one query (7.4 content-attribute intelligence). image/campaignId
   // ride along for the attribute derivation.
@@ -520,7 +541,7 @@ export class AnalyticsRepository {
         value: params.value,
         date: params.date,
       },
-      update: { value: params.value },
+      update: { value: params.value, createdAt: new Date() },
     });
   }
 

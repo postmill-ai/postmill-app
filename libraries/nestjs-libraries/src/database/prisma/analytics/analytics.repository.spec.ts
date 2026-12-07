@@ -345,3 +345,58 @@ describe('AnalyticsRepository — batch snapshot upserts (ANALYTICS-04 / ANALYTI
     expect(postResult).toEqual({ count: 0 });
   });
 });
+
+
+describe('AnalyticsRepository — channel synchronization times', () => {
+  const makeRepo = () => {
+    const groupBy = vi.fn().mockResolvedValue([
+      { integrationId: 'i1', _max: { createdAt: new Date('2026-12-07T10:00:00.000Z') } },
+    ]);
+    const upsert = vi.fn();
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._analyticsSnapshot = {
+      model: { analyticsSnapshot: { groupBy, upsert } },
+    };
+    return { repo, groupBy, upsert };
+  };
+
+  it('bounds max(createdAt) to recent metric dates so old weekly rollups cannot win', async () => {
+    const { repo, groupBy } = makeRepo();
+    const from = new Date('2026-12-01T00:00:00.000Z');
+
+    const rows = await repo.getLastSyncedDates('org1', ['i1'], from);
+
+    expect(rows).toEqual([
+      { integrationId: 'i1', createdAt: new Date('2026-12-07T10:00:00.000Z') },
+    ]);
+    expect(groupBy).toHaveBeenCalledWith({
+      by: ['integrationId'],
+      where: {
+        organizationId: 'org1',
+        integrationId: { in: ['i1'] },
+        date: { gte: from },
+      },
+      _max: { createdAt: true },
+    });
+  });
+
+  it('short-circuits an empty integration list', async () => {
+    const { repo, groupBy } = makeRepo();
+    await expect(repo.getLastSyncedDates('org1', [], new Date())).resolves.toEqual([]);
+    expect(groupBy).not.toHaveBeenCalled();
+  });
+
+  it('stamps synchronization time when manual refresh updates an existing row', async () => {
+    const { repo, upsert } = makeRepo();
+    await repo.upsertChannelSnapshot({
+      organizationId: 'org1',
+      integrationId: 'i1',
+      metric: 'likes',
+      value: 42,
+      date: new Date('2026-12-07'),
+    });
+
+    expect(upsert.mock.calls[0][0].update.value).toBe(42);
+    expect(upsert.mock.calls[0][0].update.createdAt).toBeInstanceOf(Date);
+  });
+});

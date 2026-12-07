@@ -10,6 +10,28 @@ vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
   isInngestEnabled: vi.fn().mockReturnValue(true),
 }));
 
+describe('IntegrationService.getIntegrationsHealth', () => {
+  it('returns every non-deleted channel for the analytics health surface', async () => {
+    const rows = [
+      { id: 'i1', refreshNeeded: false, disabled: false },
+      { id: 'i2', refreshNeeded: false, disabled: true },
+    ];
+    const repository = { getIntegrationsHealth: vi.fn().mockResolvedValue(rows) } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(service.getIntegrationsHealth('org-1')).resolves.toBe(rows);
+    expect(repository.getIntegrationsHealth).toHaveBeenCalledWith('org-1');
+  });
+});
+
 describe('IntegrationService.getHealthSummary', () => {
   it('returns only unhealthy integrations and omits token fields', async () => {
     const repository = {
