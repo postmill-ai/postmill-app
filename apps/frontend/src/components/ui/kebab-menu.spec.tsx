@@ -90,6 +90,62 @@ describe('KebabMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'Delete' }).className).toContain('text-red-700');
   });
 
+  it('supports keyboard opening, roving navigation, and Escape focus restoration', () => {
+    render(
+      <KebabMenu
+        ariaLabel="Actions"
+        items={[
+          { header: 'Brand' },
+          { label: 'Edit', onClick: vi.fn() },
+          { divider: true },
+          { label: 'Delete', onClick: vi.fn() },
+        ]}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Actions' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const menu = screen.getByRole('menu');
+    const edit = within(menu).getByRole('menuitem', { name: 'Edit' });
+    const remove = within(menu).getByRole('menuitem', { name: 'Delete' });
+    expect(document.activeElement).toBe(edit);
+
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(remove);
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(remove);
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(document.activeElement).toBe(remove);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('opens at the last item with ArrowUp and restores focus after selection', () => {
+    const onClick = vi.fn();
+    render(
+      <KebabMenu
+        ariaLabel="Actions"
+        items={[{ label: 'Edit' }, { label: 'Delete', onClick }]}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Actions' });
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    const remove = screen.getByRole('menuitem', { name: 'Delete' });
+    expect(document.activeElement).toBe(remove);
+    fireEvent.click(remove);
+
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('accepts a labelled trigger in place of the dots', () => {
     render(<KebabMenu ariaLabel="New design" trigger={<span>+ New Design</span>} items={[{ label: 'Designer' }]} />);
     expect(screen.getByRole('button', { name: 'New design' }).textContent).toBe('+ New Design');
