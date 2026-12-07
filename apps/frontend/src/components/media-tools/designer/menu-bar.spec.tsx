@@ -127,3 +127,31 @@ describe('MenuBar', () => {
     }
   });
 });
+
+
+describe('MenuBar shortcut platform labels', () => {
+  it('renders Ctrl instead of Command on Windows/Linux', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+    const { actions } = build();
+    render(<MenuBar actions={actions} />);
+    fireEvent.click(screen.getByText('File'));
+
+    expect(screen.getByText('Ctrl + S')).toBeDefined();
+    expect(screen.queryByText('⌘S')).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('retains the Command symbol on macOS', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const { actions } = build();
+    try {
+      render(<MenuBar actions={actions} />);
+      fireEvent.click(screen.getByText('File'));
+
+      expect(await screen.findByText('⌘S')).toBeDefined();
+      expect(screen.queryByText('Ctrl + S')).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});

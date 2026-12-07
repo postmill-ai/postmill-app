@@ -194,6 +194,10 @@ facets, and totals are server-driven across the full result set; never sort or f
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
 
+## Designer command primary homes
+
+`designer/actions.ts` is the single menu/command-palette registry. Tools owns generation, Convert Text to Outlines, and Workspace; selected-image operations belong to Inspector AI Tools, focal-point editing, or image replacement rather than duplicate Tools entries. Edit owns layer-wide Select All/Deselect, while Select remains pixel-mask-only. Layer ▸ Arrange owns alignment, distribution, and layer order. File groups document operations separately from its contiguous import/export group; Snap to Guides and Snap to Grid live under View. Layers, Inspector, context menus, and the selection toolbar may provide contextual shortcuts to the same store/provider actions without registering a second menu command. The selection toolbar can activate Crop through `setActiveTool('crop')`; tool-rail/mobile consolidation remains KAN-22 scope, so do not remove the rail entry as part of menu cleanup.
+
 ## Designer: four renderers, one document
 
 `/media/designer` draws every document **four times**:

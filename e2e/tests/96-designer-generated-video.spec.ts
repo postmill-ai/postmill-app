@@ -4347,8 +4347,8 @@ const pathfinderDoc = (count = 3): DesignerDocSnapshot => {
 
 async function selectPathfinderShapes(page: Page, count: number) {
   if (count < 2) throw new Error('Pathfinder tests require at least two shapes');
-  await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'All Layers', exact: false }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Select All Layers/ }).click();
 }
 
 async function runPathfinder(page: Page, operation: string) {

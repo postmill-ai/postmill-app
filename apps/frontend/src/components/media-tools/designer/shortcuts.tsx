@@ -2,37 +2,39 @@
 
 import React, { FC } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
 const SHORTCUTS: { keys: string; label: string; labelKey: string }[] = [
-  { keys: '⌘/Ctrl + Z', label: 'Undo', labelKey: 'designer_action_undo_undo' },
-  { keys: '⌘/Ctrl + Shift + Z', label: 'Redo', labelKey: 'designer_action_redo_redo' },
-  { keys: '⌘/Ctrl + C', label: 'Copy', labelKey: 'copy' },
-  { keys: '⌘/Ctrl + X', label: 'Cut', labelKey: 'designer_action_cut_cut' },
-  { keys: '⌘/Ctrl + V', label: 'Paste', labelKey: 'designer_action_paste_paste' },
-  { keys: '⌘/Ctrl + D', label: 'Deselect', labelKey: 'designer_action_deselect_deselect' },
-  { keys: '⌘/Ctrl + J', label: 'Duplicate', labelKey: 'designer_action_duplicate_duplicate' },
-  { keys: '⌘/Ctrl + A', label: 'Select all', labelKey: 'designer_select_all_lower' },
-  { keys: '⌘/Ctrl + G', label: 'Group', labelKey: 'group' },
-  { keys: '⌘/Ctrl + Shift + G', label: 'Ungroup', labelKey: 'designer_action_ungroup_ungroup' },
+  { keys: '⌘Z', label: 'Undo', labelKey: 'designer_action_undo_undo' },
+  { keys: '⇧⌘Z', label: 'Redo', labelKey: 'designer_action_redo_redo' },
+  { keys: '⌘C', label: 'Copy', labelKey: 'copy' },
+  { keys: '⌘X', label: 'Cut', labelKey: 'designer_action_cut_cut' },
+  { keys: '⌘V', label: 'Paste', labelKey: 'designer_action_paste_paste' },
+  { keys: '⌘D', label: 'Deselect pixels', labelKey: 'designer_action_deselect_deselect' },
+  { keys: '⌘J', label: 'Duplicate', labelKey: 'designer_action_duplicate_duplicate' },
+  { keys: '⌘A', label: 'Select all pixels', labelKey: 'designer_select_all_lower' },
+  { keys: '⌥⌘A', label: 'Select all layers', labelKey: 'designer_action_select_all_layers_select_all_layers' },
+  { keys: '⌘G', label: 'Group', labelKey: 'group' },
+  { keys: '⇧⌘G', label: 'Ungroup', labelKey: 'designer_action_ungroup_ungroup' },
   { keys: 'Delete / Backspace', label: 'Delete selection', labelKey: 'designer_delete_selection' },
   { keys: 'Arrows', label: 'Nudge 1px', labelKey: 'designer_nudge_1px' },
   { keys: 'Shift + Arrows', label: 'Nudge 10px', labelKey: 'designer_nudge_10px' },
   { keys: 'Enter', label: 'Edit text', labelKey: 'designer_edit_text' },
-  { keys: '⌘/Ctrl + Shift + >', label: 'Increase font size', labelKey: 'designer_increase_font_size' },
-  { keys: '⌘/Ctrl + Shift + <', label: 'Decrease font size', labelKey: 'designer_decrease_font_size' },
-  { keys: 'Esc', label: 'Deselect', labelKey: 'designer_action_deselect_deselect' },
+  { keys: '⇧⌘>', label: 'Increase font size', labelKey: 'designer_increase_font_size' },
+  { keys: '⇧⌘<', label: 'Decrease font size', labelKey: 'designer_decrease_font_size' },
+  { keys: 'Esc', label: 'Deselect layers', labelKey: 'designer_action_deselect_deselect' },
   { keys: 'Space + drag', label: 'Pan canvas', labelKey: 'designer_pan_canvas' },
   { keys: 'Scroll', label: 'Zoom', labelKey: 'designer_zoom' },
   { keys: 'Shift / ⌘ + click', label: 'Add to selection', labelKey: 'designer_add_to_selection' },
   { keys: 'Alt + click', label: 'Clone Stamp: set source', labelKey: 'designer_clone_stamp_set_source' },
-  { keys: '⌘/Ctrl + K', label: 'Command palette', labelKey: 'designer_command_palette_lower' },
+  { keys: '⌘K', label: 'Command palette', labelKey: 'designer_command_palette_lower' },
 ];
 
 /** Timeline shortcuts — only meaningful while a video document is open. */
 const VIDEO_SHORTCUTS: { keys: string; label: string; labelKey: string }[] = [
   { keys: 'Space', label: 'Play / pause', labelKey: 'designer_video_play_pause' },
   { keys: 'S', label: 'Split clip at playhead', labelKey: 'designer_video_split_clip' },
-  { keys: '⌘/Ctrl + F', label: 'Freeze frame at playhead', labelKey: 'designer_video_freeze_frame' },
+  { keys: '⌘F', label: 'Freeze frame at playhead', labelKey: 'designer_video_freeze_frame' },
   { keys: 'Delete / Backspace', label: 'Remove selected clip', labelKey: 'designer_video_remove_clip' },
   { keys: '← / →', label: 'Ruler: ±0.1s (Shift: ±1s)', labelKey: 'designer_video_ruler_step' },
   { keys: ', / .', label: 'Step one frame back / forward', labelKey: 'designer_video_frame_step' },
@@ -41,12 +43,13 @@ const VIDEO_SHORTCUTS: { keys: string; label: string; labelKey: string }[] = [
 
 export const ShortcutsOverlay: FC<{ onClose: () => void; videoMode?: boolean; touchpadMode?: boolean }> = ({ onClose, videoMode, touchpadMode = false }) => {
   const t = useT();
+  const shortcutPlatform = useShortcutPlatform();
   const shortcuts = SHORTCUTS.flatMap((shortcut) => {
     if (shortcut.keys !== 'Scroll') return [shortcut];
     return touchpadMode
       ? [
           { keys: 'Two-finger swipe', label: 'Pan canvas', labelKey: 'designer_pan_canvas' },
-          { keys: 'Pinch / ⌘/Ctrl + scroll', label: 'Zoom', labelKey: 'designer_zoom' },
+          { keys: 'Pinch / ⌘ + scroll', label: 'Zoom', labelKey: 'designer_zoom' },
         ]
       : [shortcut];
   });
@@ -63,7 +66,7 @@ export const ShortcutsOverlay: FC<{ onClose: () => void; videoMode?: boolean; to
           <div key={s.keys} className="flex items-center justify-between text-[12px]">
             <span className="text-textColor/70">{t(s.labelKey, s.label)}</span>
             <kbd className="px-2 py-0.5 rounded-sm bg-studioBorder/40 border border-studioBorder text-textColor/80 text-[11px]">
-              {s.keys}
+              {formatShortcut(s.keys, shortcutPlatform)}
             </kbd>
           </div>
         ))}
@@ -78,7 +81,7 @@ export const ShortcutsOverlay: FC<{ onClose: () => void; videoMode?: boolean; to
               <div key={s.keys} className="flex items-center justify-between text-[12px]">
                 <span className="text-textColor/70">{t(s.labelKey, s.label)}</span>
                 <kbd className="px-2 py-0.5 rounded-sm bg-studioBorder/40 border border-studioBorder text-textColor/80 text-[11px]">
-                  {s.keys}
+                  {formatShortcut(s.keys, shortcutPlatform)}
                 </kbd>
               </div>
             ))}
