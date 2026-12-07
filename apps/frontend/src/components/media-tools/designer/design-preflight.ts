@@ -2,6 +2,7 @@ import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/design
 import { pageBackground, pageChildren, pageName } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { fitRichTextToBox, fitTextToBox, measureLineWidth } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
 import { layoutVideoText } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
+import { textForOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -265,8 +266,9 @@ export const analyzeDesignerPreflight = (
     const width = clip.width || 1;
     const height = clip.height || 1;
     const align = clip.align || 'left';
-    const all = layoutVideoText(clip.text, width, Number.MAX_SAFE_INTEGER, fontSize, (line) => measure(line, fontSize), align);
-    const visible = layoutVideoText(clip.text, width, height, fontSize, (line) => measure(line, fontSize), align);
+    const text = textForOrientation(clip.text, clip.textOrientation);
+    const all = layoutVideoText(text, width, Number.MAX_SAFE_INTEGER, fontSize, (line) => measure(line, fontSize), align);
+    const visible = layoutVideoText(text, width, height, fontSize, (line) => measure(line, fontSize), align);
     let left = Infinity;
     let right = -Infinity;
     all.forEach((line) => {

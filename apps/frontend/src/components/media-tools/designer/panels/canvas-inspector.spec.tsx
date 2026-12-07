@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CanvasInspector } from './canvas-inspector';
 import { createDesignerStore, type VideoOutput } from '../designer.store';
@@ -56,5 +56,30 @@ describe('CanvasInspector video background', () => {
 
     expect(output(store).bg).toEqual({ type: 'color', color: '#B61A32' });
     expect(screen.getByRole('button', { name: '#B61A32', exact: true })).toBeTruthy();
+  });
+});
+
+describe('CanvasInspector gradient history', () => {
+  it('commits a stop drag once and restores the prior background with one Undo', () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+    const stop = document.querySelector('[data-stop-index="0"]')!;
+
+    act(() => {
+      fireEvent.pointerDown(stop, { pointerId: 1, clientX: 10 });
+      fireEvent.pointerMove(stop, { pointerId: 1, clientX: 20 });
+      fireEvent.pointerMove(stop, { pointerId: 1, clientX: 30 });
+    });
+    expect(store.getState().history.length).toBe(historyBefore);
+    act(() => {
+      fireEvent.pointerUp(stop, { pointerId: 1 });
+    });
+
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+    act(() => store.getState().undo());
+    expect(store.getState().doc).toBe(before);
   });
 });
