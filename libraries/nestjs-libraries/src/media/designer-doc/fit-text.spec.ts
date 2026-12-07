@@ -46,13 +46,20 @@ describe('fitTextToBox with a case transform', () => {
       height: 500,
       fontSize: 20,
     };
-    // Untransformed: 'iiii iiii' is 9 chars * 10px = 90 > 60, so it breaks once.
-    const plain = fitTextToBox(box, measure);
-    const upper = fitTextToBox({ ...box, textTransform: 'uppercase' }, measure);
-    expect(plain.lines).toEqual(['iiii', 'iiii']);
-    // The transform is applied before measuring, so the LINES carry it too —
-    // a renderer that uppercased at paint time would draw different content
-    // from what it measured.
+    const caseSensitiveMeasure: MeasureText = (value, size) =>
+      [...value].reduce(
+        (width, ch) => width + size * (ch === ch.toLocaleLowerCase() ? 0.25 : 0.5),
+        0
+      );
+    // Lowercase is 9 * 5px = 45px, so the whole string fits on one line.
+    const plain = fitTextToBox(box, caseSensitiveMeasure);
+    const upper = fitTextToBox(
+      { ...box, textTransform: 'uppercase' },
+      caseSensitiveMeasure
+    );
+    expect(plain.lines).toEqual(['iiii iiii']);
+    // Uppercase is 9 * 10px = 90px, while each word alone is 40px. Measuring
+    // before the transform would incorrectly keep this on one line.
     expect(upper.lines).toEqual(['IIII', 'IIII']);
   });
 });

@@ -579,15 +579,22 @@ describe('parity: type', () => {
     expect(box).not.toBeNull();
   });
 
-  it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
-    const upper = await render(
-      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
+  it('applies uppercase before layout, matching explicit uppercase pixels', async () => {
+    const renderer = service();
+    const transformed = await renderer.renderPage(
+      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })]),
+      0,
+      { pixelRatio: 1 }
     );
-    // Same string, wider ink once uppercased.
-    const l = lower.inkBox()!;
-    const u = upper.inkBox()!;
-    expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
+    const explicit = await renderer.renderPage(
+      doc([text({ text: 'HELLO', fontSize: 40 })]),
+      0,
+      { pixelRatio: 1 }
+    );
+
+    // Uppercase need not be wider under a fallback font, but the transformed
+    // layout and glyphs must be identical to explicitly uppercase source text.
+    expect(Buffer.compare(transformed, explicit)).toBe(0);
   });
 
   it('fills text with a gradient — the only type that ignored fillGradient', async () => {
