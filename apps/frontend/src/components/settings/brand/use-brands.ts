@@ -8,6 +8,7 @@ export interface BrandAsset {
   fileId?: string;
   url: string;
   caption?: string;
+  kind?: 'sticker';
 }
 
 export interface BrandCustomFont {

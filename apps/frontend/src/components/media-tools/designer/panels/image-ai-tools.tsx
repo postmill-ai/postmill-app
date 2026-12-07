@@ -20,6 +20,8 @@ import {
 import { OutpaintDialog, type OutpaintRequest } from '../outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from '../outpaint';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
+import { BrandKitModalProvider } from '../brand-kit-context';
+import { saveStickerToBrand } from '../sticker-export';
 import { prepareStaticMagicGrab, applyStaticMagicGrab } from '../magic-grab';
 import { openMagicGrabReview } from '../magic-grab-modal';
 import { trySetPointerCapture } from '../pointer-capture';
@@ -75,18 +77,29 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
         title: t('designer_review_background_removal', 'Review background removal'),
         size: 720,
         children: (close: () => void) => (
-          <BackgroundRemovalDialog
-            originalUrl={candidate.before.src!}
-            asset={candidate.asset}
-            onCancel={close}
-            onApply={async (fit) => {
-              const state = store.getState();
-              const output = state.doc.outputs[state.currentOutput];
-              const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch });
-              if (applied) close();
-              else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-            }}
-          />
+          <BrandKitModalProvider store={store}>
+            <BackgroundRemovalDialog
+              originalUrl={candidate.before.src!}
+              asset={candidate.asset}
+              onCancel={close}
+              onApply={async (fit, sticker) => {
+                const state = store.getState();
+                const output = state.doc.outputs[state.currentOutput];
+                const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker });
+                if (applied) close();
+                else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+              }}
+              onSaveSticker={async (settings, brand) => {
+                await saveStickerToBrand({
+                  fetch,
+                  doc: store.getState().doc,
+                  asset: candidate.asset,
+                  settings,
+                  brand,
+                });
+              }}
+            />
+          </BrandKitModalProvider>
         ),
       });
     } catch (err) {

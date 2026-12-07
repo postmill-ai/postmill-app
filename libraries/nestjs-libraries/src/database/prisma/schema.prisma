@@ -1576,7 +1576,7 @@ model AIBrandProfile {
   introFileId       String?
   outroFileId       String?
   enforcement       Json?        @default("{}")
-  // Attached brand assets — [{ fileId, url, caption }] (logos, reference imagery, etc.).
+  // Attached brand assets — [{ fileId, url, caption, kind? }] (reference imagery or kind: 'sticker').
   assets            Json?        @default("[]")
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt

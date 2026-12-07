@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { normalizeBrandProfile, normalizeBrandProfilePatch } from './brand-kit';
+import { brandReferenceAssets, normalizeBrandProfile, normalizeBrandProfilePatch } from './brand-kit';
 
 describe('Brand Kit normalization', () => {
   it('normalizes current and legacy visual fields without dropping other data', () => {
@@ -105,5 +105,18 @@ describe('Brand Kit normalization', () => {
   it('rejects unknown preferred formats', () => {
     expect(() => normalizeBrandProfilePatch({ preferredFormats: ['not-a-format'] }))
       .toThrow(BadRequestException);
+  });
+});
+
+
+describe('brand asset kinds', () => {
+  it('keeps sticker metadata and excludes stickers from AI reference assets', () => {
+    const assets = [
+      { fileId: 'reference-file', url: '/reference.png' },
+      { fileId: 'sticker-file', url: '/sticker.png', kind: 'sticker' as const },
+    ];
+
+    expect(normalizeBrandProfile({ id: 'brand-1', assets }).assets).toEqual(assets);
+    expect(brandReferenceAssets(assets)).toEqual([assets[0]]);
   });
 });

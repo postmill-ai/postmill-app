@@ -98,6 +98,8 @@ export const BrandAssets = ({
   const [newColor, setNewColor] = useState('#2B5CD3');
   const [saving, setSaving] = useState(false);
   const [activeSection, setActiveSection] = useState('colors');
+  const referenceAssets = useMemo(() => assets.filter((asset) => asset.kind !== 'sticker'), [assets]);
+  const stickers = useMemo(() => assets.filter((asset) => asset.kind === 'sticker'), [assets]);
   const fontInputRef = useRef<HTMLInputElement>(null);
   const { fonts: customFonts, mutate: mutateCustomFonts } = useCustomFonts(brandId);
   const { uploadMany: uploadCustomFonts, uploading } = useUploadCustomFont(brandId);
@@ -107,6 +109,7 @@ export const BrandAssets = ({
     { key: 'fonts', label: t('brand_kit_section_fonts', 'Fonts') },
     { key: 'logos', label: t('brand_kit_section_logos', 'Logos') },
     { key: 'images', label: t('brand_kit_section_images', 'Images') },
+    { key: 'stickers', label: t('brand_kit_section_stickers', 'Stickers') },
     { key: 'formats', label: t('brand_kit_section_formats', 'Formats') },
     { key: 'templates', label: t('brand_kit_section_templates', 'Templates') },
   ], [t]);
@@ -190,6 +193,13 @@ export const BrandAssets = ({
       delete next[fileId];
       return next;
     });
+  }, []);
+
+  const updateAssetCaption = useCallback((target: BrandAsset, caption: string) => {
+    setAssets((current) => current.map((asset) => asset === target ? { ...asset, caption } : asset));
+  }, []);
+  const removeAsset = useCallback((target: BrandAsset) => {
+    setAssets((current) => current.filter((asset) => asset !== target));
   }, []);
 
   const logoPicker = useMediaPicker({
@@ -497,7 +507,7 @@ export const BrandAssets = ({
         description={t('reference_images_hint', 'Product photos, mascots, screenshots, and other imagery the Designer and AI Designer can use as references.')}
       >
         <div className="grid grid-cols-2 md:grid-cols-3 gap-[12px]">
-          {assets.map((asset, index) => (
+          {referenceAssets.map((asset, index) => (
             <div key={asset.fileId || asset.url || index} className="border border-newTableBorder rounded-[10px] overflow-hidden bg-newBgColor flex flex-col">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={asset.url} alt={asset.caption || ''} className="w-full h-[100px] object-cover" />
@@ -506,12 +516,12 @@ export const BrandAssets = ({
                   type="text"
                   value={asset.caption || ''}
                   disabled={!canEdit}
-                  onChange={(event) => setAssets((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, caption: event.target.value } : entry))}
+                  onChange={(event) => updateAssetCaption(asset, event.target.value)}
                   placeholder={t('caption_optional', 'Caption (optional)')}
                   className="w-full bg-newBgColorInner border border-newTableBorder rounded-[6px] px-[8px] py-[5px] text-[12px] text-textColor outline-hidden"
                 />
                 {canEdit && (
-                  <button onClick={() => setAssets((current) => current.filter((_, entryIndex) => entryIndex !== index))} className="text-[11px] text-dangerText hover:underline self-start">
+                  <button onClick={() => removeAsset(asset)} className="text-[11px] text-dangerText hover:underline self-start">
                     {t('remove', 'Remove')}
                   </button>
                 )}
@@ -524,6 +534,50 @@ export const BrandAssets = ({
             </button>
           )}
         </div>
+      </BrandKitSection>
+
+      <BrandKitSection
+        id="stickers"
+        title={t('brand_stickers', 'Stickers')}
+        description={t('brand_stickers_hint', 'Reusable cutouts saved from Designer. They are available only in this Brand Kit.')}
+      >
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-[12px]">
+          {stickers.map((asset, index) => (
+            <div key={asset.fileId || asset.url || index} className="border border-newTableBorder rounded-[10px] overflow-hidden bg-newBgColor flex flex-col">
+              <div
+                className="h-[120px] flex items-center justify-center p-[8px]"
+                style={{
+                  backgroundImage: 'repeating-conic-gradient(var(--new-table-border) 0% 25%, var(--new-bgColorInner) 0% 50%)',
+                  backgroundSize: '16px 16px',
+                }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={asset.url} alt={asset.caption || t('brand_sticker', 'Sticker')} className="max-w-full max-h-full object-contain" />
+              </div>
+              <div className="p-[8px] flex flex-col gap-[6px]">
+                <input
+                  type="text"
+                  value={asset.caption || ''}
+                  disabled={!canEdit}
+                  onChange={(event) => updateAssetCaption(asset, event.target.value)}
+                  placeholder={t('caption_optional', 'Caption (optional)')}
+                  aria-label={t('brand_sticker_caption', 'Sticker caption')}
+                  className="w-full bg-newBgColorInner border border-newTableBorder rounded-[6px] px-[8px] py-[5px] text-[12px] text-textColor outline-hidden"
+                />
+                {canEdit && (
+                  <button onClick={() => removeAsset(asset)} className="text-[11px] text-dangerText hover:underline self-start">
+                    {t('remove', 'Remove')}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        {stickers.length === 0 && (
+          <div className="text-[12px] text-newTableText">
+            {t('brand_stickers_empty', 'No stickers yet. Remove a background in Designer, then choose Save as sticker.')}
+          </div>
+        )}
       </BrandKitSection>
 
       <BrandKitSection

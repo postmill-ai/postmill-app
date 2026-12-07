@@ -702,7 +702,7 @@ describe('AiSettingsService', () => {
         fontFamilies: [{ name: 'Inter', fallback: 'sans-serif' }],
         customFonts: [{ fileId: 'font-1', family: 'Custom' }],
         enforcement: { tone: 'friendly' },
-        assets: [{ fileId: 'asset-1', url: 'https://example.com/a.png', caption: 'Logo' }],
+        assets: [{ fileId: 'asset-1', url: 'https://example.com/a.png', caption: 'Sticker', kind: 'sticker' as const }],
       };
       mockBrands.upsertDefaultBrand.mockReturnValue({ organizationId: 'org1', ...data });
 

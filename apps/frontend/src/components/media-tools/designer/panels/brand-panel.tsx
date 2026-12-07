@@ -92,6 +92,15 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     [activeBrand]
   );
 
+  const stickers = useMemo(
+    () => activeBrand?.assets?.filter((asset) => asset.kind === 'sticker') || [],
+    [activeBrand]
+  );
+  const stickerFileIds = useMemo(
+    () => stickers.map((asset) => asset.fileId).filter((id): id is string => !!id).sort(),
+    [stickers]
+  );
+
   const brandEnforcement = store((s: any) => s.brandEnforcement);
   const brandAdminOverride = store((s: any) => s.brandAdminOverride);
   const doc = store((s: any) => s.doc);
@@ -142,12 +151,30 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     return map;
   }, [files]);
 
+  const { data: stickerFiles, error: stickerFilesError } = useSWR(
+    `brand-sticker-files-${user.orgId}-${activeBrand?.id || 'general'}-${stickerFileIds.join(',')}`,
+    async () => {
+      if (!stickerFileIds.length) return { results: [] };
+      const res = await fetch(`/files/by-ids?ids=${encodeURIComponent(stickerFileIds.join(','))}`);
+      if (!res.ok) throw new Error('Failed to load stickers');
+      return res.json() as Promise<{ results: FileItem[] }>;
+    },
+    { revalidateOnFocus: false }
+  );
+  const stickerFileById = useMemo(
+    () => new Map((stickerFiles?.results || []).map((file) => [file.id, file])),
+    [stickerFiles]
+  );
+
   // Surface the files-load failure from an effect, not inline in render (a
   // render-time toaster.show fires on every render and warns about setState in
   // render).
   useEffect(() => {
     if (filesError && !files) toaster.show(t('designer_couldnt_load_files', "Couldn't load files"), 'warning');
   }, [filesError, files, toaster, t]);
+  useEffect(() => {
+    if (stickerFilesError && !stickerFiles) toaster.show(t('designer_couldnt_load_stickers', "Couldn't load stickers"), 'warning');
+  }, [stickerFilesError, stickerFiles, toaster, t]);
 
   const handleColorClick = useCallback(
     (color: string) => {
@@ -459,6 +486,51 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
 
       </div>
 
+      <div className="flex flex-col gap-2">
+        <div className="text-[12px] font-medium text-textColor/60 uppercase tracking-wider">
+          {t('designer_stickers', 'Stickers')}
+        </div>
+        {stickers.length > 0 && (
+          <div className="grid grid-cols-3 gap-2">
+            {stickers.map((asset, index) => {
+              const file = asset.fileId ? stickerFileById.get(asset.fileId) : undefined;
+              const caption = asset.caption || file?.name || t('designer_sticker', 'Sticker');
+              return (
+                <button
+                  key={asset.fileId || asset.url || index}
+                  type="button"
+                  disabled={!file}
+                  onClick={() => file && void addBrandLogo(store, file)}
+                  title={file ? t('designer_add_sticker_to_canvas', 'Add {{name}} to canvas', { name: caption }) : caption}
+                  className="group relative aspect-square rounded-lg overflow-hidden border border-studioBorder bg-newBgColorInner disabled:opacity-50"
+                  style={{
+                    backgroundImage: 'repeating-conic-gradient(var(--studio-border) 0% 25%, var(--new-bgColorInner) 0% 50%)',
+                    backgroundSize: '12px 12px',
+                  }}
+                >
+                  {file ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- external media file
+                    <img src={file.path} alt={caption} className="w-full h-full object-contain p-2" loading="lazy" />
+                  ) : (
+                    <span className="flex items-center justify-center w-full h-full text-[10px] text-newTextColor/60">?</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {activeBrand && stickers.length === 0 && (
+          <div className="text-[11px] text-newTextColor/60">
+            {t('designer_stickers_empty', 'No stickers yet. Remove a background, then choose Save as sticker.')}
+          </div>
+        )}
+        {!activeBrand && (
+          <div className="text-[11px] text-newTextColor/60">
+            {t('designer_stickers_choose_brand', 'Choose a Brand Kit to reuse saved stickers.')}
+          </div>
+        )}
+      </div>
+
       {/* Intro / Outro */}
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
@@ -702,9 +774,10 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
       {palette.length === 0 &&
         fontFamilies.length === 0 &&
         logoFileIds.length === 0 &&
+        stickers.length === 0 &&
         customFonts.length === 0 && (
           <div className="text-newTextColor/60 text-[12px]">
-            {t('designer_brand_empty_state', 'This brand has no palette, fonts, or logos configured yet.')}
+            {t('designer_brand_empty_state', 'This brand has no palette, fonts, logos, or stickers configured yet.')}
           </div>
         )}
     </div>

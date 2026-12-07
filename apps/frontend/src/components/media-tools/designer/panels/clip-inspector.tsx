@@ -54,6 +54,7 @@ import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
+import { BrandKitModalProvider } from '../brand-kit-context';
 import { QrCodeControls } from './qr-code-controls';
 import { centeredMediaFrame, fitMediaToCanvas } from '../background-removal';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -839,24 +840,26 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         title: translate('designer_review_background_removal', 'Review background removal'),
         size: 720,
         children: (close: () => void) => (
-          <BackgroundRemovalDialog
-            originalUrl={candidate.before.src!}
-            asset={candidate.asset}
-            onCancel={close}
-            onApply={async (fit) => {
-              const output = store.getState().doc.outputs[outputIndex];
-              const applied = await applyClipImageBackground({
-                store,
-                target: { outputIndex, trackId, clipId },
-                candidate,
-                output,
-                fit,
-                fetch,
-              });
-              if (applied) close();
-              else throw new Error(translate('designer_bg_result_outdated', 'The image changed before the result was ready. Please try again.'));
-            }}
-          />
+          <BrandKitModalProvider store={store}>
+            <BackgroundRemovalDialog
+              originalUrl={candidate.before.src!}
+              asset={candidate.asset}
+              onCancel={close}
+              onApply={async (fit) => {
+                const output = store.getState().doc.outputs[outputIndex];
+                const applied = await applyClipImageBackground({
+                  store,
+                  target: { outputIndex, trackId, clipId },
+                  candidate,
+                  output,
+                  fit,
+                  fetch,
+                });
+                if (applied) close();
+                else throw new Error(translate('designer_bg_result_outdated', 'The image changed before the result was ready. Please try again.'));
+              }}
+            />
+          </BrandKitModalProvider>
         ),
       });
     } catch (error) {

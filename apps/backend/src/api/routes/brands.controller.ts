@@ -69,10 +69,10 @@ export class CreateBrandDto {
   @IsString({ each: true })
   preferredFormats?: string[];
 
-  // Attached brand assets — [{ fileId?, url, caption? }].
+  // Attached brand assets — [{ fileId?, url, caption?, kind?: 'sticker' }].
   @IsOptional()
   @IsArray()
-  assets?: { fileId?: string; url: string; caption?: string }[];
+  assets?: { fileId?: string; url: string; caption?: string; kind?: 'sticker' }[];
 
   @IsOptional()
   @IsObject()
@@ -132,10 +132,10 @@ export class UpdateBrandDto {
   @IsString()
   outroFileId?: string;
 
-  // Attached brand assets — [{ fileId?, url, caption? }].
+  // Attached brand assets — [{ fileId?, url, caption?, kind?: 'sticker' }].
   @IsOptional()
   @IsArray()
-  assets?: { fileId?: string; url: string; caption?: string }[];
+  assets?: { fileId?: string; url: string; caption?: string; kind?: 'sticker' }[];
 
   @IsOptional()
   @IsObject()

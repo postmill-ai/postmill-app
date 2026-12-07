@@ -14,6 +14,7 @@ import {
   discardBackgroundRemovalMask,
   uploadBackgroundRemovalMask,
 } from './background-removal-mask';
+import { stickerPatch, type StickerSettings } from './sticker-preset';
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -115,6 +116,7 @@ export const applyAiRemoveBackground = async ({
   fit = 'manual',
   fetch,
   createMask = uploadBackgroundRemovalMask,
+  sticker,
 }: {
   store: StoreApi;
   candidate: StaticBackgroundRemovalCandidate;
@@ -122,6 +124,7 @@ export const applyAiRemoveBackground = async ({
   fit?: BackgroundRemovalFit;
   fetch: FetchLike;
   createMask?: typeof uploadBackgroundRemovalMask;
+  sticker?: StickerSettings;
 }): Promise<boolean> => {
   if (store.getState().history !== candidate.history ||
     !staticMediaMatches(candidate.before, getElement(store, candidate.before.id))) return false;
@@ -154,13 +157,13 @@ export const applyAiRemoveBackground = async ({
     if (mask) await discardBackgroundRemovalMask(fetch, mask);
     return false;
   }
-  store.getState().updateElement(
-    candidate.before.id,
-    mask
-      ? { ...reviewedPatch, maskSrc: mask.src, maskFileId: mask.fileId, maskEnabled: true }
-      : flattenedBackgroundRemovalPatch({ asset: candidate.asset, output, fit })
-  );
-  store.getState().pushHistory('Remove background');
+  const removalPatch = mask
+    ? { ...reviewedPatch, maskSrc: mask.src, maskFileId: mask.fileId, maskEnabled: true }
+    : flattenedBackgroundRemovalPatch({ asset: candidate.asset, output, fit });
+  store.getState().updateElement(candidate.before.id, sticker
+    ? { ...removalPatch, ...stickerPatch(sticker, getElement(store, candidate.before.id)?.styles) }
+    : removalPatch);
+  store.getState().pushHistory(sticker ? 'Turn into sticker' : 'Remove background');
   return true;
 };
 

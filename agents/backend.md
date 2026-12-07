@@ -212,7 +212,10 @@ Invariants:
   or migration is required, and duplicate palette values retain their indexed roles.
   `/ai/brand-profile` is a compatibility adapter over the same service, not a second schema or
   permission bypass. Editors have brand CRUD; members/viewers read only. Custom fonts and template
-  associations always carry an explicit brand id.
+  associations always carry an explicit brand id. Brand `assets` entries may carry optional
+  `kind: 'sticker'`; absent kind preserves legacy/reference-image behavior. Saved stickers stay out of
+  AI Designer reference attachments and are resolved for Designer reuse through bounded `/files/by-ids`
+  lookups, never a limited Files page.
 - Designer documents carry `brandProfileId`: string = Brand Mode, `null` = General Mode, absent =
   legacy default. Preserve it in schemas, migration, version restore, and `.pdesign` round trips.
 - Effective Knowledge access requires both the deployment RAG flag and the org not being disabled:
