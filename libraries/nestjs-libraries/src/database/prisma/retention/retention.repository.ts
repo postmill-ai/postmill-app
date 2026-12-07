@@ -126,9 +126,9 @@ export class RetentionRepository {
   }
 
   /**
-   * Soft-delete saved BLANK canvases: never-customized 'Untitled Design' rows
-   * (the autosave gate can still write one when a save races the gate) whose
-   * doc is content-free (isBlankDoc) and that have been untouched for the
+   * Soft-delete saved BLANK canvases (the autosave gate can still write one
+   * when a save races the gate) whose doc is content-free (isBlankDoc), regardless
+   * of their generated or user-edited name, and that have been untouched for the
    * window. Their preview files are soft-deleted too — the design row is the
    * only referrer, same orphan-cleanup rule as the save path's
    * _cleanupReplacedFile. Soft (not hard) delete keeps the sweep recoverable;
@@ -145,7 +145,6 @@ export class RetentionRepository {
       const rows = await this._prisma.design.findMany({
         where: {
           deletedAt: null,
-          name: 'Untitled Design',
           updatedAt: { lt: cutoff },
         },
         select: { id: true, doc: true, previewFileId: true },

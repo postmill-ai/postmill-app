@@ -112,7 +112,10 @@ export class DesignRepository {
   findById(orgId: string, id: string) {
     return this._design.model.design.findFirst({
       where: { id, organizationId: orgId, deletedAt: null },
-      include: { batch: { select: { id: true, name: true } } },
+      include: {
+        batch: { select: { id: true, name: true } },
+        folder: { select: { id: true, name: true } },
+      },
     });
   }
 
@@ -192,7 +195,7 @@ export class DesignRepository {
     return this._design.model.design.create({ data });
   }
 
-  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null }) {
+  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null }) {
     const update = this._design.model.design.update({
       where: { id, organizationId: orgId },
       data,

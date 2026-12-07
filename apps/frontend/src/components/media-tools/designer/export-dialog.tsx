@@ -1009,6 +1009,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             posterUrl: posterUrl || undefined,
             posterTimeMs,
             folderId: selectedFolderId || undefined,
+            designName: store.getState().designName,
           }),
         });
         if (!res.ok) {

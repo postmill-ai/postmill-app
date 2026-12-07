@@ -245,7 +245,9 @@ export class DesignService {
     height?: number;
     previewDataUrl?: string;
     previewFileId?: string;
+    folderId?: string | null;
   }) {
+    if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
       orgId,
       data.doc,
@@ -267,6 +269,7 @@ export class DesignService {
     height?: number;
     previewDataUrl?: string;
     previewFileId?: string;
+    folderId?: string | null;
   }) {
     let payload: any = { ...data };
     if (data.previewFileId) {

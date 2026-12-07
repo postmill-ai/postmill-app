@@ -368,7 +368,10 @@ describe('DesignRepository — Bulk Create batches', () => {
     expect(memberQuery.select).not.toHaveProperty('previewDataUrl');
     expect(model.design.findFirst).toHaveBeenCalledWith({
       where: { id: 'design-1', organizationId: 'org-1', deletedAt: null },
-      include: { batch: { select: { id: true, name: true } } },
+      include: {
+        batch: { select: { id: true, name: true } },
+        folder: { select: { id: true, name: true } },
+      },
     });
   });
 
@@ -418,12 +421,18 @@ describe('DesignRepository — share approval invalidation', () => {
     });
   });
 
-  it('preserves approval for name and preview-only updates', async () => {
+  it('preserves approval for name, preview, and folder-only updates', async () => {
     const { repo, model } = makeRepo();
 
-    await repo.update('design-1', 'org-1', { name: 'Renamed', previewFileId: 'preview-1' });
+    await repo.update('design-1', 'org-1', {
+      name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1',
+    });
 
     expect(model.$transaction).not.toHaveBeenCalled();
     expect(model.designShare.updateMany).not.toHaveBeenCalled();
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1' },
+      data: { name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1' },
+    });
   });
 });

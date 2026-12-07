@@ -72,6 +72,7 @@ describe('DesignService', () => {
     getFileByPath: ReturnType<typeof vi.fn>;
     softDelete: ReturnType<typeof vi.fn>;
     saveFile: ReturnType<typeof vi.fn>;
+    getFolder: ReturnType<typeof vi.fn>;
     backfillDesignMetadata: ReturnType<typeof vi.fn>;
   };
   let previewService: {
@@ -132,6 +133,7 @@ describe('DesignService', () => {
       getFileByPath: vi.fn(),
       softDelete: vi.fn(),
       saveFile: vi.fn(),
+      getFolder: vi.fn(),
       findInlineAssetByHash: vi.fn().mockResolvedValue(null),
       saveGeneratedMedia: vi.fn(),
       deleteFile: vi.fn().mockResolvedValue(undefined),
@@ -388,6 +390,30 @@ describe('DesignService', () => {
           height: 300,
         })
       );
+    });
+
+    it('validates an owned folder and persists a folder-only move', async () => {
+      fileService.getFolder.mockResolvedValue({ id: 'folder-1', organizationId: 'org-1' });
+
+      await service.updateDesign('org-1', 'd1', { folderId: 'folder-1' });
+
+      expect(fileService.getFolder).toHaveBeenCalledWith('org-1', 'folder-1');
+      expect(repository.update).toHaveBeenCalledWith('d1', 'org-1', { folderId: 'folder-1' });
+    });
+
+    it('allows unfiled moves without a folder lookup', async () => {
+      await service.updateDesign('org-1', 'd1', { folderId: null });
+
+      expect(fileService.getFolder).not.toHaveBeenCalled();
+      expect(repository.update).toHaveBeenCalledWith('d1', 'org-1', { folderId: null });
+    });
+
+    it('rejects a foreign or missing folder before updating', async () => {
+      fileService.getFolder.mockRejectedValue(new NotFoundException('Folder not found'));
+
+      await expect(service.updateDesign('org-1', 'd1', { folderId: 'foreign-folder' }))
+        .rejects.toThrow(NotFoundException);
+      expect(repository.update).not.toHaveBeenCalled();
     });
 
     it('preserves the previous preview when the server fallback cannot render', async () => {

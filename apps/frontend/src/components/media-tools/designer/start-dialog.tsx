@@ -10,6 +10,7 @@ import { fitWithin } from './panels/fit-within';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
+import { defaultDesignName } from './design-name';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -91,6 +92,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(first.width, first.height);
     s.resizeOutput(0, first.width, first.height, first.id, first.name);
+    s.setDesignName(defaultDesignName(first.name));
     if (mode === 'video') {
       s.setMode('video');
     } else {
@@ -109,17 +111,21 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(w, h);
     s.resizeOutput(0, w, h, mode === 'video' ? 'custom-video' : 'custom', `${w}×${h}`);
+    s.setDesignName(defaultDesignName(translate('designer_custom_size_title', 'Custom size')));
     if (mode === 'video') s.setMode('video');
     s.setCurrentOutput(0);
     onDone();
-  }, [cw, ch, mode, store, onDone]);
+  }, [cw, ch, mode, store, onDone, translate]);
 
   const openDesign = useCallback(
     async (d: { id: string }) => {
       const res = await fetchFn(`/media/designs/${d.id}`);
       if (!res.ok) return;
       const full = await res.json();
-      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+        folder: full.folder,
+        updatedAt: full.updatedAt,
+      });
       onImportSuccess(full.id);
       onDone();
     },
@@ -131,7 +137,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     if (!response.ok) return;
     const full = await response.json();
     if (full.doc.mode !== 'image') return;
-    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+      folder: full.folder,
+      updatedAt: full.updatedAt,
+    });
     onImportSuccess(full.id);
     onDone();
     onBulkCreate({ kind: 'design', id: full.id, name: full.name });
@@ -167,7 +176,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
         }
-        store.getState().loadDesign(data.doc, data.id, data.name, null);
+        store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
+          folder: data.folder,
+          updatedAt: data.updatedAt,
+        });
         onImportSuccess(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
         onDone();

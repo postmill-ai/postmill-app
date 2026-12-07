@@ -78,7 +78,7 @@ describe('createDesignAutosave', () => {
     expect(posts).toHaveLength(1);
     const payload = JSON.parse((posts[0][1] as RequestInit).body as string);
     expect(payload).toMatchObject({
-      name: 'Untitled Design',
+      name: store.getState().designName,
       width: 1080,
       height: 1080,
       previewFileId: 'file-1',
@@ -101,7 +101,7 @@ describe('createDesignAutosave', () => {
     expect(putPayload.doc).toEqual(nextDoc);
     // The PUT carries the current name too — a rename must survive autosave,
     // not just the doc.
-    expect(putPayload.name).toBe('Untitled Design');
+    expect(putPayload.name).toBe(store.getState().designName);
     expect(putPayload.previewFileId).toBe('file-1');
     expect(store.getState().isDirty).toBe(false);
   });

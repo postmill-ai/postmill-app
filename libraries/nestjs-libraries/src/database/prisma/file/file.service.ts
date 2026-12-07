@@ -450,16 +450,16 @@ export class FileService {
       throw new HttpException('Folder not found', 404);
     }
     if (!force) {
-      const { files, children } =
+      const { files, designs, children } =
         await this._fileRepository.countFolderActiveContents(org, id);
-      if (files > 0 || children > 0) {
+      if (files > 0 || designs > 0 || children > 0) {
         // BadRequest (not a bare 500) so the message actually reaches the
         // user's toast.
         throw new BadRequestException('Folder is not empty');
       }
     }
-    // force: FKs are ON DELETE SET NULL — the row's files unfile and its child
-    // folders re-parent to root; the files themselves are never deleted.
+    // force: FKs are ON DELETE SET NULL — the row's files/designs unfile and its child
+    // folders re-parent to root; the contents themselves are never deleted.
     return this._fileRepository.deleteFolder(org, id);
   }
 

@@ -70,6 +70,10 @@ export class RenderVideoDesignDto {
   @IsOptional()
   @IsString()
   folderId?: string;
+
+  @IsOptional()
+  @IsString()
+  designName?: string;
 }
 
 export class RenderVideoStatusDto {

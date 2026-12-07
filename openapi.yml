@@ -13310,6 +13310,9 @@ components:
           type: string
         previewFileId:
           type: string
+        folderId:
+          type: string
+          nullable: true
     RegenPreviewsDto:
       type: object
       properties:
@@ -13490,6 +13493,8 @@ components:
           minimum: 0
           maximum: 180000
         folderId:
+          type: string
+        designName:
           type: string
       required:
         - composition

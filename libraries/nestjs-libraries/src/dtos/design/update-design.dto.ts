@@ -29,4 +29,8 @@ export class UpdateDesignDto {
   @IsOptional()
   @IsString()
   previewFileId?: string;
+
+  @IsOptional()
+  @IsString()
+  folderId?: string | null;
 }

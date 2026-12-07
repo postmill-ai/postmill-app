@@ -263,13 +263,14 @@ describe('VideoRenderService', () => {
     encoder.cleanup(tmpDir);
   });
 
-  it('processes a pending job and completes it with the rendered artifact', async () => {
+  it('processes a pending job and names the rendered artifact after the design and output', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(
       JSON.stringify({
         organizationId: orgId,
         composition,
         bitrateKbps: 4000,
+        designName: 'Instagram Post · Nov 18',
       }),
     );
 
@@ -332,7 +333,10 @@ describe('VideoRenderService', () => {
       }),
       expect.any(Buffer),
       undefined,
-      { poster: { customPath: undefined, timestamp: 0 } },
+      {
+        baseName: 'Instagram Post Nov 18 - Reel',
+        poster: { customPath: undefined, timestamp: 0 },
+      },
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
       orgId,

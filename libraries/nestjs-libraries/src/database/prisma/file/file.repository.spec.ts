@@ -14,6 +14,9 @@ function makeModel() {
       count: vi.fn(),
       aggregate: vi.fn(),
     },
+    design: {
+      count: vi.fn(),
+    },
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
@@ -178,16 +181,19 @@ describe('FileRepository — deleteFolder', () => {
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 
-  it('countFolderActiveContents counts live files and child folders', async () => {
+  it('countFolderActiveContents counts live files, designs, and child folders', async () => {
     const { repo, model } = makeRepo();
     model.file.count.mockResolvedValue(2);
+    model.design.count.mockResolvedValue(3);
     model.fileFolder.count.mockResolvedValue(1);
 
     const result = await repo.countFolderActiveContents('org-1', 'f1');
 
-    expect(result).toEqual({ files: 2, children: 1 });
-    // Soft-deleted files are excluded: a folder holding only trashed files
-    // counts as empty.
+    expect(result).toEqual({ files: 2, designs: 3, children: 1 });
+    // Soft-deleted files and designs are excluded.
+    expect(model.design.count).toHaveBeenCalledWith({
+      where: { folderId: 'f1', organizationId: 'org-1', deletedAt: null },
+    });
     expect(model.file.count).toHaveBeenCalledWith({
       where: {
         folderId: 'f1',

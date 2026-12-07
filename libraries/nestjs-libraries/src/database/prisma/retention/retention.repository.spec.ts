@@ -156,7 +156,7 @@ describe('RetentionRepository — blank design purge', () => {
     },
   });
 
-  it('soft-deletes only blank untouched "Untitled Design" rows and their preview files', async () => {
+  it('soft-deletes blank untouched rows with legacy or generated names and their preview files', async () => {
     const prisma = makeBlankPrisma();
     const cutoff = new Date('2026-10-17T00:00:00Z');
     prisma.design.findMany.mockResolvedValueOnce([
@@ -190,12 +190,11 @@ describe('RetentionRepository — blank design purge', () => {
     const purged = await repo.purgeBlankDesigns(cutoff);
 
     expect(purged).toBe(2);
-    // Candidate filter: live rows, default name, untouched past the window.
+    // Candidate filter is name-independent so format/date defaults do not escape retention.
     expect(prisma.design.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           deletedAt: null,
-          name: 'Untitled Design',
           updatedAt: { lt: cutoff },
         },
       })

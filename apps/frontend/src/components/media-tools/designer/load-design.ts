@@ -10,6 +10,8 @@ export const fetchDesignForEditor = async (
   name: string;
   doc: DesignerDoc;
   batch: { id: string; name: string } | null;
+  folder: { id: string; name: string } | null;
+  updatedAt?: string;
 } | null> => {
   const response = await fetch(`/media/designs/${designId}`);
   if (!response.ok) return null;
@@ -18,6 +20,8 @@ export const fetchDesignForEditor = async (
     name?: unknown;
     doc?: unknown;
     batch?: { id?: unknown; name?: unknown } | null;
+    folder?: { id?: unknown; name?: unknown } | null;
+    updatedAt?: unknown;
   } | null;
   if (!design || typeof design.id !== 'string' || !design.doc || typeof design.doc !== 'object') return null;
   return {
@@ -27,5 +31,9 @@ export const fetchDesignForEditor = async (
     batch: typeof design.batch?.id === 'string' && typeof design.batch.name === 'string'
       ? { id: design.batch.id, name: design.batch.name }
       : null,
+    folder: typeof design.folder?.id === 'string' && typeof design.folder.name === 'string'
+      ? { id: design.folder.id, name: design.folder.name }
+      : null,
+    updatedAt: typeof design.updatedAt === 'string' ? design.updatedAt : undefined,
   };
 };
