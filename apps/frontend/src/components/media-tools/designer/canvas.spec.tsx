@@ -124,12 +124,12 @@ const groupedStore = () => {
   return store;
 };
 
-const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia) => {
+const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia, dockedWorkspaceOpen = false) => {
   const host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} />);
+    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} dockedWorkspaceOpen={dockedWorkspaceOpen} />);
   });
   return Konva.stages[Konva.stages.length - 1];
 };
@@ -154,6 +154,16 @@ const imageCropStore = () => {
   store.getState().setActiveTool('crop');
   return store;
 };
+
+describe('DesignerCanvas docked workspace', () => {
+  it('uses only the visible canvas width when the workspace is open', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    const canvas = document.querySelector('.designer-canvas-container') as HTMLElement;
+    expect(canvas.style.width).toBe('calc(100% - 320px)');
+    expect(canvas.className).toContain('flex-none');
+  });
+});
 
 describe('DesignerCanvas crop session', () => {
   it('keeps ratio drafts and Escape cancellation out of the document and history', async () => {

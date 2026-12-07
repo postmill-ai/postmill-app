@@ -1816,6 +1816,7 @@ const DesignerContent: FC<
               store={store}
               mobileSheetOpen={mobileWorkspaceSheetOpen}
               aiAvailable={aiActive}
+              dockedWorkspaceOpen={!mobileLayout && !inspectorCollapsed}
               showSafeZones={showSafeZones}
               showRulers={showRulers}
               safeZonePreset={safeZonePreset}
