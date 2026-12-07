@@ -163,4 +163,46 @@ describe('TextFormatPanel auto-fit controls', () => {
     expect(element(store).autoFitMinFontSize).toBe(16);
     expect((minimum as HTMLInputElement).value).toBe('16');
   });
+
+  it('retains a highlighted run when an Inspector select takes focus', async () => {
+    const { store } = await renderPanel();
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    editor.textContent = 'Summer sale this weekend only at our downtown store';
+    document.body.appendChild(editor);
+    editor.focus();
+    expect(document.activeElement).toBe(editor);
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 0);
+    range.setEnd(editor.firstChild!, 6);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    const weight = screen.getByRole('combobox', { name: 'Weight' });
+    weight.focus();
+    selection.removeAllRanges();
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+    fireEvent.change(weight, { target: { value: '700' } });
+
+    expect(element(store).fontWeight).toBeUndefined();
+    expect(element(store).richText).toEqual([
+      { text: 'Summer', fontWeight: 700 },
+      { text: ' sale this weekend only at our downtown store' },
+    ]);
+
+    editor.focus();
+    range.setStart(editor.firstChild!, 2);
+    range.collapse(true);
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+    weight.focus();
+    fireEvent.change(weight, { target: { value: '500' } });
+    expect(element(store).fontWeight).toBe(500);
+    expect(element(store).richText?.every((run) => run.fontWeight === 500)).toBe(true);
+    editor.remove();
+  });
 });

@@ -375,15 +375,20 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
       editorRef.current?.innerHTML ?? editorNodeRef.current?.innerHTML ?? '';
     const initial = initialElementRef.current;
     const serializedRuns = serializeHtml(currentHtml, initial);
-    const adjustedRuns = initial.richText?.length && fontSizeDeltaRef.current
-      ? serializedRuns.map((run) => ({
+    const serializedText = serializedRuns.map((run) => run.text).join('');
+    const inspectorRunsChanged =
+      JSON.stringify(element.richText ?? []) !== JSON.stringify(initial.richText ?? []);
+    const useInspectorRuns = inspectorRunsChanged && serializedText === (initial.text ?? '');
+    const baseRuns = useInspectorRuns ? element.richText ?? serializedRuns : serializedRuns;
+    const adjustedRuns = !useInspectorRuns && initial.richText?.length && fontSizeDeltaRef.current
+      ? baseRuns.map((run) => ({
           ...run,
           fontSize: boundedFontSize(
             run.fontSize ?? initial.fontSize ?? 16,
             fontSizeDeltaRef.current
           ),
         }))
-      : serializedRuns;
+      : baseRuns;
     const { runs, truncated, coalesced } = capTextRuns(adjustedRuns);
     if (truncated) {
       toaster.show(

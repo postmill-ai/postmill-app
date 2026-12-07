@@ -446,7 +446,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   paint/marquee through its normal end handler, then the container capture phase suspends new tool
   commits until every finger lifts. Do not add mouse-only Stage handlers or reintroduce a
   synthetic-mouse duplicate commit after a touch gesture.
-- **Rich-text paste normalizes CSS into the save contract.** The content-editable commit path stores
+- **Inspector formatting preserves the active rich-text selection.** While text is being edited, the
+  Text panel remembers the last non-empty contenteditable range only while focus stays in the editor or
+  Inspector; collapsing the range or moving outside clears it. A partial edit on otherwise flat text
+  creates rich runs instead of changing the element-wide style. The content-editable commit path stores
   only the primary font family from every quoted or unquoted stack (or inherits the element font),
   accepts only bounded pixel font sizes, and drops oversized run colors. Bounds come from
   `designer-doc.limits.ts` (`MAX_FONT_FAMILY_LEN`, `MAX_COLOR_LEN`, `MAX_RICH_TEXT_RUNS`), never local literals.

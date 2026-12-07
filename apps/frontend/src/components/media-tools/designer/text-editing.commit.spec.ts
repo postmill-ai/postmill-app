@@ -71,6 +71,37 @@ describe('buildTextEditCommit', () => {
   });
 });
 
+describe('TextEditingOverlay Inspector edits', () => {
+  it('does not serialize stale flat DOM over a new Inspector rich-run edit', () => {
+    const flat = { ...el, richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    const styled = {
+      ...flat,
+      richText: [{ text: 'Big sale' }, { text: ' today', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+});
+
 describe('TextEditingOverlay font-size shortcuts', () => {
   it('handles a focused contenteditable once without bubbling a duplicate history commit', () => {
     const store = createDesignerStore();

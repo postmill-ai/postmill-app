@@ -778,6 +778,31 @@ test('selected words retain independent colors through autosave and reopen', asy
   await expect(page.locator('[data-text-editor-id="body-copy"]')).toContainText('Hello world');
 });
 
+test('Inspector font weight styles only the highlighted text run', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fontWeight: 700 },
+  ]);
+  expect(state.doc.outputs[0].children[0].fontWeight).toBeUndefined();
+  expect(state.doc.outputs[0].children[0].text).toBe('Hello world');
+});
+
 test('Edit as Video preserves the source and opens a timed editable design through resize and reload', async ({ page }) => {
   const originalSource = structuredClone(editAsVideoSourceDoc);
   const state = await installMocks(page, editAsVideoSourceDoc);
