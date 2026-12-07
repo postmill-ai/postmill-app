@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { trySetPointerCapture } from './pointer-capture';
 
@@ -36,6 +37,8 @@ interface FloatingPanelProps {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** Portal to the viewport when an off-screen editor row would clip the panel. */
+  mobile?: boolean;
   /**
    * Pinned below the scroll area — an action row belongs to the panel, not to
    * its content, so it must not scroll away with a long list.
@@ -56,6 +59,7 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   onClose,
   children,
   footer,
+  mobile = false,
   width = 260,
   position,
   onPositionChange,
@@ -72,27 +76,29 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   const [resizing, setResizing] = useState(false);
 
   const bounds = useCallback(() => {
+    if (mobile) return { w: window.innerWidth, h: window.innerHeight };
     const parent = panelRef.current?.offsetParent as HTMLElement | null;
     return {
       w: parent?.clientWidth ?? window.innerWidth,
       h: parent?.clientHeight ?? window.innerHeight,
     };
-  }, []);
+  }, [mobile]);
 
   const clamp = useCallback(
     (next: FloatingPanelPosition): FloatingPanelPosition => {
       const { w, h } = bounds();
+      const topMargin = mobile ? 176 : MARGIN;
       const height = Math.max(
         minHeight,
-        Math.min(next.height, maxHeight, h - MARGIN * 2)
+        Math.min(next.height, maxHeight, h - topMargin - MARGIN)
       );
       return {
         x: Math.max(MARGIN, Math.min(next.x, w - width - MARGIN)),
-        y: Math.max(MARGIN, Math.min(next.y, h - height - MARGIN)),
+        y: Math.max(topMargin, Math.min(next.y, h - height - MARGIN)),
         height,
       };
     },
-    [bounds, width, minHeight, maxHeight]
+    [bounds, mobile, width, minHeight, maxHeight]
   );
 
   // A restored position can land off-screen if the window shrank since it was
@@ -185,15 +191,15 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
     );
   };
 
-  return (
+  const panel = (
     <div
       ref={panelRef}
       role="dialog"
       aria-label={title}
-      style={{ left: position.x, top: position.y, width, height: position.height }}
+      style={{ left: position.x, top: position.y, width, height: position.height, maxWidth: mobile ? 'calc(100vw - 16px)' : undefined }}
       // z-40 sits above the side panel and inspector (z-20) and the rail (z-30),
       // below the collaboration cursors (z-50) and context menus.
-      className="absolute z-40 flex flex-col rounded-xl border border-studioBorder bg-newBgColorInner shadow-2xl overflow-hidden"
+      className={`${mobile ? 'fixed' : 'absolute'} z-40 flex flex-col rounded-xl border border-studioBorder bg-newBgColorInner shadow-2xl overflow-hidden`}
     >
       <div
         onPointerDown={onDragPointerDown}
@@ -244,4 +250,8 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
       </div>
     </div>
   );
+
+  return mobile && typeof document !== 'undefined'
+    ? createPortal(panel, document.body)
+    : panel;
 };

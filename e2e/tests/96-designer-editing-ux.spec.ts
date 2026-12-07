@@ -1678,7 +1678,11 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
 
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
+  const layersDialog = page.getByRole('dialog', { name: 'Layers', exact: true });
+  await expect(layersDialog).toBeVisible();
+  const layersBounds = await layersDialog.boundingBox();
+  expect(layersBounds!.x).toBeGreaterThanOrEqual(0);
+  expect(layersBounds!.x + layersBounds!.width).toBeLessThanOrEqual(390);
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);

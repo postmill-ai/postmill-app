@@ -1835,6 +1835,7 @@ const DesignerContent: FC<
 
         {mobileLayout && layersPanel.state.open && (
           <FloatingPanel
+            mobile
             title={translate('panel_layers', 'Layers')}
             onClose={() => layersPanel.setOpen(false)}
             position={layersPanel.state}

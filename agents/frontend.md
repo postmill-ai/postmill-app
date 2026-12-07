@@ -490,7 +490,7 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   select those tabs, History/Versions sit beside Undo/Redo, Templates sits beside Save, and View remains
   display-only. History, Versions, and Template Fields keep their persisted floating-panel positions.
   `mobile-designer-tools.tsx` keeps prominent quick actions and inline, non-modal Tools/Brand sheets;
-  Workspace ▸ Layers toggles its floating panel. The mobile Inspector participates in layout at half or
+  Workspace ▸ Layers toggles its floating panel. Mobile Layers portals to a fixed viewport position and clamps below the Designer header, because the off-screen editor row cannot provide usable relative bounds. The mobile Inspector participates in layout at half or
   expanded height with collapse, accessible snap buttons, and a pointer/keyboard drag handle. With a sheet
   open, the canvas keeps a non-shrinking 120 px row and the outer mobile column absorbs overflow, so timeline
   growth cannot move an active clip drag; without a sheet, the canvas retains its flexible sizing. Long sheet
