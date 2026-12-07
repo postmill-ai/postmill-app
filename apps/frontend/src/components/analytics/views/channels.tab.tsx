@@ -9,6 +9,8 @@ import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { DerivedMetricInline } from '../kit/derived-metrics';
 import { RefreshButton } from '../kit/refresh-button';
+import { AnalyticsFreshness } from '../kit/analytics-freshness';
+import { useHealth } from '../hooks/useHealth';
 
 interface ChannelsTabProps {
   data?: OverviewResponse;
@@ -36,6 +38,11 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
   onSelectChannel,
 }) => {
   const t = useT();
+  const { data: health } = useHealth();
+  const healthById = useMemo(
+    () => new Map((health || []).map((item) => [item.integrationId, item])),
+    [health]
+  );
   const { data: channelDetail } = useChannelDetail({
     integrationId: focusIntegration || '',
     from,
@@ -63,6 +70,7 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
 
   return (
     <div className="space-y-[8px]">
+      <AnalyticsFreshness showTime={false} showNote />
       {data.byChannel.map((ch) => {
         const mainKpi = ch.kpis?.[0];
         return (
@@ -105,8 +113,12 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
             )}
             {/* 6.2 — derived secondary metrics for this channel (hidden when none). */}
             <DerivedMetricInline derived={ch.derived} />
-            {/* 6.7 — on-demand refresh. */}
-            <RefreshButton integrationId={ch.integrationId} />
+            <div className="flex flex-wrap items-center justify-end gap-[8px]">
+              <AnalyticsFreshness
+                lastSyncedAt={healthById.get(ch.integrationId)?.lastSyncedAt}
+              />
+              <RefreshButton integrationId={ch.integrationId} />
+            </div>
           </div>
         );
       })}

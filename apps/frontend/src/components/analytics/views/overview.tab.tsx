@@ -1,6 +1,7 @@
 'use client';
 
 import { FC, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverviewResponse, FetchError } from '../utils';
 import { StatTile } from '../kit/stat-tile';
@@ -19,6 +20,8 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { NarrateModal } from './narrate.modal';
 import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { AnalyticsFreshness } from '../kit/analytics-freshness';
+import { useHealth } from '../hooks/useHealth';
 
 interface OverviewTabProps {
   data?: OverviewResponse;
@@ -58,6 +61,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   onSelectChannel,
 }) => {
   const t = useT();
+  const { data: health } = useHealth();
   const modal = useModals();
   const aiActive = useAiActive();
   // Campaign annotations toggle (6.5) — default on when any band intersects.
@@ -91,6 +95,16 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     if (!data?.kpis?.length) return undefined;
     return data.kpis[0];
   }, [data]);
+
+  const oldestSync = useMemo(() => {
+    const selected = (health || []).filter((item) =>
+      integrations.includes(item.integrationId)
+    );
+    if (!selected.length || selected.some((item) => !item.lastSyncedAt)) return null;
+    return selected.reduce((oldest, item) =>
+      dayjs(item.lastSyncedAt).isBefore(dayjs(oldest)) ? item.lastSyncedAt : oldest
+    , selected[0].lastSyncedAt);
+  }, [health, integrations]);
 
   const series = useMemo(() => {
     if (!data?.series || !mainMetric) return [];
@@ -186,6 +200,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   return (
     <div className="space-y-[16px]">
       <AnomalyOverviewStrip />
+      <AnalyticsFreshness lastSyncedAt={oldestSync} showNote />
 
       {/* 7.5 — "Explain this period" is only rendered when AI is configured. */}
       {aiActive === true && (

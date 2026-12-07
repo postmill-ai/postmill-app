@@ -1,4 +1,5 @@
 import React from 'react';
+import dayjs from 'dayjs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
@@ -12,6 +13,16 @@ const mockUseMetricDrill = vi.fn().mockReturnValue({ data: undefined });
 const mockUseDayDrill = vi.fn().mockReturnValue({ data: undefined });
 const mockPieChart = vi.fn();
 const mockBarChart = vi.fn();
+const mockUseHealth = vi.fn();
+
+vi.mock('../hooks/useHealth', () => ({
+  useHealth: () => mockUseHealth(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (value: string) => dayjs(value),
+  getTimezoneAbbr: () => 'UTC',
+}));
 
 vi.mock('../hooks/useMetricDrill', () => ({
   useMetricDrill: (...args: any[]) => mockUseMetricDrill(...args),
@@ -120,6 +131,13 @@ describe('OverviewTab', () => {
   beforeEach(() => {
     mockPieChart.mockClear();
     mockBarChart.mockClear();
+    mockUseHealth.mockReturnValue({
+      data: [
+        { integrationId: 'i1', lastSyncedAt: dayjs().subtract(5, 'hour').toISOString() },
+        { integrationId: 'i2', lastSyncedAt: dayjs().subtract(2, 'day').toISOString() },
+      ],
+      isLoading: false,
+    });
   });
   it('renders loading skeletons', () => {
     const { container } = render(
@@ -161,6 +179,15 @@ describe('OverviewTab', () => {
       />
     );
     expect(screen.getByText('No channels connected')).toBeTruthy();
+  });
+
+  it('shows the oldest selected-channel update and delayed-reporting note', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+
+    expect(screen.getByText('Updated 2 days ago')).toBeTruthy();
+    expect(screen.getByText(
+      'Numbers are collected once a day. Some platforms report results up to 48 hours late.'
+    )).toBeTruthy();
   });
 
   it('renders KPI cards from data', () => {
