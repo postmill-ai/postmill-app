@@ -820,7 +820,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       enough for both groups side by side. */}
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
-                      <div className="flex min-w-0">
+                      <div className="flex min-w-0" data-tour="create-post-channels">
                         <PicksSocialsComponent toolTip={true} />
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
@@ -893,7 +893,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
                     <div>{!existingData.integration && <SelectCurrent />}</div>
-                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
+                    <div
+                      data-tour="create-post-editor"
+                      className="flex-1 flex min-h-[220px] lg:min-h-0"
+                    >
                       {!hide && <EditorWrapper totalPosts={1} value="" />}
                     </div>
                     <div
@@ -953,6 +956,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             </div>
           </div>
           <div
+            data-tour="create-post-preview"
             className={clsx(
               // flex-1 is load-bearing on mobile: the parent switches to
               // flex-col there, so height becomes the main axis and without a
@@ -1048,7 +1052,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             )}
           </div>
-          <div className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto">
+          <div
+            data-tour="create-post-schedule"
+            className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto"
+          >
             {existingData?.integration && (
               <button
                 onClick={deletePost}

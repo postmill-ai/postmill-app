@@ -197,7 +197,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               {translate('designer_start_dialog_subtitle', 'Create a new design or open an existing one.')}
             </p>
 
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+            <div
+              data-tour="designer-start-new"
+              className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6"
+            >
               <button
                 onClick={() => startNew('image')}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left"
@@ -226,6 +229,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 <span className="text-[11px] text-newTableText">{translate('designer_bulk_card_description', 'Turn a spreadsheet into editable design variations')}</span>
               </button>
               <button
+                data-tour="designer-start-import"
                 onClick={() => importInputRef.current?.click()}
                 disabled={importing}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left disabled:opacity-50 disabled:cursor-not-allowed"
@@ -247,6 +251,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
             <div className="flex border-b border-studioBorder mb-3">
               {(['my-designs', 'templates'] as const).map((t) => (
                 <button
+                  data-tour={t === 'my-designs' ? 'designer-start-recent' : 'designer-start-templates'}
                   key={t}
                   onClick={() => setTab(t)}
                   className={`px-3 py-2 text-[13px] font-medium transition-colors ${

@@ -11,6 +11,8 @@ import { Button } from '@postmill-ai/react/form/button';
 import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 
 export default function CreatePostPage() {
   const fetch = useFetch();
@@ -38,6 +40,10 @@ export default function CreatePostPage() {
   const t = useT();
   const permissions = usePermissions();
   const addChannel = useAddProvider(() => mutate());
+  useGuidedTourRegistration({
+    definition: CREATE_POST_TOUR,
+    enabled: !isLoading && integrations.length > 0,
+  });
 
   const dateParam = searchParams.get('date');
   const channelParam = searchParams.get('channel');
