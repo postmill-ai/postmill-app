@@ -478,7 +478,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   exact earlier behavior; the saved minimum scales with the same geometry rules, both snapshot fields
   clear on restore, and neither is read by renderers. Auto-fit font-size edits change only the authored ceiling. Konva,
   node-canvas, SVG, preflight, previews and Bulk Create consume the shared result; curved/on-path and
-  video/caption layout stay separate.
+  video/caption layout stay separate. Doc v18 adds optional `textOrientation` to static text and video text clips.
+  Vertical Type stores the original editable text plus `vertical`; `text-orientation.ts` supplies the shared
+  grapheme-wise projection used for creation measurement, Konva, node-canvas, SVG, video preview, frame rendering,
+  and preflight. Curved/on-path layouts retain their own geometry. Never persist projected newlines as source text.
 - **Desktop/mobile workspace shares one store and tool registry.** Desktop docks Inspector, Layers,
   Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; Elements, AI, and Brand mount on their first visible
   activation, then stay mounted under hidden wrappers so results and in-flight work survive tab and
