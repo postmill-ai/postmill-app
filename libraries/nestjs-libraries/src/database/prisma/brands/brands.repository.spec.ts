@@ -28,6 +28,25 @@ beforeEach(() => {
 });
 
 describe('BrandsRepository — tenant isolation', () => {
+  describe('getBrandSummaries', () => {
+    it('keeps the org ordering and counts only live templates', async () => {
+      const { repo, model } = makeRepo();
+      await repo.getBrandSummaries('org-1');
+
+      expect(model.aIBrandProfile.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1' },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        include: {
+          _count: {
+            select: {
+              designTemplates: { where: { deletedAt: null } },
+            },
+          },
+        },
+      });
+    });
+  });
+
   describe('setBrandAsDefault', () => {
     it('returns null and does not update when the brand belongs to another org', async () => {
       const { repo, model } = makeRepo();

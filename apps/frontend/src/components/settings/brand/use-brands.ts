@@ -39,6 +39,7 @@ export interface Brand {
   introFileId?: string | null;
   outroFileId?: string | null;
   assets?: BrandAsset[];
+  templateCount?: number;
   enforcement?: { enabled?: boolean } & Record<string, any>;
 }
 
