@@ -48,7 +48,7 @@ const UndatedDraftChip: React.FC<{ post: CalendarPost }> = ({ post }) => {
 
 export const UndatedDraftsTray = () => {
   const t = useT();
-  const { undatedPosts, undatedLoading } = useCalendar();
+  const { undatedPosts, undatedLoading, undatedLimitReached } = useCalendar();
 
   if (undatedLoading) {
     return (
@@ -64,9 +64,14 @@ export const UndatedDraftsTray = () => {
     >
       <div className="mb-[10px] flex flex-col gap-[2px] sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-[14px] font-semibold text-textColor">
-          {t('drafts_without_date', 'Drafts without a date ({{count}})', {
-            count: undatedPosts.length,
-          })}
+          {t(
+            'drafts_without_date',
+            'Drafts without a date ({{count}}{{suffix}})',
+            {
+              count: undatedPosts.length,
+              suffix: undatedLimitReached ? '+' : '',
+            }
+          )}
         </h2>
         <p className="text-[12px] text-newTableText">
           {t(

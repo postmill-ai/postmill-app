@@ -11,6 +11,7 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
 export default function EditPostPage() {
   const fetch = useFetch();
@@ -31,7 +32,7 @@ export default function EditPostPage() {
     return response.json();
   }, [fetch]);
 
-  const { data: integrations, isLoading: integrationsLoading } = useSWR<
+  const { data: integrations, isLoading: integrationsLoading, mutate: mutateIntegrations } = useSWR<
     Integrations[]
   >('/integrations/list', loadIntegrations,
     {
@@ -90,6 +91,9 @@ export default function EditPostPage() {
 
   return (
     <ExistingDataContextProvider value={postData}>
+      {!integrations.length && (
+        <ComposerNoChannelsBanner onAdded={mutateIntegrations} />
+      )}
       <Composer
         integrations={integrations.filter(
           (f) => f.id === postData.integration

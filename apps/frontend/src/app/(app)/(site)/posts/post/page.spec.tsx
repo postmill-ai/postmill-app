@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({
   date: null as string | null,
@@ -23,8 +23,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),
 }));
 
-// Composer pulls in the whole launch store tree; stub it — this spec covers the
-// page-level zero-channel guard, not the composer.
+// Composer pulls in the whole launch store tree; stub it — this spec covers
+// page-level zero-channel behavior, not the composer.
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
   Composer: (props: any) => {
     h.composerProps = props;
@@ -106,16 +106,28 @@ describe('CreatePostPage', () => {
     expect(h.composerProps.date.format('YYYY-MM-DDTHH:mm:ss')).toBe(h.date);
   });
 
-  it('renders the composer when no channels exist', () => {
+  it('renders the composer and an Add Channel prompt when no channels exist', () => {
     stubSWR({ data: [] });
     render(<CreatePostPage />);
+
     expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(screen.getByText('No channels connected')).toBeTruthy();
+    expect(
+      screen.getByText('Connect a channel to start composing and scheduling posts.')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText('Add Channel'));
+    expect(mockAddChannel).toHaveBeenCalled();
   });
 
-  it('allows draft composition without channels:create', () => {
+  it('allows draft composition without channels:create and hides Add Channel', () => {
     stubSWR({ data: [] });
     stubPermissions({ hasPermission: () => false });
     render(<CreatePostPage />);
+
     expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(
+      screen.getByText('Ask an admin to connect a channel before composing posts.')
+    ).toBeTruthy();
+    expect(screen.queryByText('Add Channel')).toBeNull();
   });
 });

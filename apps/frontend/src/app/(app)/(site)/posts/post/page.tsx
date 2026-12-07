@@ -6,6 +6,7 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
 export default function CreatePostPage() {
   const fetch = useFetch();
@@ -16,7 +17,7 @@ export default function CreatePostPage() {
     return (await (await fetch(path)).json()).integrations;
   }, [fetch]);
 
-  const { data: integrations, isLoading } = useSWR(
+  const { data: integrations, isLoading, mutate } = useSWR(
     '/integrations/list',
     loadIntegrations,
     {
@@ -52,13 +53,16 @@ export default function CreatePostPage() {
   }
 
   return (
-    <Composer
-      integrations={integrations}
-      allIntegrations={integrations}
-      date={date}
-      selectedChannels={selectedChannels}
-      onlyValues={onlyValues}
-      onLoadDraft={handleLoadDraft}
-    />
+    <>
+      {!integrations.length && <ComposerNoChannelsBanner onAdded={mutate} />}
+      <Composer
+        integrations={integrations}
+        allIntegrations={integrations}
+        date={date}
+        selectedChannels={selectedChannels}
+        onlyValues={onlyValues}
+        onLoadDraft={handleLoadDraft}
+      />
+    </>
   );
 }

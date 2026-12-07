@@ -5,6 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 const h = vi.hoisted(() => ({
   posts: [] as any[],
   loading: false,
+  limitReached: false,
   push: vi.fn(),
   dragItem: undefined as any,
 }));
@@ -20,13 +21,19 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: any) =>
-    fallback.replace('{{count}}', params?.count),
+    fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) =>
+      String(params?.[key] ?? '')
+    ),
 }));
 vi.mock('@postmill-ai/helpers/utils/strip.html.validation', () => ({
   stripHtmlValidation: (_mode: string, content: string) => content,
 }));
 vi.mock('./context', () => ({
-  useCalendar: () => ({ undatedPosts: h.posts, undatedLoading: h.loading }),
+  useCalendar: () => ({
+    undatedPosts: h.posts,
+    undatedLoading: h.loading,
+    undatedLimitReached: h.limitReached,
+  }),
 }));
 
 import { UndatedDraftsTray } from './undated-drafts-tray';
@@ -35,6 +42,7 @@ describe('UndatedDraftsTray', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     h.loading = false;
+    h.limitReached = false;
     h.dragItem = undefined;
     h.posts = [
       {
@@ -60,6 +68,19 @@ describe('UndatedDraftsTray', () => {
 
     fireEvent.click(screen.getByText('Draft text'));
     expect(h.push).toHaveBeenCalledWith('/posts/post/group-1');
+  });
+
+  it('shows that more drafts exist when the endpoint limit is reached', () => {
+    h.posts = Array.from({ length: 100 }, (_, index) => ({
+      id: `post-${index}`,
+      group: `group-${index}`,
+      content: 'Draft text',
+      integration: null,
+    }));
+    h.limitReached = true;
+    render(<UndatedDraftsTray />);
+
+    expect(screen.getByText('Drafts without a date (100+)')).toBeTruthy();
   });
 
   it('renders nothing when there are no undated drafts', () => {

@@ -1293,6 +1293,10 @@ export class PostsRepository {
         state: State.DRAFT,
         deletedAt: null,
         parentPostId: null,
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
     });
   }
@@ -1379,6 +1383,10 @@ export class PostsRepository {
         approvalStatus: 'pending',
         deletedAt: null,
         parentPostId: null,
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { createdAt: 'asc' },
       take: limit,
@@ -1413,6 +1421,10 @@ export class PostsRepository {
         approvalStatus: 'pending',
         deletedAt: null,
         parentPostId: null,
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
     });
   }
@@ -1466,6 +1478,10 @@ export class PostsRepository {
         state: State.DRAFT,
         deletedAt: null,
         parentPostId: null,
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { publishDate: 'asc' },
       include: {
@@ -1481,6 +1497,10 @@ export class PostsRepository {
         organizationId: orgId,
         deletedAt: null,
         parentPostId: null,
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { publishDate: 'desc' },
       include: {

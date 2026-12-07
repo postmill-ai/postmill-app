@@ -320,6 +320,61 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(args.select.campaign).toBeDefined();
   });
 
+  it.each([
+    {
+      name: 'getDraftPostCount',
+      operation: 'count',
+      call: (repository: PostsRepository) => repository.getDraftPostCount('org-1'),
+    },
+    {
+      name: 'getPendingApprovalPosts',
+      operation: 'findMany',
+      call: (repository: PostsRepository) =>
+        repository.getPendingApprovalPosts('org-1', 5),
+    },
+    {
+      name: 'getPendingApprovalPostCount',
+      operation: 'count',
+      call: (repository: PostsRepository) =>
+        repository.getPendingApprovalPostCount('org-1'),
+    },
+    {
+      name: 'getCampaignDrafts',
+      operation: 'findMany',
+      call: (repository: PostsRepository) =>
+        repository.getCampaignDrafts('campaign-1', 'org-1'),
+    },
+    {
+      name: 'getCampaignPosts',
+      operation: 'findMany',
+      call: (repository: PostsRepository) =>
+        repository.getCampaignPosts('campaign-1', 'org-1'),
+    },
+  ])('$name admits channel-less drafts but excludes deleted channels', async ({
+    operation,
+    call,
+  }) => {
+    const query = vi.fn().mockResolvedValue(operation === 'count' ? 0 : []);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { [operation]: query } },
+    };
+
+    await call(repository);
+
+    expect(query.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        OR: [
+          { integrationId: null },
+          {
+            integration: { deletedAt: null, organizationId: 'org-1' },
+          },
+        ],
+      })
+    );
+  });
+
   it('getScheduledPostDates selects only publishDate in the window', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;

@@ -11,6 +11,8 @@ dayjs.extend(utc);
 const pushMock = vi.fn();
 const fetchMock = vi.fn();
 const composerPropsMock = vi.fn();
+const addChannelMock = vi.fn();
+const hasPermissionMock = vi.fn(() => true);
 
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'group-1' }),
@@ -34,6 +36,18 @@ vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
   LoadingComponent: () => <div data-testid="loading" />,
+}));
+
+vi.mock(
+  '@postmill-ai/frontend/components/launches/add.provider.component',
+  () => ({ useAddProvider: () => addChannelMock })
+);
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: hasPermissionMock,
+  }),
 }));
 
 const response = (ok: boolean, body: unknown) =>
@@ -113,6 +127,8 @@ describe('EditPostPage', () => {
     expect(composerPropsMock).toHaveBeenCalledWith(
       expect.objectContaining({ date: undefined, integrations: [] })
     );
+    expect(screen.getByText('No channels connected')).toBeTruthy();
+    expect(screen.getByText('Add Channel')).toBeTruthy();
   });
 
   it('renders Post not found for a non-OK group response', async () => {
