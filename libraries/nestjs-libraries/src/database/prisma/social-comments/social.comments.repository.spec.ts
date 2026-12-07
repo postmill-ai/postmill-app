@@ -71,7 +71,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.getComments('org1', 'p1');
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
-        where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1' } },
+        where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1', deletedAt: null } },
         orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
         take: 51,
       });
@@ -88,7 +88,7 @@ describe('SocialCommentsRepository', () => {
         where: {
           postId: 'p1',
           deletedAt: null,
-          post: { organizationId: 'org1' },
+          post: { organizationId: 'org1', deletedAt: null },
           platformCreatedAt: { lt: new Date(cursorDate) },
         },
         orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
@@ -194,7 +194,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.getCommentById('c1', 'org1');
 
       expect(mockSocialComment.findFirst).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', post: { deletedAt: null } },
       });
       expect(result).toEqual(comment);
     });
@@ -255,7 +255,7 @@ describe('SocialCommentsRepository', () => {
 
       await expect(repository.getInboxUnreadCount('org1')).resolves.toBe(7);
       expect(mockSocialComment.count).toHaveBeenCalledWith({
-        where: { organizationId: 'org1', deletedAt: null, isOwn: false, status: { not: 'handled' } },
+        where: { organizationId: 'org1', deletedAt: null, isOwn: false, status: { not: 'handled' }, post: { deletedAt: null } },
       });
       // The unused per-user parameter is gone from the signature.
       expect(repository.getInboxUnreadCount.length).toBe(1);
@@ -443,7 +443,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.getActiveCommentIds('p1', 'org1');
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
-        where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1' } },
+        where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1', deletedAt: null } },
         select: { id: true, platformCommentId: true },
       });
       expect(result).toEqual([{ id: 'db-1', platformCommentId: 'c1' }]);
@@ -468,7 +468,7 @@ describe('SocialCommentsRepository', () => {
       expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
         where: {
           id: { in: ['db-2', 'db-3'] },
-          post: { organizationId: 'org-1' },
+          post: { organizationId: 'org-1', deletedAt: null },
         },
         data: { deletedAt: expect.any(Date) },
       });
@@ -558,7 +558,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.countComments('p1', 'org1');
 
       expect(mockSocialComment.count).toHaveBeenCalledWith({
-        where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1' } },
+        where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1', deletedAt: null } },
       });
       expect(result).toBe(7);
     });
@@ -587,7 +587,7 @@ describe('SocialCommentsRepository', () => {
           postId: 'p1',
           deletedAt: null,
           isOwn: false,
-          post: { organizationId: 'org1' },
+          post: { organizationId: 'org1', deletedAt: null },
         },
       });
       expect(result).toBe(3);
@@ -611,7 +611,7 @@ describe('SocialCommentsRepository', () => {
           deletedAt: null,
           isOwn: false,
           platformCreatedAt: { gt: lastReadAt },
-          post: { organizationId: 'org1' },
+          post: { organizationId: 'org1', deletedAt: null },
         },
       });
       expect(result).toBe(2);
@@ -626,6 +626,7 @@ describe('SocialCommentsRepository', () => {
         expect.objectContaining({
           where: expect.objectContaining({
             organizationId: 'org1',
+            deletedAt: null,
             integration: {
               is: {
                 disabled: false,
@@ -651,5 +652,56 @@ describe('SocialCommentsRepository', () => {
         })
       );
     });
+  describe('soft-deleted post isolation', () => {
+  it('filters the inbox by Post.deletedAt even without a campaign filter', async () => {
+    await repository.getInbox('org1', 'u1', { limit: 1 } as any);
+
+    expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ post: { deletedAt: null } }),
+      })
+    );
+  });
+
+  it('filters unclassified comment reads by Post.deletedAt', async () => {
+    await repository.getUnclassifiedComments('org1', 'p1');
+
+    expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          post: { organizationId: 'org1', deletedAt: null },
+        }),
+      })
+    );
+  });
+
+  it('excludes soft-deleted posts from recent-comment webhooks and digests', async () => {
+    const since = new Date('2024-01-01');
+    await repository.getPostsWithRecentComments('org1', since);
+    expect(mockPost.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: null }),
+      })
+    );
+
+    mockPost.findMany.mockClear();
+    await repository.getPostsForCommentDigest('org1', since);
+    expect(mockPost.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: null }),
+      })
+    );
+  });
+
+  it('excludes soft-deleted posts from provider sync selection', async () => {
+    await repository.getPublishedPostsForSync('org1', new Date('2024-01-01'));
+
+    expect(mockPost.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: null }),
+      })
+    );
+  });
+});
   });
 });
