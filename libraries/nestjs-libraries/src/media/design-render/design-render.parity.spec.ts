@@ -580,9 +580,10 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
+    // Generic sans-serif resolves to a monospace font on some test hosts.
+    const lower = await render(doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Arial' })]));
     const upper = await render(
-      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
+      doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Arial', textTransform: 'uppercase' })])
     );
     // Same string, wider ink once uppercased.
     const l = lower.inkBox()!;
