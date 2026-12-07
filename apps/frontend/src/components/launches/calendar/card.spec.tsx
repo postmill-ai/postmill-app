@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
+import { CalendarContext } from './context';
 
 vi.mock('react-dnd', () => ({
   useDrag: () => [{ opacity: 1 }, vi.fn()],
@@ -9,7 +10,11 @@ vi.mock('react-dnd', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback || key,
+  useT: () => (key: string, fallback?: string, params?: Record<string, string>) =>
+    Object.entries(params || {}).reduce(
+      (text, [param, value]) => text.replace(`{{${param}}}`, value),
+      fallback || key
+    ),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -30,10 +35,6 @@ vi.mock('@postmill-ai/helpers/utils/strip.html.validation', () => ({
 
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
   CreationMethodBadge: () => <div data-testid="creation-method-badge" />,
-}));
-
-vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  newDayjs: (...args: any[]) => dayjs(...args),
 }));
 
 // Heavy transitive deps of ./helpers — mocked so the card renders in isolation.
@@ -179,6 +180,26 @@ describe('CalendarItem card layout (C2)', () => {
       expect(container.querySelector('span[title="Likes"]')).toBeTruthy();
       expect(container.querySelector('span[title="Replies"]')).toBeTruthy();
     });
+  });
+
+  it('shows the client time and the exact user time under an override', () => {
+    window.localStorage.setItem('isUS', 'US');
+    render(
+      <CalendarContext.Provider
+        value={{
+          timezone: 'Australia/Sydney',
+          userTimezone: 'Asia/Manila',
+        } as any}
+      >
+        <CalendarItem
+          {...baseProps({ showTime: true })}
+          post={basePost({ publishDate: '2026-12-06T22:00:00.000Z' })}
+        />
+      </CalendarContext.Provider>
+    );
+
+    expect(screen.getByText('09:00 AM')).toBeTruthy();
+    expect(screen.getByText('06:00 AM your time')).toBeTruthy();
   });
 
   describe('mini post identity', () => {

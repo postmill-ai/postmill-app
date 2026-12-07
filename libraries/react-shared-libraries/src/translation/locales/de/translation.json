@@ -5441,5 +5441,12 @@
   "sell_job_error_unknown": "Die Prüfung der Einreichungsbereitschaft hat ein Problem gemeldet. Versuchen Sie es erneut und bitten Sie einen Administrator, das Hintergrund-Jobsystem zu prüfen, wenn sich das wiederholt.",
   "sell_mode_image": "Bilddesign",
   "sell_mode_video": "Videodesign",
-  "sell_status_unknown": "Unbekannter Status"
+  "sell_status_unknown": "Unbekannter Status",
+  "calendar_time": "Calendar time",
+  "use_my_time_zone": "Use my time zone ({{zone}})",
+  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
+  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
+  "your_time": "{{time}} your time",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "your time"
 }

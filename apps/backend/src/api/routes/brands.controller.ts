@@ -19,7 +19,7 @@ import {
   Sections,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
-import { IsString, IsOptional, IsBoolean, IsArray, IsObject } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsArray, IsObject, IsTimeZone } from 'class-validator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import type { BrandLogoFileEntry, BrandPaletteEntry } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
@@ -36,6 +36,10 @@ export class CreateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;
@@ -91,6 +95,10 @@ export class UpdateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;

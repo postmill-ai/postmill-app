@@ -9,7 +9,7 @@ import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const MonthView = () => {
-  const { startDate } = useCalendar();
+  const { startDate, timezone } = useCalendar();
   const t = useT();
 
   // Re-render (and recompute localized day names) when the UI language changes —
@@ -29,13 +29,13 @@ export const MonthView = () => {
 
     const days = [];
     for (let i = 1; i <= 7; i++) {
-      days.push(newDayjs().day(i).format('dddd'));
+      days.push(newDayjs(undefined, timezone).day(i).format('dddd'));
     }
     return days;
-  }, [resolvedLanguage]);
+  }, [resolvedLanguage, timezone]);
 
   const calendarDays = useMemo(() => {
-    const monthStart = newDayjs(startDate);
+    const monthStart = newDayjs(startDate, timezone);
     const currentMonth = monthStart.month();
     const currentYear = monthStart.year();
 
@@ -62,7 +62,7 @@ export const MonthView = () => {
       currentDay = currentDay.add(1, 'day');
     }
     return calendarDays;
-  }, [startDate]);
+  }, [startDate, timezone]);
 
   return (
     <div className="flex flex-col text-textColor flex-1">
@@ -82,7 +82,7 @@ export const MonthView = () => {
               className="text-center items-center justify-center flex"
             >
               <CalendarColumn
-                getDate={newDayjs(date.day).endOf('day')}
+                getDate={date.day.endOf('day')}
                 randomHour={true}
               />
             </div>

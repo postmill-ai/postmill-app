@@ -4,7 +4,11 @@ import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_k: string, fallback?: string) => fallback || _k,
+  useT: () => (_k: string, fallback?: string, params?: Record<string, string>) =>
+    Object.entries(params || {}).reduce(
+      (text, [key, value]) => text.replace(`{{${key}}}`, value),
+      fallback || _k
+    ),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -40,6 +44,57 @@ describe('DatePicker (composer/calendar date editor)', () => {
     );
 
     expect(view.getByText('GMT+8 Manila')).toBeTruthy();
+  });
+
+  it('shows the client time with the user time beside it', () => {
+    window.localStorage.setItem('timezone', 'Asia/Manila');
+    window.localStorage.setItem('isUS', 'US');
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-12-06T22:00:00Z')}
+        onChange={vi.fn()}
+        timezone="Australia/Sydney"
+      />
+    );
+
+    expect(view.getByText('12/07/2026 09:00 AM')).toBeTruthy();
+    expect(view.getByText('GMT+11 Sydney')).toBeTruthy();
+    expect(view.getByText('12/07/2026 06:00 AM your time')).toBeTruthy();
+  });
+
+  it('converts an edited client wall time to the correct UTC instant', () => {
+    window.localStorage.setItem('timezone', 'Asia/Manila');
+    const onChange = vi.fn();
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-12-06T22:00:00Z')}
+        onChange={onChange}
+        timezone="Australia/Sydney"
+      />
+    );
+
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+    fireEvent.input(view.container.querySelector('input[type="time"]')!, {
+      target: { value: '10:00' },
+    });
+
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange.mock.calls[0][0].utc().toISOString()).toBe(
+      '2026-12-06T23:00:00.000Z'
+    );
+  });
+
+  it('hides the secondary label when client and user zones match', () => {
+    window.localStorage.setItem('timezone', 'Australia/Sydney');
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-12-06T22:00:00Z')}
+        onChange={vi.fn()}
+        timezone="Australia/Sydney"
+      />
+    );
+
+    expect(view.queryByText(/your time/)).toBeNull();
   });
 
   // Mantine 9 throws "MantineProvider was not found in component tree" when its

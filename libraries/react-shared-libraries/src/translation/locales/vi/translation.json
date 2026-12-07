@@ -5441,5 +5441,12 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "calendar_time": "Calendar time",
+  "use_my_time_zone": "Use my time zone ({{zone}})",
+  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
+  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
+  "your_time": "{{time}} your time",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "your time"
 }

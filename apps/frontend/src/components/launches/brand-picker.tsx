@@ -1,34 +1,12 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
-import useSWR from 'swr';
+import React, { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useClickOutside } from '@mantine/hooks';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
-
-interface Brand {
-  id: string;
-  name: string;
-  isDefault: boolean;
-  enabled: boolean;
-}
-
-const useBrands = () => {
-  const fetch = useFetch();
-  const load = useCallback(async () => {
-    const res = await fetch('/brands');
-    if (!res.ok) return [];
-    return res.json();
-  }, [fetch]);
-  return useSWR<Brand[]>('brands-list', load, {
-    revalidateOnFocus: false,
-    revalidateOnReconnect: false,
-    revalidateIfStale: false,
-  });
-};
 
 // Matches the composer's other selectors (RepeatComponent / TagsComponent): a
 // bordered pill with an icon + label + dropdown arrow, and a menu-shadow popover.

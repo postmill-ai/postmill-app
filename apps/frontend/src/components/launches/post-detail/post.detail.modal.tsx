@@ -10,6 +10,7 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { pushAgentUiContext } from '@postmill-ai/frontend/components/agent/agent-context-bridge';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { useCalendar } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import {
   KebabMenu,
@@ -435,6 +436,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onChangeColor,
 }) => {
   const t = useT();
+  const { timezone, userTimezone } = useCalendar();
   const { mutate } = useSWRConfig();
   const modal = useModals();
 
@@ -831,11 +833,20 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           </div>
           {activePost?.publishDate && (
             <div className="text-[12px] opacity-80 leading-[16px]">
-              {newDayjs(activePost.publishDate)
-                .local()
-                .format(
+              <div>
+                {newDayjs(activePost.publishDate, timezone).format(
                   isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
                 )}
+              </div>
+              {timezone !== userTimezone && (
+                <div>
+                  {t('your_time', '{{time}} your time', {
+                    time: newDayjs(activePost.publishDate, userTimezone).format(
+                      isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
+                    ),
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

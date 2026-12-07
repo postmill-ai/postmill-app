@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 
@@ -69,6 +69,11 @@ describe('TimeTable', () => {
     fetchMock.mockResolvedValue({ ok: true } as any);
   });
 
+  afterEach(() => {
+    dayjs.tz.setDefault();
+    vi.useRealTimers();
+  });
+
   // 3.4 — deletion is keyed by the slot value, not the sorted display index.
   it('deletes the correct slot (02:00) and keeps 18:00', async () => {
     // State insertion order: [18:00 (1080), 02:00 (120)]. The list renders sorted
@@ -111,6 +116,24 @@ describe('TimeTable', () => {
       );
     });
     expect(closeAll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['2026-04-04T00:00:00Z', -120],
+    ['2026-04-06T00:00:00Z', -60],
+  ])('stores a 09:00 Sydney slot with the DST offset for %s', async (now, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(now));
+    dayjs.tz.setDefault('Australia/Sydney');
+    render(<TimeTable integration={integration([])} mutate={vi.fn()} />);
+
+    fireEvent.change(screen.getByTestId('hour'), { target: { value: '9' } });
+    fireEvent.click(screen.getByText('Add'));
+    fireEvent.click(screen.getByText('Save Changes'));
+
+    expect(fetchMock).toHaveBeenCalled();
+    const [, options] = fetchMock.mock.calls.at(-1)!;
+    expect(JSON.parse(options.body).time).toEqual([{ time: expected }]);
   });
 
   it('saves and closes the modal on success', async () => {

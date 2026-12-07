@@ -2,8 +2,8 @@
 import { useCallback } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { useParams, useRouter } from 'next/navigation';
-import dayjs from 'dayjs';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { getTimezone, isValidTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
@@ -15,9 +15,16 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 export default function EditPostPage() {
   const fetch = useFetch();
   const params = useParams();
+  const searchParams = useSearchParams();
   const router = useRouter();
   const t = useT();
   const groupId = params.id as string;
+  const timezoneParam = searchParams.get('timezone');
+  const timezone =
+    timezoneParam && isValidTimezone(timezoneParam)
+      ? timezoneParam
+      : getTimezone();
+  const brandId = searchParams.get('brandId');
 
   const loadIntegrations = useCallback(async (path: string) => {
     return (await (await fetch(path)).json()).integrations;
@@ -104,9 +111,7 @@ export default function EditPostPage() {
     );
   }
 
-  const publishDate = dayjs
-    .utc(postData.posts[0].publishDate)
-    .local();
+  const publishDate = newDayjs(postData.posts[0].publishDate, timezone);
 
   return (
     <ExistingDataContextProvider value={postData}>
@@ -116,6 +121,8 @@ export default function EditPostPage() {
         )}
         allIntegrations={integrations}
         date={publishDate}
+        timezone={timezone}
+        brandId={brandId}
       />
     </ExistingDataContextProvider>
   );

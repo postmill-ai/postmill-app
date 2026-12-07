@@ -5441,5 +5441,12 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "calendar_time": "Calendar time",
+  "use_my_time_zone": "Use my time zone ({{zone}})",
+  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
+  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
+  "your_time": "{{time}} your time",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "your time"
 }

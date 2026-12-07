@@ -6,53 +6,65 @@ import { CalendarColumn } from './grid';
 import dayjs from 'dayjs';
 import { groupBy, sortBy } from 'lodash';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import i18next from 'i18next';
+import { TimeAxisLabel } from './time-axis';
 
 export const DayView = () => {
   const calendar = useCalendar();
-  const { integrations, posts, startDate } = calendar;
+  const { integrations, posts, startDate, timezone } = calendar;
 
   const currentLanguage = i18next.resolvedLanguage || 'en';
   dayjs.locale(currentLanguage);
 
-  const currentDay = dayjs.utc(startDate);
+  const currentDay = useMemo(
+    () => newDayjs(startDate, timezone).startOf('day'),
+    [startDate, timezone]
+  );
 
   const options = useMemo(() => {
-    const createdPosts = posts.map((post) => ({
-      integration: [
-        integrations.find((i) => i.id === post.integration.id),
-      ].filter(Boolean),
-      image: post?.integration?.picture || '',
-      identifier: post?.integration?.providerIdentifier || '',
-      id: post?.integration?.id || '',
-      name: post?.integration?.name || '',
-      time: dayjs
-        .utc(post.publishDate)
-        .diff(dayjs.utc(post.publishDate).startOf('day'), 'minute'),
-    }));
+    const createdPosts = posts.map((post) => {
+      const date = newDayjs(post.publishDate, timezone);
+      return {
+        integration: [
+          integrations.find((i) => i.id === post.integration.id),
+        ].filter(Boolean),
+        image: post?.integration?.picture || '',
+        identifier: post?.integration?.providerIdentifier || '',
+        id: post?.integration?.id || '',
+        name: post?.integration?.name || '',
+        date,
+        time: date.diff(currentDay, 'minute'),
+      };
+    });
     return sortBy(
       Object.values(
         groupBy(
           [
             ...createdPosts,
-            ...integrations.flatMap((p) =>
-              p.time.flatMap((t) => ({
-                integration: p,
-                identifier: p?.identifier,
-                name: p?.name,
-                id: p?.id,
-                image: p?.picture,
-                time: t?.time,
-              }))
+            ...integrations.flatMap((integration) =>
+              integration.time.flatMap((slot) => {
+                const date = newDayjs(
+                  dayjs.utc(startDate).startOf('day').add(slot.time, 'minute'),
+                  timezone
+                );
+                return {
+                  integration,
+                  identifier: integration?.identifier,
+                  name: integration?.name,
+                  id: integration?.id,
+                  image: integration?.picture,
+                  date,
+                  time: date.diff(currentDay, 'minute'),
+                };
+              })
             ),
           ],
-          (p: any) => p.time
+          (entry: any) => entry.time
         )
       ),
-      (p) => p[0].time
+      (entry) => entry[0].time
     );
-  }, [integrations, posts]);
+  }, [integrations, posts, currentDay, startDate, timezone]);
 
   return (
     <div className="flex flex-col gap-[10px] flex-1 relative">
@@ -60,12 +72,7 @@ export const DayView = () => {
         {options.map((option) => (
           <Fragment key={option[0].time}>
             <div className="text-center text-[14px] min-h-[21px]">
-              {newDayjs()
-                .utc()
-                .startOf('day')
-                .add(option[0].time, 'minute')
-                .local()
-                .format(isUSCitizen() ? 'hh:mm A' : 'LT')}
+              <TimeAxisLabel dates={[currentDay]} minutes={option[0].time} />
             </div>
             <div
               key={option[0].time}
@@ -74,15 +81,10 @@ export const DayView = () => {
               <CalendarContext.Provider
                 value={{
                   ...calendar,
-                  integrations: option.flatMap((p) => p.integration),
+                  integrations: option.flatMap((entry) => entry.integration),
                 }}
               >
-                <CalendarColumn
-                  getDate={currentDay
-                    .startOf('day')
-                    .add(option[0].time, 'minute')
-                    .local()}
-                />
+                <CalendarColumn getDate={option[0].date} />
               </CalendarContext.Provider>
             </div>
           </Fragment>

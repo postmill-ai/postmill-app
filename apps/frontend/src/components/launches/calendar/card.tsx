@@ -6,6 +6,7 @@ import Image from 'next/image';
 import { useDrag } from 'react-dnd';
 import { Post, State, Tags, Integration } from '@prisma/client';
 import type { Integrations } from './context';
+import { useCalendar } from './context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
@@ -59,6 +60,7 @@ export const CalendarItem: FC<{
   };
 }> = memo(function CalendarItem(props) {
   const t = useT();
+  const { timezone, userTimezone } = useCalendar();
   const {
     editPost,
     statistics,
@@ -257,11 +259,22 @@ export const CalendarItem: FC<{
               data-tooltip-content={statusDot.tip}
             />
           )}
-          {showTime && (
-            <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
-              {newDayjs(post.publishDate)
-                .local()
-                .format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
+          {(showTime || timezone !== userTimezone) && (
+            <span className="flex flex-col items-end text-[9px] leading-none opacity-80 whitespace-nowrap">
+              <span>
+                {newDayjs(post.publishDate, timezone).format(
+                  isUSCitizen() ? 'hh:mm A' : 'HH:mm'
+                )}
+              </span>
+              {timezone !== userTimezone && (
+                <span className="mt-[2px] text-[8px]">
+                  {t('your_time', '{{time}} your time', {
+                    time: newDayjs(post.publishDate, userTimezone).format(
+                      isUSCitizen() ? 'hh:mm A' : 'HH:mm'
+                    ),
+                  })}
+                </span>
+              )}
             </span>
           )}
           <KebabMenu

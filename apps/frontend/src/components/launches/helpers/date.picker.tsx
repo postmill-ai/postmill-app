@@ -9,16 +9,22 @@ import { isUSCitizen } from './isuscitizen.utils';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   newDayjs,
+  getTimezone,
   getTimezoneLabel,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
+
 export const DatePicker: FC<{
   date: dayjs.Dayjs;
   onChange: (day: dayjs.Dayjs) => void;
-}> = (props) => {
-  const { date, onChange } = props;
+  timezone?: string;
+}> = ({ date, onChange, timezone = getTimezone() }) => {
   const [open, setOpen] = useState(false);
   const t = useT();
+  const userTimezone = getTimezone();
+  const zonedDate = date.tz(timezone);
+  const userDate = date.tz(userTimezone);
+  const dateFormat = isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm';
 
   const changeShow = useCallback(() => {
     setOpen((prev) => !prev);
@@ -26,19 +32,18 @@ export const DatePicker: FC<{
   const ref = useClickOutside<HTMLDivElement>(() => {
     setOpen(false);
   });
-  // Mantine 8+ date components work in 'YYYY-MM-DD' strings; TimeInput is a
-  // native input[type=time] and hands back an 'HH:mm' string.
   const changeDate = useCallback(
     (type: 'date' | 'time') => (value: string) => {
       onChange(
         newDayjs(
           type === 'time'
-            ? date.format('YYYY-MM-DD') + ' ' + value
-            : value + ' ' + date.format('HH:mm:ss')
+            ? zonedDate.format('YYYY-MM-DD') + ' ' + value
+            : value + ' ' + zonedDate.format('HH:mm:ss'),
+          timezone
         )
       );
     },
-    [date, onChange]
+    [zonedDate, onChange, timezone]
   );
   return (
     <div
@@ -50,19 +55,20 @@ export const DatePicker: FC<{
         <CalendarIcon />
       </div>
       <div className="cursor-pointer flex items-center gap-[6px] flex-wrap">
-        <span>
-          {date.format(isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm')}
-        </span>
+        <span>{zonedDate.format(dateFormat)}</span>
         <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
-          {getTimezoneLabel(date)}
+          {getTimezoneLabel(zonedDate, timezone)}
         </span>
+        {timezone !== userTimezone && (
+          <span className="text-[11px] text-newTableText font-[400] whitespace-nowrap">
+            {userDate.format(dateFormat)} {t('your_time_suffix', 'your time')}
+          </span>
+        )}
       </div>
       {open && (
         // Mantine 9 components throw outside a MantineProvider, and the app
         // tree has none — scope one to the popover (styles are already global
         // via the (app) layout; the custom classNames keep the design intact).
-        // Without this, opening the composer/calendar date editor crashed the
-        // whole page ("MantineProvider was not found in component tree").
         <MantineProvider>
           <div
             onClick={(e) => e.stopPropagation()}
@@ -70,8 +76,10 @@ export const DatePicker: FC<{
           >
             <MantineDatePicker
               onChange={(day) => day && changeDate('date')(day)}
-              value={date.format('YYYY-MM-DD')}
-              minDate={newDayjs().startOf('day').format('YYYY-MM-DD')}
+              value={zonedDate.format('YYYY-MM-DD')}
+              minDate={newDayjs(undefined, timezone)
+                .startOf('day')
+                .format('YYYY-MM-DD')}
               classNames={{
                 day: 'hover:bg-seventh text-text!Color data-[weekend]:text-text!Color data-[outside]:text-gray! data-[selected]:text-text!Color data-[selected]:bg-seventh! data-selected:outline-hidden!',
                 calendarHeaderControl: 'text-textColor hover:bg-third',
@@ -86,7 +94,7 @@ export const DatePicker: FC<{
                 input:
                   'bg-newBgColorInner h-[40px] border border-newTableBorder text-textColor rounded-[4px] outline-hidden',
               }}
-              defaultValue={date.format('HH:mm')}
+              defaultValue={zonedDate.format('HH:mm')}
             />
             <Button className="mt-[12px]" onClick={changeShow}>
               {t('close', 'Close')}

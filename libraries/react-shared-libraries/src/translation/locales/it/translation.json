@@ -5441,5 +5441,12 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "calendar_time": "Calendar time",
+  "use_my_time_zone": "Use my time zone ({{zone}})",
+  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
+  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
+  "your_time": "{{time}} your time",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "your time"
 }

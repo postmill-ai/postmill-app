@@ -38,6 +38,34 @@ describe('newDayjs', () => {
     );
   });
 
+  it('uses the explicit client zone offset on either side of a DST transition', () => {
+    expect(
+      newDayjs('2026-04-04T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-04-03T22:00:00.000Z');
+    expect(
+      newDayjs('2026-04-06T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-04-05T23:00:00.000Z');
+    expect(
+      newDayjs('2026-10-04T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-10-03T22:00:00.000Z');
+  });
+
+  it('preserves the same instant when switching between client and user zones', () => {
+    const instant = '2026-03-08T09:00:00';
+    const client = newDayjs(instant, 'America/New_York');
+    const user = newDayjs(client, 'Asia/Manila');
+
+    expect(client.utc().toISOString()).toBe('2026-03-08T13:00:00.000Z');
+    expect(user.utc().toISOString()).toBe(client.utc().toISOString());
+    expect(user.format('YYYY-MM-DD HH:mm')).toBe('2026-03-08 21:00');
+  });
+
   it('uses the configured zone offset for the wall time date across DST', () => {
     expect(newDayjs('2026-10-15T09:00:00').utc().toISOString()).toBe(
       '2026-10-15T16:00:00.000Z'

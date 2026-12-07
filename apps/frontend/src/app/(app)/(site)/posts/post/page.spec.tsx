@@ -2,6 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+const pageMocks = vi.hoisted(() => ({
+  params: {} as Record<string, string>,
+  composer: vi.fn(),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
@@ -11,7 +16,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({
+    get: (key: string) => pageMocks.params[key] ?? null,
+  }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -21,7 +28,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 // Composer pulls in the whole launch store tree; stub it — this spec covers the
 // page-level zero-channel guard, not the composer.
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => <div data-testid="composer" />,
+  Composer: (props: any) => {
+    pageMocks.composer(props);
+    return <div data-testid="composer" />;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
@@ -68,6 +78,7 @@ function stubPermissions(over: any = {}) {
 describe('CreatePostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    pageMocks.params = {};
     stubPermissions();
   });
 
@@ -81,6 +92,27 @@ describe('CreatePostPage', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     render(<CreatePostPage />);
     expect(screen.getByTestId('composer')).toBeTruthy();
+  });
+
+  it('passes the calendar instant, brand, and explicit zone to the composer', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    pageMocks.params = {
+      date: '2026-12-06T22:00:00.000Z',
+      timezone: 'Australia/Sydney',
+      brandId: 'brand-1',
+    };
+
+    render(<CreatePostPage />);
+
+    expect(pageMocks.composer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timezone: 'Australia/Sydney',
+        brandId: 'brand-1',
+      })
+    );
+    expect(pageMocks.composer.mock.calls[0][0].date.format()).toBe(
+      '2026-12-07T09:00:00+11:00'
+    );
   });
 
   it('renders an empty state with Add Channel when no channels exist', () => {

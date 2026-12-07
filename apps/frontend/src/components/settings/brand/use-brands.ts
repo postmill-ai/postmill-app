@@ -24,6 +24,7 @@ export interface Brand {
   name: string;
   instructions?: string;
   language?: string;
+  timezone?: string | null;
   platformInstructions?: Record<string, string>;
   languageProfiles?: Record<string, any>;
   enabled: boolean;

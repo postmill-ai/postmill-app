@@ -5486,5 +5486,12 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "calendar_time": "Calendar time",
+  "use_my_time_zone": "Use my time zone ({{zone}})",
+  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
+  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
+  "your_time": "{{time}} your time",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "your time"
 }

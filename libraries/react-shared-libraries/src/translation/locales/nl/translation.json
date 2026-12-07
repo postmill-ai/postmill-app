@@ -5440,5 +5440,12 @@
   "sell_job_error_unknown": "De gereedheidscontrole van de indiening heeft een probleem gemeld. Probeer het opnieuw en vraag een beheerder het achtergrondtaaksysteem te controleren als dit zich blijft voordoen.",
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
-  "sell_status_unknown": "Onbekende status"
+  "sell_status_unknown": "Onbekende status",
+  "calendar_time": "Calendar time",
+  "use_my_time_zone": "Use my time zone ({{zone}})",
+  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
+  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
+  "your_time": "{{time}} your time",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "your time"
 }

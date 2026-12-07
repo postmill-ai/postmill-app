@@ -71,7 +71,6 @@ const CalendarColumn: FC<{
   const t = useT();
 
   const { getDate, randomHour } = props;
-  const [now, setNow] = useState(() => newDayjs());
   const user = useUser();
   const {
     integrations,
@@ -82,7 +81,10 @@ const CalendarColumn: FC<{
     sets,
     signature,
     loading,
+    timezone,
+    activeBrandId,
   } = useCalendar();
+  const [now, setNow] = useState(() => newDayjs(undefined, timezone));
   const modal = useModals();
   const toaster = useToaster();
   const fetch = useFetch();
@@ -90,7 +92,7 @@ const CalendarColumn: FC<{
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer } = usePostActions();
   const postList = useMemo(() => {
     return posts.filter((post) => {
-      const pList = newDayjs(post.publishDate);
+      const pList = newDayjs(post.publishDate, timezone);
       const check =
         display === 'day'
           ? pList.format('YYYY-MM-DD HH:mm') ===
@@ -101,7 +103,7 @@ const CalendarColumn: FC<{
           : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
       return check;
     });
-  }, [posts, display, getDate]);
+  }, [posts, display, getDate, timezone]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
     setShowAll(true);
@@ -126,8 +128,8 @@ const CalendarColumn: FC<{
       if (isBeforeNow) {
         return;
       }
-      setNow(newDayjs());
-    }, [isBeforeNow]),
+      setNow(newDayjs(undefined, timezone));
+    }, [isBeforeNow, timezone]),
     random(120000, 150000)
   );
 
@@ -148,7 +150,7 @@ const CalendarColumn: FC<{
       if (
         post &&
         (post.state === 'PUBLISHED' ||
-          (post.state === 'QUEUE' && newDayjs().isAfter(newDayjs(post.publishDate))))
+          (post.state === 'QUEUE' && newDayjs(undefined, timezone).isAfter(newDayjs(post.publishDate, timezone))))
       ) {
         const whatToDo = await new Promise<'schedule' | 'update' | 'cancel'>(
           (resolve) => {
@@ -205,7 +207,7 @@ const CalendarColumn: FC<{
       // dragged post's original time-of-day instead of snapping to end-of-day.
       let targetDate = getDate;
       if (display === 'month' && post) {
-        const orig = newDayjs(post.publishDate);
+        const orig = newDayjs(post.publishDate, timezone);
         targetDate = getDate
           .startOf('day')
           .hour(orig.hour())
@@ -257,7 +259,7 @@ const CalendarColumn: FC<{
     collect: (monitor) => ({
       canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView]);
+  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, timezone]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {
@@ -293,12 +295,14 @@ const CalendarColumn: FC<{
       randomHour
         ? getDate.hour(Math.floor(Math.random() * 24))
         : getDate.format('YYYY-MM-DDTHH:mm:ss') ===
-          newDayjs().startOf('hour').format('YYYY-MM-DDTHH:mm:ss')
-        ? newDayjs().add(10, 'minute')
+          newDayjs(undefined, timezone).startOf('hour').format('YYYY-MM-DDTHH:mm:ss')
+        ? newDayjs(undefined, timezone).add(10, 'minute')
         : getDate;
 
     const params = new URLSearchParams();
-    params.set('date', date.format('YYYY-MM-DDTHH:mm:ss'));
+    params.set('date', date.utc().toISOString());
+    params.set('timezone', timezone);
+    if (activeBrandId) params.set('brandId', activeBrandId);
 
     if (set?.content) {
       try {
@@ -319,7 +323,7 @@ const CalendarColumn: FC<{
     }
 
     router.push(`/posts/post?${params.toString()}`);
-  }, [getDate, sets, signature, router, modal, randomHour, t]);
+  }, [getDate, sets, signature, router, modal, randomHour, t, timezone, activeBrandId]);
 
   const addProvider = useAddProvider();
   return (
