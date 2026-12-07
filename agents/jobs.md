@@ -63,6 +63,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `analytics-sync-org` | `analytics/sync-org` | concurrency 5 | Per-org analytics: fans out `analytics/sync-integration` per channel (id `analytics:channel:{orgId}:{integrationId}:{today}`), then post snapshots (cursor-paginated durable steps), prune/rollup, shortlink snapshots, side-effects. |
 | `analytics-sync-integration` | `analytics/sync-integration` | concurrency 10 | Per-integration channel snapshot, 7 days back (`INTEGRATION_DAYS_BACK`). |
 | `analytics-backfill` | `analytics/backfill` | — | Backfill one integration's history. |
+| `post-import-published` | `post/import-published` | concurrency 2 | Import up to 50 owned posts from the last 30 days on connect/reconnect for X, Threads, Mastodon, and Bluesky. Insert-only and deduped by `(integrationId, releaseId)`; no publish, webhook, notification, streak, storage, or quota side effects. Emission ids are unique per connect: `post_import_${orgId}_${integrationId}_${randomUUID()}`. |
 | `comments-sync-org` | `comments/sync-org` | concurrency 5 | Per-org comment sync; each webhook/notify step is its own `step.run` (no double-send on retry). |
 | `media-jobs-poll-job` | `media/poll-job` | concurrency 15 | Poll one provider media job. |
 | `media-render` | `media/render` | `concurrency: { limit: getRenderConcurrency() }` (`VIDEO_RENDER_CONCURRENCY`, default 3) | Local video render (Designer timeline + clip-merge) in a resource-capped Podman container. |

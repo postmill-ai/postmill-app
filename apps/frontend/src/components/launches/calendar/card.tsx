@@ -33,6 +33,7 @@ export const CalendarItem: FC<{
   date: dayjs.Dayjs;
   isBeforeNow: boolean;
   editPost: () => void;
+  editTags?: () => void;
   duplicatePost: () => void;
   copyDebugJson?: () => void;
   deletePost: () => void;
@@ -61,6 +62,7 @@ export const CalendarItem: FC<{
   const t = useT();
   const {
     editPost,
+    editTags,
     statistics,
     duplicatePost,
     copyDebugJson,
@@ -83,16 +85,19 @@ export const CalendarItem: FC<{
   const mediaDir = useMediaDirectory();
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const isImported = post.creationMethod === 'IMPORT';
   const showCreationMethodBadge =
-    user?.impersonate &&
-    post.creationMethod &&
-    post.creationMethod !== 'UNKNOWN';
+    isImported ||
+    (user?.impersonate &&
+      post.creationMethod &&
+      post.creationMethod !== 'UNKNOWN');
   const preview = useCallback(() => {
     window.open(`/p/` + post.id + '?share=true', '_blank');
   }, [post]);
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
+      canDrag: !isImported,
       item: {
         id: post.id,
         interval: !!post.intervalInDays,
@@ -102,12 +107,14 @@ export const CalendarItem: FC<{
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    [post.id, post.intervalInDays, date]
+    [post.id, post.intervalInDays, date, isImported]
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
   const actionItems: KebabMenuItem[] = [
-    { label: t('edit_post', 'Edit Post'), onClick: editPost },
+    ...(!isImported
+      ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
+      : []),
     { label: t('duplicate_post', 'Duplicate Post'), onClick: duplicatePost },
     { label: t('preview_post', 'Preview Post'), onClick: preview },
   ];
@@ -124,22 +131,27 @@ export const CalendarItem: FC<{
       actionItems.push({ label: t('statistics', 'Statistics'), onClick: statistics });
     }
   }
+  if (isImported && editTags) {
+    actionItems.push({ label: t('edit_tags', 'Edit tags'), onClick: editTags });
+  }
   if (copyDebugJson) {
     actionItems.push({
       label: t('copy_debug_json', 'Copy debug JSON'),
       onClick: copyDebugJson,
     });
   }
-  actionItems.push({
-    label: t('change_color', 'Change color'),
-    onClick: changeColor,
-  });
-  actionItems.push({ divider: true });
-  actionItems.push({
-    label: t('delete_post', 'Delete Post'),
-    onClick: deletePost,
-    danger: true,
-  });
+  if (!isImported) {
+    actionItems.push({
+      label: t('change_color', 'Change color'),
+      onClick: changeColor,
+    });
+    actionItems.push({ divider: true });
+    actionItems.push({
+      label: t('delete_post', 'Delete Post'),
+      onClick: deletePost,
+      danger: true,
+    });
+  }
 
   // Mini-post identity: the channel's real handle when it provides one. Page-style
   // profiles with whitespace (e.g. a Facebook page name) are shown as-is — they are

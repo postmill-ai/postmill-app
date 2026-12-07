@@ -425,7 +425,10 @@ describe('PostsService.updateMedia', () => {
 
 describe('PostsService Inngest dispatch', () => {
   let service: PostsService;
-  let postRepositoryMock: { deletePost: ReturnType<typeof vi.fn> };
+  let postRepositoryMock: {
+    deletePost: ReturnType<typeof vi.fn>;
+    getPostsByGroup: ReturnType<typeof vi.fn>;
+  };
   let integrationManagerMock: {
     getSocialIntegrationUnchecked: ReturnType<typeof vi.fn>;
   };
@@ -436,6 +439,7 @@ describe('PostsService Inngest dispatch', () => {
     vi.mocked(inngest.send).mockResolvedValue(undefined);
 
     postRepositoryMock = {
+      getPostsByGroup: vi.fn().mockResolvedValue([]),
       deletePost: vi.fn().mockResolvedValue({
         count: 1,
         post: { id: 'post-123' },
@@ -660,7 +664,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const postRepository = {
     getPost: vi.fn(),
     getPostById: vi.fn(),
-    getPostsByGroup: vi.fn(),
+    getPostsByGroup: vi.fn().mockResolvedValue([]),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
@@ -1342,5 +1346,85 @@ describe('getPostGroupDebugExport', () => {
       message: 'Post not found',
     });
     expect(postRepository.getErrorsByPostIds).not.toHaveBeenCalled();
+  });
+});
+
+describe('imported post mutation guards', () => {
+  it('rejects deletion of an imported group', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroup: vi.fn().mockResolvedValue([{ creationMethod: 'IMPORT' }]),
+        deletePost: vi.fn(),
+      },
+    });
+
+    await expect(service.deletePost('org-1', 'group-1')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects date and release-id changes for an imported post', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          creationMethod: 'IMPORT',
+          state: 'PUBLISHED',
+        }),
+        updateReleaseId: vi.fn(),
+      },
+    });
+
+    await expect(service.changeDate('org-1', 'post-1', '2030-01-01')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    await expect(service.updateReleaseId('org-1', 'post-1', 'release-2')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(postRepository.updateReleaseId).not.toHaveBeenCalled();
+  });
+
+  it('rejects a composer update targeting an imported group', async () => {
+    const { service } = makePostsService({
+      postRepository: {
+        getPostsByGroup: vi.fn().mockResolvedValue([{ creationMethod: 'IMPORT' }]),
+      },
+      integrationService: {
+        getIntegrationById: vi.fn().mockResolvedValue({
+          id: 'channel-1',
+          providerIdentifier: 'x',
+        }),
+      },
+    });
+
+    await expect(service.validateAndCreatePost('org-1', {
+      type: 'update',
+      date: '2030-01-01T00:00:00.000Z',
+      shortLink: false,
+      tags: [],
+      posts: [{
+        group: 'group-1',
+        integration: { id: 'channel-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'changed', image: [] }],
+      }],
+    } as any, 'WEB' as any)).rejects.toThrow('Imported posts are read-only');
+  });
+
+  it('allows the narrow tag-only update for an imported post', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn().mockResolvedValue({ id: 'post-1', creationMethod: 'IMPORT' }),
+        updatePostTags: vi.fn().mockResolvedValue({ id: 'post-1' }),
+      },
+    });
+    const tags = [{ value: 'launch', label: 'launch' }];
+
+    await expect(service.updatePostTags('org-1', 'post-1', tags)).resolves.toEqual({
+      id: 'post-1',
+    });
+    expect(postRepository.updatePostTags).toHaveBeenCalledWith('org-1', 'post-1', tags);
   });
 });

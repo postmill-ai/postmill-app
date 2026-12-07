@@ -16,6 +16,12 @@ export type InngestEvents = {
       postId: string;
     };
   };
+  'post/import-published': {
+    data: {
+      integrationId: string;
+      organizationId: string;
+    };
+  };
   'email/send': {
     data: {
       to: string;
@@ -158,6 +164,9 @@ export type InngestEvents = {
 // `InngestEvents` first**, then export their `eventType` here.
 export const postPublishEvent = eventType('post/publish', {
   schema: staticSchema<InngestEvents['post/publish']['data']>(),
+});
+export const postImportPublishedEvent = eventType('post/import-published', {
+  schema: staticSchema<InngestEvents['post/import-published']['data']>(),
 });
 export const emailSendEvent = eventType('email/send', {
   schema: staticSchema<InngestEvents['email/send']['data']>(),

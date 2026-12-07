@@ -8,6 +8,7 @@ import {
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
@@ -715,6 +716,78 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     return allTweets;
   };
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]> {
+    const client = await this.getClient(
+      accessToken,
+      clientInformation?.client_id || '',
+      clientInformation?.client_secret || ''
+    );
+    const timeline = await client.v2.userTimeline(id, {
+      'tweet.fields': ['created_at', 'text', 'attachments', 'referenced_tweets'],
+      expansions: ['attachments.media_keys'],
+      'media.fields': ['type', 'url', 'preview_image_url', 'variants', 'alt_text'],
+      exclude: ['replies', 'retweets'],
+      start_time: since.toISOString(),
+      max_results: Math.min(Math.max(limit, 5), 100),
+    });
+    const response = timeline.data as any;
+    const mediaByKey = new Map<string, any>(
+      (response?.includes?.media || []).map((media: any) => [media.media_key, media])
+    );
+
+    return (response?.data || [])
+      .filter((tweet: any) => {
+        const publishedAt = dayjs(tweet.created_at);
+        const isReplyOrRepost = (tweet.referenced_tweets || []).some((ref: any) =>
+          ['replied_to', 'retweeted'].includes(ref.type)
+        );
+        return (
+          tweet.id &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since)) &&
+          !isReplyOrRepost
+        );
+      })
+      .slice(0, limit)
+      .map((tweet: any) => {
+        const media = (tweet.attachments?.media_keys || [])
+          .map((key: string) => mediaByKey.get(key))
+          .filter(Boolean)
+          .map((item: any) => {
+            const variants = (item.variants || [])
+              .filter((variant: any) => variant.content_type === 'video/mp4' && variant.url)
+              .sort((a: any, b: any) => (b.bit_rate || 0) - (a.bit_rate || 0));
+            const isVideo = item.type === 'video' || item.type === 'animated_gif';
+            const path = isVideo
+              ? variants[0]?.url || item.preview_image_url
+              : item.url;
+            if (!path) return null;
+            return {
+              type: isVideo ? ('video' as const) : ('image' as const),
+              path,
+              alt: item.alt_text || undefined,
+              thumbnail: isVideo ? item.preview_image_url || undefined : undefined,
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          id: tweet.id,
+          url: `https://twitter.com/i/web/status/${tweet.id}`,
+          text: tweet.text || '',
+          publishedAt: dayjs(tweet.created_at).toISOString(),
+          media,
+        };
+      });
+  }
 
   async analytics(
     id: string,

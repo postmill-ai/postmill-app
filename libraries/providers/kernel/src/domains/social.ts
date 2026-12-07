@@ -45,6 +45,14 @@ export interface SocialMediaContent {
   thumbnailTimestamp?: number;
 }
 
+export interface SocialPublishedPost {
+  id: string;
+  url: string;
+  text: string;
+  publishedAt: string;
+  media: SocialMediaContent[];
+}
+
 export interface SocialPollDetails {
   options: string[];
   duration: number;
@@ -116,6 +124,7 @@ export interface SocialAuthenticator {
   changeNickname?(id: string, accessToken: string, name: string): Promise<{ name: string }>;
   changeProfilePicture?(id: string, accessToken: string, url: string): Promise<{ url: string }>;
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
+  listPublishedPosts?(id: string, accessToken: string, since: Date, limit: number, integration: any, clientInformation?: SocialClientInformation): Promise<SocialPublishedPost[]>;
 }
 
 export interface SocialMediaIntegration {

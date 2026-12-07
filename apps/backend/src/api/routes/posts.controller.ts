@@ -39,6 +39,7 @@ import { SetPostColorDto } from '@postmill-ai/nestjs-libraries/dtos/posts/set.po
 import { ShortlinkActiveDto } from '@postmill-ai/nestjs-libraries/dtos/posts/shortlink-active.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { ChangePostDateDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change-post-date.dto';
+import { UpdatePostTagsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update.post.tags.dto';
 import { Throttle } from '@nestjs/throttler';
 import {
   AuthorizationActions,
@@ -140,6 +141,16 @@ export class PostsController {
     // Org scoping is passed to the service; post-ownership (404-on-null for a
     // post outside this org) is enforced on the service/repository path.
     return this._postsService.createComment(org.id, user.id, id, body.comment);
+  }
+
+  @Put('/:id/tags')
+  @RequirePermission('posts', 'update')
+  async updatePostTags(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: UpdatePostTagsDto
+  ) {
+    return this._postsService.updatePostTags(org.id, id, body.tags);
   }
 
   @Get('/tags')

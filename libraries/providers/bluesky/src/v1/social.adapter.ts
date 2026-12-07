@@ -6,6 +6,7 @@ import {
   PostResponse,
   SocialCommentAuthor,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -974,6 +975,63 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   // host, public API only (no credentials).
   private getPublicAgent(): AtpAgent {
     return new AtpAgent({ service: 'https://public.api.bsky.app' });
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration
+  ): Promise<SocialPublishedPost[]> {
+    const agent = await this.getAgent(integration);
+    const response = await agent.app.bsky.feed.getAuthorFeed({
+      actor: id,
+      limit: Math.min(limit, 100),
+      filter: 'posts_no_replies',
+    });
+
+    return (response.data.feed || [])
+      .filter((item: any) => {
+        const post = item.post;
+        const publishedAt = dayjs(post?.record?.createdAt);
+        return (
+          post?.uri &&
+          !item.reason &&
+          !post.record?.reply &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since))
+        );
+      })
+      .slice(0, limit)
+      .map((item: any) => {
+        const post = item.post;
+        const recordEmbed = post.embed?.media ? post.embed.media : post.embed;
+        const images = (recordEmbed?.images || [])
+          .map((image: any) => ({
+            type: 'image' as const,
+            path: image.fullsize || image.thumb,
+            alt: image.alt || undefined,
+          }))
+          .filter((image: any) => image.path);
+        const isVideo = recordEmbed?.$type === 'app.bsky.embed.video#view';
+        const videoPath = recordEmbed?.playlist || recordEmbed?.thumbnail;
+        const videos = isVideo && videoPath
+          ? [{
+              type: 'video' as const,
+              path: videoPath,
+              thumbnail: recordEmbed.thumbnail || undefined,
+            }]
+          : [];
+
+        return {
+          id: post.uri,
+          url: `https://bsky.app/profile/${post.author?.did || id}/post/${post.uri.split('/').pop()}`,
+          text: this.blueskyContentWithLinks(post.record),
+          publishedAt: dayjs(post.record.createdAt).toISOString(),
+          media: [...images, ...videos],
+        };
+      });
   }
 
   async analytics(

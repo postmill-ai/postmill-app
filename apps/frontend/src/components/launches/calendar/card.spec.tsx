@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('react-dnd', () => ({
@@ -289,6 +289,28 @@ describe('CalendarItem card layout (C2)', () => {
       const dot = container.querySelector('[data-tooltip-content="boom"]');
       expect(dot).toBeTruthy();
       expect(dot!.className).toContain('bg-red-500');
+    });
+  });
+
+  describe('imported post', () => {
+    it('shows the origin marker and only non-destructive actions', () => {
+      const editTags = vi.fn();
+      render(
+        <CalendarItem
+          {...baseProps({ editTags })}
+          post={basePost({ creationMethod: 'IMPORT' })}
+        />
+      );
+
+      expect(screen.getByTestId('creation-method-badge')).toBeTruthy();
+      fireEvent.click(screen.getByLabelText('Post actions'));
+      expect(screen.getByText('Edit tags')).toBeTruthy();
+      expect(screen.getByText('Duplicate Post')).toBeTruthy();
+      expect(screen.getByText('Preview Post')).toBeTruthy();
+      expect(screen.getByText('Statistics')).toBeTruthy();
+      expect(screen.queryByText('Edit Post')).toBeNull();
+      expect(screen.queryByText('Delete Post')).toBeNull();
+      expect(screen.queryByText('Change color')).toBeNull();
     });
   });
 

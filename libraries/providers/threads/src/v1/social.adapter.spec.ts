@@ -69,3 +69,69 @@ describe('ThreadsProvider.checkLoaded', () => {
     expect(fetchMock).toHaveBeenCalledTimes(60);
   });
 });
+
+describe('ThreadsProvider.listPublishedPosts', () => {
+  it('maps owned threads and resolves carousel media', async () => {
+    const provider = new ThreadsProvider();
+    const fetchMock = vi.fn(async (url: string) => ({
+      json: async () => url.includes('/children?')
+        ? {
+            data: [
+              { id: 'child-1', media_type: 'VIDEO', media_url: 'https://cdn.example.com/video.mp4', thumbnail_url: 'https://cdn.example.com/poster.jpg' },
+              { id: 'child-2', media_type: 'IMAGE', media_url: 'https://cdn.example.com/image.jpg' },
+            ],
+          }
+        : {
+            data: [
+              {
+                id: 'thread-1',
+                text: 'carousel',
+                media_type: 'CAROUSEL',
+                permalink: 'https://threads.net/@user/post/thread-1',
+                timestamp: '2026-02-15T12:00:00.000Z',
+              },
+              {
+                id: 'old-1',
+                text: 'old',
+                media_type: 'TEXT',
+                permalink: 'https://threads.net/@user/post/old-1',
+                timestamp: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          },
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toContain('/user-1/threads?fields=');
+    expect(result).toEqual([{
+      id: 'thread-1',
+      url: 'https://threads.net/@user/post/thread-1',
+      text: 'carousel',
+      publishedAt: '2026-02-15T12:00:00.000Z',
+      media: [
+        { type: 'video', path: 'https://cdn.example.com/video.mp4', thumbnail: 'https://cdn.example.com/poster.jpg' },
+        { type: 'image', path: 'https://cdn.example.com/image.jpg', thumbnail: undefined },
+      ],
+    }]);
+  });
+
+  it('returns an empty list for an empty authoritative response', async () => {
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = vi.fn(async () => ({ json: async () => ({ data: [] }) }));
+
+    await expect(provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    )).resolves.toEqual([]);
+  });
+});

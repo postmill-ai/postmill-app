@@ -101,7 +101,7 @@ export class Post {
   settings: AllProvidersSettings;
 }
 
-class Tags {
+export class Tags {
   @ApiProperty({ description: 'Tag value/slug.' })
   @IsDefined()
   @IsString()

@@ -1,0 +1,165 @@
+import { inject } from 'vitest';
+import { CreationMethod, State } from '@prisma/client';
+import type { SocialPublishedPost } from '@postmill-ai/provider-kernel';
+import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import {
+  PrismaRepository,
+  PrismaService,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { PostsRepository } from './posts.repository';
+
+describe('PostsRepository published-post imports (integration)', () => {
+  it('deduplicates retries and native collisions without overwriting rows or consuming quota', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'popularPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'comments'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'errors'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `import-org-${suffix}`;
+    const integrationId = `import-integration-${suffix}`;
+    const nativeGroup = `native-group-${suffix}`;
+    const importedPosts: SocialPublishedPost[] = [
+      {
+        id: 'release-1',
+        url: 'https://example.com/posts/1',
+        text: 'first import',
+        publishedAt: new Date().toISOString(),
+        media: [],
+      },
+      {
+        id: 'release-2',
+        url: 'https://example.com/posts/2',
+        text: 'second import',
+        publishedAt: new Date().toISOString(),
+        media: [],
+      },
+    ];
+
+    try {
+      await prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "Post_integrationId_releaseId_key"
+        ON "Post"("integrationId", "releaseId")
+        WHERE "releaseId" IS NOT NULL AND "releaseId" <> 'missing'
+      `);
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Import test org' },
+      });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          internalId: 'account-1',
+          organizationId,
+          name: 'Import test channel',
+          providerIdentifier: 'x',
+          type: 'social',
+          token: 'not-used-by-this-repository-test',
+        },
+      });
+      await prisma.post.create({
+        data: {
+          organizationId,
+          integrationId,
+          content: 'native content',
+          publishDate: new Date(),
+          group: nativeGroup,
+          state: State.PUBLISHED,
+          creationMethod: CreationMethod.WEB,
+          releaseId: 'native-release',
+          releaseURL: 'https://example.com/posts/native',
+        },
+      });
+
+      const first = await repository.importPublishedPosts(
+        organizationId,
+        integrationId,
+        'x',
+        importedPosts,
+      );
+      expect(first).toEqual({ inserted: 2, skipped: 0 });
+
+      const retry = await repository.importPublishedPosts(
+        organizationId,
+        integrationId,
+        'x',
+        importedPosts.map((post) => ({ ...post, text: 'changed on retry' })),
+      );
+      expect(retry).toEqual({ inserted: 0, skipped: 2 });
+
+      const nativeCollision = await repository.importPublishedPosts(
+        organizationId,
+        integrationId,
+        'x',
+        [{
+          id: 'native-release',
+          url: 'https://example.com/posts/native-new',
+          text: 'must not replace native content',
+          publishedAt: new Date().toISOString(),
+          media: [],
+        }],
+      );
+      expect(nativeCollision).toEqual({ inserted: 0, skipped: 1 });
+
+      const stored = await prisma.post.findMany({
+        where: { organizationId },
+        orderBy: { content: 'asc' },
+      });
+      expect(stored).toHaveLength(3);
+      expect(stored.find((post) => post.releaseId === 'release-1')).toMatchObject({
+        content: 'first import',
+        state: State.PUBLISHED,
+        creationMethod: CreationMethod.IMPORT,
+      });
+      expect(stored.find((post) => post.releaseId === 'native-release')).toMatchObject({
+        content: 'native content',
+        creationMethod: CreationMethod.WEB,
+        releaseURL: 'https://example.com/posts/native',
+      });
+
+      await expect(prisma.post.create({
+        data: {
+          organizationId,
+          integrationId,
+          content: 'direct duplicate',
+          publishDate: new Date(),
+          group: `duplicate-${suffix}`,
+          state: State.PUBLISHED,
+          releaseId: 'release-1',
+        },
+      })).rejects.toMatchObject({ code: 'P2002' });
+
+      await prisma.post.createMany({
+        data: [1, 2].map((index) => ({
+          organizationId,
+          integrationId,
+          content: `missing sentinel ${index}`,
+          publishDate: new Date(),
+          group: `missing-${index}-${suffix}`,
+          state: State.DRAFT,
+          releaseId: 'missing',
+        })),
+      });
+      expect(await prisma.post.count({
+        where: { organizationId, releaseId: 'missing' },
+      })).toBe(2);
+
+      await expect(repository.countPostsFromDay(
+        organizationId,
+        new Date(Date.now() - 24 * 60 * 60 * 1000),
+      )).resolves.toBe(1);
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId } });
+      await prisma.integration.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.$disconnect();
+    }
+  });
+});

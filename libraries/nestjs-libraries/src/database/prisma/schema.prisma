@@ -1735,6 +1735,7 @@ enum CreationMethod {
   API
   AUTOPOST
   CLI
+  IMPORT
 }
 
 enum ShortLinkPreference {
