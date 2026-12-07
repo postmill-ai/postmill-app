@@ -89,8 +89,9 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: () => false,
 }));
 
+let mockOverview: any = { data: undefined, isLoading: false };
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
-  useOverview: () => ({ data: undefined, isLoading: false }),
+  useOverview: () => mockOverview,
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
@@ -98,7 +99,17 @@ vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', (
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/charts/line.chart', () => ({
-  LineChart: () => <div data-testid="line-chart">LineChart</div>,
+  LineChart: ({ series }: { series: Array<{ date: string }> }) => (
+    <div data-testid="line-chart" data-dates={series.map((point) => point.date).join(',')} />
+  ),
+}));
+
+vi.mock('./widgets/channels.widget', () => ({
+  ChannelsWidget: () => <div data-testid="channels-widget">Channels widget</div>,
+}));
+
+vi.mock('./widgets/kpi.strip', () => ({
+  KpiStrip: () => <div data-testid="kpi-strip" />,
 }));
 
 import { DashboardComponent } from './dashboard.component';
@@ -108,6 +119,7 @@ describe('DashboardComponent shell', () => {
     localStorage.clear();
     mockPermissions.isResolved = true;
     mockPermissions.hasPermission.mockReturnValue(true);
+    mockOverview = { data: undefined, isLoading: false };
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -123,13 +135,15 @@ describe('DashboardComponent shell', () => {
     });
   });
 
-  it('renders the header, setup, attention, kpi, trend, schedule, campaigns, inbox, media, usage, and recommendations sections', () => {
+  it('renders the header, setup, attention, channels, kpi, trend, schedule, campaigns, inbox, media, usage, and recommendations sections', () => {
     render(<DashboardComponent />);
 
     expect(screen.getByText(/Rick/)).toBeTruthy();
     expect(screen.getByLabelText('Customize dashboard')).toBeTruthy();
     expect(screen.getByText('Welcome to Postmill')).toBeTruthy();
     expect(screen.getByText('Needs attention')).toBeTruthy();
+    expect(screen.getByText('Your channels')).toBeTruthy();
+    expect(screen.getByTestId('channels-widget')).toBeTruthy();
     expect(screen.getByText('At a glance')).toBeTruthy();
     expect(screen.getByText('7-day engagement')).toBeTruthy();
     expect(screen.getByText('Next 7 days')).toBeTruthy();
@@ -159,5 +173,19 @@ describe('DashboardComponent shell', () => {
     expect(screen.getByText('Next 7 days')).toBeTruthy();
     expect(screen.queryByText('Usage & budget')).toBeNull();
     expect(screen.queryByText('Media queue')).toBeNull();
+    expect(screen.queryByText('Your channels')).toBeNull();
+  });
+
+  it('formats Home chart dates with a month name', () => {
+    mockOverview = {
+      data: {
+        kpis: [{ metric: 'views', format: 'number' }],
+        series: { views: [{ date: '2026-11-17', value: 1 }] },
+      },
+      isLoading: false,
+    };
+    render(<DashboardComponent />);
+
+    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('Nov 17');
   });
 });
