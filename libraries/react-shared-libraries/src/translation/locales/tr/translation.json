@@ -813,6 +813,7 @@
   "billing_downgrade_on": "{{date}} tarihinde düşürülecek",
   "billing_enter_your_code": "Kodunuzu girin",
   "billing_grow_fast_with_postmill_play_video": "Postmill ile Hızla Büyüyün (Videoyu oynat)",
+  "billing_contact_question": "Faturanızla ilgili sorularınız mı var? {{email}} adresine e-posta gönderin",
   "billing_manage_subscription_and_plan": "Aboneliğinizi ve planınızı yönetin",
   "billing_payment_method_required": "Ödeme Yöntemi Gerekli",
   "billing_postmill_tutorial": "Postmill Eğitimi",

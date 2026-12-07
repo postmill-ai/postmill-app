@@ -12,11 +12,16 @@ import {
  * switch and the default web provider's public bits. Evaluated per request from
  * process.env, like the STRIPE_PUBLISHABLE_KEY checks it replaces.
  */
-export function paymentsVariables(): { billingEnabled: boolean; payments: PaymentsVariables } {
+export function paymentsVariables(): {
+  billingEnabled: boolean;
+  billingContactEmail: string;
+  payments: PaymentsVariables;
+} {
   const config = publicPaymentsConfig();
   const active = config.providers.find((p) => p.providerId === config.defaultProvider);
   return {
     billingEnabled: billingEnabled(),
+    billingContactEmail: process.env.NEXT_PUBLIC_BILLING_CONTACT_EMAIL?.trim() || '',
     payments: active
       ? {
           provider: active.providerId,

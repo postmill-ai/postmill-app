@@ -813,6 +813,7 @@
   "billing_downgrade_on": "Downgrade on {{date}}",
   "billing_enter_your_code": "Enter your code",
   "billing_grow_fast_with_postmill_play_video": "Grow Fast With Postmill (Play the video)",
+  "billing_contact_question": "Questions about your bill? Email {{email}}",
   "billing_manage_subscription_and_plan": "Manage your subscription and plan",
   "billing_payment_method_required": "Payment Method Required",
   "billing_postmill_tutorial": "Postmill Tutorial",
