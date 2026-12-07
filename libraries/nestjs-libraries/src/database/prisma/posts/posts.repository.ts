@@ -237,7 +237,7 @@ export class PostsRepository {
         group: true,
         creationMethod: true,
         campaignId: true,
-        campaign: { select: { color: true } },
+        campaign: { select: { color: true, deletedAt: true } },
         approvalStatus: true,
         image: true,
         settings: true,
@@ -306,7 +306,7 @@ export class PostsRepository {
         ...rest,
         mediaType: this._computeMediaType(image),
         color,
-        campaignColor: campaign?.color ?? null,
+        campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
         thumb: this._computeThumb(image),
       };
     });
