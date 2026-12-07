@@ -330,7 +330,7 @@ export abstract class SocialAbstract {
     }
 
     if (totalRetries > 2) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', message);
+      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', message, request.status);
     }
 
     let json = '{}';
@@ -388,7 +388,8 @@ export abstract class SocialAbstract {
       identifier,
       json,
       options.body!,
-      handleError?.value || 'Unknown Error'
+      handleError?.value || 'Unknown Error',
+      request.status
     );
   }
 

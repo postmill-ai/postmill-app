@@ -96,6 +96,22 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('getPostsByGroupIncludingDeleted', () => {
+    it('scopes to the org and includes deleted rows for idempotent retries', async () => {
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1', integration: null }]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getPostsByGroupIncludingDeleted('org-1', 'group-1');
+
+      expect(findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1' },
+        include: { integration: true },
+        orderBy: { createdAt: 'asc' },
+      });
+    });
+  });
+
   describe('isDeleted', () => {
     it('returns true for a soft-deleted post and false for a live one', async () => {
       const findUnique = vi

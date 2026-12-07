@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -19,6 +20,7 @@ import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
@@ -485,6 +487,22 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         replyToId
       );
     }
+  }
+
+  async deletePost(
+    _userId: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `https://graph.threads.net/v1.0/${encodeURIComponent(
+          postDetails.releaseId
+        )}?access_token=${encodeURIComponent(accessToken)}`,
+        { method: 'DELETE' },
+        this.identifier
+      )
+    );
   }
 
   async post(

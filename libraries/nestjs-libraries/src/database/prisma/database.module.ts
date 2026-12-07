@@ -149,6 +149,8 @@ import { OrgPortabilityService } from '@postmill-ai/nestjs-libraries/database/pr
 import { OrgPortabilityRepository } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-portability.repository';
 import { OrgImportService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.service';
 import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.repository';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
 
 @Global()
 @Module({
@@ -178,6 +180,8 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     IntegrationRepository,
     PostsService,
     PostsRepository,
+    PostDeletionService,
+    ChannelEgressService,
     SignatureRepository,
     AutopostRepository,
     AutopostService,

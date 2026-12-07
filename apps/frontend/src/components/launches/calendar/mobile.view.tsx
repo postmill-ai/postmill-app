@@ -24,6 +24,7 @@ export const MobileView = () => {
   const {
     editPost,
     deletePost,
+    deletePostFromPlatforms,
     copyDebugJson,
     openStatistics,
     openMissingRelease,
@@ -195,6 +196,7 @@ export const MobileView = () => {
                     post={post}
                     integrations={integrations}
                     deletePost={deletePost(post)}
+                    deletePostFromPlatforms={deletePostFromPlatforms(post)}
                     showTime={true}
                   />
                 </div>

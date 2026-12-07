@@ -538,6 +538,19 @@ export class PostsRepository {
     }).then((posts) => posts.map(decryptPostIntegrationTokens));
   }
 
+  getPostsByGroupIncludingDeleted(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+      },
+      include: {
+        integration: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    }).then((posts) => posts.map(decryptPostIntegrationTokens));
+  }
+
   async getPost(
     id: string,
     organizationId: string,

@@ -35,7 +35,8 @@ export const CalendarItem: FC<{
   editPost: () => void;
   duplicatePost: () => void;
   copyDebugJson?: () => void;
-  deletePost: () => void;
+  deletePost?: () => void;
+  deletePostFromPlatforms?: () => void;
   statistics: () => void;
   missingRelease?: () => void;
   openPostDetail: (e: React.MouseEvent) => void;
@@ -70,6 +71,7 @@ export const CalendarItem: FC<{
     state,
     display,
     deletePost,
+    deletePostFromPlatforms,
     showTime,
     missingRelease,
     openPostDetail,
@@ -134,12 +136,23 @@ export const CalendarItem: FC<{
     label: t('change_color', 'Change color'),
     onClick: changeColor,
   });
-  actionItems.push({ divider: true });
-  actionItems.push({
-    label: t('delete_post', 'Delete Post'),
-    onClick: deletePost,
-    danger: true,
-  });
+  if (deletePost || deletePostFromPlatforms) {
+    actionItems.push({ divider: true });
+  }
+  if (deletePostFromPlatforms) {
+    actionItems.push({
+      label: t('delete_from_platforms_too', 'Delete from platforms too'),
+      onClick: deletePostFromPlatforms,
+      danger: true,
+    });
+  }
+  if (deletePost) {
+    actionItems.push({
+      label: t('remove_from_postmill_only', 'Remove from Postmill only'),
+      onClick: deletePost,
+      danger: true,
+    });
+  }
 
   // Mini-post identity: the channel's real handle when it provides one. Page-style
   // profiles with whitespace (e.g. a Facebook page name) are shown as-is — they are

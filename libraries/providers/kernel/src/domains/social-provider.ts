@@ -109,6 +109,18 @@ export type AuthTokenDetails = {
   }[];
 };
 
+export type DeletePostDetails = {
+  id: string;
+  releaseId: string;
+  parentReleaseId?: string;
+  settings?: any;
+  releaseURL?: string | null;
+};
+
+export type DeletePostResult = {
+  status: 'deleted' | 'already_deleted';
+};
+
 export interface ISocialMediaIntegration {
   post(
     id: string,
@@ -117,6 +129,14 @@ export interface ISocialMediaIntegration {
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<PostResponse[]>; // Schedules a new post
+
+  deletePost?(
+    id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<DeletePostResult>;
 
   comment?(
     id: string,

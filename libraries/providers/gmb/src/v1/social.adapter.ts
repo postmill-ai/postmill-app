@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -17,6 +18,7 @@ import {
 import dayjs from 'dayjs';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { GmbSettingsDto } from '@postmill-ai/provider-kernel';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 
@@ -492,6 +494,19 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
       picture: information.picture,
       username: information.username,
     };
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(`https://mybusiness.googleapis.com/v4/${postDetails.releaseId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+    );
   }
 
   async post(

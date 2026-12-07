@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('react-dnd', () => ({
@@ -315,5 +315,31 @@ describe('CalendarItem card layout (C2)', () => {
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
     });
+  });
+});
+
+
+describe('CalendarItem deletion actions', () => {
+  it('keeps remote and Postmill-only actions distinct', () => {
+    const deletePost = vi.fn();
+    const deletePostFromPlatforms = vi.fn();
+    render(<CalendarItem {...baseProps({ deletePost, deletePostFromPlatforms })} />);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Delete from platforms too'));
+    expect(deletePostFromPlatforms).toHaveBeenCalledTimes(1);
+    expect(deletePost).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Remove from Postmill only'));
+    expect(deletePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides deletion actions when permission callbacks are unavailable', () => {
+    render(<CalendarItem {...baseProps({ deletePost: undefined, deletePostFromPlatforms: undefined })} />);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    expect(screen.queryByText('Delete from platforms too')).toBeNull();
+    expect(screen.queryByText('Remove from Postmill only')).toBeNull();
   });
 });

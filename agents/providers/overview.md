@@ -191,7 +191,7 @@ interface. Required-method matrix (verified against the spec, which cross-checks
 | payments | `isConfigured`, `publicConfig`, `receiveWebhook` — plus the mode/flag-driven set checked by `runPaymentsConformance` (see `agents/providers/payments.md`) |
 
 The spec also locks base-class consolidation: migrated media adapters must extend
-`BearerTokenMediaAdapter`, shortlink adapters `BaseShortLinkAdapter`.
+`BearerTokenMediaAdapter`, shortlink adapters `BaseShortLinkAdapter`. For social modules, it additionally requires the optional `deletePost` manifest flag and bridge method to agree; absence of the flag means platform deletion is unavailable.
 
 Live-key verification is **opt-out**: `isProviderVerified(domain, providerId)` in
 `kernel/src/verification.ts` returns `true` unless the key `domain/providerId` is in
