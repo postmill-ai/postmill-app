@@ -568,6 +568,22 @@ export class IntegrationService {
       return [];
     }
 
+    const failureKey = `integration-failed:${org.id}:${integration}:${date}`;
+    const fail = async (err: unknown): Promise<never> => {
+      await ioRedis
+        .set(
+          failureKey,
+          '1',
+          'EX',
+          !process.env.NODE_ENV || process.env.NODE_ENV === 'development' ? 60 : 600
+        )
+        .catch(() => undefined);
+      throw err;
+    };
+    if (!forceRefresh && (await ioRedis.get(failureKey))) {
+      throw new Error('Analytics refresh failed recently');
+    }
+
     if (
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
@@ -576,7 +592,7 @@ export class IntegrationService {
         getIntegration
       );
       if (!data) {
-        throw new Error('Failed to refresh integration token');
+        return fail(new Error('Failed to refresh integration token'));
       }
 
       const { accessToken } = data;
@@ -589,7 +605,7 @@ export class IntegrationService {
         }
       } else {
         await this.disconnectChannel(org.id, getIntegration);
-        throw new Error('Integration token refresh returned no access token');
+        return fail(new Error('Integration token refresh returned no access token'));
       }
     }
 
@@ -635,7 +651,7 @@ export class IntegrationService {
             (e as any)?.message
           }`
         );
-        throw e;
+        return fail(e);
       }
     }
 

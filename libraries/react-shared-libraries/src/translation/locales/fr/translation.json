@@ -5435,5 +5435,7 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "analytics_partial_refresh_note": "Certaines chaînes n’ont pas pu être actualisées",
+  "comparison_unavailable": "Comparaison indisponible"
 }

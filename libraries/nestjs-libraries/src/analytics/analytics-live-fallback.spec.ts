@@ -78,19 +78,19 @@ describe('tryLiveFallback', () => {
       integrationId: 'i1',
       metric: 'likes',
       value: 4,
-      date: new Date('2026-01-02T00:00:00.000Z'),
+      date: dayjs('2026-01-02').toDate(),
     },
     {
       integrationId: 'i1',
       metric: 'likes',
       value: 6,
-      date: new Date('2026-01-03T00:00:00.000Z'),
+      date: dayjs('2026-01-03').toDate(),
     },
     {
       integrationId: 'i2',
       metric: 'likes',
       value: 8,
-      date: new Date('2026-01-02T00:00:00.000Z'),
+      date: dayjs('2026-01-02').toDate(),
     },
   ];
 

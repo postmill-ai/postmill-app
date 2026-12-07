@@ -217,13 +217,7 @@ describe('IntegrationService.checkAnalytics', () => {
     vi.clearAllMocks();
   });
 
-  it('does not cache a rejected provider fetch as empty and allows recovery', async () => {
-    const analytics = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('provider unavailable'))
-      .mockResolvedValueOnce([
-        { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
-      ]);
+  const build = (analytics = vi.fn(), refresh = vi.fn()) => {
     const repository = {
       getIntegrationById: vi.fn().mockResolvedValue({
         id: 'i1',
@@ -247,18 +241,35 @@ describe('IntegrationService.checkAnalytics', () => {
       {} as any,
       manager,
       {} as any,
-      {} as any,
+      { refresh } as any,
       {} as any,
       {} as any
     );
+    return { service, analytics, refresh };
+  };
+
+  it('caches a rejected provider fetch separately and allows recovery', async () => {
+    const analytics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce([
+        { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+      ]);
+    const { service } = build(analytics);
     const org = { id: 'org-1' } as any;
 
     await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
       'provider unavailable'
     );
-    expect(redis.set).not.toHaveBeenCalled();
-    expect(redis.store.size).toBe(0);
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
 
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'Analytics refresh failed recently'
+    );
+    expect(analytics).toHaveBeenCalledTimes(1);
+
+    redis.store.delete('integration-failed:org-1:i1:30');
     await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual([
       { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
     ]);
@@ -268,6 +279,39 @@ describe('IntegrationService.checkAnalytics', () => {
         { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
       ])
     );
+  });
+
+  it('caches a missing token refresh response as a failure', async () => {
+    const refresh = vi.fn().mockResolvedValue(null);
+    const { service, analytics } = build(vi.fn(), refresh);
+
+    await expect(
+      service.checkAnalytics({ id: 'org-1' } as any, 'i1', '30', true)
+    ).rejects.toThrow('Failed to refresh integration token');
+
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(analytics).not.toHaveBeenCalled();
+  });
+
+  it('caches a token refresh without an access token as a failure', async () => {
+    const refresh = vi.fn().mockResolvedValue({});
+    const { service, analytics } = build(vi.fn(), refresh);
+    const disconnect = vi
+      .spyOn(service, 'disconnectChannel')
+      .mockResolvedValue(undefined as any);
+
+    await expect(
+      service.checkAnalytics({ id: 'org-1' } as any, 'i1', '30', true)
+    ).rejects.toThrow('Integration token refresh returned no access token');
+
+    expect(disconnect).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ id: 'i1' })
+    );
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(analytics).not.toHaveBeenCalled();
   });
 });
 
