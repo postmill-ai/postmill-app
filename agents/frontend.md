@@ -185,6 +185,16 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
   timeout when image/document IDs are present (10 seconds otherwise) so pre-session extraction cannot enable
   a duplicate Start click while validation is still running.
 
+## File Library filters and usage
+
+`FileManager` uses `OverflowTabs` for All/Photos/Videos/Documents/Audio filtering, while a host-provided
+`lockedType` hides those tabs and remains pinned. All filters and Newest/Oldest/Name/Size/Type/Recently
+used/Most used sorting are server-driven through `/files` with folder, search, tag, page, and limit;
+never reorder only downloaded results. `FileUsageEvent` deduplicates successful insert/replace/Open in
+Designer actions by organization and action ID. Aggregate `File.usageCount`/`lastUsedAt` fields back the
+new stable sorts; no historical usage is inferred and previews/listing do not count. Internal and AI
+Designer working assets stay excluded from lists, counts, and usage writes.
+
 ## Designer galleries
 
 File → Open design and File → Browse templates share `gallery-toolbar.tsx`, `gallery-card.tsx`, and an

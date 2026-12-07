@@ -123,6 +123,12 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   to PNG server-side (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
+- Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`
+  resolves. `usageAction="replace"` records replacement instead; `usageAction="none"` leaves tracking to
+  a specialized caller such as Designer insertion/drag handling. Callbacks may return `false` for a
+  rejected action or a string array of only the successfully used file IDs for partial batches. Listing,
+  selection highlighting, and previews never count; outbound drags record only after the target accepts
+  the insert/replace.
 - Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline.
 - Designer media pickers may enable outbound metadata drags through `onMediaDragStart`. My Files grid/list and stock tiles emit the same validated payload with `copyMove` negotiation; the picker remains mounted and becomes pointer-transparent only in a macrotask after `dragstart`, so Chromium does not cancel the origin before the canvas can highlight and accept a target. A cancelled drag restores the picker, an accepted copy drop closes it, and drag never also fires click selection. While that outbound gesture routes to the canvas, the transparent picker cannot also be an in-dialog folder target; ordinary folder organization and standalone `/files` drag-to-folder are unchanged.
 

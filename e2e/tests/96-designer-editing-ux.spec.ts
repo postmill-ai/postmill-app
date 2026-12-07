@@ -185,6 +185,7 @@ async function installMocks(
     generationCalls: 0,
     uploads: 0,
     deletedFiles: [] as string[],
+    usageEvents: [] as Array<{ fileId: string; action: string; actionId: string }>,
     uploadPath: PNG_DATA_URL,
     uploadRecords: [] as Array<{ id: string; name: string; internal: string | null; path: string }>,
     libraryFiles: [] as Array<Record<string, unknown>>,
@@ -225,6 +226,11 @@ async function installMocks(
     }
     if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/settings/storage', '/files/limits'].includes(pathname)) {
       return json(route, {});
+    }
+    if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+      const body = request.postDataJSON() as { action: string; actionId: string };
+      state.usageEvents.push({ fileId: pathname.split('/')[2], ...body });
+      return json(route, { success: true, recorded: true });
     }
     if (method === 'GET' && pathname === '/media/tools/status') {
       return json(route, { operations: state.mediaOperations, tools: { 'text-to-image': { available: true } } });
@@ -1765,36 +1771,54 @@ test('direct drops replace, blank drops insert, and Shift forces insertion over 
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
 });
 
+async function openImagePicker(page: Page) {
+  await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
+}
+
+async function dragMediaToImage(page: Page, source: Locator) {
+  const stageBox = await page.locator('.konva-stage').first().boundingBox();
+  const sourceBox = await source.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(sourceBox).not.toBeNull();
+  const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
+  const outputX = (stageBox!.width - 400 * scale) / 2;
+  const outputY = (stageBox!.height - 400 * scale) / 2;
+  const startX = sourceBox!.x + sourceBox!.width / 2;
+  const startY = sourceBox!.y + sourceBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 16, startY, { steps: 4 });
+  await page.mouse.move(
+    stageBox!.x + outputX + 120 * scale,
+    stageBox!.y + outputY + 260 * scale,
+    { steps: 12 }
+  );
+  await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
+  await page.mouse.up();
+}
+
+test('File Library drag records one successful replacement usage', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await openImagePicker(page);
+  const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
+  await expect(libraryFile).toBeVisible();
+  await dragMediaToImage(page, libraryFile);
+
+  await expect.poll(() => state.doc.outputs[0].children[1].fileId).toBe('library-image-file');
+  expect(state.uploads).toBe(0);
+  await expect.poll(() => state.usageEvents).toEqual([
+    { fileId: 'library-image-file', action: 'replace', actionId: expect.any(String) },
+  ]);
+});
+
 test('File Library and Insert Image stock drags replace without uploads or source deletion', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
-
-  const openPicker = async () => {
-    await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
-  };
-  const dragToImage = async (source: Locator) => {
-    const stageBox = await page.locator('.konva-stage').first().boundingBox();
-    const sourceBox = await source.boundingBox();
-    expect(stageBox).not.toBeNull();
-    expect(sourceBox).not.toBeNull();
-    const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
-    const outputX = (stageBox!.width - 400 * scale) / 2;
-    const outputY = (stageBox!.height - 400 * scale) / 2;
-    const startX = sourceBox!.x + sourceBox!.width / 2;
-    const startY = sourceBox!.y + sourceBox!.height / 2;
-    await page.mouse.move(startX, startY);
-    await page.mouse.down();
-    await page.mouse.move(startX + 16, startY, { steps: 4 });
-    await page.mouse.move(
-      stageBox!.x + outputX + 120 * scale,
-      stageBox!.y + outputY + 260 * scale,
-      { steps: 12 }
-    );
-    await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
-    await page.mouse.up();
-  };
+  const openPicker = () => openImagePicker(page);
+  const dragToImage = (source: Locator) => dragMediaToImage(page, source);
 
   await openPicker();
   const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
@@ -1880,6 +1904,7 @@ test('an undecodable Alt-drop keeps the old target and reports decode failure', 
   expect(state.doc.outputs[0].children).toHaveLength(2);
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
   expect(state.deletedFiles).toEqual(['dropped-file-1']);
+  expect(state.usageEvents).toEqual([]);
 });
 
 type SafeZoneSample = { x: number; y: number; expected: 'shaded' | 'clear' };

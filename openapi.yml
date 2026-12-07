@@ -3751,6 +3751,8 @@ paths:
               - size
               - type
               - createdAt
+              - lastUsedAt
+              - usageCount
         - name: order
           required: false
           in: query
@@ -4103,6 +4105,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/BulkSaveMediaDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Files
+  /files/{id}/usage:
+    post:
+      operationId: FilesController_recordUsage
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordFileUsageDto"
       responses:
         "201":
           description: ""
@@ -12389,6 +12411,21 @@ components:
             $ref: "#/components/schemas/BulkSaveMediaItemDto"
       required:
         - items
+    RecordFileUsageDto:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - insert
+            - replace
+            - open_in_designer
+        actionId:
+          type: string
+          format: uuid
+      required:
+        - action
+        - actionId
     ImportFromUrlDto:
       type: object
       properties:

@@ -28,6 +28,7 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 import { usePathname, useRouter } from 'next/navigation';
 import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
+import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 
 type ViewMode = 'grid' | 'list';
 
@@ -45,6 +46,16 @@ const SORT_OPTIONS: { field: string; order: string; key: string; label: string }
   { field: 'size', order: 'desc', key: 'largest_first', label: 'Largest first' },
   { field: 'size', order: 'asc', key: 'smallest_first', label: 'Smallest first' },
   { field: 'type', order: 'asc', key: 'type', label: 'Type' },
+  { field: 'lastUsedAt', order: 'desc', key: 'recently_used', label: 'Recently used' },
+  { field: 'usageCount', order: 'desc', key: 'most_used', label: 'Most used' },
+];
+
+const TYPE_TABS = [
+  { value: '', key: 'all', label: 'All' },
+  { value: 'image', key: 'photos', label: 'Photos' },
+  { value: 'video', key: 'videos', label: 'Videos' },
+  { value: 'document', key: 'documents', label: 'Documents' },
+  { value: 'audio', key: 'audio', label: 'Audio' },
 ];
 
 const GridIcon: FC<{ className?: string }> = ({ className }) => (
@@ -659,22 +670,6 @@ export const FileManager: FC<{
               </svg>
             </div>
 
-            {/* Hidden when the host locked the type — there is nothing to choose. */}
-            {!lockedType && (
-              <select
-                value={filterType}
-                aria-label={t('filter_by_file_type', 'Filter by file type')}
-                onChange={e => setFilterTypeAndReset(e.target.value)}
-                className="h-[44px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newColColor text-[13px] text-textColor outline-hidden focus:border-[#2B5CD3] shrink-0"
-              >
-                <option value="">{t('all_types', 'All types')}</option>
-                <option value="image">{t('images', 'Images')}</option>
-                <option value="video">{t('videos', 'Videos')}</option>
-                <option value="audio">{t('audio', 'Audio')}</option>
-                <option value="document">{t('documents', 'Documents')}</option>
-              </select>
-            )}
-
             <select
               value={`${sortField}-${sortOrder}`}
               aria-label={t('sort_files', 'Sort files')}
@@ -766,6 +761,22 @@ export const FileManager: FC<{
             </div>
           </div>
         </div>
+
+        {!lockedType && (
+          <OverflowTabs
+            items={TYPE_TABS.map((tab) => ({
+              key: tab.value,
+              label: t(tab.key, tab.label),
+            }))}
+            activeKey={filterType}
+            onSelect={setFilterTypeAndReset}
+            variant="pill"
+            semantics="toolbar"
+            ariaLabel={t('more_file_types', 'More file types')}
+            listAriaLabel={t('filter_by_file_type', 'Filter by file type')}
+            className="mb-[12px]"
+          />
+        )}
 
         <FolderBreadcrumb
           folders={foldersData || []}

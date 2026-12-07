@@ -41,6 +41,7 @@ import { BulkDeleteMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk
 import { BulkMoveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
 import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.save.media.dto';
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
+import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
 import { SaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.dto';
 import { UploadServerBodyDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.server.dto';
 import { UploadSimpleBodyDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.simple.dto';
@@ -457,6 +458,17 @@ export class FilesController {
       })
     );
     return this._fileService.bulkSave(org.id, items);
+  }
+
+  @Post('/:id/usage')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  recordUsage(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: RecordFileUsageDto
+  ) {
+    return this._fileService.recordUsage(org.id, id, body.action, body.actionId);
   }
 
   @Post('/:id/trash')

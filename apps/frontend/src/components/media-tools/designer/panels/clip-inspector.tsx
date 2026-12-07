@@ -478,17 +478,21 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const replacePicker = useMediaPicker({
     title: translate('replace_image', 'Replace image'),
     kinds: ['image'],
-    onSelect: (item) => {
-      void replaceClipImage({
-        store,
-        target: { outputIndex, trackId, clipId },
-        item,
-      }).catch(() => {
+    usageAction: 'replace',
+    onSelect: async (item) => {
+      try {
+        return await replaceClipImage({
+          store,
+          target: { outputIndex, trackId, clipId },
+          item,
+        });
+      } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-      });
+        return false;
+      }
     },
   });
 

@@ -156,6 +156,8 @@ describe('FilePreviewModal', () => {
       artifactUrl: '/uploads/clip.mov',
       thumbUrl: '/thumbnails/snapshot.png',
     }), mockPush);
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledWith('/files/video-file/usage', expect.objectContaining({
+      method: 'POST', body: expect.stringContaining('"action":"open_in_designer"'),
+    }));
   });
 });

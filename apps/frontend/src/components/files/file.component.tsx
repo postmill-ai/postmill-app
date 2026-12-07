@@ -300,6 +300,7 @@ export const MultiFileComponent: FC<{
 
       const fileItems = items.filter((i) => i.source === 'file');
       const stockItems = items.filter((i) => i.source === 'stock');
+      const usedFileIds = fileItems.map((item) => item.fileId).filter((id): id is string => !!id);
 
       // Add file picks immediately.
       if (fileItems.length > 0) {
@@ -312,7 +313,7 @@ export const MultiFileComponent: FC<{
         );
       }
 
-      if (stockItems.length === 0) return;
+      if (stockItems.length === 0) return usedFileIds;
 
       // Resolve the dated folder once for the batch.
       let folderId: string;
@@ -323,7 +324,7 @@ export const MultiFileComponent: FC<{
           (err as Error).message || t('import_folder_failed', 'Failed to prepare import folder'),
           'warning'
         );
-        return;
+        return usedFileIds;
       }
 
       // Add pending placeholders.
@@ -340,13 +341,14 @@ export const MultiFileComponent: FC<{
       ]);
 
       // Import in parallel; per-item failure is isolated.
-      await Promise.all(
+      const importedIds = await Promise.all(
         stockItems.map(async (item, idx) => {
           const key = pendingKeys[idx];
           try {
             const imported = await importStock(item, folderId);
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
             changeMedia([{ id: imported.id, path: imported.path, thumbnail: item.thumbnail }]);
+            return imported.id;
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
             toaster.show(
@@ -363,6 +365,7 @@ export const MultiFileComponent: FC<{
           }
         })
       );
+      return [...usedFileIds, ...importedIds.filter((id): id is string => !!id)];
     },
     [changeMedia, findOrCreateImportFolder, importStock, t, toaster]
   );
