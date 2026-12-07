@@ -64,7 +64,7 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
   const router = useRouter();
   const { data, error, mutate } = useCampaignDrafts(campaignId);
 
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedIdsState, setSelectedIds] = useState<string[]>([]);
   const [promoting, setPromoting] = useState(false);
   const [blockedResults, setBlockedResults] = useState<
     Array<{ id: string; status: 'blocked' | 'not_found'; reason?: string }>
@@ -89,10 +89,10 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     [groups]
   );
 
-  useEffect(() => {
-    // Drop stale selections when drafts reload.
-    setSelectedIds((prev) => prev.filter((id) => flatPosts.some((p) => p.id === id)));
-  }, [flatPosts]);
+  const selectedIds = useMemo(
+    () => selectedIdsState.filter((id) => flatPosts.some((p) => p.id === id)),
+    [flatPosts, selectedIdsState]
+  );
 
   const handleApprove = useCallback(
     async (postId: string) => {
@@ -176,7 +176,6 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     }
 
     useLaunchStore.getState().setCampaignId(campaignId);
-    const dayjs = (await import('dayjs')).default;
 
     const close = () => {
       useLaunchStore.getState().setCampaignId(null);
@@ -192,7 +191,6 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
         <div className="relative w-full h-full">
           <CloseModalButton onClick={close} />
           <Composer
-            date={dayjs()}
             integrations={integrations}
             allIntegrations={integrations}
             mutate={() => {

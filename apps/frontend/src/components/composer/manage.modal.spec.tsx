@@ -385,6 +385,28 @@ describe('ManageModal', () => {
     );
   });
 
+  it('snaps an untouched expired date when scheduling an existing draft', async () => {
+    const yesterday = dayjs().subtract(1, 'day');
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: yesterday.toISOString() }],
+    };
+    h.state.date = yesterday;
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(dayjs.utc(postedBody.date).isAfter(dayjs.utc())).toBe(true);
+  });
+
   it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
     renderModal({ dateExplicit: true });
     await act(async () => {

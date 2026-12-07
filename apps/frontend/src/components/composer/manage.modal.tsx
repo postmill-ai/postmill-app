@@ -125,9 +125,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   // picker and submits minutes later hits a 400 "Cannot schedule a post in the
   // past" (seen live 2026-08-28). Track deliberate picks so submit can snap an
   // untouched, expired default to the current minute instead of dead-ending.
-  const dateUserPicked = useRef(
-    Boolean(existingData?.posts?.[0]?.publishDate)
-  );
+  const dateUserPicked = useRef(false);
 
   const {
     selectedIntegrations,
@@ -438,6 +436,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         type === 'draft' &&
         !addEditSets &&
         !dummy &&
+        !existingData?.posts?.[0]?.publishDate &&
         !dateUserPicked.current &&
         !props.dateExplicit
       ) {
