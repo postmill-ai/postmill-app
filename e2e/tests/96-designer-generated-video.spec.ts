@@ -2,6 +2,8 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { PNG } from 'pngjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as ts from 'typescript';
+import Module from 'node:module';
 import { buildFramePage } from '../../libraries/nestjs-libraries/src/media/design-render/frame-page';
 import { escapeForScriptTag, FRAME_RENDERER_SCRIPT } from '../../libraries/nestjs-libraries/src/media/design-render/frame-renderer-script';
 import { interpolateClipWithMotionPath } from '../../libraries/nestjs-libraries/src/media/designer-doc/motion-path';
@@ -865,6 +867,13 @@ class DesignerMocks {
         };
         this.customFonts.push(entry);
         await json(route, { uploaded: entry });
+        return;
+      }
+
+      if (pathname === '/media/designs/render' && method === 'POST') {
+        const body = request.postDataJSON();
+        const png = await renderStaticExportMock(body);
+        await route.fulfill({ status: 200, contentType: 'image/png', body: png });
         return;
       }
 
@@ -2665,6 +2674,51 @@ async function renderedFrameRgba(
   }, { x: Math.round(x * renderScale), y: Math.round(y * renderScale) });
 }
 
+function loadDesignRenderService() {
+  const filename = path.join(__dirname, '../../libraries/nestjs-libraries/src/media/design-render/design-render.service.ts');
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      experimentalDecorators: true,
+      emitDecoratorMetadata: true,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const rendererModule = new Module(filename);
+  rendererModule.filename = filename;
+  rendererModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  const originalResolve = Module._resolveFilename;
+  Module._resolveFilename = function (request: string, ...args: any[]) {
+    const resolved = request.startsWith('@postmill-ai/nestjs-libraries/')
+      ? path.join(__dirname, '../../libraries/nestjs-libraries/src', request.slice('@postmill-ai/nestjs-libraries/'.length))
+      : request;
+    return originalResolve.call(this, resolved, ...args);
+  };
+  try {
+    rendererModule._compile(output, filename);
+  } finally {
+    Module._resolveFilename = originalResolve;
+  }
+  return rendererModule.exports.DesignRenderService;
+}
+
+async function renderStaticExportMock(body: {
+  doc: any;
+  outputIndex?: number;
+  scale?: number;
+}) {
+  const image = fs.readFileSync(path.join(__dirname, '../fixtures/asymmetric-8x2.png'));
+  const imageUrl = `data:image/png;base64,${image.toString('base64')}`;
+  const doc = JSON.parse(JSON.stringify(body.doc).replaceAll(ASYMMETRIC_URL, imageUrl));
+  const DesignRenderService = loadDesignRenderService();
+  const renderer = new DesignRenderService({
+    loadCuratedFonts: async () => undefined,
+    loadOrgFonts: async () => undefined,
+  } as any);
+  return renderer.renderPage(doc, body.outputIndex ?? 0, { pixelRatio: body.scale ?? 1 });
+}
+
 async function cropFromRightHandle(
   page: Page,
   outputWidth: number,
@@ -2758,7 +2812,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2767,7 +2821,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -2840,6 +2894,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'Style', exact: true }).click();
 
     await page.getByRole('button', { name: 'Mono', exact: true }).click();
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.filters).toEqual(['grayscale']);
