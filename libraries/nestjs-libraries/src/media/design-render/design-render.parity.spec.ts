@@ -580,10 +580,12 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
+    const lower = await render(doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Arial' })]));
     const upper = await render(
-      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
+      doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Arial', textTransform: 'uppercase' })])
     );
+    // Explicit family: minimal node-canvas environments can give generic
+    // sans-serif the same advance for every glyph, which is not this test's contract.
     // Same string, wider ink once uppercased.
     const l = lower.inkBox()!;
     const u = upper.inkBox()!;
