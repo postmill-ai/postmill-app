@@ -119,3 +119,56 @@ describe('FileRepository working-asset visibility (integration)', () => {
     }
   });
 });
+
+describe('FileRepository stable pagination (integration)', () => {
+  it('breaks ties consistently across pages for every existing sort', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `file-sort-org-${suffix}`;
+    const ids = ['c', 'a', 'd', 'b'].map((id) => `file-sort-${id}-${suffix}`);
+    const createdAt = new Date('2026-01-01T00:00:00.000Z');
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'File sort org' } });
+      await prisma.file.createMany({
+        data: ids.map((id) => ({
+          id,
+          organizationId: org,
+          name: 'same-name.png',
+          path: `/uploads/${id}.png`,
+          type: 'image',
+          fileSize: 100,
+          createdAt,
+        })),
+      });
+
+      for (const sort of ['createdAt', 'name', 'size', 'type']) {
+        for (const order of ['asc', 'desc']) {
+          const expected = [...ids].sort((a, b) =>
+            order === 'asc' ? a.localeCompare(b) : b.localeCompare(a)
+          );
+          const first = await repository.getFiles(
+            org, 1, undefined, undefined, undefined, undefined, sort, order, 2
+          );
+          const second = await repository.getFiles(
+            org, 2, undefined, undefined, undefined, undefined, sort, order, 2
+          );
+          const repeated = await repository.getFiles(
+            org, 1, undefined, undefined, undefined, undefined, sort, order, 2
+          );
+
+          expect(first.results.map((file) => file.id)).toEqual(expected.slice(0, 2));
+          expect(second.results.map((file) => file.id)).toEqual(expected.slice(2));
+          expect(repeated.results.map((file) => file.id)).toEqual(expected.slice(0, 2));
+        }
+      }
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+});

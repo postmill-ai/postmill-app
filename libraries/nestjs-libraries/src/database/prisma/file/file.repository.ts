@@ -465,16 +465,18 @@ export class FileRepository {
       where.tags = { contains: tag, mode: 'insensitive' };
     }
 
-    const orderBy: any = {};
+    const direction = order === 'asc' ? 'asc' : 'desc';
+    const orderBy: any[] = [];
     if (sort === 'name') {
-      orderBy.name = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ name: direction });
     } else if (sort === 'size') {
-      orderBy.fileSize = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ fileSize: direction });
     } else if (sort === 'type') {
-      orderBy.type = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ type: direction });
     } else {
-      orderBy.createdAt = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ createdAt: direction });
     }
+    orderBy.push({ id: direction });
 
     const query = { where };
 
