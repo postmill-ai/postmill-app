@@ -6,7 +6,7 @@ import {
   disposeElementBuffers,
   reconcileBuffersWithDoc,
 } from './raster-layers';
-import { DEFAULT_TOOL_ID, getTool } from './tools';
+import { DEFAULT_TOOL_ID, getTool, railGroupOfTool } from './tools';
 import type { SelectionMask } from './selection-mask';
 import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
@@ -2032,9 +2032,14 @@ export const createDesignerStore = (
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
         if (!t || t.pending) return;
+        const railGroup = railGroupOfTool(toolId);
         mutate({
           activeTool: toolId,
-          lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },
+          lastToolPerGroup: {
+            ...get().lastToolPerGroup,
+            [t.group]: toolId,
+            ...(railGroup ? { [railGroup.id]: toolId } : {}),
+          },
         });
       },
       setToolOption: (toolId, key, value) =>

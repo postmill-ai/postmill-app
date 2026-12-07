@@ -112,20 +112,25 @@ describe('MobileToolsSheet', () => {
     expect(onOpenBrand).toHaveBeenCalledOnce();
   });
 
-  it('falls back to working Crop when Perspective Crop was remembered', () => {
+  it('exposes non-default members with their own shortcuts and hints', () => {
+    const onSelect = vi.fn();
     render(
       <MobileToolsSheet
         activeTool="move"
-        lastToolPerGroup={{ crop: 'crop-perspective' }}
+        lastToolPerGroup={{}}
         aiAvailable
-        onSelect={vi.fn()}
+        onSelect={onSelect}
         activeToolOptions={{}}
         onToolOptionChange={vi.fn()}
         onOpenBrand={vi.fn()}
       />
     );
-    expect(screen.getByRole('button', { name: 'Crop', exact: true })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Perspective Crop', exact: true })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show Retouch tools', exact: true }));
+    const burn = screen.getByRole('button', { name: /Burn/ });
+    expect(burn.getAttribute('data-tooltip-content')).toContain('(O)');
+    expect(burn.getAttribute('data-tooltip-content')).toContain('darken pixels');
+    fireEvent.click(burn);
+    expect(onSelect).toHaveBeenCalledWith('burn');
   });
 });
 

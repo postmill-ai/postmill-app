@@ -5,29 +5,18 @@ import { ColorSwatch, SegmentedControl, Slider } from './index';
 import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { trySetPointerCapture } from '../pointer-capture';
+import { defaultGradient } from '../gradient-draft';
 
 /**
  * The gradient editor.
  *
- * The schema has always allowed `stops: {offset, color}[]` of any length, and
- * **nothing in the product could author more than two**: the Gradient tool
- * hardcoded `[fill, #FFFFFF]`, the canvas background offered start/end/angle,
- * `defaultStyle` seeded two. A three-stop ramp was expressible, storable and
- * renderable, and unreachable.
+ * The schema allows `stops: {offset, color}[]` of any length, and this editor
+ * owns stop creation, removal, color, and offset editing wherever a ramp exists.
  *
  * One editor, mounted everywhere a gradient exists, so a ramp authored on a
  * shape behaves the same as one on the page background or in a Gradient
  * Overlay.
  */
-
-const DEFAULT_GRADIENT: DesignerGradient = {
-  type: 'linear',
-  angle: 0,
-  stops: [
-    { offset: 0, color: '#2B5CD3' },
-    { offset: 1, color: '#FFFFFF' },
-  ],
-};
 
 /** CSS for the preview strip — the same ramp, drawn by the browser. */
 export const gradientCss = (g: DesignerGradient): string => {
@@ -56,7 +45,7 @@ export const GradientEditor: FC<{
   brandEnforcement?: boolean;
 }> = ({ value, onChange, onCommit, brandColors, brandEnforcement }) => {
   const t = useT();
-  const gradient = value?.stops?.length ? value : DEFAULT_GRADIENT;
+  const gradient = value?.stops?.length ? value : defaultGradient();
   const stops = gradient.stops;
   const stripRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<number | null>(null);

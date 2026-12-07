@@ -3,7 +3,7 @@
 import React, { FC, ReactNode, useEffect, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { DeleteLayerIcon, DuplicateClipIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
-import { TOOL_GROUPS } from './tools';
+import { RAIL_GROUPS, groupOfTool } from './tools';
 import { ToolOptionsBar } from './tool-options-bar';
 import { trySetPointerCapture } from './pointer-capture';
 
@@ -101,33 +101,81 @@ type MobileToolsSheetProps = {
 
 export const MobileToolsSheet: FC<MobileToolsSheetProps> = ({ activeTool, lastToolPerGroup, aiAvailable, onSelect, activeToolOptions, onToolOptionChange, onOpenBrand }) => {
   const t = useT();
+  const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-2 gap-2">
         <button type="button" onClick={onOpenBrand} className="col-span-2 min-h-[40px] rounded-md border border-studioBorder text-[12px] text-textColor hover:bg-boxHover">
           {t('brand_label', 'Brand')}
         </button>
-        {TOOL_GROUPS.map((group) => {
+        {RAIL_GROUPS.map((group) => {
           const tools = group.tools.filter((tool) => !tool.requiresAi || aiAvailable);
           if (!tools.length) return null;
           const available = tools.filter((tool) => !tool.pending);
           const shown = available.find((tool) => tool.id === lastToolPerGroup[group.id]) || available[0];
           const Icon = shown.icon;
+          const groupLabel = t(`designer_tool_group_${group.id}`, group.id.charAt(0).toUpperCase() + group.id.slice(1));
+          const expanded = expandedGroup === group.id;
+          const active = tools.some((tool) => tool.id === activeTool);
           return (
-            <button
-              key={group.id}
-              type="button"
-              onClick={() => onSelect(shown.id)}
-              aria-pressed={tools.some((tool) => tool.id === activeTool)}
-              className={`min-h-[52px] px-2 py-2 flex items-center gap-2 rounded-md border text-start ${
-                tools.some((tool) => tool.id === activeTool)
-                  ? 'border-designerAccent bg-designerAccent/15 text-btnPrimaryAccent'
-                  : 'border-studioBorder text-textColor hover:bg-boxHover'
-              }`}
-            >
-              <Icon size={18} />
-              <span className="text-[12px]">{t(shown.labelKey, shown.label)}</span>
-            </button>
+            <div key={group.id} className={expanded ? 'col-span-2' : ''}>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSelect(shown.id)}
+                  aria-pressed={active}
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={`${t(shown.labelKey, shown.label)} — ${t(shown.hintKey, shown.hint)}`}
+                  className={`min-w-0 flex-1 min-h-[52px] px-2 py-2 flex items-center gap-2 rounded-md border text-start ${
+                    active
+                      ? 'border-designerAccent bg-designerAccent/15 text-btnPrimaryAccent'
+                      : 'border-studioBorder text-textColor hover:bg-boxHover'
+                  }`}
+                >
+                  <Icon size={18} />
+                  <span className="text-[12px]">{t(shown.labelKey, shown.label)}</span>
+                </button>
+                {tools.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={expanded
+                      ? t('designer_hide_tool_group', 'Hide {{group}} tools', { group: groupLabel })
+                      : t('designer_show_tool_group', 'Show {{group}} tools', { group: groupLabel })}
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedGroup(expanded ? null : group.id)}
+                    className="w-[40px] shrink-0 rounded-md border border-studioBorder text-textColor hover:bg-boxHover"
+                  >
+                    <span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span>
+                  </button>
+                )}
+              </div>
+              {expanded && (
+                <div className="mt-1 grid grid-cols-2 gap-1 rounded-md border border-studioBorder p-1">
+                  {tools.map((tool) => {
+                    const ToolIcon = tool.icon;
+                    const shortcut = groupOfTool(tool.id)?.shortcut.toUpperCase() || '';
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        disabled={tool.pending}
+                        aria-pressed={tool.id === activeTool}
+                        onClick={() => onSelect(tool.id)}
+                        data-tooltip-id="tooltip"
+                        data-tooltip-content={`${t(tool.labelKey, tool.label)} (${shortcut}) — ${t(tool.hintKey, tool.hint)}`}
+                        className={`min-h-[44px] px-2 py-1.5 flex items-center gap-2 rounded-sm text-start text-[12px] disabled:opacity-40 disabled:cursor-not-allowed ${
+                          tool.id === activeTool ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor hover:bg-boxHover'
+                        }`}
+                      >
+                        <ToolIcon size={16} />
+                        <span className="flex-1">{t(tool.labelKey, tool.label)}</span>
+                        <span className="text-[10px] text-textColor/40">{shortcut}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           );
         })}
       </div>

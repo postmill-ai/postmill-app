@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createDesignerStore, migrateDoc, MAX_TRACKS, type DesignerDoc, type DesignerOutput, type DesignerStore } from './designer.store';
 import { subscribeToBaseDocument } from './collaboration-doc';
+import { resolveToolShortcut } from './tools';
 
 /**
  * Focal detection is an async vision call; the store only consumes its
@@ -4151,6 +4152,15 @@ describe('unique output names', () => {
 });
 
 describe('pending tools', () => {
+  it('tracks visual and legacy groups independently', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('dodge');
+    expect(store.getState().lastToolPerGroup).toMatchObject({ retouch: 'dodge', dodge: 'dodge' });
+    store.getState().setActiveTool('blur');
+    expect(store.getState().lastToolPerGroup).toMatchObject({ retouch: 'blur', dodge: 'dodge', blur: 'blur' });
+    expect(resolveToolShortcut('o', false, 'blur', store.getState().lastToolPerGroup)).toBe('dodge');
+  });
+
   it('does not activate Perspective Crop directly or retain it as last used', () => {
     const store = createDesignerStore();
     store.getState().setActiveTool('crop');

@@ -1815,6 +1815,7 @@ const DesignerContent: FC<
             <DesignerCanvas
               store={store}
               mobileSheetOpen={mobileWorkspaceSheetOpen}
+              aiAvailable={aiActive}
               showSafeZones={showSafeZones}
               showRulers={showRulers}
               safeZonePreset={safeZonePreset}

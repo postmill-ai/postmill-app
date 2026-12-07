@@ -1,15 +1,38 @@
 import {
   TOOL_GROUPS,
+  RAIL_GROUPS,
   DEFAULT_TOOL_ID,
   allTools,
   getTool,
   groupOfTool,
+  railGroupOfTool,
   resolveToolShortcut,
 } from './tools';
 
 describe('tool registry', () => {
   it('exposes the 16 Photoshop groups', () => {
     expect(TOOL_GROUPS).toHaveLength(16);
+  });
+
+  it('presents eight visual rail groups while preserving legacy shortcut groups', () => {
+    expect(TOOL_GROUPS).toHaveLength(16);
+    expect(RAIL_GROUPS.map((group) => group.id)).toEqual([
+      'move', 'select', 'type', 'shape', 'pen', 'paint', 'retouch', 'hand',
+    ]);
+    expect(RAIL_GROUPS.find((group) => group.id === 'retouch')?.tools.map((tool) => tool.id)).toEqual([
+      'blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge', 'clone-stamp',
+    ]);
+    expect(railGroupOfTool('dodge')?.id).toBe('retouch');
+    expect(groupOfTool('dodge')?.shortcut).toBe('o');
+    expect(railGroupOfTool('crop')).toBeUndefined();
+    expect(railGroupOfTool('gradient')).toBeUndefined();
+  });
+
+  it('gives every tool an actionable hint', () => {
+    for (const tool of allTools()) {
+      expect(tool.hint.length).toBeGreaterThan(12);
+      expect(tool.hintKey).toBe(`tool_hint_${tool.id.replaceAll('-', '_')}`);
+    }
   });
 
   it('has unique tool ids and unique group ids', () => {
@@ -108,6 +131,12 @@ describe('resolveToolShortcut', () => {
   it('skips pending tools when restoring or cycling', () => {
     expect(resolveToolShortcut('c', false, 'move', { crop: 'crop-perspective' })).toBe('crop');
     expect(resolveToolShortcut('c', true, 'crop', noMemory)).toBe('crop');
+  });
+
+  it('does not activate hidden AI tools by shortcut', () => {
+    expect(resolveToolShortcut('w', false, 'move', { 'select-object': 'object-select' }, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', true, 'quick-select', noMemory, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', false, 'move', {}, true)).toBe('object-select');
   });
 
   it('cycles within the group on Shift, wrapping at the end', () => {

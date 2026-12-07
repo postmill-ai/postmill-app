@@ -2757,8 +2757,8 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('button', { name: 'Crop', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2766,8 +2766,8 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect(page.getByTestId('crop-actions')).toHaveCount(0);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('button', { name: 'Crop', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -2923,7 +2923,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const clipCenter = await canvasDocumentPoint(page, 400, 300, 150, 90);
     await page.mouse.click(clipCenter.x, clipCenter.y);
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
+    await page.getByRole('button', { name: 'Crop on canvas', exact: true }).click();
     await cropFromRightHandle(page, 400, 300, 250, 90, 150);
     await page.keyboard.press('Enter');
 

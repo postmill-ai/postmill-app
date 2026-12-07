@@ -438,6 +438,14 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
           )}
           {natural && (
             <>
+              <button
+                type="button"
+                onClick={() => store.getState().setActiveTool('crop')}
+                disabled={element.locked || element.hidden}
+                className="w-full min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover disabled:opacity-40"
+              >
+                {t('designer_crop_on_canvas', 'Crop on canvas')}
+              </button>
               <Slider
                 label={t('designer_label_left', 'Left')}
                 suffix="%"

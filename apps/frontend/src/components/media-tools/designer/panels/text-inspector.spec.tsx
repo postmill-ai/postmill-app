@@ -119,6 +119,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('TextInspector type tool', () => {
+  it('puts Horizontal/Vertical first and activates the tool without editing text', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement(textElement('copy', 'Keep me'));
+    const before = store.getState().doc;
+    await renderInspector(store);
+
+    const vertical = screen.getByRole('radio', { name: 'Vertical', exact: true });
+    expect(vertical.compareDocumentPosition(screen.getByText('Text Styles'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(vertical);
+
+    expect(store.getState().activeTool).toBe('type-vertical');
+    expect(store.getState().lastToolPerGroup.type).toBe('type-vertical');
+    expect(store.getState().doc).toBe(before);
+  });
+});
+
 describe('TextInspector paged text', () => {
   it('keeps page 1 controls and linked-output edits unchanged', async () => {
     const store = createDesignerStore();

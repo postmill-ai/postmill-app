@@ -7,6 +7,7 @@ import type {
   TextRun,
 } from '../designer.store';
 import { FillSection, TextStrokeSection } from './fill-section';
+import { activateGradientTool } from '../gradient-draft';
 import { FontFamilyPicker } from './font-family-picker';
 import {
   ColorSwatch,
@@ -477,6 +478,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
           element={element}
           set={update}
           onCommit={() => store.getState().pushHistory()}
+          onDraw={() => activateGradientTool(store, element)}
           colorTriggerRef={colorTriggerRef}
           label={t('color', 'Color')}
           defaultColor="#000000"
