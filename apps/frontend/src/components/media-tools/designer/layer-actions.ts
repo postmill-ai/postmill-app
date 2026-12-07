@@ -170,7 +170,7 @@ export const layerActions = (
 
   const actions: DesignerAction[] = [
     // ── New ▸ ───────────────────────────────────────────────────────────────
-    { id: 'layer-new-layer', label: 'Layer', menu: 'layer', submenuPath: ['New'], group: 'new', keywords: ['new', 'layer', 'empty'], run: () => store.getState().addLayer('fill', { name: 'Layer', fillStyle: { type: 'solid', color: '#ffffff00' } }) },
+    { id: 'layer-new-layer', label: 'Layer', menu: 'layer', submenuPath: ['New'], group: 'new', keywords: ['new', 'layer', 'empty'], run: () => store.getState().addLayer('fill', { fillStyle: { type: 'solid', color: '#ffffff00' } }) },
     { id: 'layer-new-background', label: 'Background from Layer', menu: 'layer', submenuPath: ['New'], group: 'new', keywords: ['background'], enabled: () => live().hasSelection, run: () => { const st = store.getState(); st.reorder(selected(), 'back'); st.updateElements(selected(), { name: 'Background', locked: true }); } },
     { id: 'layer-new-artboard', label: 'Artboard', menu: 'layer', submenuPath: ['New'], group: 'new', keywords: ['artboard', 'format'], run: () => { const st = store.getState(); const out = st.doc.outputs[st.currentOutput]; st.addOutput({ formatId: 'custom', name: 'Artboard', width: out.width, height: out.height }); } },
     { id: 'layer-new-artboard-group', label: 'Artboard from Group', menu: 'layer', submenuPath: ['New'], group: 'new', keywords: ['artboard', 'group'], enabled: () => live().selectedEls.some((e) => e.type === 'group'), run: () => { const st = store.getState(); const out = st.doc.outputs[st.currentOutput]; st.addOutput({ formatId: 'custom', name: 'Artboard', width: out.width, height: out.height }); } },

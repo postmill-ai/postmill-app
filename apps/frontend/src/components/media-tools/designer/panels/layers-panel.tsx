@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useMemo, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import type { DesignerElement, DesignerOutput } from '../designer.store';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
@@ -9,16 +9,32 @@ import {
   flattenForDisplay,
   descendantIds,
   isEffectivelyHidden,
+  isEffectivelyLocked,
   type LayerNode,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
-import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
 import { layerThumbnail } from './layer-thumbnail';
+import { layerDisplayName } from './layer-presentation';
 import { SmartFilterList } from './smart-filter-list';
 import {
   EyeIcon,
   EyeOffIcon,
   LockIcon,
   UnlockIcon,
+  DeleteLayerIcon,
+  ArtboardToolIcon,
+  BrushToolIcon,
+  FillAdjustmentIcon,
+  ImageLayerIcon,
+  LayerMaskIcon,
+  NewGroupIcon,
+  PaintBucketIcon,
+  PathSelectIcon,
+  PenToolIcon,
+  ShapeCustomIcon,
+  ShapeEllipseIcon,
+  ShapeRectIcon,
+  ShapeStarIcon,
+  TypeHorizontalIcon,
 } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 
 interface LayersPanelProps {
@@ -26,26 +42,42 @@ interface LayersPanelProps {
   onClose?: () => void;
 }
 
-/** Glyph per layer type, used when no thumbnail can be produced. */
-const TYPE_GLYPH: Record<string, string> = {
-  text: 'T',
-  image: '▣',
-  shape: '◇',
-  icon: '★',
-  path: '✎',
-  raster: '▨',
-  group: '▤',
-  fill: '■',
-  adjustment: '◐',
+const TYPE_ICONS: Record<string, FC<{ size?: number }>> = {
+  text: TypeHorizontalIcon,
+  image: ImageLayerIcon,
+  shape: ShapeCustomIcon,
+  icon: ShapeStarIcon,
+  path: PenToolIcon,
+  raster: BrushToolIcon,
+  group: NewGroupIcon,
+  fill: PaintBucketIcon,
+  adjustment: FillAdjustmentIcon,
+  symbol: ArtboardToolIcon,
 };
 
-const layerLabel = (el: DesignerElement): string => {
-  if (el.name) return el.name;
-  if (el.type === 'text') return el.text?.slice(0, 30) || 'Text';
-  if (el.type === 'adjustment') return el.adjustment?.type || 'Adjustment';
-  if (el.type === 'fill') return el.fillStyle?.type || 'Fill';
-  if (el.type === 'shape') return el.shape || 'Shape';
-  return el.type.charAt(0).toUpperCase() + el.type.slice(1);
+const LayerTypeFallback: FC<{ element: DesignerElement; mask?: boolean }> = ({ element, mask }) => {
+  const ShapeIcon = element.shape === 'rect'
+    ? ShapeRectIcon
+    : element.shape === 'ellipse'
+      ? ShapeEllipseIcon
+      : undefined;
+  const Icon = mask ? LayerMaskIcon : ShapeIcon || TYPE_ICONS[element.type] || PathSelectIcon;
+  return <Icon size={17} />;
+};
+
+const ThumbnailImage: FC<{ src: string; element: DesignerElement; mask?: boolean }> = ({ src, element, mask }) => {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <LayerTypeFallback element={element} mask={mask} />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      role="presentation"
+      onError={() => setFailed(true)}
+      className="max-h-full max-w-full object-contain"
+    />
+  );
 };
 
 export const BLEND_LABELS: Record<string, string> = {
@@ -82,7 +114,6 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
 
   const [localEditingId, setLocalEditingId] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
-  const opacityInputRef = useRef<HTMLInputElement>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const lastClickedId = useRef<string | null>(null);
@@ -141,6 +172,9 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
   const maskTargetId = store((s) => s.maskTargetId);
   const editingId =
     localEditingId ?? (elements.some((e) => e.id === renamingId) ? renamingId : null);
+  useEffect(() => {
+    if (editingId) nameInputRef.current?.focus();
+  }, [editingId]);
 
   const stopRename = useCallback(() => {
     setLocalEditingId(null);
@@ -152,30 +186,15 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
     // Uncontrolled input: the draft lives in the DOM, so the editor can open
     // from either route without an effect seeding a draft-name state.
     const trimmed = (nameInputRef.current?.value || '').trim();
+    const editingElement = elements.find((element) => element.id === editingId);
+    if (output?.frozen || (editingElement && isEffectivelyLocked(elements, editingElement))) {
+      stopRename();
+      return;
+    }
     store.getState().updateElement(editingId, { name: trimmed || undefined });
     store.getState().pushHistory();
     stopRename();
-  }, [editingId, store, stopRename]);
-
-  /**
-   * Opacity is a draft committed on blur/Enter, exactly like rename. Writing
-   * the store on every keystroke zeroed the layer the moment the field was
-   * cleared mid-edit.
-   */
-  const commitOpacity = useCallback(() => {
-    const raw = (opacityInputRef.current?.value ?? '').trim();
-    if (!raw) return;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return;
-    const v = Math.max(0, Math.min(100, parsed)) / 100;
-    const state = store.getState();
-    const out = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
-    const el = out ? pageChildren(out, state.currentPage).find((c) => c.id === state.selectedIds[0]) : undefined;
-    // A no-op commit (Enter then blur) must not stack two history entries.
-    if (!el || Math.abs((el.opacity ?? 1) - v) < 0.005) return;
-    state.updateElementsSilent(state.selectedIds, { opacity: v });
-    state.pushHistory();
-  }, [store]);
+  }, [editingId, elements, output?.frozen, store, stopRename]);
 
   /**
    * Drop the dragged rows at a visible row boundary.
@@ -185,9 +204,12 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
    */
   const handleDrop = useCallback(
     (displayIndex: number) => {
-      if (!dragId) return;
+      if (!dragId || output?.frozen) return;
       const target = rows[displayIndex];
       const ids = selectedIds.includes(dragId) ? selectedIds : [dragId];
+      const moving = ids.map((id) => elements.find((element) => element.id === id));
+      if (moving.some((element) => !element || isEffectivelyLocked(elements, element))) return;
+      if (target && isEffectivelyLocked(elements, target.element)) return;
       // Drop INTO a collapsed/expanded group when landing on its row.
       const parentId =
         target?.element.type === 'group' ? target.element.id : target?.element.parentId;
@@ -198,7 +220,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
       setDragId(null);
       setDropIndex(null);
     },
-    [dragId, rows, selectedIds, elements, store]
+    [dragId, rows, selectedIds, elements, output?.frozen, store]
   );
 
   if (!rows.length) {
@@ -209,49 +231,8 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
     );
   }
 
-  const selectedEl = elements.find((e) => e.id === selectedIds[0]);
-
   return (
     <div className="flex flex-col gap-2">
-      {/* Blend + opacity for the selection, as Photoshop puts above the list. */}
-      <div className="flex items-center gap-2 pb-2 border-b border-studioBorder">
-        <select
-          aria-label={t('layer_blend_mode', 'Blend mode')}
-          value={selectedEl?.blendMode || 'normal'}
-          disabled={!selectedEl}
-          onChange={(e) =>
-            store.getState().setLayerBlend(selectedIds, e.target.value as never)
-          }
-          className="flex-1 min-w-0 h-[26px] px-1.5 rounded-md bg-newBgColor border border-studioBorder text-[11px] text-textColor outline-hidden disabled:opacity-40"
-        >
-          {SELECTABLE_BLEND_MODES.map((m) => (
-            <option key={m} value={m}>{BLEND_LABELS[m] || m}</option>
-          ))}
-        </select>
-        <label className="flex items-center gap-1 shrink-0">
-          <span className="text-[11px] text-textColor/60">
-            {t('layer_opacity', 'Opacity')}
-          </span>
-          <input
-            type="number"
-            min={0}
-            max={100}
-            aria-label={t('layer_opacity', 'Opacity')}
-            // Uncontrolled draft, committed on blur/Enter (the rename field's
-            // pattern). Keyed so changing the selection reseeds the draft.
-            key={selectedEl?.id || 'none'}
-            ref={opacityInputRef}
-            defaultValue={Math.round((selectedEl?.opacity ?? 1) * 100)}
-            disabled={!selectedEl}
-            onBlur={commitOpacity}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitOpacity();
-            }}
-            className="w-[46px] h-[26px] px-1 rounded-md bg-newBgColor border border-studioBorder text-[11px] text-textColor outline-hidden disabled:opacity-40"
-          />
-        </label>
-      </div>
-
       <div
         className="flex flex-col"
         role="listbox"
@@ -272,23 +253,55 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
           const isSelected = selectedIds.includes(el.id);
           const isGroup = el.type === 'group';
           const thumb = layerThumbnail(el, output);
+          const thumbSrc = thumb || ((el.type === 'image' || el.type === 'raster') ? el.src : undefined);
           const dimmed = isEffectivelyHidden(elements, el) && !el.hidden;
+          const locked = isEffectivelyLocked(elements, el);
+          const inheritedLock = locked && !el.locked;
+          const outputFrozen = output?.frozen === true;
+          const canEdit = !locked && !outputFrozen;
+          const label = layerDisplayName(elements, el);
+          const groupItemCount = isGroup
+            ? descendantIds(elements, el.id).filter((id) => elements.find((element) => element.id === id)?.type !== 'group').length
+            : 0;
+          const lockedDescendant = isGroup && descendantIds(elements, el.id).some((id) => {
+            const descendant = elements.find((element) => element.id === id);
+            return descendant && isEffectivelyLocked(elements, descendant);
+          });
+          const frozenHint = t('designer_layers_frozen_hint', 'Unfreeze this format to edit its layers.');
+          const lockedHint = inheritedLock
+            ? t('designer_locked_by_group', 'Locked by a parent group. Unlock that group to edit this layer.')
+            : t('designer_locked_layer_hint', 'Unlock this layer to edit it.');
+          const deleteReason = outputFrozen
+            ? frozenHint
+            : lockedDescendant
+              ? t('designer_layers_locked_group_hint', 'Unlock every layer in this group before deleting it.')
+              : locked
+                ? lockedHint
+                : undefined;
+          const maskHint = el.maskEnabled === false
+            ? t('designer_mask_disabled', 'Mask disabled — shift-click to enable')
+            : t('designer_paint_mask', 'Paint the mask — shift-click to disable');
 
           return (
             <React.Fragment key={el.id}>
             <div
               data-layer-row
               data-element-id={el.id}
+              data-locked={locked || undefined}
               role="option"
               aria-selected={isSelected}
               tabIndex={0}
-              draggable={!el.locked}
-              onDragStart={() => setDragId(el.id)}
+              draggable={canEdit}
+              onDragStart={() => {
+                if (canEdit) setDragId(el.id);
+              }}
               onDragOver={(e) => {
+                if (!canEdit) return;
                 e.preventDefault();
                 setDropIndex(i);
               }}
               onDrop={(e) => {
+                if (!canEdit) return;
                 e.preventDefault();
                 handleDrop(i);
               }}
@@ -297,21 +310,29 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                 setDropIndex(null);
               }}
               onClick={(e) => select(el.id, e)}
-              onDoubleClick={() => setLocalEditingId(el.id)}
+              onDoubleClick={() => {
+                if (canEdit) setLocalEditingId(el.id);
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && canEdit) {
                   e.preventDefault();
                   setLocalEditingId(el.id);
                 }
               }}
               style={{ paddingInlineStart: 4 + node.depth * 12 }}
-              className={`group flex items-center gap-1.5 pe-1.5 py-1 rounded-md text-[12px] cursor-default transition-colors ${
-                isSelected ? 'bg-designerAccent/25 text-textColor' : 'hover:bg-studioBorder/25 text-textColor/85'
-              } ${dropIndex === i && dragId ? 'border-t-2 border-designerAccent' : ''} ${
-                dimmed ? 'opacity-40' : ''
-              }`}
+              className={`group flex min-h-[38px] items-center gap-1.5 border pe-1.5 py-1 rounded-md text-[12px] cursor-default transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+                isSelected
+                  ? 'bg-designerAccent/25 text-textColor'
+                  : locked
+                    ? 'bg-studioBorder/30 text-textColor'
+                    : 'hover:bg-studioBorder/25 text-textColor/85'
+              } ${dropIndex === i && dragId
+                ? 'border-t-2 border-designerAccent'
+                : isSelected && isGroup
+                  ? 'border-dashed border-designerAccent'
+                  : 'border-transparent'
+              } ${dimmed ? 'opacity-40' : ''}`}
             >
-              {/* Expand / collapse, groups only. */}
               {isGroup ? (
                 <button
                   type="button"
@@ -321,101 +342,121 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                     e.stopPropagation();
                     store.getState().toggleGroupCollapsed(el.id);
                   }}
-                  className="w-3 shrink-0 text-[9px] text-textColor/60"
+                  className="flex h-6 w-4 shrink-0 items-center justify-center text-[10px] text-textColor/65 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
                 >
                   {el.collapsed ? '▶' : '▼'}
                 </button>
               ) : (
-                <span className="w-3 shrink-0" />
+                <span className="w-4 shrink-0" />
               )}
 
-              {/* Clipping indicator — Photoshop's downward arrow. */}
               {el.clipped && (
-                <span className="shrink-0 text-[10px] text-textColor/50" title={t('clipped', 'Clipped')}>
+                <span
+                  className="shrink-0 text-[11px] text-textColor/55"
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={t('clipped', 'Clipped')}
+                >
                   ↳
                 </span>
               )}
 
-              {/* The mask thumbnail. Clicking it arms the mask as the paint
-                  target; the ring makes which surface is armed unmistakable,
-                  because painting into the wrong one is invisible until it
-                  isn't. ⇧-click disables, ⌥-click is handled by the row. */}
               {el.maskSrc && (
                 <button
                   type="button"
                   data-row-action
-                  aria-label={t('designer_layer_mask', 'Layer mask')}
+                  aria-label={t('designer_named_layer_mask', '{{name}} mask', { name: label })}
                   aria-pressed={maskTargetId === el.id}
-                  title={
-                    el.maskEnabled === false
-                      ? t('designer_mask_disabled', 'Mask disabled — shift-click to enable')
-                      : t('designer_paint_mask', 'Paint the mask — shift-click to disable')
-                  }
+                  aria-disabled={!canEdit}
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={!canEdit ? (outputFrozen ? frozenHint : lockedHint) : maskHint}
                   onClick={(e) => {
                     e.stopPropagation();
-                    const st = store.getState();
+                    if (!canEdit) return;
+                    const state = store.getState();
                     if (e.shiftKey) {
-                      st.updateElement(el.id, { maskEnabled: el.maskEnabled === false });
-                      st.pushHistory();
+                      state.updateElement(el.id, { maskEnabled: el.maskEnabled === false });
+                      state.pushHistory();
                       return;
                     }
-                    st.setMaskTarget(maskTargetId === el.id ? null : el.id);
+                    state.setMaskTarget(maskTargetId === el.id ? null : el.id);
                   }}
-                  className={`w-7 h-7 shrink-0 rounded border overflow-hidden flex items-center justify-center bg-newBgColor ${
+                  className={`w-8 h-8 shrink-0 rounded border overflow-hidden flex items-center justify-center bg-newBgColor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent aria-disabled:opacity-40 ${
                     maskTargetId === el.id
                       ? 'border-designerAccent ring-2 ring-designerAccent'
                       : 'border-studioBorder'
                   } ${el.maskEnabled === false ? 'opacity-40' : ''}`}
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={el.maskSrc} alt="" className="max-w-full max-h-full object-contain" />
+                  <ThumbnailImage key={el.maskSrc} src={el.maskSrc} element={el} mask />
                 </button>
               )}
 
-              <span className={`w-7 h-7 shrink-0 rounded border overflow-hidden flex items-center justify-center text-[11px] text-textColor/60 bg-newBgColor ${
+              <span aria-hidden="true" className={`w-8 h-8 shrink-0 rounded border overflow-hidden flex items-center justify-center text-[11px] text-textColor/60 bg-newBgColor ${
                 el.maskSrc && maskTargetId !== el.id
                   ? 'border-designerAccent ring-2 ring-designerAccent'
                   : 'border-studioBorder'
               }`}>
-                {thumb ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={thumb} alt="" className="max-w-full max-h-full object-contain" />
+                {thumbSrc ? (
+                  <ThumbnailImage key={thumbSrc} src={thumbSrc} element={el} />
                 ) : (
-                  TYPE_GLYPH[el.type] || '?'
+                  <LayerTypeFallback element={el} />
                 )}
               </span>
 
               {editingId === el.id ? (
                 <input
-                  autoFocus
                   ref={nameInputRef}
                   key={el.id}
-                  defaultValue={el.name || layerLabel(el)}
+                  defaultValue={el.name || label}
                   onBlur={commitRename}
                   onKeyDown={(e) => {
-                    // The row itself opens the editor on Enter, so a bubbling
-                    // Enter would re-open it the instant the commit closed it.
                     e.stopPropagation();
                     if (e.key === 'Enter') commitRename();
                     if (e.key === 'Escape') stopRename();
                   }}
                   onClick={(e) => e.stopPropagation()}
-                  className="flex-1 min-w-0 h-[22px] px-1 rounded-sm bg-newBgColor border border-designerAccent text-[12px] text-textColor outline-hidden"
+                  className="h-[24px] min-w-0 flex-1 rounded-sm border border-designerAccent bg-newBgColor px-1 text-[12px] text-textColor outline-hidden"
                 />
               ) : (
-                <span className="flex-1 truncate">{layerLabel(el)}</span>
+                <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="truncate"
+                      data-tooltip-id="tooltip"
+                      data-tooltip-content={label}
+                    >
+                      {label}
+                    </span>
+                    {locked && (
+                      <span className="shrink-0 rounded-sm bg-studioBorder/45 px-1.5 py-0.5 text-[9px] font-medium text-textColor/70">
+                        {t('locked', 'Locked')}
+                      </span>
+                    )}
+                  </span>
+                  {isGroup && (
+                    <span className="text-[9px] text-textColor/50">
+                      {groupItemCount === 1
+                        ? t('designer_group_item', '1 item')
+                        : t('designer_group_items', '{{count}} items', { count: groupItemCount })}
+                    </span>
+                  )}
+                </span>
               )}
 
-              {/* Effects marker — only for effects that are actually painting.
-                  A stack switched entirely off changes nothing on the canvas
-                  and should not claim otherwise. */}
-              {el.styles?.some((s) => s.enabled !== false) && (
-                <span className="shrink-0 text-[10px] text-textColor/45" title={t('layer_effects', 'Effects')}>
+              {el.styles?.some((style) => style.enabled !== false) && (
+                <span
+                  className="shrink-0 text-[10px] text-textColor/50"
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={t('layer_effects', 'Effects')}
+                >
                   fx
                 </span>
               )}
               {el.originId && (
-                <span className="shrink-0 text-[10px] text-textColor/35" title={t('linked', 'Linked')}>
+                <span
+                  className="shrink-0 text-[10px] text-textColor/45"
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={t('linked', 'Linked')}
+                >
                   🔗
                 </span>
               )}
@@ -424,41 +465,72 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                 type="button"
                 data-row-action
                 aria-label={el.hidden ? t('show_layer', 'Show layer') : t('hide_layer', 'Hide layer')}
+                aria-disabled={outputFrozen}
+                data-tooltip-id="tooltip"
+                data-tooltip-content={outputFrozen ? frozenHint : el.hidden ? t('show_layer', 'Show layer') : t('hide_layer', 'Hide layer')}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (outputFrozen) return;
                   if (store.getState().updateElement(el.id, { hidden: !el.hidden })) {
                     store.getState().pushHistory();
                   }
                 }}
-                className="shrink-0 w-5 h-5 flex items-center justify-center text-textColor/55 hover:text-textColor"
+                className="flex h-7 w-6 shrink-0 items-center justify-center rounded-sm text-textColor/60 hover:text-textColor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent aria-disabled:opacity-30"
               >
-                {el.hidden ? <EyeOffIcon size={13} /> : <EyeIcon size={13} />}
+                {el.hidden ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
               </button>
               <button
                 type="button"
                 data-row-action
-                aria-label={el.locked ? t('unlock_layer', 'Unlock layer') : t('lock_layer', 'Lock layer')}
+                aria-label={inheritedLock
+                  ? t('designer_locked_by_group_short', 'Locked by parent group')
+                  : el.locked
+                    ? t('unlock_layer', 'Unlock layer')
+                    : t('lock_layer', 'Lock layer')}
+                aria-disabled={outputFrozen || inheritedLock}
+                data-tooltip-id="tooltip"
+                data-tooltip-content={outputFrozen ? frozenHint : inheritedLock ? lockedHint : el.locked ? t('unlock_layer', 'Unlock layer') : t('lock_layer', 'Lock layer')}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (outputFrozen || inheritedLock) return;
                   if (store.getState().updateElement(el.id, { locked: !el.locked })) {
                     store.getState().pushHistory();
                   }
                 }}
-                className="shrink-0 w-5 h-5 flex items-center justify-center text-textColor/55 hover:text-textColor"
+                className={`flex h-7 w-6 shrink-0 items-center justify-center rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent aria-disabled:cursor-not-allowed ${
+                  locked ? 'bg-studioBorder/45 text-textColor' : 'text-textColor/45 hover:text-textColor'
+                }`}
               >
-                {el.locked ? <LockIcon size={13} /> : <UnlockIcon size={13} />}
+                {locked ? <LockIcon size={17} /> : <UnlockIcon size={15} />}
+              </button>
+              <button
+                type="button"
+                data-row-action
+                aria-label={t('designer_delete_named_layer', 'Delete {{name}}', { name: label })}
+                aria-disabled={!!deleteReason}
+                data-tooltip-id="tooltip"
+                data-tooltip-content={deleteReason || t('designer_delete_named_layer', 'Delete {{name}}', { name: label })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!deleteReason) store.getState().removeElement(el.id);
+                }}
+                className="flex h-7 w-6 shrink-0 items-center justify-center rounded-sm text-dangerText/70 hover:bg-dangerText/10 hover:text-dangerText focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-dangerText aria-disabled:cursor-not-allowed aria-disabled:opacity-25"
+              >
+                <DeleteLayerIcon size={16} />
               </button>
             </div>
 
-            <SmartFilterList
-              stack={el.smartFilters}
-              depth={node.depth}
-              onChange={(next) => {
-                if (store.getState().updateElement(el.id, { smartFilters: next })) {
-                  store.getState().pushHistory();
-                }
-              }}
-            />
+            <fieldset disabled={!canEdit} className="contents">
+              <SmartFilterList
+                stack={el.smartFilters}
+                depth={node.depth}
+                onChange={(next) => {
+                  if (store.getState().updateElement(el.id, { smartFilters: next })) {
+                    store.getState().pushHistory();
+                  }
+                }}
+              />
+            </fieldset>
             </React.Fragment>
           );
         })}

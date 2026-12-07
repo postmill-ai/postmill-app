@@ -307,6 +307,21 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(transformer.nodes().some((node) => node.id() === group.id)).toBe(false);
   });
 
+  it('draws a non-interactive dotted outline around the selected group', async () => {
+    const store = groupedStore();
+    const before = store.getState().doc;
+    const stage = await renderCanvas(store);
+    const outlines = stage.find('.group-selection-outline');
+
+    expect(outlines).toHaveLength(1);
+    const zoom = stage.scaleX();
+    expect(outlines[0].getAttr('dash')).toEqual([2 / zoom, 3 / zoom]);
+    expect(outlines[0].listening()).toBe(false);
+    expect(outlines[0].x()).toBeCloseTo(20 - 4 / zoom);
+    expect(outlines[0].y()).toBeCloseTo(30 - 4 / zoom);
+    expect(store.getState().doc).toBe(before);
+  });
+
   it('does not snap a selected group to its own members or containers', async () => {
     const store = groupedStore();
     const stage = await renderCanvas(store);

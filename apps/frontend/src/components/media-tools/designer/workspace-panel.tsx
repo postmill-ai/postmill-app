@@ -8,7 +8,7 @@ import { BrandPanel } from './panels/brand-panel';
 import { CanvasInspector } from './panels/canvas-inspector';
 import { ElementsPanel } from './panels/elements-panel';
 import { InspectorPanel } from './panels/inspector-panel';
-import { LayersFooter } from './panels/layers-footer';
+import { LayersActions } from './panels/layers-actions';
 import { LayersPanel } from './panels/layers-panel';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
 
@@ -153,10 +153,10 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
 
       {activeTab === 'layers' && (
         <>
+          <LayersActions store={store} />
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             <LayersPanel store={store} />
           </div>
-          <LayersFooter store={store} />
         </>
       )}
       <div hidden={activeTab === 'layers'} className="min-h-0 flex-1 overflow-y-auto p-3">

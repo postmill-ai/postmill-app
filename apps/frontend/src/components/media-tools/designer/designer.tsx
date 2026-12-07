@@ -26,7 +26,7 @@ import { LayersPanel } from './panels/layers-panel';
 import { HistoryPanel } from './panels/history-panel';
 import { VersionsPanel, SaveVersionDialog } from './panels/versions-panel';
 import { TemplateFillPanel } from './panels/template-fill-panel';
-import { LayersFooter } from './panels/layers-footer';
+import { LayersActions } from './panels/layers-actions';
 import { usePixelOps } from './use-pixel-ops';
 import { FloatingPanel } from './floating-panel';
 import { useFloatingPanelState } from './use-floating-panel-state';
@@ -1861,7 +1861,7 @@ const DesignerContent: FC<
             onClose={() => layersPanel.setOpen(false)}
             position={layersPanel.state}
             onPositionChange={layersPanel.setPosition}
-            footer={<LayersFooter store={store as any} />}
+            header={<LayersActions store={store as any} />}
           >
             <LayersPanel
               store={store as any}

@@ -97,6 +97,7 @@ import {
   type ClipArrangementFailure,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/clip-arrangement';
 import type { DesignerAssistantSuggestionEntry } from './panels/designer-assistant-cache';
+import { generatedLayerName } from './panels/layer-presentation';
 
 export type {
   DesignerDoc,
@@ -797,9 +798,9 @@ export const createDesignerStore = (
         get().clearElementPreview();
         const { doc, currentOutput, currentPage, editFormatOnly } = get();
         const originId = element.originId || genId();
-        const baseEl = { ...element, id: element.id || genId(), originId };
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const baseEl = { ...element, id: element.id || genId(), originId };
         const beforeOriginId = beforeId
           ? sourceChildren.find((c) => c.id === beforeId)?.originId
           : undefined;
@@ -1416,13 +1417,16 @@ export const createDesignerStore = (
 
         const children = activePageChildren();
         const gid = genId();
-        const groupEl: DesignerElement = {
+        const groupBase: DesignerElement = {
           id: genId(),
           type: 'group',
-          name: 'Group',
           // A group's box is derived from its members; it has none of its own.
           x: 0, y: 0, width: 0, height: 0,
           rotation: 0, opacity: 1, locked: false, hidden: false,
+        };
+        const groupEl = {
+          ...groupBase,
+          name: generatedLayerName(children, groupBase),
         };
 
         // Insert the container just below the lowest member so z-order holds.
@@ -1520,10 +1524,6 @@ export const createDesignerStore = (
         const el: DesignerElement = {
           id: '',
           type: kind,
-          name:
-            kind === 'group' ? 'Group'
-            : kind === 'fill' ? 'Fill'
-            : 'Adjustment',
           x: 0,
           y: 0,
           // Fill and adjustment layers cover the whole artboard by default,

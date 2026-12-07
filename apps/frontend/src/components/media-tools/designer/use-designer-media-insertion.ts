@@ -8,6 +8,7 @@ import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tool
 import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { addImageClipToTimeline, addMediaToTimeline, timelineMediaTypeForPick } from './add-media-to-timeline';
 import { addImageElementFromMedia, type MediaPoint } from './insert-image';
+import { sanitizeMediaLayerName } from './panels/layer-presentation';
 import type { createDesignerStore } from './designer.store';
 
 export type DesignerMediaKind = 'image' | 'sticker' | 'vector' | 'icon' | 'video' | 'audio';
@@ -111,6 +112,7 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
         opacity: 1,
         locked: false,
         hidden: false,
+        name: sanitizeMediaLayerName(resolved.name),
         src: icon.body,
         viewBox: icon.viewBox,
         fill: '#2B5CD3',
