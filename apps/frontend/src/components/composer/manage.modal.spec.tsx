@@ -903,6 +903,64 @@ describe('ManageModal', () => {
     vi.useRealTimers();
   });
 
+  it('focuses the first thread post with media when an earlier post has none', () => {
+    vi.useFakeTimers();
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'pinterest',
+          name: 'Account name',
+          platform: 'Pinterest',
+          valid: false,
+          warnings: [],
+          blocks: ['Invalid media'],
+          findings: [
+            {
+              code: 'media_invalid',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'pinterest',
+              field: 'media',
+              params: { platform: 'Pinterest', message: 'Invalid media' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const media = [
+      { id: 'media-1', path: 'one.png' },
+      { id: 'media-2', path: 'two.png' },
+    ];
+    h.state.global = [
+      { id: 'g1', content: '<p>First</p>', delay: 0, media: [] },
+      { id: 'g2', content: '<p>Second</p>', delay: 0, media },
+    ];
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const lists = [document.createElement('div'), document.createElement('div')];
+    for (const list of lists) {
+      list.tabIndex = -1;
+      list.setAttribute('data-composer-media-list', '');
+    }
+    root.append(...lists);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(lists[1]);
+    expect(h.openModal).not.toHaveBeenCalled();
+    expect(h.state.setGlobalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.setInternalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.global[1].media).toBe(media);
+    root.remove();
+    vi.useRealTimers();
+  });
+
   it.each([false, true])(
     'opens and saves alt text for the first missing item (override: %s)',
     async (hasOverride) => {
