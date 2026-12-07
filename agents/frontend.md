@@ -515,7 +515,14 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   control drafts survive tab switches. Each group is a labeled `tabpanel` linked to its tab's stable
   per-Inspector ID. `CommonInspector` splits geometry/alignment/layer order (Layout)
   from opacity/blend (`styleTab`: Style normally, Effects for text, Adjust for adjustment layers), and the
-  shared `EffectsList` lives on Effects for text and Style elsewhere. Every control keeps exactly one
+  shared `EffectsList` lives on Effects for text and Style elsewhere. Text effect presets use an
+  equal tile grid with per-effect active/toggle state and one atomic Clear effects action; Arc, Wave,
+  Circle and Custom are mutually exclusive path modes, while the other effect channels coexist. Path,
+  shadow and outline detail controls live only on Effects, and Clear effects removes all effect channels
+  without touching rich runs, base formatting, geometry, opacity or blend. Text keeps line/letter spacing
+  visible and folds paragraph space, first-line indent and horizontal scale into a default-closed More
+  spacing section. Style and pairing tiles render their real fonts and highlight exact canvas-scaled
+  base-preset matches without treating rich-run overrides as mismatches. Every control keeps exactly one
   primary home. Active tab and `InspectorSection` collapse state persist per category per org in
   localStorage (`designer-inspector-tabs-<orgId>`), hydrated in a microtask that merges under any earlier
   click; selection changes never write the preference, so they cannot force a tab. Sections collapse

@@ -164,3 +164,52 @@ describe('TextFormatPanel auto-fit controls', () => {
     expect((minimum as HTMLInputElement).value).toBe('16');
   });
 });
+
+describe('TextFormatPanel streamlined controls', () => {
+  it('uses full-width alignment controls and full case labels with the existing updates', async () => {
+    const { store } = await renderPanel();
+
+    const align = screen.getByRole('radio', { name: 'Align left' });
+    expect(align.className).toContain('flex-1');
+    expect(align.className).toContain('h-[36px]');
+    fireEvent.click(screen.getByRole('radio', { name: 'Align center' }));
+    expect(element(store).align).toBe('center');
+
+    fireEvent.click(screen.getByRole('radio', { name: 'UPPERCASE' }));
+    expect(element(store).textTransform).toBe('uppercase');
+    fireEvent.click(screen.getByRole('radio', { name: 'lowercase' }));
+    expect(element(store).textTransform).toBe('lowercase');
+    fireEvent.click(screen.getByRole('radio', { name: 'Title Case' }));
+    expect(element(store).textTransform).toBe('capitalize');
+    fireEvent.click(screen.getByRole('radio', { name: 'As typed' }));
+    expect(element(store).textTransform).toBe('none');
+  });
+
+  it('folds advanced spacing into a collapsed, mounted section and keeps common spacing visible', async () => {
+    const { store } = await renderPanel();
+    const disclosure = screen.getByRole('button', { name: 'More spacing' });
+    const paragraph = screen.getByRole('spinbutton', { name: 'Paragraph space', hidden: true });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(paragraph.closest('[hidden]')).not.toBeNull();
+    expect(screen.getByRole('spinbutton', { name: 'Line height' }).closest('[hidden]')).toBeNull();
+    expect(screen.getByRole('spinbutton', { name: 'Letter spacing' }).closest('[hidden]')).toBeNull();
+
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.change(paragraph, { target: { value: '12' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'First-line indent' }), { target: { value: '8' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Horizontal scale' }), { target: { value: '0.8' } });
+    expect(element(store)).toMatchObject({ paragraphSpacing: 12, firstLineIndent: 8, textScaleX: 0.8 });
+
+    fireEvent.click(disclosure);
+    expect(paragraph.closest('[hidden]')).not.toBeNull();
+    expect((paragraph as HTMLInputElement).value).toBe('12');
+  });
+
+  it('does not duplicate path, shadow, or outline controls in the Text panel', async () => {
+    await renderPanel({ textShadow: { color: '#000000', blur: 4, offsetX: 2, offsetY: 2 } });
+    expect(screen.queryByText('Text Path')).toBeNull();
+    expect(screen.queryByText('Drop shadow')).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Outline' })).toBeNull();
+  });
+});

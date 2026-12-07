@@ -164,15 +164,15 @@ export const useInspectorTabState = (category: InspectorCategory, orgId?: string
   );
 
   const sectionOpen = useCallback(
-    (id: string) => preference.sections[`${category}:${id}`] ?? true,
+    (id: string, defaultOpen = true) => preference.sections[`${category}:${id}`] ?? defaultOpen,
     [category, preference.sections]
   );
 
   const toggleSection = useCallback(
-    (id: string) => {
+    (id: string, defaultOpen = true) => {
       setPreference((prev) => {
         const key = `${category}:${id}`;
-        const current = prev.sections[key] ?? true;
+        const current = prev.sections[key] ?? defaultOpen;
         return { ...prev, sections: { ...prev.sections, [key]: !current } };
       });
     },
@@ -213,8 +213,8 @@ export const InspectorTabGroup: FC<{
 
 interface InspectorSectionsContextValue {
   tabIdPrefix: string;
-  sectionOpen: (id: string) => boolean;
-  toggleSection: (id: string) => void;
+  sectionOpen: (id: string, defaultOpen?: boolean) => boolean;
+  toggleSection: (id: string, defaultOpen?: boolean) => void;
 }
 
 const InspectorSectionsContext = createContext<InspectorSectionsContextValue | null>(null);
@@ -230,12 +230,13 @@ export const InspectorSection: FC<{
   id: string;
   title: React.ReactNode;
   className?: string;
+  defaultOpen?: boolean;
   children: React.ReactNode;
-}> = ({ id, title, className, children }) => {
+}> = ({ id, title, className, defaultOpen = true, children }) => {
   const context = useContext(InspectorSectionsContext);
-  const [localOpen, setLocalOpen] = useState(true);
-  const open = context ? context.sectionOpen(id) : localOpen;
-  const onToggle = context ? () => context.toggleSection(id) : () => setLocalOpen((v) => !v);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = context ? context.sectionOpen(id, defaultOpen) : localOpen;
+  const onToggle = context ? () => context.toggleSection(id, defaultOpen) : () => setLocalOpen((v) => !v);
 
   return (
     <Disclosure

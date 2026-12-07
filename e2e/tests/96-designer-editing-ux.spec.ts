@@ -1402,7 +1402,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await page.getByRole('textbox', { name: 'Design name' }).click();
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
 
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('region', { name: 'Text Effects', exact: true });
   for (const name of ['Arc', 'Wave', 'Circle', 'Drop shadow']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
@@ -1418,7 +1418,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await expect.poll(() => state.doc.outputs[0].children[0].textShadow).toBeDefined();
   await selectBodyCopy(page);
 
-  const heading = page.getByRole('button', { name: /H Heading 1/ });
+  const heading = page.getByRole('button', { name: 'Heading 1', exact: true });
   await heading.hover();
   await expect(page.getByRole('spinbutton', { name: 'Size', exact: true })).toHaveValue('32');
   await page.waitForTimeout(2300);
@@ -1472,6 +1472,105 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   const download = await downloadEvent;
   expect(download.suggestedFilename()).toMatch(/\.png$/);
   expect(await download.failure()).toBeNull();
+});
+
+test('text formatting tiles preserve highlighted runs and clear multiple effects with one Undo', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  const colorInput = page.getByLabel('Text color', { exact: true });
+  await colorInput.dispatchEvent('mousedown');
+  await colorInput.evaluate((input: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '#00ff00');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return JSON.stringify(text.richText);
+  }).toContain('"text":"world","fill":"rgb(0, 255, 0)"');
+
+  const heading2 = page.getByRole('button', { name: 'Heading 2', exact: true });
+  await heading2.click();
+  await expect(heading2).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontSize).toBe(18);
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  const pairingHeading = page.getByRole('button', { name: 'Apply Editorial heading', exact: true });
+  await expect(pairingHeading.locator('span').nth(1)).toHaveCSS('font-family', '"Playfair Display"');
+  await pairingHeading.click();
+  await expect(pairingHeading).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontFamily).toBe('Playfair Display');
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).fill('12');
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).blur();
+  await expect.poll(() => state.doc.outputs[0].children[0].paragraphSpacing).toBe(12);
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  const circle = page.getByRole('button', { name: 'Circle', exact: true });
+  const gradient = page.getByRole('button', { name: 'Gradient', exact: true });
+  const outline = page.getByRole('button', { name: 'Outline', exact: true });
+  const shadow = page.getByRole('button', { name: 'Drop shadow', exact: true });
+  for (const effect of [wave, gradient, outline, shadow]) await effect.click();
+  for (const effect of [wave, gradient, outline, shadow]) {
+    await expect(effect).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return !!(text.textPath?.includes(' Q ') && text.fillGradient && text.textStroke && text.textShadow);
+  }).toBe(true);
+
+  await circle.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'false');
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].textPath).toContain(' A ');
+
+  const beforeClear = structuredClone(state.doc.outputs[0].children[0]);
+  await page.getByRole('button', { name: 'Clear effects', exact: true }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return text.curve === 0 && text.textPath === undefined && text.fillGradient === undefined &&
+      text.textStroke === undefined && text.textShadow === undefined && text.styles === undefined;
+  }).toBe(true);
+  const cleared = state.doc.outputs[0].children[0];
+  expect(cleared.textPath).toBeUndefined();
+  expect(cleared.curve).toBe(0);
+  expect(cleared.fillGradient).toBeUndefined();
+  expect(cleared.textStroke).toBeUndefined();
+  expect(cleared.textShadow).toBeUndefined();
+  expect(cleared.styles).toBeUndefined();
+  expect(cleared.text).toBe('Hello world');
+  expect(cleared.fill).toBe('#111111');
+  expect(cleared.richText).toEqual(beforeClear.richText);
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children[0]).toEqual(beforeClear);
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await editBodyCopyWithPointer(page);
+  await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 });
 
 test('touchpad mode pans without changing zoom and pinches to zoom', async ({ page }) => {
@@ -1585,7 +1684,7 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   const dark = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.evaluate(() => {
     document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
-    document.body.classList.add('light');
+    document.documentElement.classList.add('light');
   });
   const light = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(light).not.toBe(dark);
@@ -2317,6 +2416,19 @@ test('mobile inspector sheet shares the task tabs and remembers them', async ({ 
 
   await page.getByRole('tab', { name: 'Text', exact: true }).click();
   await expect(page.getByText('Text Styles', { exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'UPPERCASE', exact: true })).toBeVisible();
+  const formatting = page.getByRole('region', { name: 'Text formatting', exact: true });
+  const widths = await formatting.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.client + 1);
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Paragraph space', exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  await wave.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeEnabled();
+  await page.getByRole('tab', { name: 'Text', exact: true }).click();
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
