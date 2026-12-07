@@ -1435,6 +1435,11 @@ export class PostsRepository {
         approvalStatus: status,
         approvedById: status === 'approved' ? approvedById : null,
         approvedAt: status === 'approved' ? new Date() : null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
       },
     });
   }

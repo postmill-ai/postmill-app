@@ -1146,6 +1146,27 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                   · {t('by', 'by')} {approverName}
                 </span>
               )}
+              {!!activePost?.clientApprovedAt && (
+                <span className="text-newTableText">
+                  {' '}
+                  · {t('by', 'by')} {activePost.clientApprovedBy || t('client', 'Client')}
+                  {' '}
+                  · {formatDateTime(activePost.clientApprovedAt)}
+                </span>
+              )}
+              {!!activePost?.clientChangesRequestedAt && (
+                <span className="text-newTableText">
+                  {' '}
+                  · {t('by', 'by')} {activePost.clientChangesRequestedBy || t('client', 'Client')}
+                  {' '}
+                  · {formatDateTime(activePost.clientChangesRequestedAt)}
+                </span>
+              )}
+              {!!activePost?.clientChangeNote && (
+                <div className="mt-[4px] whitespace-pre-wrap text-newTableText">
+                  {activePost.clientChangeNote}
+                </div>
+              )}
             </DetailRow>
           )}
           {!!activePost?.intervalInDays && (

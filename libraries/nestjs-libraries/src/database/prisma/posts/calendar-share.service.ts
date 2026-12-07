@@ -1,0 +1,309 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import type { CalendarShareScope, State } from '@prisma/client';
+import { sanitizePostContent } from '@postmill-ai/helpers/utils/sanitize.post.content';
+import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
+import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import {
+  CalendarShareRepository,
+  type CalendarShareTarget,
+} from './calendar-share.repository';
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
+const MAX_RANGE_MS = 92 * 24 * 60 * 60 * 1000;
+
+export interface CalendarShareInput {
+  scope: CalendarShareScope;
+  campaignId?: string;
+  brandId?: string;
+}
+
+export interface SaveCalendarShareInput extends CalendarShareInput {
+  enabled?: boolean;
+  approvalsEnabled?: boolean;
+  expiresAt?: string;
+}
+
+interface ShareRecord extends CalendarShareTarget {
+  id: string;
+  token: string;
+  enabled: boolean;
+  approvalsEnabled: boolean;
+  expiresAt: Date;
+  campaign: { id: string; name: string; deletedAt: Date | null } | null;
+  brand: { id: string; name: string | null } | null;
+}
+
+interface PostRecord {
+  id: string;
+  campaignId: string | null;
+  content: string;
+  image: string | null;
+  publishDate: Date;
+  state: State;
+  approvalStatus: string | null;
+  clientApprovedBy: string | null;
+  clientApprovedAt: Date | null;
+  clientChangesRequestedBy: string | null;
+  clientChangesRequestedAt: Date | null;
+  clientChangeNote: string | null;
+  integration: {
+    providerIdentifier: string;
+    name: string;
+    picture: string | null;
+  } | null;
+}
+
+@Injectable()
+export class CalendarShareService {
+  constructor(
+    private readonly _repository: CalendarShareRepository,
+    private readonly _campaigns: CampaignsService,
+    private readonly _brands: BrandsService,
+  ) {}
+
+  private async _target(
+    organizationId: string,
+    input: CalendarShareInput,
+  ): Promise<CalendarShareTarget> {
+    if (input.scope === 'CAMPAIGN') {
+      if (!input.campaignId || input.brandId) {
+        throw new BadRequestException('A campaign scope requires only campaignId');
+      }
+      const campaign = await this._campaigns.get(input.campaignId, organizationId);
+      if (!campaign) throw new NotFoundException('Campaign not found');
+      return {
+        organizationId,
+        scope: input.scope,
+        scopeKey: `campaign:${input.campaignId}`,
+        campaignId: input.campaignId,
+        brandId: null,
+      };
+    }
+    if (input.scope === 'BRAND') {
+      if (!input.brandId || input.campaignId) {
+        throw new BadRequestException('A brand scope requires only brandId');
+      }
+      await this._brands.getBrandOwnedStrict(organizationId, input.brandId);
+      return {
+        organizationId,
+        scope: input.scope,
+        scopeKey: `brand:${input.brandId}`,
+        campaignId: null,
+        brandId: input.brandId,
+      };
+    }
+    if (input.scope === 'ALL') {
+      if (input.campaignId || input.brandId) {
+        throw new BadRequestException('An all-posts scope accepts no target id');
+      }
+      return {
+        organizationId,
+        scope: input.scope,
+        scopeKey: 'all',
+        campaignId: null,
+        brandId: null,
+      };
+    }
+    throw new BadRequestException('Invalid calendar share scope');
+  }
+
+  private _expiry(value: string | undefined, fallback?: Date): Date {
+    const candidate = value === undefined
+      ? fallback ?? new Date(Date.now() + WEEK_MS)
+      : new Date(value);
+    const now = Date.now();
+    if (!Number.isFinite(candidate.getTime()) || candidate.getTime() <= now) {
+      throw new BadRequestException('Expiry must be in the future');
+    }
+    if (candidate.getTime() > now + MAX_EXPIRY_MS) {
+      throw new BadRequestException('Expiry cannot be more than one year in the future');
+    }
+    return candidate;
+  }
+
+  private _managementShare(share: ShareRecord) {
+    return {
+      token: share.token,
+      scope: share.scope,
+      campaignId: share.campaignId,
+      brandId: share.brandId,
+      enabled: share.enabled,
+      approvalsEnabled: share.approvalsEnabled,
+      expiresAt: share.expiresAt,
+    };
+  }
+
+  async getShare(organizationId: string, input: CalendarShareInput) {
+    const target = await this._target(organizationId, input);
+    const share = await this._repository.findShare(organizationId, target.scopeKey);
+    return share ? this._managementShare(share as ShareRecord) : null;
+  }
+
+  async saveShare(organizationId: string, input: SaveCalendarShareInput) {
+    const target = await this._target(organizationId, input);
+    const existing = await this._repository.findShare(organizationId, target.scopeKey) as ShareRecord | null;
+    const rotating = !!existing && !existing.enabled && input.enabled === true;
+    const share = await this._repository.saveShare(target, {
+      token: rotating || !existing ? randomBytes(32).toString('hex') : existing.token,
+      enabled: input.enabled ?? existing?.enabled ?? true,
+      approvalsEnabled: input.approvalsEnabled ?? existing?.approvalsEnabled ?? false,
+      expiresAt: this._expiry(input.expiresAt, existing?.expiresAt),
+    });
+    return this._managementShare(share as ShareRecord);
+  }
+
+  async disableShare(organizationId: string, input: CalendarShareInput) {
+    const target = await this._target(organizationId, input);
+    const share = await this._repository.disableShare(organizationId, target.scopeKey);
+    return share ? this._managementShare(share as ShareRecord) : null;
+  }
+
+  private async _activeShare(token: string): Promise<ShareRecord> {
+    const share = await this._repository.findActiveByToken(token, new Date()) as ShareRecord | null;
+    if (
+      !share ||
+      (share.scope === 'CAMPAIGN' && (!share.campaign || share.campaign.deletedAt)) ||
+      (share.scope === 'BRAND' && !share.brand)
+    ) {
+      throw new NotFoundException('Calendar preview unavailable');
+    }
+    return share;
+  }
+
+  private _range(startDate: string, endDate: string) {
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start > end) {
+      throw new BadRequestException('Invalid calendar date range');
+    }
+    if (end.getTime() - start.getTime() > MAX_RANGE_MS) {
+      throw new BadRequestException('Calendar date range cannot exceed 92 days');
+    }
+    return { start, end };
+  }
+
+  private _reference(token: string, postId: string): string {
+    return createHmac('sha256', token).update(postId).digest('base64url');
+  }
+
+  private _assetPath(value: string | null): string | null {
+    if (!value) return null;
+    const path = value.split(/[?#]/, 1)[0].trim();
+    return path && !/[\u0000-\u001f]/.test(path) ? path : null;
+  }
+
+  private _media(image: string | null) {
+    if (!image) return [];
+    try {
+      const parsed: unknown = JSON.parse(image);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.flatMap((item) => {
+        const path = this._assetPath(typeof item?.path === 'string' ? item.path : null);
+        return path ? [{ path, kind: isVideoPath(path) ? 'video' as const : 'image' as const }] : [];
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  private _publicPost(share: ShareRecord, post: PostRecord) {
+    return {
+      reference: this._reference(share.token, post.id),
+      content: sanitizePostContent(post.content),
+      media: this._media(post.image),
+      platform: post.integration ? {
+        identifier: post.integration.providerIdentifier,
+        name: post.integration.name,
+        picture: this._assetPath(post.integration.picture),
+      } : null,
+      publishDate: post.publishDate,
+      state: post.state,
+      approvalStatus: post.approvalStatus,
+      reviewable: post.state === 'DRAFT' && post.approvalStatus === 'pending' && !!post.campaignId,
+      clientApprovedBy: post.clientApprovedBy,
+      clientApprovedAt: post.clientApprovedAt,
+      clientChangesRequestedBy: post.clientChangesRequestedBy,
+      clientChangesRequestedAt: post.clientChangesRequestedAt,
+      clientChangeNote: post.clientChangeNote,
+    };
+  }
+
+  async getPublicCalendar(token: string, startDate: string, endDate: string) {
+    const share = await this._activeShare(token);
+    const { start, end } = this._range(startDate, endDate);
+    const posts = await this._repository.listPublicPosts(share, start, end);
+    return {
+      title: share.campaign?.name || share.brand?.name || 'All posts',
+      scope: share.scope,
+      expiresAt: share.expiresAt,
+      approvalsEnabled: share.approvalsEnabled,
+      posts: (posts as unknown as PostRecord[]).map((post) => this._publicPost(share, post)),
+    };
+  }
+
+  private _name(value: string): string {
+    const name = value.trim();
+    if (!name) throw new BadRequestException('Name is required');
+    if (name.length > 80) throw new BadRequestException('Name is too long');
+    return name;
+  }
+
+  private _resolveReviewPost(share: ShareRecord, reference: string): Promise<string> {
+    return this._repository.listPendingReviewPosts(share).then((posts) => {
+      const expected = Buffer.from(reference);
+      const match = posts.find((post) => {
+        const actual = Buffer.from(this._reference(share.token, post.id));
+        return actual.length === expected.length && timingSafeEqual(actual, expected);
+      });
+      if (!match) throw new NotFoundException('Post unavailable');
+      return match.id;
+    });
+  }
+
+  async reviewPost(
+    token: string,
+    reference: string,
+    action: 'approve' | 'request-changes',
+    reviewerName: string,
+    note?: string,
+  ) {
+    const share = await this._activeShare(token);
+    if (!share.approvalsEnabled) throw new ForbiddenException('Approvals are disabled');
+    const name = this._name(reviewerName);
+    const trimmedNote = note?.trim() || null;
+    if (trimmedNote && trimmedNote.length > 2000) {
+      throw new BadRequestException('Change note is too long');
+    }
+    const postId = await this._resolveReviewPost(share, reference);
+    const now = new Date();
+    const result = await this._repository.transitionReview(
+      share,
+      postId,
+      action,
+      name,
+      trimmedNote,
+      now,
+    );
+    if (!result.count) throw new NotFoundException('Post unavailable');
+    return action === 'approve'
+      ? {
+          approvalStatus: 'approved',
+          clientApprovedBy: name,
+          clientApprovedAt: now,
+        }
+      : {
+          approvalStatus: 'rejected',
+          clientChangesRequestedBy: name,
+          clientChangesRequestedAt: now,
+          clientChangeNote: trimmedNote,
+        };
+  }
+}
