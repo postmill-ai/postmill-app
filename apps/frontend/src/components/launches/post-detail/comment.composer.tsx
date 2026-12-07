@@ -11,6 +11,7 @@ interface CommentComposerProps {
   onClose: () => void;
   integrationName: string;
   onSubmitted: () => void;
+  postContent?: string;
   parentCommentText?: string;
 }
 
@@ -71,6 +72,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   onClose,
   integrationName,
   onSubmitted,
+  postContent,
   parentCommentText,
 }) => {
   const t = useT();
@@ -114,7 +116,8 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         method: 'POST',
         body: JSON.stringify({
           commentId: replyToCommentId || '',
-          postContent: parentCommentText || '',
+          postContent: postContent || '',
+          ...(parentCommentText ? { commentContent: parentCommentText } : {}),
         }),
       });
       if (!res.ok) {
@@ -135,7 +138,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
     } finally {
       setAiLoading(false);
     }
-  }, [fetch, replyToCommentId, parentCommentText, t]);
+  }, [fetch, replyToCommentId, postContent, parentCommentText, t]);
 
   return (
     <div className="flex flex-col gap-[6px] mt-[8px]">
