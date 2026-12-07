@@ -509,6 +509,14 @@ export class NotificationService {
     deviation: number;
     integrationId: string;
     topPostTitle?: string;
+    rule?: {
+      comparator: string;
+      threshold: number;
+      direction: string;
+      value: number;
+      baseline: number;
+      deviation: number;
+    };
   }) {
     const {
       orgId,
@@ -521,6 +529,7 @@ export class NotificationService {
       deviation,
       integrationId,
       topPostTitle,
+      rule,
     } = params;
 
     const verb = direction === 'spike' ? 'Spike' : 'Drop';
@@ -529,6 +538,18 @@ export class NotificationService {
     let message = `${metric} ${
       direction === 'spike' ? 'jumped to' : 'fell to'
     } ${value.toLocaleString()} vs a 28-day average of ${baseline.toLocaleString()}.`;
+    if (rule?.comparator === 'gte' || rule?.comparator === 'lte') {
+      const condition = rule.comparator === 'gte' ? 'goes above' : 'goes below';
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}. Actual value: ${rule.value.toLocaleString()}.`;
+    } else if (rule?.comparator === 'change_pct') {
+      const condition = rule.direction === 'down' ? 'goes down by' : 'goes up by';
+      const actualChange = rule.deviation * 100;
+      const formattedChange = `${actualChange >= 0 ? '+' : ''}${actualChange.toLocaleString(
+        undefined,
+        { maximumFractionDigits: 2 }
+      )}%`;
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}%. Actual change: ${formattedChange} week-over-week (latest 7 days: ${rule.value.toLocaleString()}, prior 7 days: ${rule.baseline.toLocaleString()}).`;
+    }
     if (topPostTitle) {
       message += ` — likely driven by "${topPostTitle}"`;
     }

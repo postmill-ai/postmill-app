@@ -62,7 +62,7 @@ function stub(over: any = {}) {
   });
 }
 
-// selects render in order: channel, metric, comparator, direction
+// Selects render in sentence order: metric, channel, condition.
 const selects = (c: HTMLElement) =>
   Array.from(c.querySelectorAll('select')) as HTMLSelectElement[];
 
@@ -95,27 +95,62 @@ describe('AlertRulesModal', () => {
     expect(screen.getByText('New rule')).toBeTruthy();
   });
 
-  it('renders a rule row with channel name, metric, condition and direction', () => {
+  it('uses one sentence without legacy condition or direction labels', () => {
+    stub({ data: [] });
+    const { container } = render(<AlertRulesModal />);
+    expect(selects(container)).toHaveLength(3);
+    expect(screen.getByText('Tell me when')).toBeTruthy();
+    expect(screen.queryByText('Condition')).toBeNull();
+    expect(screen.queryByText('Direction')).toBeNull();
+    expect(screen.queryByText(/comparator/i)).toBeNull();
+  });
+
+  it('states delivery frequency and links to notification settings', () => {
+    stub({ data: [] });
+    render(<AlertRulesModal />);
+    expect(screen.getByText(/Checked once a day/)).toBeTruthy();
+    expect(screen.getByText(/in-app notification and an email digest/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'notification settings' }).getAttribute('href')).toBe(
+      '/user/me/notifications'
+    );
+  });
+
+  it.each([
+    ['gte', 'gte', 'up'],
+    ['lte', 'lte', 'up'],
+    ['change_up', 'change_pct', 'up'],
+    ['change_down', 'change_pct', 'down'],
+  ])('maps %s to the existing rule payload', async (condition, comparator, direction) => {
+    stub({ data: [] });
+    mockCreate.mockResolvedValue(undefined);
+    const { container } = render(<AlertRulesModal />);
+    fireEvent.change(selects(container)[2], { target: { value: condition } });
+    fireEvent.click(screen.getByText('Add'));
+    await waitFor(() =>
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ comparator, direction }))
+    );
+  });
+
+  it('renders a saved threshold rule as a sentence without a separate direction', () => {
     stub({ data: [RULE] });
     render(<AlertRulesModal />);
-    expect(screen.getByText(/Insta · Followers/)).toBeTruthy();
-    // comparator fallback + direction also appear as <option>s, so match ≥1
-    expect(screen.getAllByText(/is at or above/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/increase/).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText('Tell me when Followers on Insta goes above 1,000')
+    ).toBeTruthy();
+    expect(screen.queryByText(/increase/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Enabled' })).toBeTruthy();
   });
 
-  it('translates the comparator label in the rules list, not the raw fallback (6.6)', () => {
-    // Translate only the gte comparator key; everything else keeps its fallback.
-    mockT.mockImplementation((k: string, d: string) =>
-      k === 'alert_cmp_gte' ? 'AT_OR_ABOVE_XLATED' : d
+  it('uses the translated full-sentence template in the rules list', () => {
+    mockT.mockImplementation((k: string, d: string, vars?: Record<string, unknown>) =>
+      k === 'alert_rule_sentence_gte'
+        ? `XLATED ${vars?.metric} ${vars?.channel} ${vars?.threshold}`
+        : defaultT(k, d, vars)
     );
-    stub({ data: [RULE] }); // RULE.comparator === 'gte'
+    stub({ data: [RULE] });
     render(<AlertRulesModal />);
-    // The list row shows the translated label...
-    expect(screen.getAllByText(/AT_OR_ABOVE_XLATED/).length).toBeGreaterThan(0);
-    // ...and the raw English fallback is no longer rendered anywhere.
-    expect(screen.queryByText(/is at or above/)).toBeNull();
+    expect(screen.getByText('XLATED Followers Insta 1,000')).toBeTruthy();
+    expect(screen.queryByText(/Tell me when Followers/)).toBeNull();
   });
 
   it('labels a null-integration rule as "Any channel" and % for change_pct', () => {
@@ -132,9 +167,9 @@ describe('AlertRulesModal', () => {
       ],
     });
     render(<AlertRulesModal />);
-    expect(screen.getByText(/Any channel · Followers/)).toBeTruthy();
-    expect(screen.getAllByText(/changes % week-over-week/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/decrease/).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText('Tell me when Followers on Any channel goes down by 1,000%')
+    ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Disabled' })).toBeTruthy();
   });
 
@@ -183,8 +218,9 @@ describe('AlertRulesModal', () => {
     expect(screen.getByText('Save')).toBeTruthy();
     expect(screen.getByText('Cancel')).toBeTruthy();
     // form seeded from the rule
-    expect(selects(container)[0].value).toBe('i1');
-    expect(selects(container)[1].value).toBe('followers');
+    expect(selects(container)[0].value).toBe('followers');
+    expect(selects(container)[1].value).toBe('i1');
+    expect(selects(container)[2].value).toBe('gte');
     const threshold = container.querySelector('input[type="number"]') as HTMLInputElement;
     expect(threshold.value).toBe('1000');
   });
@@ -211,6 +247,29 @@ describe('AlertRulesModal', () => {
     expect(screen.getByText('New rule')).toBeTruthy();
   });
 
+  it('preserves a threshold rule direction when changing its comparator', async () => {
+    stub({ data: [{ ...RULE, direction: 'down' as const }] });
+    mockUpdate.mockResolvedValue(undefined);
+    const { container } = render(<AlertRulesModal />);
+    fireEvent.click(screen.getByText('Edit'));
+    fireEvent.change(selects(container)[2], { target: { value: 'lte' } });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith(
+        'r1',
+        expect.objectContaining({ comparator: 'lte', direction: 'down' })
+      )
+    );
+  });
+
+  it('shows the percent suffix only for percentage-change rules', () => {
+    stub({ data: [] });
+    const { container } = render(<AlertRulesModal />);
+    expect(screen.queryByText('%')).toBeNull();
+    fireEvent.change(selects(container)[2], { target: { value: 'change_up' } });
+    expect(screen.getByText('%')).toBeTruthy();
+  });
+
   it('resets an in-progress edit when its rule is deleted', async () => {
     stub({ data: [RULE] });
     mockRemove.mockResolvedValue(undefined);
@@ -226,13 +285,12 @@ describe('AlertRulesModal', () => {
     mockCreate.mockResolvedValue(undefined);
     const { container } = render(<AlertRulesModal />);
 
-    fireEvent.change(selects(container)[0], { target: { value: 'i2' } }); // channel
-    fireEvent.change(selects(container)[1], { target: { value: 'likes' } }); // metric
-    fireEvent.change(selects(container)[2], { target: { value: 'change_pct' } }); // comparator
+    fireEvent.change(selects(container)[0], { target: { value: 'likes' } }); // metric
+    fireEvent.change(selects(container)[1], { target: { value: 'i2' } }); // channel
+    fireEvent.change(selects(container)[2], { target: { value: 'change_down' } }); // condition
     fireEvent.change(container.querySelector('input[type="number"]')!, {
       target: { value: '55' },
     }); // threshold
-    fireEvent.change(selects(container)[3], { target: { value: 'down' } }); // direction
     fireEvent.click(container.querySelector('input[type="checkbox"]')!); // enabled -> false
 
     fireEvent.click(screen.getByText('Add'));
@@ -252,8 +310,8 @@ describe('AlertRulesModal', () => {
     stub({ data: [] });
     mockCreate.mockResolvedValue(undefined);
     const { container } = render(<AlertRulesModal />);
-    fireEvent.change(selects(container)[0], { target: { value: 'i1' } });
-    fireEvent.change(selects(container)[0], { target: { value: '' } });
+    fireEvent.change(selects(container)[1], { target: { value: 'i1' } });
+    fireEvent.change(selects(container)[1], { target: { value: '' } });
     fireEvent.click(screen.getByText('Add'));
     await waitFor(() => expect(mockCreate).toHaveBeenCalled());
     expect(mockCreate.mock.calls[0][0].integrationId).toBeNull();
