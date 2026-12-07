@@ -3,11 +3,10 @@
 import React, { FC, useCallback, useMemo, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
-import { fitWithin } from './panels/fit-within';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { groupFormatPresets, preferredPresetIds, sortFormatPresetsByPreference } from './format-presets';
+import { FormatPresetIcon } from './format-preset-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
 
@@ -26,6 +25,8 @@ interface StartDialogProps {
 
 type Step = 'home' | 'formats' | 'custom' | 'bulk';
 
+const FORMAT_GROUPS = groupFormatPresets();
+
 // Required startup modal over the editor (no dismiss): the user must Open an
 // existing design/template, or create a New one and pick ≥1 format. This
 // replaces the silent "blank → Instagram Post" default.
@@ -43,30 +44,17 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   const { activeBrand } = useBrandKit();
 
   const presets = useMemo(() => {
-    const isVideoSurface = (p: (typeof CHANNEL_PRESETS)[number]) =>
-      p.category === 'video' || p.id === 'ig-reel' || p.id === 'tiktok';
-    const preferred = activeBrand?.preferredFormats || [];
-    return CHANNEL_PRESETS.filter((p) =>
-      mode === 'video'
-        ? p.category === 'video'
-        : !isVideoSurface(p) && p.category !== 'custom'
-    ).sort((a, b) => {
-      const aIndex = preferred.indexOf(a.id);
-      const bIndex = preferred.indexOf(b.id);
-      return (aIndex < 0 ? preferred.length : aIndex) - (bIndex < 0 ? preferred.length : bIndex);
-    });
+    const modePresets = FORMAT_GROUPS[mode]
+      .flatMap((group) => group.presets)
+      .filter((preset) => mode === 'video' || preset.category !== 'custom');
+    return sortFormatPresetsByPreference(modePresets, activeBrand?.preferredFormats || []);
   }, [activeBrand?.preferredFormats, mode]);
 
   const startNew = (m: 'image' | 'video') => {
     setMode(m);
-    const preferred = (activeBrand?.preferredFormats || []).filter((id) => {
-      const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === id);
-      if (!preset) return false;
-      return m === 'video'
-        ? preset.category === 'video'
-        : preset.category !== 'video' && preset.category !== 'custom' && id !== 'ig-reel' && id !== 'tiktok';
-    });
-    setSelected(preferred);
+    const preferred = preferredPresetIds(activeBrand?.preferredFormats || [], m)
+      .filter((id) => m === 'video' || id !== 'custom');
+    setSelected(m === 'video' ? preferred.slice(0, 1) : preferred);
     setStep('formats');
   };
 
@@ -336,11 +324,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <div className="grid grid-cols-3 xs:grid-cols-2 gap-2.5">
                 {presets.map((p) => {
                   const active = selected.includes(p.id);
-                  // Generic (no provider) formats get an aspect-ratio shape cue.
-                  const gf = fitWithin(p.width, p.height, 26, 26);
                   return (
                     <button
                       key={p.id}
+                      data-format-id={p.id}
                       onClick={() => toggle(p.id)}
                       aria-pressed={active}
                       title={`${p.name} · ${p.width} × ${p.height}`}
@@ -355,22 +342,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                           ✓
                         </span>
                       )}
-                      <div className="w-[44px] h-[44px] rounded-xl bg-newBgColor border border-studioBorder flex items-center justify-center overflow-hidden">
-                        {p.provider ? (
-                          <SafeImage
-                            src={`/icons/platforms/${p.provider}.png`}
-                            alt={p.provider}
-                            width={28}
-                            height={28}
-                            className="w-[28px] h-[28px] object-contain"
-                          />
-                        ) : (
-                          <span
-                            className="rounded-[2px] border-2 border-textColor/40"
-                            style={{ width: Math.max(gf.width, 12), height: Math.max(gf.height, 12) }}
-                          />
-                        )}
-                      </div>
+                      <FormatPresetIcon preset={p} size={44} />
                       <span className="text-[11.5px] font-medium text-textColor text-center leading-tight line-clamp-2">
                         {p.name}
                       </span>

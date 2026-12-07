@@ -35,15 +35,21 @@ vi.mock('@postmill-ai/react/form/slider', () => ({
   Slider: ({ value }: { value: string }) => <span>{value}</span>,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/overflow-tabs', () => ({
-  OverflowTabs: ({ items }: { items: Array<{ key: string; label: ReactNode }> }) => (
+  OverflowTabs: ({ items, onSelect }: {
+    items: Array<{ key: string; label: ReactNode; href?: string }>;
+    onSelect?: (key: string) => void;
+  }) => (
     <nav>
       {items.map((item) => (
         <button
           key={item.key}
-          data-section-key={item.key}
+          data-section-key={item.href ? item.key : undefined}
           onClick={() => {
-            window.history.replaceState(null, '', `#${item.key}`);
-            window.dispatchEvent(new HashChangeEvent('hashchange'));
+            if (item.href) {
+              window.history.replaceState(null, '', `#${item.key}`);
+              window.dispatchEvent(new HashChangeEvent('hashchange'));
+            }
+            onSelect?.(item.key);
           }}
         >
           {item.label}
@@ -200,5 +206,54 @@ describe('BrandAssets', () => {
       { fileId: 'replacement-logo', role: 'main' },
       'legacy-logo',
     ]);
+  });
+
+  it('preserves legacy ids and priority across media tabs and saves only explicit toggles', async () => {
+    renderAssets({
+      ...initial,
+      preferredFormats: ['legacy-format', 'ig-story', 'tiktok-video', 'ig-post'],
+    });
+
+    expect(screen.getByRole('button', { name: 'Image (2)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Video (1)' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', {
+      name: 'Image: Instagram Story, 1080 by 1920 pixels',
+    })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', {
+      name: 'Saved legacy format legacy-format',
+    })).toHaveProperty('checked', true);
+    expect(screen.queryByRole('checkbox', { name: /Video: TikTok Video/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Video (1)' }));
+    const short = screen.getByRole('checkbox', { name: 'Video: YouTube Short, 1080 by 1920 pixels' });
+    expect(screen.getByRole('checkbox', {
+      name: 'Video: TikTok Video, 1080 by 1920 pixels',
+    })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', {
+      name: 'Saved legacy format legacy-format',
+    })).toHaveProperty('checked', true);
+    fireEvent.click(short);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Image (2)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Image: Instagram Post, 1080 by 1080 pixels' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
+    const body = JSON.parse(fetchMock.mock.calls.find(([url, options]) => url === '/brands/brand-1' && options?.method === 'PUT')![1].body);
+    expect(body.preferredFormats).toEqual(['legacy-format', 'ig-story', 'tiktok-video', 'short']);
+  });
+
+  it('round-trips an untouched mixed preference list without migrating or dropping ids', async () => {
+    const preferredFormats = ['future-format', 'custom', 'ig-reel', 'custom-video', 'tiktok'];
+    renderAssets({ ...initial, preferredFormats });
+
+    expect(screen.getByRole('checkbox', { name: 'Image: Custom Size, 1080 by 1080 pixels' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: 'Image: Instagram Reel, 1080 by 1920 pixels' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: 'Saved legacy format future-format' })).toHaveProperty('checked', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
+    const body = JSON.parse(fetchMock.mock.calls.find(([url, options]) => url === '/brands/brand-1' && options?.method === 'PUT')![1].body);
+    expect(body.preferredFormats).toEqual(preferredFormats);
   });
 });

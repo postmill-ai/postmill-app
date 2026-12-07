@@ -12,44 +12,15 @@ import {
 import { pageChildren, pageCount } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { FormatThumbnail } from './format-thumbnail';
+import { groupFormatPresets } from './format-presets';
+import { FormatPresetIcon } from './format-preset-icon';
 
 interface OutputTabsProps {
   store: any;
   onPagesContentAdded?: () => void;
 }
 
-const CHANNEL_GROUPS: Record<
-  string,
-  { label: string; presets: ChannelPreset[]; mode: 'image' | 'video' }
-> = {
-  instagram: { label: 'Instagram', presets: [], mode: 'image' },
-  facebook: { label: 'Facebook', presets: [], mode: 'image' },
-  x: { label: 'X (Twitter)', presets: [], mode: 'image' },
-  linkedin: { label: 'LinkedIn', presets: [], mode: 'image' },
-  threads: { label: 'Threads', presets: [], mode: 'image' },
-  tiktok: { label: 'TikTok', presets: [], mode: 'image' },
-  youtube: { label: 'YouTube', presets: [], mode: 'image' },
-  pinterest: { label: 'Pinterest', presets: [], mode: 'image' },
-  custom: { label: 'Custom', presets: [], mode: 'image' },
-  video: { label: 'Video', presets: [], mode: 'video' },
-};
-
-for (const p of CHANNEL_PRESETS) {
-  if (p.id.startsWith('ig-')) CHANNEL_GROUPS.instagram.presets.push(p);
-  else if (p.id.startsWith('fb-')) CHANNEL_GROUPS.facebook.presets.push(p);
-  else if (p.id === 'x-post') CHANNEL_GROUPS.x.presets.push(p);
-  else if (p.id.startsWith('linkedin-'))
-    CHANNEL_GROUPS.linkedin.presets.push(p);
-  else if (p.id.startsWith('threads-'))
-    CHANNEL_GROUPS.threads.presets.push(p);
-  else if (p.id === 'tiktok') CHANNEL_GROUPS.tiktok.presets.push(p);
-  else if (p.id.startsWith('yt-'))
-    CHANNEL_GROUPS.youtube.presets.push(p);
-  else if (p.id === 'pinterest-pin')
-    CHANNEL_GROUPS.pinterest.presets.push(p);
-  else if (p.id === 'custom') CHANNEL_GROUPS.custom.presets.push(p);
-  else if (p.category === 'video') CHANNEL_GROUPS.video.presets.push(p);
-}
+const FORMAT_GROUPS = groupFormatPresets();
 
 const RECOMMENDED_IDS = ['ig-post', 'ig-story', 'linkedin-post', 'x-post'];
 
@@ -231,9 +202,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const [cH, setCH] = useState('1080');
   const [linkContent, setLinkContent] = useState(true);
   const [removedFormat, setRemovedFormat] = useState<RemovedFormatState | null>(null);
-  const compatiblePresets = Object.values(CHANNEL_GROUPS).filter((group) =>
-    mode === 'video' ? group.mode === 'video' : group.mode !== 'video'
-  ).flatMap((group) => group.presets).filter((preset) =>
+  const compatiblePresets = FORMAT_GROUPS[mode].flatMap((group) => group.presets).filter((preset) =>
     preset.id !== 'custom' && preset.id !== 'custom-video' &&
     !outputs.some((output) => output.formatId === preset.id)
   );
@@ -508,6 +477,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           <div
             key={output.id}
             data-format-card={output.id}
+            data-format-id={output.formatId}
             data-output-index={i}
             onContextMenu={(event) => {
               event.preventDefault();
@@ -846,16 +816,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           )}
 
           <div className="max-h-52 overflow-y-auto space-y-0.5">
-            {Object.entries(CHANNEL_GROUPS).map(
-              ([key, group]) => {
-                if (group.presets.length === 0) return null;
-                // Video docs clone timeline variants — only video-category
-                // presets fit; image docs keep the image preset groups.
-                if (mode === 'video' ? group.mode !== 'video' : group.mode === 'video') return null;
+            {FORMAT_GROUPS[mode].map((group) => {
+                const key = group.key;
                 return (
                   <div key={key}>
                     <div className="text-[10px] font-semibold text-textColor/30 uppercase tracking-wider px-1 py-1">
-                      {key === 'custom' ? t('designer_group_custom', 'Custom') : group.label}
+                      {key === 'custom' ? t('designer_group_custom', 'Custom') : t(`preferred_format_platform_${key}`, group.label)}
                     </div>
                     {group.presets.map((p) => {
                       return (
@@ -869,10 +835,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                         >
                           <input
                             type="checkbox"
+                            data-format-id={p.id}
                             checked={pendingFormats.has(p.id)}
                             onChange={() => toggleFormat(p.id)}
                             className="w-3.5 h-3.5 accent-designerAccent disabled:opacity-30 shrink-0"
                           />
+                          <FormatPresetIcon preset={p} size={28} />
                           <span className="flex-1 truncate">
                             {p.name}
                           </span>

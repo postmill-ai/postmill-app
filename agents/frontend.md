@@ -341,6 +341,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Brand Studio, Add Formats, and Start a design share `designer/format-presets.ts` for media classification,
+  provider groups, stable ID deduplication, and preferred-format priority. `category === 'video'` selects the
+  Video tab; story-category `ig-reel`/`tiktok` remain image-side presets. Saved unknown IDs stay ordered and
+  editable in Brand Studio but are not converted into Designer outputs without known geometry.
   Newly seeded shape/text-masked photos use cover geometry and a nested source window recalculated inside the
   original crop, preserving its centre and zoom instead of letterboxing the mask or exposing cropped pixels;
   this applies whether the masked photo is grouped or ungrouped. Ungrouped, unmasked cover crops use the same

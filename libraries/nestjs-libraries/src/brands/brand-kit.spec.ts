@@ -102,8 +102,19 @@ describe('Brand Kit normalization', () => {
     });
   });
 
-  it('rejects unknown preferred formats', () => {
-    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['not-a-format'] }))
-      .toThrow(BadRequestException);
+  it('round-trips known and legacy preferred formats in stable priority order', () => {
+    expect(normalizeBrandProfilePatch({
+      preferredFormats: [
+        'legacy-format',
+        'ig-post',
+        'custom-video',
+        'legacy-format',
+        ' custom ',
+        '',
+        { name: 'future-format' },
+      ],
+    })).toEqual({
+      preferredFormats: ['legacy-format', 'ig-post', 'custom-video', 'custom', 'future-format'],
+    });
   });
 });
