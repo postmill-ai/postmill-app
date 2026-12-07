@@ -40,7 +40,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal }),
 }));
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, onClick, disabled, ...props }: any) => (
+  Button: ({ children, onClick, disabled, secondary: _secondary, innerClassName: _innerClassName, ...props }: any) => (
     <button type="button" onClick={onClick} disabled={disabled} {...props}>{children}</button>
   ),
 }));
@@ -58,6 +58,17 @@ vi.mock('./setup-stepper', () => ({
 }));
 
 import { SetupWizard } from './setup-wizard';
+import {
+  SetupGuideButton,
+  SetupGuideProvider,
+} from './setup-guide';
+
+const renderWizard = () => render(
+  <SetupGuideProvider>
+    <SetupGuideButton />
+    <SetupWizard />
+  </SetupGuideProvider>,
+);
 
 describe('SetupWizard', () => {
   beforeEach(() => {
@@ -69,7 +80,7 @@ describe('SetupWizard', () => {
   });
 
   it('renders the four plain-language steps in order without an Import step', () => {
-    const { container } = render(<SetupWizard />);
+    const { container } = renderWizard();
     const steps = Array.from(container.querySelectorAll('[data-step-id]'));
     expect(steps.map((step) => step.getAttribute('data-step-id'))).toEqual(['channels', 'brand', 'llm', 'extras']);
     expect(steps.map((step) => step.textContent)).toEqual([
@@ -82,9 +93,70 @@ describe('SetupWizard', () => {
     expect(screen.queryByTestId('step-import')).toBeNull();
   });
 
+  it('opens the guide beside the current step and updates it when the step changes', () => {
+    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    renderWizard();
+    const trigger = screen.getByRole('button', { name: 'Setup guide' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(trigger);
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('complementary')).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'Connect your accounts' })).toBeDefined();
+    expect(screen.getByText('Choose the social channel you want to connect.')).toBeDefined();
+    expect(screen.getByTestId('step-channels')).toBeDefined();
+    expect(screen.getByRole('link', { name: 'Contact support' }).getAttribute('href')).toBe('mailto:support@postmill.ai');
+    expect(screen.getByRole('link', { name: 'Read the full guide' }).getAttribute('href')).toBe('https://docs.postmill.ai/user-guide/first-run-setup');
+    expect(screen.getByRole('link', { name: 'Read the full guide' }).getAttribute('target')).toBe('_blank');
+    expect(screen.queryByRole('link', { name: /Need help\? Read the setup guide/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(screen.getByRole('heading', { name: 'Your brand' })).toBeDefined();
+    expect(screen.getByText('Enter the name people know your brand by.')).toBeDefined();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('closes the guide with Escape and restores focus to its trigger', () => {
+    renderWizard();
+    const trigger = screen.getByRole('button', { name: 'Setup guide' });
+    fireEvent.click(trigger);
+    const close = screen.getByRole('button', { name: 'Close setup guide' });
+
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByTestId('step-channels')).toBeDefined();
+  });
+
+  it('shows API-key and cost guidance on the AI step', () => {
+    window.sessionStorage.setItem('setup:step', 'llm');
+    renderWizard();
+    fireEvent.click(screen.getByRole('button', { name: 'Setup guide' }));
+
+    expect(screen.getByRole('heading', { name: 'Turn on AI' })).toBeDefined();
+    expect(screen.getByText(/Start with Google Gemini/)).toBeDefined();
+    expect(screen.getByText(/a chat subscription does not include one/)).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'What will it cost?' })).toBeDefined();
+    expect(screen.getByText(/AI usage is billed by the provider/)).toBeDefined();
+  });
+
+  it('shows optional-provider guidance on the Extras step', () => {
+    window.sessionStorage.setItem('setup:step', 'extras');
+    renderWizard();
+    fireEvent.click(screen.getByRole('button', { name: 'Setup guide' }));
+
+    expect(screen.getByRole('heading', { name: 'Extras (optional)' })).toBeDefined();
+    expect(screen.getByText(/Open Advanced only if you need custom storage/)).toBeDefined();
+    expect(screen.getByText(/skip extras to leave them all for later/)).toBeDefined();
+  });
+
   it('disables Continue on the AI step when no AI provider is active', () => {
     window.sessionStorage.setItem('setup:step', 'llm');
-    render(<SetupWizard />);
+    renderWizard();
     expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull();
     expect(screen.getByText('Next: Extras (optional)')).toBeDefined();
@@ -93,12 +165,12 @@ describe('SetupWizard', () => {
   it('enables Continue on the AI step when an AI provider is active', () => {
     summaryData = { aiProviderActive: true };
     window.sessionStorage.setItem('setup:step', 'llm');
-    render(<SetupWizard />);
+    renderWizard();
     expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('advances with Continue and persists the new step ID', () => {
-    render(<SetupWizard />);
+    renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     expect(screen.getByTestId('stepper-1')).toBeDefined();
     expect(screen.getByTestId('step-brand')).toBeDefined();
@@ -106,7 +178,7 @@ describe('SetupWizard', () => {
   });
 
   it('skips optional steps without calling setup completion', () => {
-    render(<SetupWizard />);
+    renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     expect(screen.getByTestId('stepper-1')).toBeDefined();
     expect(mockFetch).not.toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' });
@@ -123,18 +195,18 @@ describe('SetupWizard', () => {
     ['7', 3],
   ])('migrates legacy index %s to step %i', (saved, expected) => {
     window.sessionStorage.setItem('setup:step', saved);
-    render(<SetupWizard />);
+    renderWizard();
     expect(screen.getByTestId(`stepper-${expected}`)).toBeDefined();
   });
 
   it('restores a saved step ID and rejects invalid state', () => {
     window.sessionStorage.setItem('setup:step', 'brand');
-    const { unmount } = render(<SetupWizard />);
+    const { unmount } = renderWizard();
     expect(screen.getByTestId('stepper-1')).toBeDefined();
     unmount();
 
     window.sessionStorage.setItem('setup:step', 'not-a-step');
-    render(<SetupWizard />);
+    renderWizard();
     expect(screen.getByTestId('stepper-0')).toBeDefined();
   });
 
@@ -142,7 +214,7 @@ describe('SetupWizard', () => {
     summaryData = { aiProviderActive: true };
     window.sessionStorage.setItem('setup:step', 'extras');
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({ setupCompleted: true }) });
-    render(<SetupWizard />);
+    renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Finish setup' }));
 
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' }));
@@ -156,34 +228,34 @@ describe('SetupWizard', () => {
     summaryData = { aiProviderActive: true };
     window.sessionStorage.setItem('setup:step', 'extras');
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
-    render(<SetupWizard />);
+    renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Skip extras' }));
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' }));
   });
 
   it('does not offer completion before Extras or without an active provider', () => {
     summaryData = { aiProviderActive: true };
-    const { unmount } = render(<SetupWizard />);
+    const { unmount } = renderWizard();
     expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull();
     unmount();
 
     summaryData = { aiProviderActive: false };
     window.sessionStorage.setItem('setup:step', 'extras');
-    render(<SetupWizard />);
+    renderWizard();
     expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Skip extras' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('opens Import in a modal for owners', () => {
     permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
-    render(<SetupWizard />);
+    renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' }));
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ id: 'setup-import' }));
   });
 
   it('hides Import from an admin who is not the owner', () => {
     permissionsData = { role: 'admin', permissions: [], isSuperAdmin: false };
-    render(<SetupWizard />);
+    renderWizard();
     expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
   });
 
@@ -200,19 +272,19 @@ describe('SetupWizard', () => {
   });
 
   it('ejects a resolved member to /dashboard', async () => {
-    render(<SetupWizard />);
+    renderWizard();
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
   });
 
   it('ejects when the permissions fetch fails instead of stranding a member', async () => {
     permissionsError = true;
-    render(<SetupWizard />);
+    renderWizard();
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
   });
 
   it('does not eject an owner while permissions resolve', () => {
     permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
-    render(<SetupWizard />);
+    renderWizard();
     expect(mockReplace).not.toHaveBeenCalled();
   });
 });

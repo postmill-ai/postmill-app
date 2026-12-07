@@ -26,6 +26,8 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useAttention } from './hooks/useAttention';
 import { useMediaJobs } from './hooks/useMediaJobs';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { HelpCircleIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ANALYTICS_USAGE_HREF, MEDIA_QUEUE_HREF } from './destinations';
 
 export { greetingForUser };
@@ -42,6 +44,11 @@ export const DashboardComponent = () => {
   // permissions resolve, then stop if the user lacks media:read — otherwise a
   // restricted user's dashboard fires (and SWR retries) a 403 on every mount.
   const permissions = usePermissions();
+  const user = useUser();
+  const canCompleteSetup =
+    permissions.isSuperAdmin || permissions.isOwner || permissions.isAdmin;
+  const showSetupIncompleteNotice =
+    user?.setupCompleted === false && permissions.isResolved && !canCompleteSetup;
   const canReadMedia =
     !permissions.isResolved || permissions.hasPermission('media', 'read');
   const { data: mediaJobs } = useMediaJobs(canReadMedia);
@@ -128,6 +135,19 @@ export const DashboardComponent = () => {
         showBriefButton={aiActive === true}
         onBriefClick={() => setBriefOpen((o) => !o)}
       />
+
+      {showSetupIncompleteNotice && (
+        <div
+          role="note"
+          className="mb-[12px] flex items-start gap-[10px] rounded-[12px] border border-newTableBorder bg-newBgColorInner px-[16px] py-[12px] text-[13px] leading-[1.5] text-textColor"
+        >
+          <HelpCircleIcon size={18} className="mt-[1px] shrink-0 text-btnPrimaryAccent" aria-hidden="true" />
+          {t(
+            'setup_incomplete_member_notice',
+            'Your workspace owner or an admin still needs to finish setup.',
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-[12px]">
         <div className="lg:col-span-12 order-first lg:order-1">

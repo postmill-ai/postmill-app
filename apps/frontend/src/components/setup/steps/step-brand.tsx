@@ -155,7 +155,7 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
       title={t('setup_brand_title', 'Your brand')}
       subtitle={t(
         'setup_brand_subtitle',
-        'Add your name, main logo, and colours so your posts feel like you. Optional — you can do this later in Brand Studio.',
+        'Add your name, main logo, and colours now or later in Brand Studio.',
       )}
     >
       {isLoading ? (

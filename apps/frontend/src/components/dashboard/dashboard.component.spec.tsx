@@ -16,15 +16,21 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/dashboard',
 }));
 
+let mockUser = {
+  profile: { name: 'Rick', timezone: 'UTC' },
+  streakSince: null,
+  setupCompleted: undefined as boolean | undefined,
+};
+
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({
-    profile: { name: 'Rick', timezone: 'UTC' },
-    streakSince: null,
-  }),
+  useUser: () => mockUser,
 }));
 
 const mockPermissions = {
   isResolved: true,
+  isSuperAdmin: false,
+  isOwner: false,
+  isAdmin: false,
   hasPermission: vi.fn(() => true),
 };
 
@@ -106,7 +112,15 @@ import { DashboardComponent } from './dashboard.component';
 describe('DashboardComponent shell', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockUser = {
+      profile: { name: 'Rick', timezone: 'UTC' },
+      streakSince: null,
+      setupCompleted: undefined,
+    };
     mockPermissions.isResolved = true;
+    mockPermissions.isSuperAdmin = false;
+    mockPermissions.isOwner = false;
+    mockPermissions.isAdmin = false;
     mockPermissions.hasPermission.mockReturnValue(true);
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -159,5 +173,40 @@ describe('DashboardComponent shell', () => {
     expect(screen.getByText('Next 7 days')).toBeTruthy();
     expect(screen.queryByText('Usage & budget')).toBeNull();
     expect(screen.queryByText('Media queue')).toBeNull();
+  });
+
+  it('shows the setup notice to a member of an unfinished organization', () => {
+    mockUser.setupCompleted = false;
+    render(<DashboardComponent />);
+
+    expect(screen.getByRole('note').textContent).toBe(
+      'Your workspace owner or an admin still needs to finish setup.',
+    );
+  });
+
+  it.each(['isAdmin', 'isOwner', 'isSuperAdmin'] as const)(
+    'hides the setup notice for a privileged user: %s',
+    (role) => {
+      mockUser.setupCompleted = false;
+      mockPermissions[role] = true;
+      render(<DashboardComponent />);
+
+      expect(screen.queryByRole('note')).toBeNull();
+    },
+  );
+
+  it('hides the setup notice after setup is complete', () => {
+    mockUser.setupCompleted = true;
+    render(<DashboardComponent />);
+
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('does not show the setup notice before permissions resolve', () => {
+    mockUser.setupCompleted = false;
+    mockPermissions.isResolved = false;
+    render(<DashboardComponent />);
+
+    expect(screen.queryByRole('note')).toBeNull();
   });
 });

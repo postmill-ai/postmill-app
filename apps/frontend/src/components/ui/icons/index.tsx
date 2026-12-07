@@ -94,6 +94,37 @@ export const ChevronUpIcon: FC<IconProps> = ({
   </svg>
 );
 
+export const HelpCircleIcon: FC<IconProps> = ({
+  size = 20,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 20 20"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <circle
+      cx="10"
+      cy="10"
+      r="7.5"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    />
+    <path
+      d="M7.75 7.25C7.9 6.05 8.82 5.25 10.05 5.25C11.55 5.25 12.75 6.3 12.75 7.65C12.75 9.2 11.35 9.5 10.5 10.25C10.15 10.55 10 10.9 10 11.4"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    />
+    <circle cx="10" cy="14" r="0.8" fill="currentColor" />
+  </svg>
+);
+
 // Close/X Icon
 export const CloseIcon: FC<IconProps> = ({
   size = 20,

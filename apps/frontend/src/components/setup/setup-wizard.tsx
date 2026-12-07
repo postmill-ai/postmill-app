@@ -14,6 +14,10 @@ import { StepLlm } from '@postmill-ai/frontend/components/setup/steps/step-llm';
 import { StepChannels } from '@postmill-ai/frontend/components/setup/steps/step-channels';
 import { StepBrand, type SetupBrandHandle } from '@postmill-ai/frontend/components/setup/steps/step-brand';
 import { StepExtras } from '@postmill-ai/frontend/components/setup/steps/step-extras';
+import {
+  SetupGuidePanel,
+  useSetupGuide,
+} from '@postmill-ai/frontend/components/setup/setup-guide';
 
 const STEP_IDS = ['channels', 'brand', 'llm', 'extras'] as const;
 type SetupStepId = typeof STEP_IDS[number];
@@ -60,6 +64,10 @@ export function SetupWizard() {
   const router = useRouter();
   const { mutate: globalMutate } = useSWRConfig();
   const { openModal } = useModals();
+  const {
+    isOpen: guideOpen,
+    setStep: setGuideStep,
+  } = useSetupGuide();
 
   // Setup configures org-level providers (owner/admin only). A member who lands here directly
   // can't complete the required LLM step (AI-config endpoints 403) — send them to the app
@@ -118,6 +126,9 @@ export function SetupWizard() {
   }, [mutateSummary]);
 
   const currentStepId = STEP_IDS[currentStep];
+  useEffect(() => {
+    setGuideStep(currentStepId);
+  }, [currentStepId, setGuideStep]);
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.sessionStorage.setItem('setup:step', currentStepId);
@@ -246,12 +257,15 @@ export function SetupWizard() {
         onStepClick={handleStepClick}
       />
 
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <ActiveStepComponent
-          ref={activeStepRef}
-          onProviderChange={handleProviderChange}
-          onActiveChange={setLlmActive}
-        />
+      <div className="flex-1 min-h-0 overflow-hidden flex">
+        <div className={`flex-1 min-w-0 ${guideOpen ? 'mobile:hidden' : ''}`}>
+          <ActiveStepComponent
+            ref={activeStepRef}
+            onProviderChange={handleProviderChange}
+            onActiveChange={setLlmActive}
+          />
+        </div>
+        {guideOpen && <SetupGuidePanel />}
       </div>
 
       {finishError && (
@@ -270,22 +284,7 @@ export function SetupWizard() {
           >
             {t('back', 'Back')}
           </Button>
-          <div className="flex items-center gap-[16px] text-[12px] mobile:hidden">
-            <a
-              href="https://docs.postmill.ai/user-guide/first-run-setup"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-btnPrimaryAccent hover:underline"
-            >
-              {t('setup_help_guide', 'Need help? Read the setup guide')} ↗
-            </a>
-            <a
-              href="mailto:support@postmill.ai"
-              className="text-btnPrimaryAccent hover:underline"
-            >
-              {t('setup_help_support', 'Contact support')}
-            </a>
-          </div>
+
         </div>
 
         <div className="flex items-center justify-end gap-[12px] mobile:flex-wrap">
