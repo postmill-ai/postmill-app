@@ -130,6 +130,19 @@ describe('usePromptModal', () => {
     );
   });
 
+  it('resolves null when dismissed with Escape while the input is focused', async () => {
+    renderHarness('https://example.com');
+    await openPrompt();
+
+    const input = screen.getByRole('textbox');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('null')
+    );
+  });
+
   it('gives the input its visible label as an accessible name', async () => {
     renderHarness('Custom size');
     await openPrompt();
