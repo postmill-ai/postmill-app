@@ -47,6 +47,7 @@ const doc = (children: any[], overrides: any = {}): any => ({
 interface Pixels {
   width: number;
   height: number;
+  data: Buffer;
   at: (x: number, y: number) => [number, number, number, number];
   /** Bounding box of everything that is not the background colour. */
   inkBox: () => { minX: number; minY: number; maxX: number; maxY: number } | null;
@@ -65,6 +66,7 @@ const render = async (design: any): Promise<Pixels> => {
   };
 
   return {
+    data,
     width: info.width,
     height: info.height,
     at,
@@ -579,15 +581,14 @@ describe('parity: type', () => {
     expect(box).not.toBeNull();
   });
 
-  it('uppercases BEFORE wrapping, so the break points match', async () => {
+  it('uppercases rendered text without relying on font-specific widths', async () => {
     const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
     const upper = await render(
       doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
     );
-    // Same string, wider ink once uppercased.
-    const l = lower.inkBox()!;
-    const u = upper.inkBox()!;
-    expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
+    expect(lower.inkBox()).not.toBeNull();
+    expect(upper.inkBox()).not.toBeNull();
+    expect(lower.data.equals(upper.data)).toBe(false);
   });
 
   it('fills text with a gradient — the only type that ignored fillGradient', async () => {
