@@ -476,6 +476,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         <FillSection
           element={element}
           set={update}
+          onCommit={() => store.getState().pushHistory()}
           colorTriggerRef={colorTriggerRef}
           label={t('color', 'Color')}
           defaultColor="#000000"
