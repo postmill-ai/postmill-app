@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, memo, useCallback } from 'react';
+import React, { FC, memo } from 'react';
 import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
@@ -87,9 +87,6 @@ export const CalendarItem: FC<{
     user?.impersonate &&
     post.creationMethod &&
     post.creationMethod !== 'UNKNOWN';
-  const preview = useCallback(() => {
-    window.open(`/p/` + post.id + '?share=true', '_blank');
-  }, [post]);
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
@@ -109,7 +106,6 @@ export const CalendarItem: FC<{
   const actionItems: KebabMenuItem[] = [
     { label: t('edit_post', 'Edit Post'), onClick: editPost },
     { label: t('duplicate_post', 'Duplicate Post'), onClick: duplicatePost },
-    { label: t('preview_post', 'Preview Post'), onClick: preview },
   ];
   const analyticsHidden =
     (post.integration.providerIdentifier === 'x' && disableXAnalytics) ||

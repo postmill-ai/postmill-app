@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('react-dnd', () => ({
@@ -274,6 +274,24 @@ describe('CalendarItem card layout (C2)', () => {
       );
 
       expect(container.querySelector('img[alt="Media preview"]')).toBeNull();
+    });
+  });
+
+  describe('post actions', () => {
+    it('does not offer the unsupported public preview route', () => {
+      const props = baseProps();
+      render(<CalendarItem {...props} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
+      const edit = screen.getByRole('menuitem', { name: 'Edit Post' });
+      expect(screen.getByRole('menuitem', { name: 'Duplicate Post' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Statistics' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Delete Post' })).toBeTruthy();
+
+      fireEvent.click(edit);
+      expect(props.editPost).toHaveBeenCalledOnce();
     });
   });
 
