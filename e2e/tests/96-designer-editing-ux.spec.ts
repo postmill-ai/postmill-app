@@ -3010,3 +3010,17 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
     color: 'Tekstkleur',
   });
 });
+
+
+test('floating selection Delete remains clickable beside the docked workspace', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="drop-target"]').click();
+  const deleteAction = page.getByRole('button', { name: 'Delete', exact: true }).first();
+  await expect(deleteAction).toBeVisible();
+  await deleteAction.click();
+
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveCount(0);
+  await expect(page.locator('[data-element-id="body-copy"]')).toBeVisible();
+});
