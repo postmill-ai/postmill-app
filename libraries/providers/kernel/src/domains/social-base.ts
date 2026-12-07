@@ -259,13 +259,10 @@ export abstract class SocialAbstract {
     return value;
   }
 
-  async fetch(
+  protected async fetchRaw(
     url: string,
     options: RequestInit = {},
-    identifier = '',
-    totalRetries = 0,
-    ignoreConcurrency = false,
-    message = '',
+    identifier = ''
   ): Promise<Response> {
     // 1H defense-in-depth: every integration call gets connect-time SSRF
     // protection (private-IP blocking, incl. redirect hops) via the undici
@@ -322,6 +319,19 @@ export abstract class SocialAbstract {
       }
       throw err;
     }
+
+    return request;
+  }
+
+  async fetch(
+    url: string,
+    options: RequestInit = {},
+    identifier = '',
+    totalRetries = 0,
+    ignoreConcurrency = false,
+    message = '',
+  ): Promise<Response> {
+    const request = await this.fetchRaw(url, options, identifier);
 
     // Any 2xx is success — e.g. Dribbble's shot creation returns 202 Accepted
     // with a Location header; Discord's message delete returns 204 No Content.
