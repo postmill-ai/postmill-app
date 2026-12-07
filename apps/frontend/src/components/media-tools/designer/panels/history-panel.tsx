@@ -21,6 +21,7 @@ export const HistoryPanel: FC<HistoryPanelProps> = ({ store }) => {
   const labels = store((s) => s.historyLabels);
   const index = store((s) => s.historyIndex);
   const savedIndex = store((s) => s.savedHistoryIndex);
+  const designId = store((s) => s.designId);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -55,12 +56,14 @@ export const HistoryPanel: FC<HistoryPanelProps> = ({ store }) => {
         >
           <span className="w-4 shrink-0 text-[10px] text-textColor/35">{i + 1}</span>
           <span className="flex-1 truncate">{t(`designer_history_${label}`, label)}</span>
-          {i === savedIndex && (
-            <span
-              className="shrink-0 text-[9px] text-green-500"
-              title={t('saved_status', 'Saved')}
-            >
-              ●
+          {i === index && (
+            <span className="shrink-0 text-[9px] font-medium text-btnPrimaryAccent">
+              {t('designer_history_current', 'Current')}
+            </span>
+          )}
+          {designId && i === savedIndex && (
+            <span className="shrink-0 text-[9px] font-medium text-positive">
+              {t('saved_status', 'Saved')}
             </span>
           )}
         </button>

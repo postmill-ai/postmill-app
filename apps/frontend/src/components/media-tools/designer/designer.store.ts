@@ -2,6 +2,12 @@ import { create } from 'zustand';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { detectFocalPoint } from './reflow';
 import {
+  clipCreationHistoryLabel,
+  clipPatchHistoryLabel,
+  elementCreationHistoryLabel,
+  elementPatchHistoryLabel,
+} from './history-labels';
+import {
   disposeAllBuffers,
   disposeElementBuffers,
   reconcileBuffersWithDoc,
@@ -825,7 +831,7 @@ export const createDesignerStore = (
             isDirty: true,
             selectedIds: [baseEl.id],
           });
-          get().pushHistory();
+          get().pushHistory(elementCreationHistoryLabel(baseEl.type));
           if (baseEl.type === 'image' && baseEl.src) {
             attachFocalPoint(baseEl.id, baseEl.src, currentPage);
           }
@@ -843,7 +849,7 @@ export const createDesignerStore = (
           return { ...out, children: insert(target.children, copy) };
         });
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: [baseEl.id] });
-        get().pushHistory();
+        get().pushHistory(elementCreationHistoryLabel(baseEl.type));
 
         if (baseEl.type === 'image' && baseEl.src) {
           attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
@@ -888,7 +894,7 @@ export const createDesignerStore = (
             },
             isDirty: true,
           });
-          get().pushHistory();
+          get().pushHistory(elementPatchHistoryLabel(updates));
           return;
         }
         const { outputs, affected } = applyLinked(doc, currentOutput, new Set(ids), updates, editFormatOnly);
@@ -896,7 +902,7 @@ export const createDesignerStore = (
         const nextFlash: Record<number, number> = { ...linkedUpdateFlash };
         affected.forEach((i) => (nextFlash[i] = now));
         mutate({ doc: { ...doc, outputs }, isDirty: true, linkedUpdateFlash: nextFlash });
-        get().pushHistory();
+        get().pushHistory(elementPatchHistoryLabel(updates));
       },
 
       updateElementsSilent: (ids, updates) => {
@@ -1053,7 +1059,7 @@ export const createDesignerStore = (
           doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => el.id !== id)) },
           isDirty: true, selectedIds: selectedIds.filter((s) => s !== id),
         });
-        get().pushHistory();
+        get().pushHistory('Delete layer');
         disposeElementBuffers(id);
       },
 
@@ -1066,7 +1072,7 @@ export const createDesignerStore = (
           doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => !remove.has(el.id))) },
           isDirty: true, selectedIds: selectedIds.filter((s) => !remove.has(s)),
         });
-        get().pushHistory();
+        get().pushHistory(ids.length === 1 ? 'Delete layer' : 'Delete layers');
         ids.forEach(disposeElementBuffers);
       },
 
@@ -1139,7 +1145,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds,
         });
-        get().pushHistory();
+        get().pushHistory(copies.length === 1 ? 'Duplicate layer' : 'Duplicate layers');
       },
 
       setSelectedIds: (ids) => mutate({ selectedIds: ids }),
@@ -1163,7 +1169,7 @@ export const createDesignerStore = (
               bg,
             };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        if (commit) get().pushHistory();
+        if (commit) get().pushHistory('Change canvas background');
       },
 
       copySelection: () => {
@@ -1202,7 +1208,7 @@ export const createDesignerStore = (
           doc: { ...get().doc, outputs: withActiveChildren(children.filter((el) => !pickedIds.has(el.id))) },
           selectedIds: [], isDirty: true,
         });
-        get().pushHistory();
+        get().pushHistory('Cut layers');
         picked.forEach((el) => disposeElementBuffers(el.id));
       },
 
@@ -1250,7 +1256,7 @@ export const createDesignerStore = (
         }
         pasted = pasted.map((el) => ({ ...el, x: el.x + dx, y: el.y + dy }));
         mutate({ doc: { ...get().doc, outputs: withActiveChildren([...activePageChildren(), ...pasted]) }, selectedIds: pasted.map((el) => el.id), isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Paste layers');
       },
 
       /**
@@ -1418,7 +1424,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds: [groupEl.id],
         });
-        get().pushHistory();
+        get().pushHistory('Group layers');
       },
 
       /** Dissolve the selected groups, promoting members to the group's level. */
@@ -1482,7 +1488,7 @@ export const createDesignerStore = (
           );
 
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Ungroup layers');
       },
 
       moveLayersTo: (ids, targetIndex, parentId) => {
@@ -1490,7 +1496,7 @@ export const createDesignerStore = (
         const next = moveLayers(activePageChildren(), ids, targetIndex, parentId);
         if (next === activePageChildren()) return;
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Reorder layers');
       },
 
       addLayer: (kind, init) => {
@@ -1527,7 +1533,7 @@ export const createDesignerStore = (
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(
           children.map((el) => (ids.includes(el.id) ? { ...el, clipped: !allClipped } : el))
         ) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Change layer clipping');
       },
 
       setLayerBlend: (ids, blendMode) => {
@@ -1535,7 +1541,7 @@ export const createDesignerStore = (
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(
           activePageChildren().map((el) => (ids.includes(el.id) ? { ...el, blendMode } : el))
         ) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Change blend mode');
       },
 
       toggleGroupCollapsed: (id) => {
@@ -1562,7 +1568,7 @@ export const createDesignerStore = (
           indices.forEach((i) => { const swap = dir === 'forward' ? i + 1 : i - 1; if (swap < 0 || swap >= next.length) return; [next[i], next[swap]] = [next[swap], next[i]]; });
         }
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Reorder layers');
       },
 
       setCurrentOutput: (index) => {
@@ -1764,7 +1770,7 @@ export const createDesignerStore = (
         outs.push(newOutput);
         const accepted = mutate({ doc: { ...doc, outputs: outs }, currentOutput: outs.length - 1, selectedIds: [], isDirty: true });
         if (!accepted) return false;
-        get().pushHistory();
+        get().pushHistory('Add format');
         return true;
       },
 
@@ -2234,7 +2240,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Add track');
       },
 
       removeTrack: (outputIndex, trackId) => {
@@ -2248,7 +2254,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Delete track');
       },
 
       applyMagicGrabClip: (target, background, subject) => {
@@ -2295,6 +2301,7 @@ export const createDesignerStore = (
           return;
         }
         const newClip = { ...clip, id: clip.id || genId(), startMs, endMs };
+        const trackType = vo.tracks.find((track) => track.id === trackId)?.type;
         const updated: VideoOutput = {
           ...vo,
           tracks: vo.tracks.map((t) =>
@@ -2304,7 +2311,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: withLoopAnimationVersion(withTextStrokeVersion({ ...doc, outputs: outs }, newClip), newClip), isDirty: true });
-        get().pushHistory();
+        get().pushHistory(clipCreationHistoryLabel(trackType));
       },
 
       removeClip: (outputIndex, trackId, clipId) => {
@@ -2449,12 +2456,12 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory();
+        get().pushHistory(editable.length === 1 ? 'Delete clip' : 'Delete clips');
       },
 
       updateClip: (outputIndex, trackId, clipId, updates) => {
         if (get().updateClipSilent(outputIndex, trackId, clipId, updates)) {
-          get().pushHistory();
+          get().pushHistory(clipPatchHistoryLabel(updates));
         }
       },
 
@@ -2564,7 +2571,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('Change video duration');
       },
 
       splitClip: (outputIndex, trackId, clipId, atMs) => {
@@ -2626,7 +2633,7 @@ export const createDesignerStore = (
           selectedClip: { outputIndex, trackId, clipId: resultingClipId },
           selectedClips: [{ trackId, clipId: resultingClipId }],
         });
-        get().pushHistory();
+        get().pushHistory('Split clip');
       },
 
       setMode: (mode) => {
@@ -2664,7 +2671,7 @@ export const createDesignerStore = (
           delete nextDoc.characterReferences;
           mutate({ doc: nextDoc, selectedIds: [], selectedClip: null, selectedClips: [], currentOutput: 0, currentPage: 0, isDirty: true });
         }
-        get().pushHistory();
+        get().pushHistory(mode === 'video' ? 'Convert to video' : 'Convert to image');
       },
 
       setPlayhead: (ms) => mutate({ playheadMs: ms }),

@@ -196,6 +196,10 @@ async function installMocks(
     bulkRequests: [] as any[],
     batchStarted: false,
     designCreates: 0,
+    versions: [] as Array<Record<string, any>>,
+    versionCreates: [] as Array<Record<string, unknown>>,
+    restoreCalls: [] as string[],
+    failNextVersionCreate: false,
   };
   const templateDoc = structuredClone(initialDoc);
   templateDoc.outputs[0].children[1].name = 'Product hero';
@@ -331,11 +335,13 @@ async function installMocks(
       });
     }
     if (catalog === 'gallery' && method === 'POST' && pathname === '/media/designs') {
-      const body = request.postDataJSON() as { name: string; doc: unknown; sourceTemplateId?: string };
+      const body = request.postDataJSON() as { name: string; doc: typeof state.doc; sourceTemplateId?: string };
       if (body.sourceTemplateId) {
         state.recentTemplateIds = [body.sourceTemplateId, ...state.recentTemplateIds.filter((id) => id !== body.sourceTemplateId)];
       }
-      return json(route, { id: 'gallery-created-design', name: body.name, doc: body.doc }, 201);
+      state.designCreates++;
+      state.doc = body.doc;
+      return json(route, { id: DESIGN_ID, name: body.name, doc: state.doc }, 201);
     }
     if (method === 'GET' && pathname === '/media/designs/batches') {
       return json(route, {
@@ -402,7 +408,9 @@ async function installMocks(
     }
     if (method === 'POST' && pathname === '/media/designs') {
       state.designCreates++;
-      return json(route, { id: 'unexpected-source-copy', ...request.postDataJSON() }, 201);
+      const body = request.postDataJSON() as { doc?: typeof state.doc; name?: string };
+      if (body.doc) state.doc = body.doc;
+      return json(route, { ...body, id: DESIGN_ID, name: body.name || 'Untitled Design', doc: state.doc }, 201);
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}`) {
       return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
@@ -416,7 +424,47 @@ async function installMocks(
       return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
-      return json(route, []);
+      return json(route, state.versions.map(({ doc: _doc, ...metadata }) => metadata));
+    }
+    if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
+      if (state.failNextVersionCreate) {
+        state.failNextVersionCreate = false;
+        return json(route, { message: 'Mock version create failure' }, 500);
+      }
+      const body = request.postDataJSON() as { name?: string };
+      state.versionCreates.push(body);
+      const savedVersion = {
+        id: `version-${state.versions.length + 1}`,
+        name: body.name || null,
+        auto: false,
+        width: state.doc.outputs[0]?.width || 400,
+        height: state.doc.outputs[0]?.height || 400,
+        previewDataUrl: PNG_DATA_URL,
+        createdAt: '2026-12-07T12:00:00.000Z',
+        doc: structuredClone(state.doc),
+      };
+      state.versions.unshift(savedVersion);
+      const { doc: _doc, ...metadata } = savedVersion;
+      return json(route, metadata, 201);
+    }
+    const restoreMatch = pathname.match(new RegExp(`^/media/designs/${DESIGN_ID}/versions/([^/]+)/restore$`));
+    if (method === 'POST' && restoreMatch) {
+      const versionId = restoreMatch[1];
+      const selected = state.versions.find((item) => item.id === versionId);
+      if (!selected) return json(route, { message: 'Version not found' }, 404);
+      state.restoreCalls.push(versionId);
+      state.versions.unshift({
+        id: `auto-${state.restoreCalls.length}`,
+        name: null,
+        auto: true,
+        width: state.doc.outputs[0]?.width || 400,
+        height: state.doc.outputs[0]?.height || 400,
+        previewDataUrl: PNG_DATA_URL,
+        createdAt: '2026-12-07T12:01:00.000Z',
+        doc: structuredClone(state.doc),
+      });
+      state.doc = structuredClone(selected.doc);
+      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
     }
     if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/convert-to-video`) {
       const body = request.postDataJSON() as { pageDurationMs: number };
@@ -3009,4 +3057,114 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
     darken: 'Achtergrond verdonkeren',
     color: 'Tekstkleur',
   });
+});
+
+
+test('History names Inspector edits and tracks Current and Saved entries', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await openDesigner(page);
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toContainText('History');
+  await expect(page.getByRole('button', { name: 'Versions', exact: true })).toContainText('Versions');
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Versions', exact: true })).toBeVisible();
+
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Layout', exact: true }).click();
+  const x = page.getByRole('spinbutton', { name: 'X', exact: true });
+  await x.fill('90');
+  await x.press('Tab');
+
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const history = page.getByRole('dialog', { name: 'History', exact: true });
+  const moved = history.getByRole('option', { name: /Move layer/ });
+  await expect(moved).toBeVisible();
+  await expect(moved).toContainText('Current');
+  await expect(history.getByText('Saved', { exact: true })).toBeVisible();
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(0);
+  await expect(moved).toContainText('Saved');
+
+  await history.getByRole('option', { name: /Open/ }).click();
+  const opened = history.getByRole('option', { name: /Open/ });
+  await expect(opened).toContainText('Current');
+  await expect(moved).toContainText('Saved');
+
+  await history.getByRole('button', { name: 'Close', exact: true }).click();
+  await selectBodyCopy(page);
+  await page.getByRole('button', { name: '#111111', exact: true }).click();
+  const hex = page.getByRole('textbox', { name: 'Hex color', exact: true });
+  await hex.fill('#ff0000');
+  await hex.press('Enter');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const updatedHistory = page.getByRole('dialog', { name: 'History', exact: true });
+  await expect(updatedHistory.getByRole('option', { name: /Change fill color/ })).toBeVisible();
+  const darkBackground = await updatedHistory.evaluate((element) => getComputedStyle(element).backgroundColor);
+  await page.evaluate(() => {
+    document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
+    document.body.classList.add('light');
+  });
+  await expect.poll(() => updatedHistory.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(darkBackground);
+});
+
+test('VersionsPanel saves a first version, reports errors, and restores with one saved undo entry', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.goto('/media/designer');
+  await page.getByRole('button', { name: /New Photo Image design/ }).click();
+  await page.getByRole('button', { name: 'Custom size…', exact: true }).click();
+  await page.getByPlaceholder('W', { exact: true }).fill('400');
+  await page.getByPlaceholder('H', { exact: true }).fill('400');
+  await page.getByRole('button', { name: 'Create design', exact: true }).click();
+  await expect(page.locator('.konva-stage').first()).toBeVisible({ timeout: 60_000 });
+
+  await page.getByRole('button', { name: 'Versions', exact: true }).click();
+  const versionsPanel = page.getByRole('dialog', { name: 'Versions', exact: true });
+  await expect(versionsPanel.getByText('No versions yet. Save a version to keep a named snapshot.')).toBeVisible();
+  await versionsPanel.getByRole('button', { name: 'Save version', exact: true }).click();
+  const saveDialog = page.getByRole('dialog', { name: 'Save version', exact: true });
+  await saveDialog.getByRole('textbox', { name: 'Version name (optional)' }).fill('Milestone 1');
+
+  state.failNextVersionCreate = true;
+  await saveDialog.getByRole('button', { name: 'Save version', exact: true }).click();
+  await expect(page.getByText('Failed to save version', { exact: true })).toBeVisible();
+  await expect(saveDialog).toBeVisible();
+  expect(state.versions).toHaveLength(0);
+
+  await saveDialog.getByRole('button', { name: 'Save version', exact: true }).click();
+  await expect(versionsPanel.getByText('Milestone 1', { exact: true })).toBeVisible();
+  await expect(saveDialog).toHaveCount(0);
+  expect(state.designCreates).toBe(1);
+  expect(state.versionCreates).toEqual([{ name: 'Milestone 1' }]);
+
+  await versionsPanel.getByRole('button', { name: 'Close', exact: true }).click();
+  const stage = page.locator('.konva-stage').first();
+  await stage.click({ button: 'right', position: { x: 60, y: 150 } });
+  await page.getByRole('button', { name: 'Add Shape', exact: true }).click();
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(0);
+  expect(state.doc.outputs[0].children.filter((child: any) => child.type === 'shape')).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Versions', exact: true }).click();
+  const milestone = versionsPanel.getByRole('listitem').filter({ hasText: 'Milestone 1' });
+  await milestone.getByRole('button', { name: 'Restore', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Restore this version?', exact: true });
+  await confirmation.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(page.getByText('Version restored', { exact: true })).toBeVisible();
+  await expect.poll(() => state.doc.outputs[0].children.filter((child: any) => child.type === 'shape').length).toBe(0);
+  expect(state.restoreCalls).toEqual(['version-1']);
+  expect(state.versions.some((version) => version.auto)).toBe(true);
+
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const history = page.getByRole('dialog', { name: 'History', exact: true });
+  const restored = history.getByRole('option', { name: /Restore version/ });
+  await expect(restored).toBeVisible();
+  await expect(restored).toContainText('Current');
+  await expect(restored).toContainText('Saved');
+
+  await page.getByRole('button', { name: /^Undo \(/ }).click();
+  await expect(restored).toContainText('Saved');
+  await expect(restored).not.toContainText('Current');
+  await expect(page.getByText('Unsaved', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /^Redo \(/ }).click();
+  await expect(restored).toContainText('Current');
+  await expect(restored).toContainText('Saved');
 });

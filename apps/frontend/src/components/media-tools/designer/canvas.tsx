@@ -1095,7 +1095,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               ],
             },
           });
-          pushHistory();
+          pushHistory('Change fill color');
         }
       }
       return;
@@ -1336,7 +1336,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return id ? [{ id, updates: { x: node.x(), y: node.y() } }] : [];
         });
         if (patches.length) {
-          commitElementGesture(patches);
+          commitElementGesture(patches, patches.length === 1 ? 'Move layer' : 'Move layers');
           // Gesture committed: rebuild the cached wrappers around the moved
           // nodes exactly once (see useGeometryNonce). Other commit paths (a
           // direct-select anchor drag ends here with no element id) are caught
@@ -1518,7 +1518,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             maskEnabled: true,
           });
         });
-        pushHistory();
+        pushHistory('Edit mask');
         // Same commit-time cache rebuild as dragEnd (see useGeometryNonce).
         bumpGeometryNow();
       }, noteGestureEnd);
@@ -1841,7 +1841,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           if (!el || el.locked || el.hidden) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
-        if (moved) pushHistory();
+        if (moved) pushHistory('Nudge layers');
       } else if (e.key === 'Enter') {
         if (selectedIds.length === 1) {
           if (resolveTextEditTarget(pageOutput as DesignerOutput | undefined, doc.symbols, selectedIds[0])) {
@@ -2524,7 +2524,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         : {}),
                     };
                     updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory();
+                    pushHistory('Edit path');
                   }}
                 />
               ))}
@@ -2556,7 +2556,6 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                 const h = Math.max(16, Math.round(node.y() + 14 / zoom));
                 setArtboardPreview(null);
                 store.getState().resizeOutput(currentOutput, w, h);
-                pushHistory();
               }}
             />
           )}

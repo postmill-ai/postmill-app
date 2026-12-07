@@ -626,11 +626,22 @@ export const Stepper: React.FC<StepperProps> = ({
   const id = useId();
   const clamp = (n: number) => Math.min(max, Math.max(min, n));
   const dirtyRef = useRef(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const commit = () => {
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
     onCommit?.();
   };
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const handleFocusOut = (event: FocusEvent) => {
+      if (container.contains(event.relatedTarget as Node)) return;
+      commit();
+    };
+    container.addEventListener('focusout', handleFocusOut);
+    return () => container.removeEventListener('focusout', handleFocusOut);
+  });
 
   const bump = (dir: 1 | -1) => {
     dirtyRef.current = true;
@@ -640,7 +651,7 @@ export const Stepper: React.FC<StepperProps> = ({
   };
 
   return (
-    <div className={compact ? 'flex' : 'flex flex-col gap-[6px]'}>
+    <div ref={containerRef} className={compact ? 'flex' : 'flex flex-col gap-[6px]'}>
       {label && (
         <label htmlFor={id} className={compact ? 'sr-only' : 'text-[12px] text-textColor/70'}>
           {label}
@@ -672,10 +683,6 @@ export const Stepper: React.FC<StepperProps> = ({
               dirtyRef.current = true;
               onChange(clamp(n));
             }
-          }}
-          onBlur={(e) => {
-            if (e.currentTarget.parentElement?.contains(e.relatedTarget as Node)) return;
-            commit();
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {

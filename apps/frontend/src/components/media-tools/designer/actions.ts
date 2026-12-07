@@ -380,7 +380,7 @@ export const useDesignerActions = (
       { id: 'open-design', label: 'Open Design…', menu: 'file', group: 'open', keywords: ['open', 'my designs'], run: ctx.onOpenDesigns },
       { id: 'browse-templates', label: 'Browse Templates…', menu: 'file', group: 'open', keywords: ['template', 'browse'], run: ctx.onBrowseTemplates },
       { id: 'save', label: 'Save', menu: 'file', group: 'save', shortcut: '⌘S', keywords: ['save'], run: ctx.onSave },
-      { id: 'save-version', label: 'Save Version…', menu: 'file', group: 'save', keywords: ['version', 'snapshot', 'history'], enabled: () => !!store.getState().designId, run: ctx.onSaveVersion },
+      { id: 'save-version', label: 'Save version…', menu: 'file', group: 'save', keywords: ['version', 'snapshot', 'history'], run: ctx.onSaveVersion },
       { id: 'save-as-template', label: 'Save as Template', menu: 'file', group: 'save', keywords: ['template', 'save as'], run: ctx.onSaveAsTemplate },
       { id: 'import-media', label: 'Import Media…', menu: 'file', group: 'io', keywords: ['import', 'media', 'upload'], run: ctx.onOpenMedia },
       { id: 'export', label: 'Export…', menu: 'file', group: 'io', shortcut: '⌘E', keywords: ['export', 'download'], run: ctx.onExport },

@@ -2404,7 +2404,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
               endMs: m.origEnd,
             });
           }
-          state.pushHistory();
+          state.pushHistory('Move clip');
           toaster.show(
             translate('no_room_on_track_clip_overlaps', 'No room on that track — clip overlaps'),
             'warning'
@@ -2491,7 +2491,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           }
         }
       }
-      state.pushHistory();
+      state.pushHistory(dragging.edge === 'move' ? 'Move clip' : 'Trim clip');
     };
 
     // A lost pointerup (pointercancel, lost capture, or window blur) ends the
@@ -2502,7 +2502,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       setDragging(null);
       setDragOverTrackId(null);
       setDragOverNewTrack(false);
-      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory();
+      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory(dragging.edge === 'move' ? 'Move clip' : 'Trim clip');
     };
     const handlePointerCancel = (e: PointerEvent) => handleCancel(e.pointerId);
     const handleBlur = () => handleCancel();
@@ -2528,7 +2528,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     setDragOverTrackId(null);
     setDragOverNewTrack(false);
     if (dragMovedRef.current) {
-      store.getState().pushHistory();
+      store.getState().pushHistory('Edit clip timing');
       dragMovedRef.current = false;
     }
   }, [currentOutput, isVideo, store]);

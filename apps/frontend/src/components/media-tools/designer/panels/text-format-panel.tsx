@@ -26,6 +26,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { TextStyleControl } from './text-style-control';
+import { elementPatchHistoryLabel } from '../history-labels';
 
 const RUN_STYLE_KEYS = new Set(['fill', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'underline', 'lineThrough']);
 
@@ -268,7 +269,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
       }
       // Continuous controls (sliders) pass commit=false during the drag and push a
       // single history entry on release.
-      if (commit) store.getState().pushHistory();
+      if (commit) store.getState().pushHistory(elementPatchHistoryLabel(updates));
     },
     [store, textElements, element, out.width, out.height]
   );
@@ -296,7 +297,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
             }
       );
     }
-    store.getState().pushHistory();
+    store.getState().pushHistory('Change text auto-fit');
   }, [store, textElements, element?.autoFit]);
 
   const currentFont = element?.fontFamily || 'Arial';
@@ -685,7 +686,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
             max={90}
             value={element.curve ?? 0}
             onChange={(n) => update({ curve: n }, false)}
-            onCommit={() => store.getState().pushHistory()}
+            onCommit={() => store.getState().pushHistory('Format text')}
           />
         )}
       </div>
@@ -731,7 +732,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
               max={40}
               value={shadow.blur}
               onChange={(n) => update({ textShadow: { ...shadow, blur: n } }, false)}
-              onCommit={() => store.getState().pushHistory()}
+              onCommit={() => store.getState().pushHistory('Edit text effects')}
             />
             <Slider
               label={t('designer_label_offset_x', 'Offset X')}
@@ -739,7 +740,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
               max={40}
               value={shadow.offsetX}
               onChange={(n) => update({ textShadow: { ...shadow, offsetX: n } }, false)}
-              onCommit={() => store.getState().pushHistory()}
+              onCommit={() => store.getState().pushHistory('Edit text effects')}
             />
             <Slider
               label={t('designer_label_offset_y', 'Offset Y')}
@@ -747,7 +748,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
               max={40}
               value={shadow.offsetY}
               onChange={(n) => update({ textShadow: { ...shadow, offsetY: n } }, false)}
-              onCommit={() => store.getState().pushHistory()}
+              onCommit={() => store.getState().pushHistory('Edit text effects')}
             />
           </div>
         )}

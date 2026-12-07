@@ -226,7 +226,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
             state.updateElement(element.id, patch);
             noteAppliedPatch(element, patch);
           }
-          state.pushHistory();
+          state.pushHistory('Apply text style');
         };
       });
     },

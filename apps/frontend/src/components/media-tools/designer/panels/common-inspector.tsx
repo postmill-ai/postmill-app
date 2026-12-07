@@ -92,7 +92,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           ? canvasW - derivedBounds.width
           : Math.round((canvasW - derivedBounds.width) / 2);
       setGeometry({ x });
-      pushHistory();
+      pushHistory('Align layers');
       return;
     }
     if (isMulti) {
@@ -114,7 +114,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         updateElement(el.id, { x });
       });
     }
-    pushHistory();
+    pushHistory('Align layers');
   };
 
   const alignV = (pos: 'top' | 'middle' | 'bottom') => {
@@ -125,7 +125,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           ? canvasH - derivedBounds.height
           : Math.round((canvasH - derivedBounds.height) / 2);
       setGeometry({ y });
-      pushHistory();
+      pushHistory('Align layers');
       return;
     }
     if (isMulti) {
@@ -147,7 +147,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         updateElement(el.id, { y });
       });
     }
-    pushHistory();
+    pushHistory('Align layers');
   };
 
   const distributeHorizontal = () => {
@@ -161,7 +161,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       updateElement(s.id, { x });
       x += s.width + gap;
     }
-    pushHistory();
+    pushHistory('Distribute layers');
   };
 
   const distributeVertical = () => {
@@ -175,7 +175,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       updateElement(s.id, { y });
       y += s.height + gap;
     }
-    pushHistory();
+    pushHistory('Distribute layers');
   };
 
   const resetToOriginal = () => {
@@ -187,7 +187,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         });
       }
     });
-    pushHistory();
+    pushHistory('Reset layer size');
   };
 
   const hasImageWithNatural = selected.some(
@@ -202,13 +202,13 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           label={t('designer_label_x', 'X')}
           value={Math.round(geometryPrimary.x)}
           onChange={(n) => setGeometry({ x: n })}
-          onCommit={() => pushHistory()}
+          onCommit={() => pushHistory('Move layer')}
         />
         <Stepper
           label={t('designer_label_y', 'Y')}
           value={Math.round(geometryPrimary.y)}
           onChange={(n) => setGeometry({ y: n })}
-          onCommit={() => pushHistory()}
+          onCommit={() => pushHistory('Move layer')}
         />
       </div>
 
@@ -232,14 +232,14 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
             min={1}
             value={Math.round(geometryPrimary.width)}
             onChange={handleWidthChange}
-            onCommit={() => pushHistory()}
+            onCommit={() => pushHistory('Resize layer')}
           />
           <Stepper
             label={t('designer_label_h', 'H')}
             min={1}
             value={Math.round(geometryPrimary.height)}
             onChange={handleHeightChange}
-            onCommit={() => pushHistory()}
+            onCommit={() => pushHistory('Resize layer')}
           />
         </div>
       </div>
@@ -251,7 +251,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         max={360}
         value={Math.round(primary.rotation)}
         onChange={(n) => updateElementsSilent(ids, { rotation: n })}
-        onCommit={() => pushHistory()}
+        onCommit={() => pushHistory('Rotate layer')}
       />
 
       </InspectorTabGroup>
@@ -264,7 +264,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         max={100}
         value={Math.round((primary.opacity ?? 1) * 100)}
         onChange={(n) => updateElementsSilent(ids, { opacity: n / 100 })}
-        onCommit={() => pushHistory()}
+        onCommit={() => pushHistory('Change opacity')}
       />
 
       <div className="flex items-center justify-between gap-2">
