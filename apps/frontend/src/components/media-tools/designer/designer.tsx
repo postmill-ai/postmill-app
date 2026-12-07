@@ -1853,6 +1853,7 @@ const DesignerContent: FC<
             <DesignerCanvas
               store={store}
               mobileSheetOpen={mobileWorkspaceSheetOpen}
+              dockedWorkspaceOpen={!mobileLayout && !inspectorCollapsed}
               showSafeZones={showSafeZones}
               showRulers={showRulers}
               safeZonePreset={safeZonePreset}
