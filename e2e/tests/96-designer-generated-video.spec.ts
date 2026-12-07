@@ -2829,7 +2829,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2838,7 +2838,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
