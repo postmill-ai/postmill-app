@@ -19,6 +19,7 @@ import {
   type CampaignFilters,
 } from '@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const PAGE_SIZE = 25;
 
@@ -30,6 +31,10 @@ export const CampaignsPage: FC = () => {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
 
   const [filters, setFilters] = useState<CampaignFilters>(DEFAULT_CAMPAIGN_FILTERS);
   const [page, setPage] = useState(0);
@@ -91,6 +96,7 @@ export const CampaignsPage: FC = () => {
   const totalPages = Math.ceil(results.length / PAGE_SIZE);
 
   const openCreateModal = useCallback((campaign?: Campaign) => {
+    if ((campaign && !canUpdate) || (!campaign && !canCreate)) return;
     modal.openModal({
       title: campaign ? t('edit_campaign', 'Edit Campaign') : t('new_campaign', 'New Campaign'),
       withCloseButton: true,
@@ -104,7 +110,7 @@ export const CampaignsPage: FC = () => {
         />
       ),
     });
-  }, [modal, t]);
+  }, [modal, t, canCreate, canUpdate]);
 
   // `/campaigns?new=1` is promised by the dashboard header's New Campaign button
   // and the campaigns widget's empty state; without this the param was ignored
@@ -118,6 +124,7 @@ export const CampaignsPage: FC = () => {
   }, [newParam, openCreateModal, router, pathname]);
 
   const openCopyModal = useCallback((campaign: Campaign) => {
+    if (!canCreate) return;
     modal.openModal({
       title: t('copy_campaign', 'Copy Campaign'),
       withCloseButton: true,
@@ -132,17 +139,19 @@ export const CampaignsPage: FC = () => {
         />
       ),
     });
-  }, [modal, t]);
+  }, [modal, t, canCreate]);
 
   const remove = useCallback(async (id: string) => {
+    if (!canDelete) return;
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
       await fetch(`/campaigns/${id}`, { method: 'DELETE' });
       toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
       swrMutate('/campaigns');
     }
-  }, [fetch, toast, t]);
+  }, [fetch, toast, t, canDelete]);
 
   const archiveCampaign = useCallback(async (campaign: Campaign) => {
+    if (!canUpdate) return;
     await fetch(`/campaigns/${campaign.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -153,7 +162,7 @@ export const CampaignsPage: FC = () => {
       'success',
     );
     swrMutate('/campaigns');
-  }, [fetch, toast, t]);
+  }, [fetch, toast, t, canUpdate]);
 
   return (
     <div className="flex-1 flex flex-col p-[24px] gap-[24px]">
@@ -164,9 +173,11 @@ export const CampaignsPage: FC = () => {
             'A campaign keeps everything behind one marketing push in a single place — its posts, channels, files, brand assets, and planning notes. Plan it all together, track how it performs as a whole, hit your goals, and share a polished report with your team or clients.'
           )}
         </p>
-        <div className="shrink-0">
-          <Button onClick={() => openCreateModal()}>{t('new', 'New')}</Button>
-        </div>
+        {canCreate && (
+          <div className="shrink-0">
+            <Button onClick={() => openCreateModal()}>{t('new', 'New')}</Button>
+          </div>
+        )}
       </div>
 
       <CampaignFilterBar
@@ -222,6 +233,10 @@ export const CampaignsPage: FC = () => {
               onCopy={() => openCopyModal(campaign)}
               onArchive={() => archiveCampaign(campaign)}
               onDelete={() => remove(campaign.id)}
+              canEdit={canUpdate}
+              canCopy={canCreate}
+              canArchive={canUpdate}
+              canDelete={canDelete}
             />
           ))}
         </div>

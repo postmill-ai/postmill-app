@@ -5,6 +5,14 @@ import useSWR from 'swr';
 import { ScheduleTimeline } from './schedule.timeline';
 
 const mockPush = vi.fn();
+let mockCanCreatePosts = true;
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockCanCreatePosts,
+  }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -48,6 +56,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 describe('ScheduleTimeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCanCreatePosts = true;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: undefined,
       error: undefined,
@@ -204,5 +213,18 @@ describe('ScheduleTimeline', () => {
 
     expect(mockPush).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith('/posts/post?date=2026-07-08T10:00:00');
+  });
+
+  it('hides the Fill mutation from a read-only viewer', () => {
+    mockCanCreatePosts = false;
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: { days: [{ date: '2026-07-08', count: 0 }], gaps: ['2026-07-08'] },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(<ScheduleTimeline />);
+    expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull();
   });
 });

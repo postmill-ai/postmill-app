@@ -15,13 +15,16 @@ export const BrandList = () => {
   const toaster = useToaster();
   const router = useRouter();
   const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('brands', 'create');
   const canEdit = !permissions.isResolved || permissions.hasPermission('brands', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('brands', 'delete');
   const { data: brands, isLoading, mutate: refetchBrands } = useBrands();
 
   const [newName, setNewName] = useState('');
   const [showCreate, setShowCreate] = useState(false);
 
   const handleCreate = useCallback(async () => {
+    if (!canCreate) return;
     if (!newName.trim()) {
       toaster.show(t('name_required', 'Name is required'), 'warning');
       return;
@@ -38,10 +41,11 @@ export const BrandList = () => {
     setShowCreate(false);
     refetchBrands();
     toaster.show(t('brand_created', 'Brand created'), 'success');
-  }, [newName, fetch, toaster, t, refetchBrands]);
+  }, [newName, fetch, toaster, t, refetchBrands, canCreate]);
 
   const handleDelete = useCallback(
     async (brand: Brand) => {
+      if (!canDelete) return;
       if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name }))))
         return;
       const res = await fetch(`/brands/${brand.id}`, { method: 'DELETE' });
@@ -52,7 +56,7 @@ export const BrandList = () => {
       refetchBrands();
       toaster.show(t('brand_deleted', 'Brand deleted'), 'success');
     },
-    [fetch, toaster, t, refetchBrands]
+    [fetch, toaster, t, refetchBrands, canDelete]
   );
 
   const handleSetDefault = useCallback(
@@ -95,7 +99,7 @@ export const BrandList = () => {
           >
             {t('unassigned_knowledge', 'Unassigned Knowledge')}
           </button>
-          {canEdit && (
+          {canCreate && (
             <button
               onClick={() => setShowCreate(!showCreate)}
               className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[14px] hover:opacity-90 shrink-0"
@@ -106,7 +110,7 @@ export const BrandList = () => {
         </div>
       </div>
 
-      {canEdit && showCreate && (
+      {canCreate && showCreate && (
         <div className="flex gap-[8px] mb-[16px]">
           <input
             type="text"
@@ -188,7 +192,7 @@ export const BrandList = () => {
               >
                 {canEdit ? t('edit', 'Edit') : t('view', 'View')}
               </button>
-              {canEdit && (
+              {canDelete && (
                 <button
                   onClick={() => handleDelete(brand)}
                   className="text-red-600 dark:text-red-500 text-[12px] hover:underline"

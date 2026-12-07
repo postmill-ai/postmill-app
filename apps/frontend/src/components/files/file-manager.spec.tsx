@@ -5,6 +5,7 @@ import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
+let mockCanCreateMedia = true;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files' };
 
@@ -16,6 +17,12 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockCanCreateMedia,
+  }),
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
   useMediaDirectory: () => ({ set: (p: string) => p }),
@@ -92,6 +99,7 @@ beforeEach(() => {
   localStorage.clear();
   mockFetch.mockReset();
   mockReplace.mockReset();
+  mockCanCreateMedia = true;
   mockPushState.mockClear();
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
@@ -215,6 +223,14 @@ describe('FileManager sidebar', () => {
 
     await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
     expect(screen.getByText(/Trash/)).toBeTruthy();
+  });
+
+  it('hides the uploader from a read-only viewer', async () => {
+    mockCanCreateMedia = false;
+    renderManager();
+
+    await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
+    expect(screen.queryByTestId('uploader')).toBeNull();
   });
 
   it('never renders the inline sidebar in drawer mode (modal hosts)', async () => {

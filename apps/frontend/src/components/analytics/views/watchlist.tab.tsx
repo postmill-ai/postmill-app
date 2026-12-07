@@ -9,6 +9,7 @@ import { TabSkeleton, ErrorState, EmptyState } from '../kit/states';
 import { LineChart } from '../charts/line.chart';
 import { useWatchlistSeries } from '../hooks/useWatchlistSeries';
 import { CHART_PALETTE } from '../kit/palette';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface WatchedAccount {
   id: string;
@@ -86,6 +87,8 @@ export const WatchlistTab: FC = () => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('analytics', 'update');
   const [provider, setProvider] = useState('x');
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -94,7 +97,7 @@ export const WatchlistTab: FC = () => {
   const { data: accounts, error } = useWatchlist();
 
   const addAccount = useCallback(async () => {
-    if (!handle.trim()) return;
+    if (!canUpdate || !handle.trim()) return;
     const res = await fetch('/public/v1/analytics/watchlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -112,10 +115,11 @@ export const WatchlistTab: FC = () => {
     setHandle('');
     setDisplayName('');
     mutate('/public/v1/analytics/watchlist');
-  }, [provider, handle, displayName, fetch, toaster, t]);
+  }, [provider, handle, displayName, fetch, toaster, t, canUpdate]);
 
   const toggleEnabled = useCallback(
     async (id: string, enabled: boolean) => {
+      if (!canUpdate) return;
       const res = await fetch(`/public/v1/analytics/watchlist/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -127,11 +131,12 @@ export const WatchlistTab: FC = () => {
       }
       mutate('/public/v1/analytics/watchlist');
     },
-    [fetch, toaster, t],
+    [fetch, toaster, t, canUpdate],
   );
 
   const removeAccount = useCallback(
     async (id: string) => {
+      if (!canUpdate) return;
       const res = await fetch(`/public/v1/analytics/watchlist/${id}`, {
         method: 'DELETE',
       });
@@ -141,7 +146,7 @@ export const WatchlistTab: FC = () => {
       }
       mutate('/public/v1/analytics/watchlist');
     },
-    [fetch, toaster, t],
+    [fetch, toaster, t, canUpdate],
   );
 
   return (
@@ -156,6 +161,7 @@ export const WatchlistTab: FC = () => {
         )}
       </p>
 
+      {canUpdate && (
       <div className="flex gap-[8px] items-end mobile:flex-col mobile:items-stretch">
         <div className="flex flex-col gap-[4px]">
           <label className="text-[12px] text-newTableText">
@@ -203,6 +209,7 @@ export const WatchlistTab: FC = () => {
           {t('add', 'Add')}
         </button>
       </div>
+      )}
 
       {error && (
         <ErrorState title={t('watchlist_error', 'Failed to load watchlist')} />
@@ -262,6 +269,7 @@ export const WatchlistTab: FC = () => {
                 >
                   {t('watchlist_growth', 'Growth')}
                 </button>
+                {canUpdate && (
                 <button
                   type="button"
                   onClick={() => toggleEnabled(account.id, account.enabled)}
@@ -275,6 +283,8 @@ export const WatchlistTab: FC = () => {
                     ? t('enabled', 'Enabled')
                     : t('disabled', 'Disabled')}
                 </button>
+                )}
+                {canUpdate && (
                 <button
                   type="button"
                   onClick={() => removeAccount(account.id)}
@@ -282,6 +292,7 @@ export const WatchlistTab: FC = () => {
                 >
                   {t('remove', 'Remove')}
                 </button>
+                )}
               </div>
             </div>
           ))}

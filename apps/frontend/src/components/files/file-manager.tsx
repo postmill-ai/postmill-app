@@ -28,6 +28,7 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 import { usePathname, useRouter } from 'next/navigation';
 import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 type ViewMode = 'grid' | 'list';
 
@@ -159,6 +160,8 @@ export const FileManager: FC<{
   const fetch = useFetch();
   const t = useT();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canCreateMedia = !permissions.isResolved || permissions.hasPermission('media', 'create');
   const modals = useModals();
   const router = useRouter();
   const pathname = usePathname();
@@ -632,11 +635,13 @@ export const FileManager: FC<{
             title={t('file_library', 'File Library')}
             description={t('manage_your_images_videos_and_files', 'Manage your images, videos, and files')}
             action={
-              <FileUploader
-                folderId={selectedFolderId}
-                onUploadComplete={refresh}
-                variant="header"
-              />
+              canCreateMedia ? (
+                <FileUploader
+                  folderId={selectedFolderId}
+                  onUploadComplete={refresh}
+                  variant="header"
+                />
+              ) : undefined
             }
           />
         )}

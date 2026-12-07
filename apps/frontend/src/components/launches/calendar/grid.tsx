@@ -20,6 +20,7 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { usePostActions } from './helpers';
 import { CalendarItem } from './card';
 import { Button } from '@postmill-ai/react/form/button';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 export const SetSelectionModal: FC<{
   sets: any[];
@@ -69,6 +70,10 @@ const CalendarColumn: FC<{
   randomHour?: boolean;
 }> = memo((props) => {
   const t = useT();
+  const permissions = usePermissions();
+  const canCreatePosts = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdatePosts = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canCreateChannels = !permissions.isResolved || permissions.hasPermission('channels', 'create');
 
   const { getDate, randomHour } = props;
   const [now, setNow] = useState(() => newDayjs());
@@ -140,7 +145,7 @@ const CalendarColumn: FC<{
   const [{ canDrop }, drop] = useDrop(() => ({
     accept: 'post',
     drop: async (item: any) => {
-      if (isBeforeNow) return;
+      if (isBeforeNow || !canUpdatePosts) return;
 
       const post = posts.find((p) => p.id === item.id);
       let action: 'schedule' | 'update' = 'schedule';
@@ -255,12 +260,13 @@ const CalendarColumn: FC<{
       }
     },
     collect: (monitor) => ({
-      canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
+      canDrop: isBeforeNow || !canUpdatePosts ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView]);
+  }), [posts, isBeforeNow, canUpdatePosts, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {
+    if (!canCreatePosts) return;
     const set: any = !sets.length
       ? undefined
       : await new Promise((resolve) => {
@@ -319,7 +325,7 @@ const CalendarColumn: FC<{
     }
 
     router.push(`/posts/post?${params.toString()}`);
-  }, [getDate, sets, signature, router, modal, randomHour, t]);
+  }, [getDate, sets, signature, router, modal, randomHour, t, canCreatePosts]);
 
   const addProvider = useAddProvider();
   return (
@@ -402,7 +408,7 @@ const CalendarColumn: FC<{
             </button>
           )}
         </div>
-        {!isBeforeNow && (
+        {!isBeforeNow && (integrations.length ? canCreatePosts : canCreateChannels) && (
           <button
             type="button"
             aria-label={t('add_post', 'Add post in a thread')}

@@ -7,6 +7,7 @@ import { useSchedule } from '../hooks/useSchedule';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface UpcomingPost {
   id: string;
@@ -23,6 +24,10 @@ interface ScheduleTimelineProps {
 const ComposerFillButton: FC<{ date: string }> = ({ date }) => {
   const router = useRouter();
   const t = useT();
+  const permissions = usePermissions();
+  if (permissions.isResolved && !permissions.hasPermission('posts', 'create')) {
+    return null;
+  }
   return (
     <button
       type="button"

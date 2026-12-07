@@ -15,8 +15,15 @@ vi.mock('../charts/line.chart', () => ({
 }));
 
 const mockFetch = vi.fn();
+let mockCanUpdate = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockCanUpdate,
+  }),
 }));
 
 const mockToasterShow = vi.fn();
@@ -67,6 +74,7 @@ function stubSeries(over: any = {}) {
 describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCanUpdate = true;
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
     stubSeries();
   });
@@ -87,6 +95,17 @@ describe('WatchlistTab', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
+  });
+
+  it('hides add, toggle and remove controls from a read-only viewer', () => {
+    mockCanUpdate = false;
+    stubAccounts({ data: [account()] });
+    render(<WatchlistTab />);
+
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enabled' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Growth' })).toBeTruthy();
   });
 
   it('offers one option per platform the public-profile probe supports', () => {
