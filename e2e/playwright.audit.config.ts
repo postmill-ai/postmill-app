@@ -14,6 +14,7 @@ import base from './playwright.config';
  * numbered specs are left to their own configs.
  */
 const AUDIT_SPECS = [
+  '**/24-mantine-cascade.spec.ts',
   '**/40-crawl-all-routes.spec.ts',
   '**/46-exercise-interactions.spec.ts',
   '**/92-a11y.spec.ts',

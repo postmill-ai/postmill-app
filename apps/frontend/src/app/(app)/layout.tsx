@@ -1,9 +1,10 @@
 import { SentryComponent } from '@postmill-ai/frontend/components/layout/sentry.component';
 
 export const dynamic = 'force-dynamic';
-// Mantine 7+ ships plain CSS (no more emotion auto-inject); import it before
-// global.scss so the bespoke Tailwind overrides in the pickers win on ties.
-import '@mantine/core/styles.css';
+// Mantine 7+ ships plain CSS (no more emotion auto-inject). Use the layered
+// core build so its form-element reset cannot override Tailwind utilities, and
+// import it before global.scss so the bespoke picker overrides win on ties.
+import '@mantine/core/styles.layer.css';
 import '@mantine/dates/styles.css';
 // Tailwind 4 entry (plain CSS — Sass cannot parse @import "tailwindcss"/@theme/
 // @config/@custom-variant). Must precede global.scss, whose @apply rules resolve
