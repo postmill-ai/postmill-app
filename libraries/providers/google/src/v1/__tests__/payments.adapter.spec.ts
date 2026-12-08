@@ -268,4 +268,43 @@ describe('hooks', () => {
     expect(await adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://play.google.com/store/account/subscriptions?package=ai.postmill.app');
   });
+
+  it('reports trialing and trialEndsAt when the line item is in the freeTrial offer phase', async () => {
+    const expiry = '2030-01-15T00:00:00Z';
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            offerPhase: { freeTrial: {} },
+            expiryTime: expiry,
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(true);
+    expect(state?.trialEndsAt).toEqual(new Date(expiry));
+  });
+
+  it('does not report trialing or trialEndsAt when the line item has moved to the basePrice phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            offerPhase: { basePrice: {} },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(false);
+    expect(state?.trialEndsAt).toBeNull();
+  });
 });
