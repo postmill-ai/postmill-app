@@ -29,13 +29,16 @@ export const RangeView = () => {
     const currentLanguage = resolvedLanguage || 'en';
     dayjs.locale(currentLanguage);
 
-    const start = newDayjs(startDate).startOf('day');
-    const end = newDayjs(endDate).startOf('day');
+    // Step through calendar dates in UTC (no DST there), then turn each date
+    // into midnight in the user's timezone. Adding days to a zoned dayjs keeps
+    // the old UTC offset, so across a DST change a day repeats or goes missing.
+    const start = dayjs.utc(startDate);
+    const end = dayjs.utc(endDate);
     const count = Math.max(1, Math.min(92, end.diff(start, 'day') + 1));
 
     const days = [];
     for (let i = 0; i < count; i++) {
-      const day = start.add(i, 'day');
+      const day = newDayjs(start.add(i, 'day').format('YYYY-MM-DD'));
       days.push({
         name: day.format('dddd'),
         day: day.format('L'),
