@@ -55,6 +55,9 @@ const RTDN = {
  *   Play after three days, so every verified purchase is acknowledged here.
  * - Products: `<PAYMENTS_GOOGLE_PRODUCT_PREFIX>.<tier>.<monthly|yearly>`, or
  *   one product per tier with `monthly`/`yearly` base plans (`productId.basePlanId`).
+ * - Trials: a subscription is reported as trialing when its line item's current
+ *   `offerPhase` is `freeTrial`. The installed `googleapis` types do not declare
+ *   the field, so it is read with a narrow cast.
  */
 export class GooglePaymentsAdapter implements PaymentsCapability {
   readonly name = 'google';
@@ -197,6 +200,8 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
     const expiresAt = item.expiryTime ? new Date(item.expiryTime) : null;
     const autoRenew = item.autoRenewingPlan?.autoRenewEnabled !== false;
     const status = this._toStatus(purchase.subscriptionState);
+    const phase = (item as { offerPhase?: { freeTrial?: unknown } }).offerPhase;
+    const isTrialing = !!phase?.freeTrial;
     const priceChange = item.autoRenewingPlan?.priceChangeDetails;
     const nextPrice = priceChange?.priceChangeState === 'CONFIRMED' ? priceChange.newPrice : null;
     const nextUnits = nextPrice?.units == null ? null : Number(nextPrice.units);
@@ -206,11 +211,11 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       status,
       identifier: purchase.latestOrderId || token,
       providerSubscriptionRef: token,
-      isTrialing: false,
+      isTrialing,
       cancelAt: !autoRenew || purchase.subscriptionState === 'SUBSCRIPTION_STATE_CANCELED' ? expiresAt : null,
       pendingTier: null,
       expiresAt,
-      trialEndsAt: null,
+      trialEndsAt: isTrialing ? expiresAt : null,
       currentPeriodEnd: expiresAt,
       ...(nextUnits !== null && Number.isFinite(nextUnits)
         ? {
