@@ -271,7 +271,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `POST /media/designs/preview` renders the captured current doc and the org-scoped
   `GET /media/designs/:id/versions/:vid/preview` validates and renders a saved version. Both use
   output 0/page 1 or the video time-zero poster through `DesignPreviewService`, returning PNG with
-  `private, no-store` and no File row. Stored version thumbnails avoid only the version fetch;
+  `private, no-store` and no File row. `GET /media/design-templates/:id/preview?outputIndex=N` is the
+  media-read, org-scoped gallery counterpart: it renders the selected output/page 1 (or its video
+  time-zero poster), caps the long side at 1200px without upscaling, and returns PNG with
+  `private, max-age=60` so immediate reopens and format switches can reuse the browser cache without
+  creating a File row. Stored version thumbnails avoid only the version fetch;
   preview loads are request-scoped by design/version id and are not restarted by changing
   translation identities.
 - **Edit as Video clones instead of switching modes.** File → Format → Edit as Video opens
