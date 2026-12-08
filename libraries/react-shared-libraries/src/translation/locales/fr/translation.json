@@ -5481,5 +5481,7 @@
   "your_review": "Votre révision",
   "approval_no_schedule": "L’approbation marque cette publication comme approuvée. Votre équipe reste responsable de sa programmation.",
   "requested_changes_note": "Que faut-il modifier ? (facultatif)",
-  "request_changes": "Demander des modifications"
+  "request_changes": "Demander des modifications",
+  "changelog_draft_client_approve": "Le client ({{name}}) a approuvé un brouillon via le lien de partage",
+  "changelog_draft_client_request_changes": "Le client ({{name}}) a demandé des modifications via le lien de partage"
 }

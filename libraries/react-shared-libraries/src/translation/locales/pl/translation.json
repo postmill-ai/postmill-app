@@ -5526,5 +5526,7 @@
   "your_review": "Twoja opinia",
   "approval_no_schedule": "Zatwierdzenie oznacza ten post jako zatwierdzony. Zespół nadal go planuje.",
   "requested_changes_note": "Co należy zmienić? (opcjonalnie)",
-  "request_changes": "Poproś o zmiany"
+  "request_changes": "Poproś o zmiany",
+  "changelog_draft_client_approve": "Klient ({{name}}) zatwierdził szkic przez link do udostępniania",
+  "changelog_draft_client_request_changes": "Klient ({{name}}) poprosił o zmiany przez link do udostępniania"
 }

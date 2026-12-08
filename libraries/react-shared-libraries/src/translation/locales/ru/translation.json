@@ -5485,5 +5485,7 @@
   "your_review": "Ваш отзыв",
   "approval_no_schedule": "Одобрение отмечает эту публикацию как одобренную. Команда по-прежнему планирует её.",
   "requested_changes_note": "Что следует изменить? (необязательно)",
-  "request_changes": "Запросить изменения"
+  "request_changes": "Запросить изменения",
+  "changelog_draft_client_approve": "Клиент ({{name}}) одобрил черновик по ссылке для общего доступа",
+  "changelog_draft_client_request_changes": "Клиент ({{name}}) запросил изменения по ссылке для общего доступа"
 }

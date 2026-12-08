@@ -5480,5 +5480,7 @@
   "your_review": "Tinjauan Anda",
   "approval_no_schedule": "Persetujuan menandai postingan ini sebagai disetujui. Tim Anda tetap menjadwalkannya.",
   "requested_changes_note": "Apa yang harus diubah? (opsional)",
-  "request_changes": "Minta perubahan"
+  "request_changes": "Minta perubahan",
+  "changelog_draft_client_approve": "Klien ({{name}}) menyetujui draf melalui tautan berbagi",
+  "changelog_draft_client_request_changes": "Klien ({{name}}) meminta perubahan melalui tautan berbagi"
 }

@@ -13,7 +13,6 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { LoadingRows } from '@postmill-ai/frontend/components/ui/loading-rows';
-import { getTimezoneAbbr } from '@postmill-ai/frontend/components/layout/set.timezone';
 import {
   formatCalendarShareDate,
   usePublicCalendar,
@@ -21,6 +20,14 @@ import {
 } from './calendar-sharing';
 
 dayjs.extend(isoWeek);
+
+// The public page formats instants with plain dayjs, so they render in the
+// viewer's browser zone. Label them with that same zone — not the app's stored
+// `timezone`, which a signed-in team member may have set to something else.
+const browserTimezoneAbbr = (date: dayjs.Dayjs) =>
+  new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+    .formatToParts(date.toDate())
+    .find((part) => part.type === 'timeZoneName')?.value || '';
 
 const stateLabel = (post: PublicCalendarPost) => {
   if (post.state === 'DRAFT') {
@@ -172,7 +179,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
       <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-[16px] p-[16px] lg:grid-cols-[minmax(0,1fr)_360px] lg:p-[24px]">
         <section className="min-w-0" aria-label={t('shared_calendar', 'Shared calendar')}>
           <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
-            <h2 className="text-[15px] font-[600]">{startDate.format('MMM D')} – {endDate.format('MMM D, YYYY')} ({getTimezoneAbbr(startDate)})</h2>
+            <h2 className="text-[15px] font-[600]">{startDate.format('MMM D')} – {endDate.format('MMM D, YYYY')} ({browserTimezoneAbbr(startDate)})</h2>
             <div className="flex gap-[6px]">
               <Button secondary onClick={() => setReferenceDate(referenceDate.subtract(1, 'week'))}>{t('previous', 'Previous')}</Button>
               <Button secondary onClick={() => setReferenceDate(dayjs())}>{t('today', 'Today')}</Button>
@@ -248,7 +255,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   )}
                   <div className="min-w-0">
                     <h2 className="truncate text-[15px] font-[600]">{selectedPost.platform?.name || t('post_without_channel', 'Post without a channel')}</h2>
-                    <p className="text-[12px] text-newTableText">{formatCalendarShareDate(selectedPost.publishDate)} ({getTimezoneAbbr(dayjs(selectedPost.publishDate))})</p>
+                    <p className="text-[12px] text-newTableText">{formatCalendarShareDate(selectedPost.publishDate)} ({browserTimezoneAbbr(dayjs(selectedPost.publishDate))})</p>
                   </div>
                 </div>
               </div>

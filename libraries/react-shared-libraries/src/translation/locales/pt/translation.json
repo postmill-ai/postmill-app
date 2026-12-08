@@ -5481,5 +5481,7 @@
   "your_review": "A sua revisão",
   "approval_no_schedule": "A aprovação marca esta publicação como aprovada. A sua equipe continua responsável por agendá-la.",
   "requested_changes_note": "O que deve mudar? (opcional)",
-  "request_changes": "Solicitar alterações"
+  "request_changes": "Solicitar alterações",
+  "changelog_draft_client_approve": "O cliente ({{name}}) aprovou um rascunho por meio do link compartilhado",
+  "changelog_draft_client_request_changes": "O cliente ({{name}}) solicitou alterações por meio do link compartilhado"
 }

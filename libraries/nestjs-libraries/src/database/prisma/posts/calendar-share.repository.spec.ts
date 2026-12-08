@@ -64,6 +64,11 @@ describe('CalendarShareRepository', () => {
       approvalStatus: 'pending',
       deletedAt: null,
     });
+    expect(post.findMany.mock.calls[0][0].select).toMatchObject({
+      id: true,
+      campaignId: true,
+      campaign: { select: { name: true } },
+    });
   });
 
   it('atomically approves only a pending draft and records the client', async () => {

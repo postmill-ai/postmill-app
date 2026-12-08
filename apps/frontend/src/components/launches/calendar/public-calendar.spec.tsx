@@ -27,11 +27,6 @@ vi.mock('@postmill-ai/react/helpers/video.or.image', () => ({
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: ({ alt, src }: any) => <span role="img" aria-label={alt} data-src={src} />,
 }));
-vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  getTimezoneAbbr: () => 'UTC',
-  getTimezone: () => 'UTC',
-  newDayjs: (config?: any) => dayjs(config),
-}));
 vi.mock('./calendar-sharing', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./calendar-sharing')>()),
   usePublicCalendar: () => ({ data: calendarData, error: calendarError, isLoading: false, mutate: mutateMock }),
@@ -71,6 +66,17 @@ describe('PublicCalendar', () => {
     calendarError = null;
     mutateMock.mockResolvedValue(undefined);
     fetchMock.mockResolvedValue({ ok: true });
+    // jsdom's localStorage can be shadowed by Node's experimental global, so
+    // provide a small deterministic store for the stored-timezone case.
+    const stored = new Map<string, string>();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => void stored.set(key, value),
+        removeItem: (key: string) => void stored.delete(key),
+      },
+    });
   });
 
   it('shows a read-only calendar and post preview without app edit actions', () => {
@@ -148,6 +154,24 @@ describe('PublicCalendar', () => {
     render(<PublicCalendar token="token" />);
     selectPost();
     expect(screen.getByText(/Siobhán O'Brien requested changes on/)).toBeTruthy();
+  });
+
+  it('labels times with the browser zone, not a stored app zone', () => {
+    const weekStart = dayjs().startOf('isoWeek').toDate();
+    const abbr = (timeZone?: string) =>
+      new Intl.DateTimeFormat('en-US', { timeZoneName: 'short', ...(timeZone ? { timeZone } : {}) })
+        .formatToParts(weekStart)
+        .find((part) => part.type === 'timeZoneName')?.value;
+    const browserAbbr = abbr();
+    const storedZone = ['Pacific/Kiritimati', 'Asia/Tokyo', 'America/Los_Angeles', 'Europe/Berlin']
+      .find((zone) => abbr(zone) !== browserAbbr);
+    if (storedZone) window.localStorage.setItem('timezone', storedZone);
+
+    render(<PublicCalendar token="token" />);
+    const weekHeading = screen.getAllByRole('heading').find((heading) => heading.textContent?.includes(' – '));
+    expect(weekHeading?.textContent).toContain(`(${browserAbbr})`);
+    selectPost();
+    expect(document.body.textContent).toContain(`(${browserAbbr})`);
   });
 
   it('uses a generic unavailable state for a disabled or expired link', () => {

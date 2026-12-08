@@ -118,7 +118,7 @@ export class CalendarShareRepository {
         state: 'DRAFT',
         approvalStatus: 'pending',
       },
-      select: { id: true, campaignId: true },
+      select: { id: true, campaignId: true, campaign: { select: { name: true } } },
       orderBy: { id: 'asc' },
       take: 1000,
     });

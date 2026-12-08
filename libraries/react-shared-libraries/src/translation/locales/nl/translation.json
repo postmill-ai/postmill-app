@@ -5480,5 +5480,7 @@
   "your_review": "Jouw beoordeling",
   "approval_no_schedule": "Goedkeuren markeert dit bericht als goedgekeurd. Je team plant het nog steeds in.",
   "requested_changes_note": "Wat moet er veranderen? (optioneel)",
-  "request_changes": "Wijzigingen aanvragen"
+  "request_changes": "Wijzigingen aanvragen",
+  "changelog_draft_client_approve": "Klant ({{name}}) heeft een concept goedgekeurd via de deellink",
+  "changelog_draft_client_request_changes": "Klant ({{name}}) heeft wijzigingen aangevraagd via de deellink"
 }

@@ -5481,5 +5481,7 @@
   "your_review": "내 검토",
   "approval_no_schedule": "승인하면 이 게시물이 승인됨으로 표시됩니다. 일정 예약은 팀에서 계속 진행합니다.",
   "requested_changes_note": "무엇을 변경해야 하나요? (선택 사항)",
-  "request_changes": "변경 요청"
+  "request_changes": "변경 요청",
+  "changelog_draft_client_approve": "클라이언트({{name}})가 공유 링크를 통해 초안을 승인했습니다",
+  "changelog_draft_client_request_changes": "클라이언트({{name}})가 공유 링크를 통해 변경을 요청했습니다"
 }

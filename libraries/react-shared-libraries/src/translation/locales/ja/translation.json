@@ -5481,5 +5481,7 @@
   "your_review": "あなたのレビュー",
   "approval_no_schedule": "承認するとこの投稿は承認済みになります。スケジュール設定はチームが行います。",
   "requested_changes_note": "変更内容（任意）",
-  "request_changes": "変更を依頼"
+  "request_changes": "変更を依頼",
+  "changelog_draft_client_approve": "クライアント（{{name}}）が共有リンク経由で下書きを承認しました",
+  "changelog_draft_client_request_changes": "クライアント（{{name}}）が共有リンク経由で変更をリクエストしました"
 }

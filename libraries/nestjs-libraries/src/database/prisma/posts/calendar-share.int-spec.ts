@@ -31,7 +31,9 @@ describe('CalendarShare (integration)', () => {
     };
     const campaigns = { get: async (id: string, org: string) => id === campaignId && org === orgId ? { id, name: 'Launch' } : null };
     const brands = { getBrandOwnedStrict: async () => ({ id: brandId, name: 'Sunny' }) };
-    const service = new CalendarShareService(repository, campaigns as any, brands as any);
+    const auditEntries: any[] = [];
+    const audit = { create: async (entry: any) => { auditEntries.push(entry); return entry; } };
+    const service = new CalendarShareService(repository, campaigns as any, brands as any, audit as any);
 
     try {
       await prisma.organization.createMany({ data: [{ id: orgId, name: 'Calendar Org' }, { id: otherOrgId, name: 'Other Org' }] });
@@ -124,6 +126,14 @@ describe('CalendarShare (integration)', () => {
         clientApprovedBy: 'Client Name',
       });
       expect(approvedPost.clientApprovedAt).not.toBeNull();
+      expect(auditEntries).toHaveLength(1);
+      expect(auditEntries[0]).toMatchObject({
+        organizationId: orgId,
+        action: 'campaign.draft.client_approve',
+        entity: 'campaign',
+        entityId: campaignId,
+        entityName: 'Launch',
+      });
       await expect(service.reviewPost(token, reference, 'request-changes', 'Other Client')).rejects.toBeInstanceOf(NotFoundException);
 
       await prisma.post.update({ where: { id: postId }, data: { approvalStatus: 'pending' } });

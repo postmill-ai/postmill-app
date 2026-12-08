@@ -261,7 +261,7 @@ export class CalendarShareService {
   private _resolveReviewPost(
     share: ShareRecord,
     reference: string,
-  ): Promise<{ id: string; campaignId: string }> {
+  ): Promise<{ id: string; campaignId: string; campaignName?: string }> {
     return this._repository.listPendingReviewPosts(share).then((posts) => {
       const expected = Buffer.from(reference);
       const match = posts.find((post) => {
@@ -269,7 +269,11 @@ export class CalendarShareService {
         return actual.length === expected.length && timingSafeEqual(actual, expected);
       });
       if (!match?.campaignId) throw new NotFoundException('Post unavailable');
-      return { id: match.id, campaignId: match.campaignId };
+      return {
+        id: match.id,
+        campaignId: match.campaignId,
+        campaignName: match.campaign?.name,
+      };
     });
   }
 
@@ -287,7 +291,7 @@ export class CalendarShareService {
     if (trimmedNote && trimmedNote.length > 2000) {
       throw new BadRequestException('Change note is too long');
     }
-    const { id: postId, campaignId } = await this._resolveReviewPost(share, reference);
+    const { id: postId, campaignId, campaignName } = await this._resolveReviewPost(share, reference);
     const now = new Date();
     const result = await this._repository.transitionReview(
       share,
@@ -306,7 +310,7 @@ export class CalendarShareService {
           : 'campaign.draft.client_request_changes',
       entity: 'campaign',
       entityId: campaignId,
-      entityName: share.campaign?.name || undefined,
+      entityName: campaignName || undefined,
       details: JSON.stringify({ postId, clientName: name }),
     });
     return action === 'approve'

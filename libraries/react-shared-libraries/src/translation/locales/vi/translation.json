@@ -5481,5 +5481,7 @@
   "your_review": "Đánh giá của bạn",
   "approval_no_schedule": "Phê duyệt sẽ đánh dấu bài đăng này là đã được phê duyệt. Nhóm của bạn vẫn là người lên lịch.",
   "requested_changes_note": "Cần thay đổi điều gì? (tùy chọn)",
-  "request_changes": "Yêu cầu thay đổi"
+  "request_changes": "Yêu cầu thay đổi",
+  "changelog_draft_client_approve": "Khách hàng ({{name}}) đã phê duyệt bản nháp qua liên kết chia sẻ",
+  "changelog_draft_client_request_changes": "Khách hàng ({{name}}) đã yêu cầu thay đổi qua liên kết chia sẻ"
 }

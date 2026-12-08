@@ -5481,5 +5481,7 @@
   "your_review": "İncelemeniz",
   "approval_no_schedule": "Onaylama bu gönderiyi onaylandı olarak işaretler. Zamanlama yine ekibiniz tarafından yapılır.",
   "requested_changes_note": "Ne değişmeli? (isteğe bağlı)",
-  "request_changes": "Değişiklik iste"
+  "request_changes": "Değişiklik iste",
+  "changelog_draft_client_approve": "Müşteri ({{name}}) paylaşım bağlantısı aracılığıyla bir taslağı onayladı",
+  "changelog_draft_client_request_changes": "Müşteri ({{name}}) paylaşım bağlantısı aracılığıyla değişiklik talep etti"
 }
