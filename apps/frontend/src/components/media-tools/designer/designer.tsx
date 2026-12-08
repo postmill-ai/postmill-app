@@ -625,6 +625,7 @@ const DesignerContent: FC<
         if (!cancelled) store.getState().loadDesign(design.doc, design.id, design.name, null, design.batch, {
           folder: design.folder,
           updatedAt: design.updatedAt,
+          isUserNamed: design.isUserNamed,
         });
       })
       .catch(() => {
@@ -1146,6 +1147,7 @@ const DesignerContent: FC<
         store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
           folder: data.folder,
           updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
         });
         syncDesignLocation(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
@@ -1324,6 +1326,7 @@ const DesignerContent: FC<
                 store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
                   folder: full.folder,
                   updatedAt: full.updatedAt,
+                  isUserNamed: full.isUserNamed,
                 });
                 close();
               }}

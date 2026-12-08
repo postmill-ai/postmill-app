@@ -5435,5 +5435,14 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

@@ -158,6 +158,7 @@ export class DesignService {
     campaignId?: string;
     sourceTemplateId?: string;
     batchId?: string;
+    isUserNamed?: boolean;
   }) {
     const { sourceTemplateId, ...designData } = data;
     if (sourceTemplateId) {
@@ -196,6 +197,7 @@ export class DesignService {
     previewFileId?: string;
     campaignId?: string;
     batchId?: string;
+    isUserNamed?: boolean;
   }) {
     let payload: any = { ...data, organizationId: orgId, createdById: userId };
     if (data.previewFileId) {
@@ -246,6 +248,7 @@ export class DesignService {
     previewDataUrl?: string;
     previewFileId?: string;
     folderId?: string | null;
+    isUserNamed?: boolean;
   }) {
     if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
@@ -270,6 +273,7 @@ export class DesignService {
     previewDataUrl?: string;
     previewFileId?: string;
     folderId?: string | null;
+    isUserNamed?: boolean;
   }) {
     let payload: any = { ...data };
     if (data.previewFileId) {

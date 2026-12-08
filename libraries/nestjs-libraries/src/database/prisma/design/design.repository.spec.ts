@@ -421,18 +421,18 @@ describe('DesignRepository — share approval invalidation', () => {
     });
   });
 
-  it('preserves approval for name, preview, and folder-only updates', async () => {
+  it('preserves approval for name, preview, folder, and user-named updates', async () => {
     const { repo, model } = makeRepo();
 
     await repo.update('design-1', 'org-1', {
-      name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1',
+      name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1', isUserNamed: true,
     });
 
     expect(model.$transaction).not.toHaveBeenCalled();
     expect(model.designShare.updateMany).not.toHaveBeenCalled();
     expect(model.design.update).toHaveBeenCalledWith({
       where: { id: 'design-1', organizationId: 'org-1' },
-      data: { name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1' },
+      data: { name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1', isUserNamed: true },
     });
   });
 });

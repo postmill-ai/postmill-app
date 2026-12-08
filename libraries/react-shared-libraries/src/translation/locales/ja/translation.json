@@ -5435,5 +5435,14 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

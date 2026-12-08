@@ -11,6 +11,11 @@ describe('Designer naming and folder DTOs', () => {
     expect(await validate(dto)).toEqual([]);
   });
 
+  it.each([true, false, undefined])('accepts isUserNamed %s on a design update', async (isUserNamed) => {
+    const dto = plainToInstance(UpdateDesignDto, { isUserNamed });
+    expect(await validate(dto)).toEqual([]);
+  });
+
   it('accepts a design name for video artifact naming', async () => {
     const dto = plainToInstance(RenderVideoDesignDto, {
       composition: {}, designName: 'Instagram Post · Nov 18',

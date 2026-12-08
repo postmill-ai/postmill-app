@@ -5435,5 +5435,14 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

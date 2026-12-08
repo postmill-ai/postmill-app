@@ -5435,5 +5435,14 @@
   "sell_job_error_unknown": "提交就绪检查报告了问题。请重试；如果问题反复出现，请联系管理员检查后台任务系统。",
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
-  "sell_status_unknown": "未知状态"
+  "sell_status_unknown": "未知状态",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

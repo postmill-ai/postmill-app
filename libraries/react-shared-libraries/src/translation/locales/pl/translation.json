@@ -5480,5 +5480,14 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

@@ -190,11 +190,12 @@ describe('RetentionRepository — blank design purge', () => {
     const purged = await repo.purgeBlankDesigns(cutoff);
 
     expect(purged).toBe(2);
-    // Candidate filter is name-independent so format/date defaults do not escape retention.
+    // Candidate filter uses the user-named flag so renamed/generated defaults do not escape retention.
     expect(prisma.design.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           deletedAt: null,
+          isUserNamed: false,
           updatedAt: { lt: cutoff },
         },
       })
@@ -230,6 +231,36 @@ describe('RetentionRepository — blank design purge', () => {
     expect(prisma.design.findMany).toHaveBeenCalledTimes(2);
     // Second fetch skips the 500 already-examined non-blank rows.
     expect(prisma.design.findMany.mock.calls[1][0].skip).toBe(500);
+  });
+
+  it('does not sweep a blank design that the user has named', async () => {
+    const prisma = makeBlankPrisma();
+    prisma.design.findMany.mockImplementation((args: any) => {
+      expect(args.where.isUserNamed).toBe(false);
+      return Promise.resolve([]);
+    });
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
+    expect(prisma.design.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not sweep a background-only design', async () => {
+    const prisma = makeBlankPrisma();
+    prisma.design.findMany.mockResolvedValueOnce([
+      {
+        id: 'bg-only',
+        doc: {
+          mode: 'image',
+          outputs: [{ children: [], bg: { type: 'image', src: '/uploads/bg.png' } }],
+        },
+        previewFileId: null,
+      },
+    ]).mockResolvedValue([]);
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
+    expect(prisma.design.updateMany).not.toHaveBeenCalled();
   });
 
   it('is a no-op when no candidates match', async () => {

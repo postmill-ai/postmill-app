@@ -5435,5 +5435,14 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

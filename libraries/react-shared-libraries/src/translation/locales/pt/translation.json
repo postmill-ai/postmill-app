@@ -5435,5 +5435,14 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "designer_applying_filters": "Applying filters…",
+  "designer_click_to_rename": "Click to rename",
+  "designer_folders_failed": "Failed to load folders",
+  "designer_move_to_folder": "Move to folder",
+  "designer_save_failed_paused": "Save failed — will retry on next edit",
+  "designer_save_status": "Design save status",
+  "designer_saved_relative": "Saved · {{time}}",
+  "just_now": "just now",
+  "unsaved_changes": "Unsaved changes"
 }

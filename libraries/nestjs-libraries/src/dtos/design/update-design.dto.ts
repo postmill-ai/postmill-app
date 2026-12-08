@@ -2,6 +2,7 @@ import {
   IsObject,
   IsString,
   IsNumber,
+  IsBoolean,
   IsOptional,
 } from 'class-validator';
 
@@ -33,4 +34,8 @@ export class UpdateDesignDto {
   @IsOptional()
   @IsString()
   folderId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isUserNamed?: boolean;
 }

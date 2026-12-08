@@ -107,6 +107,15 @@ describe('createDesignerStore', () => {
     expect(state.historyIndex).toBe(0);
     expect(state.isDirty).toBe(false);
     expect(state.designName).toBe(defaultDesignName(state.doc.outputs[0].name));
+    expect(state.isUserNamed).toBe(false);
+  });
+
+  it('marks the design as user-named only on an explicit rename', () => {
+    const store = createDesignerStore();
+    act(() => store.getState().setDesignName('Generated default'));
+    expect(store.getState().isUserNamed).toBe(false);
+    act(() => store.getState().renameDesign('User name'));
+    expect(store.getState().isUserNamed).toBe(true);
   });
 
   it('tracks element additions in history and supports undo/redo', () => {

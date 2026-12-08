@@ -416,6 +416,16 @@ describe('DesignService', () => {
       expect(repository.update).not.toHaveBeenCalled();
     });
 
+    it('passes the user-named flag through to the repository', async () => {
+      await service.updateDesign('org-1', 'd1', { name: 'Renamed', isUserNamed: true });
+
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        expect.objectContaining({ name: 'Renamed', isUserNamed: true }),
+      );
+    });
+
     it('preserves the previous preview when the server fallback cannot render', async () => {
       repository.findById.mockResolvedValue({ id: 'd1', previewFileId: 'previous-preview' });
       previewService.renderPreviewBuffer.mockRejectedValue(new Error('renderer unavailable'));

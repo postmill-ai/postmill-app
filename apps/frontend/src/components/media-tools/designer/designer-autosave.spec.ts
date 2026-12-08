@@ -82,6 +82,7 @@ describe('createDesignAutosave', () => {
       width: 1080,
       height: 1080,
       previewFileId: 'file-1',
+      isUserNamed: false,
     });
     expect(payload.doc).toEqual(dirtyDoc);
     expect(store.getState().designId).toBe('design-1');
@@ -102,6 +103,7 @@ describe('createDesignAutosave', () => {
     // The PUT carries the current name too — a rename must survive autosave,
     // not just the doc.
     expect(putPayload.name).toBe(store.getState().designName);
+    expect(putPayload.isUserNamed).toBe(false);
     expect(putPayload.previewFileId).toBe('file-1');
     expect(store.getState().isDirty).toBe(false);
   });

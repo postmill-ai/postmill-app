@@ -188,6 +188,7 @@ export interface DesignerState {
   batchName: string | null;
   designName: string;
   designFolder: { id: string; name: string } | null;
+  isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
@@ -301,6 +302,7 @@ export interface DesignerActions {
   setCharacterReferences: (references: DesignerDoc['characterReferences']) => void;
   setBrandProfileId: (brandProfileId: string | null) => void;
   setDesignName: (name: string) => void;
+  renameDesign: (name: string) => void;
   setDesignFolder: (folder: { id: string; name: string } | null) => void;
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
@@ -431,7 +433,7 @@ export interface DesignerActions {
     name: string,
     templateId?: string | null,
     batch?: { id: string; name: string } | null,
-    metadata?: { folder?: { id: string; name: string } | null; updatedAt?: string },
+    metadata?: { folder?: { id: string; name: string } | null; updatedAt?: string; isUserNamed?: boolean },
   ) => void;
   // video mode
   addTrack: (outputIndex: number, type: VideoTrack['type']) => void;
@@ -713,6 +715,7 @@ export const createDesignerStore = (
       batchId: null, batchName: null,
       designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
       designFolder: null,
+      isUserNamed: false,
       isDirty: false, isSaving: false, lastSaved: null,
       previewRevision: 0,
       isPreviewing: false,
@@ -794,6 +797,7 @@ export const createDesignerStore = (
         get().pushHistory('Edit character references');
       },
       setDesignName: (name) => mutate({ designName: name, isDirty: true }),
+      renameDesign: (name) => mutate({ designName: name, isUserNamed: true, isDirty: true }),
       setDesignFolder: (folder) => mutate({ designFolder: folder }),
       setDesignId: (id) => mutate({ designId: id }),
       setTemplateId: (id) => mutate({ templateId: id }),
@@ -2180,7 +2184,7 @@ export const createDesignerStore = (
           history: [newDoc], historyLabels: ['New'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2206,6 +2210,7 @@ export const createDesignerStore = (
           templateId, designTemplateId: templateId,
           batchId: batch?.id || null, batchName: batch?.name || null,
           designFolder: metadata?.folder || null,
+          isUserNamed: metadata?.isUserNamed ?? false,
           lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset

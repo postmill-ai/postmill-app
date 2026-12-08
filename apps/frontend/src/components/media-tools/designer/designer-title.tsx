@@ -141,7 +141,7 @@ export const DesignerTitle: FC<{
           </span>
           <input
             value={designName}
-            onChange={(event) => store.getState().setDesignName(event.target.value)}
+            onChange={(event) => store.getState().renameDesign(event.target.value)}
             aria-label={t('design_name_label', 'Design name')}
             spellCheck={false}
             autoComplete="off"

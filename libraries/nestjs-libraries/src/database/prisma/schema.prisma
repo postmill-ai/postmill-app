@@ -1928,6 +1928,7 @@ model Design {
   campaignId      String?
   batchId         String?
   folderId        String?
+  isUserNamed     Boolean       @default(false)
   deletedAt       DateTime?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt

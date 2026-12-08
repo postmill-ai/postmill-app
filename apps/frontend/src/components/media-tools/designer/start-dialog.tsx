@@ -125,6 +125,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
       store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
         folder: full.folder,
         updatedAt: full.updatedAt,
+        isUserNamed: full.isUserNamed,
       });
       onImportSuccess(full.id);
       onDone();
@@ -140,6 +141,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
       folder: full.folder,
       updatedAt: full.updatedAt,
+      isUserNamed: full.isUserNamed,
     });
     onImportSuccess(full.id);
     onDone();
@@ -179,6 +181,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
           folder: data.folder,
           updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
         });
         onImportSuccess(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');

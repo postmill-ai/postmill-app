@@ -205,7 +205,7 @@ Designs use the org's existing `FileFolder` tree through nullable `Design.folder
 ownership through `FileService`, do not touch the document or clear share approval, and autosave omits `folderId`.
 Folder deletion counts live designs as contents; forced deletion unfiles them. `designFolder` and `lastSaved` are
 editor metadata, never document/history data. Loaded designs derive `lastSaved` from `updatedAt`, while successful
-writes use `markSaved()`. Blank-design retention is name-independent so generated titles do not bypass cleanup.
+writes use `markSaved()`. Blank-design retention relies on the `Design.isUserNamed` flag and `isBlankDoc`, so generated default titles are still swept while user-named or background-only designs are preserved.
 
 ## Designer: four renderers, one document
 
