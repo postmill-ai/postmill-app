@@ -72,6 +72,7 @@ export default defineConfig({
       'src/components/layout/use-preferred-language-sync.spec.{ts,tsx}',
       'src/components/layout/prompt-modal.spec.{ts,tsx}',
       'src/components/layout/copilot.provider.spec.{ts,tsx}',
+      'src/components/layout/chunk-error-recovery.spec.{ts,tsx}',
       'src/app/(app)/integrations/social/meta/meta-callbacks.route.spec.{ts,tsx}',
       'src/components/notifications/*.spec.{ts,tsx}',
       'src/components/settings/roles/**/*.spec.{ts,tsx}',
