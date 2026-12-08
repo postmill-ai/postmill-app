@@ -967,9 +967,9 @@ export class PaymentsService {
     for (const sub of expired) {
       const org = sub.organization;
       // Stamp the check first so a row that can never be torn down (no
-      // paymentId, a provider whose keys were removed, a vendor outage) ages
-      // out of the recheck window instead of pinning the oldest-200 cap and
-      // starving newer expired rows.
+      // paymentId, a provider whose keys were removed, a vendor outage) sorts
+      // behind never-checked rows and rotates through the oldest-200 cap
+      // instead of pinning it and starving newer expired rows.
       try {
         await this._subscriptionService.markExpiryChecked(sub.organizationId, now);
       } catch (err) {
