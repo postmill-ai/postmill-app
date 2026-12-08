@@ -5435,5 +5435,10 @@
   "sell_job_error_unknown": "Die Prüfung der Einreichungsbereitschaft hat ein Problem gemeldet. Versuchen Sie es erneut und bitten Sie einen Administrator, das Hintergrund-Jobsystem zu prüfen, wenn sich das wiederholt.",
   "sell_mode_image": "Bilddesign",
   "sell_mode_video": "Videodesign",
-  "sell_status_unknown": "Unbekannter Status"
+  "sell_status_unknown": "Unbekannter Status",
+  "designer": "Designer",
+  "new_design_aria": "Neues Design",
+  "channels_load_failed": "Kanaldaten konnten nicht geladen werden",
+  "channels_no_data": "Keine Kanaldaten verfügbar",
+  "view_channel": "{{name}} ansehen"
 }

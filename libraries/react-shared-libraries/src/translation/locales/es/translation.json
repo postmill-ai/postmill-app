@@ -5435,5 +5435,10 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "designer": "Diseñador",
+  "new_design_aria": "Nuevo diseño",
+  "channels_load_failed": "No se pudieron cargar los datos del canal",
+  "channels_no_data": "No hay datos del canal disponibles",
+  "view_channel": "Ver {{name}}"
 }

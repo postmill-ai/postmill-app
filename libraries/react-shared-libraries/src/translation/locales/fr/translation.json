@@ -5435,5 +5435,10 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "designer": "Designer",
+  "new_design_aria": "Nouveau design",
+  "channels_load_failed": "Échec du chargement des données du canal",
+  "channels_no_data": "Aucune donnée de canal disponible",
+  "view_channel": "Afficher {{name}}"
 }
