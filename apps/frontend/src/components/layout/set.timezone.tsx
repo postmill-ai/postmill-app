@@ -18,6 +18,10 @@ export const getTimezone = () => {
 };
 
 export const newDayjs = (config?: ConfigType) => {
+  // Zone-less ISO strings (a date, or a date and time with "T" or a space) are
+  // wall times in the user's timezone, so parse them there; reading them in the
+  // browser's timezone shifts the time (and the day) when the two differ.
+  // Strings with "Z" or an offset are instants and keep their meaning.
   const isWallTime =
     typeof config === 'string' &&
     /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.test(
