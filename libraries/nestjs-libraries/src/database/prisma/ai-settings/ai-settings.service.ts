@@ -10,10 +10,8 @@ import { validateBrandProfileData } from './brand-profile.schema';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import timezone from 'dayjs/plugin/timezone';
 
 dayjs.extend(utc);
-dayjs.extend(timezone);
 
 export interface OrgAiBudget {
   monthlyCap: number | null;
@@ -271,14 +269,8 @@ export class AiSettingsService {
     return toOrgAiBudget(await this._repository.updateOrgBudget(organizationId, data));
   }
 
-  async getUsageSummary(organizationId: string, timezone = 'UTC') {
-    const instant = dayjs();
-    let now: dayjs.Dayjs;
-    try {
-      now = instant.tz(timezone || 'UTC');
-    } catch {
-      now = instant.tz('UTC');
-    }
+  async getUsageSummary(organizationId: string) {
+    const now = dayjs.utc();
     const startOfMonth = now.startOf('month').toDate();
     const startOfDay = now.startOf('day').toDate();
 

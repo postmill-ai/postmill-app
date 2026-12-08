@@ -532,43 +532,27 @@ describe('AiSettingsService', () => {
       expect(result.byProvider.reduce((sum, row) => sum + row.monthlySpendUsd, 0)).toBe(result.monthlySpendUsd);
     });
 
-    it('uses the same organization-timezone boundaries before and after month reset', async () => {
+    it('computes the month and day windows in UTC like the budget guard', async () => {
       mockRepo.getSpendSummary.mockResolvedValue([]);
       mockRepo.getOrgProviderConfigs.mockResolvedValue([]);
       mockRepo.getOrgBudget.mockResolvedValue(null);
       vi.useFakeTimers();
 
-      vi.setSystemTime(new Date('2026-03-01T07:30:00.000Z'));
-      await service.getUsageSummary('org1', 'America/Los_Angeles');
+      vi.setSystemTime(new Date('2026-12-01T03:00:00.000Z'));
+      await service.getUsageSummary('org1');
       expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
         undefined,
-        new Date('2026-02-01T08:00:00.000Z'),
-        new Date('2026-02-28T08:00:00.000Z'),
+        new Date('2026-12-01T00:00:00.000Z'),
+        new Date('2026-12-01T00:00:00.000Z'),
       ]);
 
       mockRepo.getSpendSummary.mockClear();
-      vi.setSystemTime(new Date('2026-03-01T08:30:00.000Z'));
-      await service.getUsageSummary('org1', 'America/Los_Angeles');
+      vi.setSystemTime(new Date('2026-11-30T23:30:00.000Z'));
+      await service.getUsageSummary('org1');
       expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
         undefined,
-        new Date('2026-03-01T08:00:00.000Z'),
-        new Date('2026-03-01T08:00:00.000Z'),
-      ]);
-    });
-
-    it('falls back to UTC for missing or invalid timezones', async () => {
-      mockRepo.getSpendSummary.mockResolvedValue([]);
-      mockRepo.getOrgProviderConfigs.mockResolvedValue([]);
-      mockRepo.getOrgBudget.mockResolvedValue(null);
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date('2026-03-01T00:30:00.000Z'));
-
-      await service.getUsageSummary('org1', 'not/a-timezone');
-
-      expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
-        undefined,
-        new Date('2026-03-01T00:00:00.000Z'),
-        new Date('2026-03-01T00:00:00.000Z'),
+        new Date('2026-11-01T00:00:00.000Z'),
+        new Date('2026-11-30T00:00:00.000Z'),
       ]);
     });
   });

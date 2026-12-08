@@ -269,14 +269,8 @@ export class AiUserController {
 
   @Get('/usage')
   @Throttle({ default: { limit: 30, ttl: 60000 } })
-  async getUsage(
-    @GetOrgFromRequest() org: Organization,
-    @GetUserFromRequest() user: User,
-  ) {
-    return this._aiSettingsService.getUsageSummary(
-      org.id,
-      (user as any).profile?.timezone,
-    );
+  async getUsage(@GetOrgFromRequest() org: Organization) {
+    return this._aiSettingsService.getUsageSummary(org.id);
   }
 
   @Get('/media-providers')
