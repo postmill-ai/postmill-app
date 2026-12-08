@@ -813,6 +813,7 @@
   "billing_downgrade_on": "التخفيض إلى خطة أقل في {{date}}",
   "billing_enter_your_code": "أدخل رمزك",
   "billing_grow_fast_with_postmill_play_video": "انمُ بسرعة مع Postmill (شاهد الفيديو)",
+  "billing_contact_question": "هل لديك أسئلة حول فاتورتك؟ راسل {{email}} عبر البريد الإلكتروني",
   "billing_manage_subscription_and_plan": "إدارة اشتراكك وخطتك",
   "billing_payment_method_required": "طريقة الدفع مطلوبة",
   "billing_postmill_tutorial": "دليل استخدام Postmill",

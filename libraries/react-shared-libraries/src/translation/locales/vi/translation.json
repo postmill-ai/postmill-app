@@ -813,6 +813,7 @@
   "billing_downgrade_on": "Hạ cấp vào {{date}}",
   "billing_enter_your_code": "Nhập mã của bạn",
   "billing_grow_fast_with_postmill_play_video": "Phát triển nhanh với Postmill (Xem video)",
+  "billing_contact_question": "Bạn có thắc mắc về hóa đơn? Gửi email đến {{email}}",
   "billing_manage_subscription_and_plan": "Quản lý gói đăng ký và gói dịch vụ của bạn",
   "billing_payment_method_required": "Yêu cầu phương thức thanh toán",
   "billing_postmill_tutorial": "Hướng dẫn sử dụng Postmill",

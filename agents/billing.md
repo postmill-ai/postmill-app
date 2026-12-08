@@ -26,7 +26,10 @@ Stripe adapter.
   `billingEnabled` plus `payments = { provider, checkoutMode, publicKey, displayName }` (the
   default web provider's public bits) into `VariableContext`
   (`libraries/react-shared-libraries/src/helpers/variable.context.tsx`), consumed as
-  `useVariables().billingEnabled` / `.payments`. The settings nav gates the subscription
+  `useVariables().billingEnabled` / `.payments`. The optional public
+  `BILLING_CONTACT_EMAIL` follows the same path as `billingContactEmail`; the shared
+  `BillingContact` component shows its translated `mailto:` line below the plan areas on both
+  billing pages only when an address is configured. The settings nav gates the subscription
   section on `billingEnabled && isGeneral` (`components/settings/settings-nav.config.tsx`).
 - Which provider serves web checkout: `PAYMENTS_PROVIDER` (see `agents/providers/payments.md`).
 

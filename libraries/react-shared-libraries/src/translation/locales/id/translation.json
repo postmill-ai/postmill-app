@@ -813,6 +813,7 @@
   "billing_downgrade_on": "Turun paket pada {{date}}",
   "billing_enter_your_code": "Masukkan kode Anda",
   "billing_grow_fast_with_postmill_play_video": "Tumbuh cepat dengan Postmill (putar videonya)",
+  "billing_contact_question": "Ada pertanyaan tentang tagihan Anda? Kirim email ke {{email}}",
   "billing_manage_subscription_and_plan": "Kelola langganan dan paket Anda",
   "billing_payment_method_required": "Metode pembayaran diperlukan",
   "billing_postmill_tutorial": "Tutorial Postmill",

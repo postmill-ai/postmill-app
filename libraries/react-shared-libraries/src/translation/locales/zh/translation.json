@@ -813,6 +813,7 @@
   "billing_downgrade_on": "将于 {{date}} 降级",
   "billing_enter_your_code": "输入您的代码",
   "billing_grow_fast_with_postmill_play_video": "借助 Postmill 快速成长（播放视频）",
+  "billing_contact_question": "对账单有疑问吗？请发送电子邮件至 {{email}}",
   "billing_manage_subscription_and_plan": "管理您的订阅和套餐",
   "billing_payment_method_required": "需要付款方式",
   "billing_postmill_tutorial": "Postmill 教程",

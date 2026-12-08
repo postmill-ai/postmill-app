@@ -81,6 +81,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           backendUrl={process.env.NEXT_PUBLIC_BACKEND_URL!}
           payments={paymentsVars.payments}
           billingEnabled={paymentsVars.billingEnabled}
+          billingContactEmail={paymentsVars.billingContactEmail}
           discordUrl={process.env.NEXT_PUBLIC_DISCORD_SUPPORT!}
           frontEndUrl={process.env.FRONTEND_URL!}
           isGeneral={!!process.env.IS_GENERAL}
