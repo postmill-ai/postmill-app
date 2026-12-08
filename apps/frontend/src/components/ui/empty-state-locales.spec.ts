@@ -23,6 +23,9 @@ const requiredKeys = [
   'analytics_posts_empty_description',
   'shortlinks_no_filtered_results',
   'shortlinks_empty_description',
+  'shortlinks_no_stats_description',
+  'no_links_yet',
+  'no_stats_for_provider',
   'set_up_short_links',
   'create_post_with_link',
   'watchlist_empty_title',
@@ -64,6 +67,13 @@ describe('onboarding empty-state locale catalogs', () => {
     expect(catalog.clear_filters).toBe('Clear filters');
     expect(catalog.shortlinks_empty_description).toBe(
       'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.'
+    );
+    expect(catalog.shortlinks_no_stats_description).toBe(
+      'Short links still replace long URLs in your posts. They are created when you post a link.'
+    );
+    expect(catalog.no_links_yet).toBe('No short links have been created yet.');
+    expect(catalog.no_stats_for_provider).toBe(
+      "Your active short-link provider doesn't expose click analytics."
     );
   });
 });

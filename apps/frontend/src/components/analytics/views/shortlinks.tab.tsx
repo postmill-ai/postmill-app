@@ -88,7 +88,9 @@ export const ShortlinksTab = ({ from, to, filtered, onClearFilters }: Shortlinks
         : t('no_stats_for_provider', 'Your active short-link provider doesn\'t expose click analytics.');
     const description = filtered
       ? t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')
-      : t('shortlinks_empty_description', 'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.');
+      : activeProviderHasStats
+        ? t('shortlinks_empty_description', 'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.')
+        : t('shortlinks_no_stats_description', 'Short links still replace long URLs in your posts. They are created when you post a link.');
     let action: React.ReactNode;
 
     if (filtered && onClearFilters) {
