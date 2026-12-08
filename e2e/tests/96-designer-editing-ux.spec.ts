@@ -1676,8 +1676,14 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
   await page.getByRole('region', { name: 'Brand', exact: true })
     .getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
-  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
+  const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
+  await moreMenus.click();
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
+  // The overflow sheet sits over the inline menus, so the pointer crosses one
+  // on its way to an item. That must not switch the open menu and unmount the
+  // sheet before the click lands (KAN-301).
+  await page.getByRole('menuitem', { name: 'Insert', exact: true }).hover();
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();

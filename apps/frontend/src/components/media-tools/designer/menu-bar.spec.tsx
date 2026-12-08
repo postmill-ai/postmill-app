@@ -71,6 +71,33 @@ describe('MenuBar', () => {
     expect(item.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('keeps the mobile overflow open when the pointer crosses a top-level menu', () => {
+    const layersRun = vi.fn();
+    const actions: DesignerAction[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `insert-${index}`,
+        label: `Insert action ${index}`,
+        menu: 'insert' as const,
+        run: vi.fn(),
+      })),
+      { id: 'layers', label: 'Layers', menu: 'tools' as const, run: layersRun },
+    ];
+    render(<MenuBar actions={actions} visibleOnMobile={0} />);
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'More menus' }));
+    // The overflow sits over the inline menus, so moving the pointer to one of
+    // its items passes over a top-level trigger — the exact path that used to
+    // close the sheet before the click landed.
+    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Insert' }));
+    expect(
+      screen.getByRole('menuitem', { name: 'More menus' }).getAttribute('aria-expanded')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Layers', exact: true }));
+    expect(layersRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menuitem', { name: 'Layers', exact: true })).toBeNull();
+  });
+
   it('keeps a tall submenu inside a short viewport', () => {
     const box = (left: number, top: number, width: number, height: number): DOMRect => ({
       left,
