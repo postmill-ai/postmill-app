@@ -834,6 +834,32 @@ describe('1.2 — changePostStatus approval gate', () => {
     // 4.4a — org id is now threaded through the publish-path mutators
     expect(postRepository.changeState).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
   });
+
+  it('logs and resolves when restarting the workflow fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      integration: { providerIdentifier: 'x' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).resolves.toEqual({
+      id: 'p1',
+      state: 'QUEUE',
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to re-emit post/publish after status change for post p1'
+      ),
+      PostsService.name
+    );
+  });
 });
 
 describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
@@ -1119,6 +1145,30 @@ describe('4.1b — changeDate guards', () => {
 
     expect(postRepository.changeDate).toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('logs and resolves when restarting the workflow fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'x' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).resolves.toEqual({ date: '2030-01-01' });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to re-emit post/publish for rescheduled post p1'
+      ),
+      PostsService.name
+    );
   });
 });
 

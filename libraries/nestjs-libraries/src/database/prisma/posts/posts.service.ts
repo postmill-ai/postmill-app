@@ -1449,7 +1449,14 @@ export class PostsService {
         state,
         getPostById.integration.providerVersion ?? undefined
       );
-    } catch (err) {}
+    } catch (err) {
+      Logger.warn(
+        `Failed to re-emit post/publish after status change for post ${id}: ${
+          (err as Error)?.message
+        }`,
+        PostsService.name
+      );
+    }
 
     return { id, state };
   }
@@ -1638,7 +1645,14 @@ export class PostsService {
           getPostById.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
           getPostById.integration.providerVersion ?? undefined
         );
-      } catch (err) {}
+      } catch (err) {
+        Logger.warn(
+          `Failed to re-emit post/publish for rescheduled post ${id}: ${
+            (err as Error)?.message
+          }`,
+          PostsService.name
+        );
+      }
     }
 
     return newDate;
