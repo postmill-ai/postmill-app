@@ -5435,5 +5435,13 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "designer_preflight_safe_zone": "O texto se sobrepõe a {{zone}} em {{target}}",
+  "designer_preflight_low_contrast": "Contraste baixo ({{ratio}}:1) em {{target}}",
+  "designer_preflight_missing_media": "A origem da mídia está ausente em {{target}}",
+  "designer_preflight_unassessed_contrast_image": "O contraste precisa de revisão visual sobre uma imagem em {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "O contraste precisa de revisão visual sobre um gradiente em {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "O contraste precisa de revisão visual para texto rico em {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Não foi possível medir o ajuste do texto em {{target}}",
+  "designer_preflight_unassessed_geometry": "Não foi possível avaliar a geometria da zona segura em {{target}}"
 }

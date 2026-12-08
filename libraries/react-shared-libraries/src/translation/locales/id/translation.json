@@ -5434,5 +5434,13 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "designer_preflight_safe_zone": "Teks tumpang tindih dengan {{zone}} pada {{target}}",
+  "designer_preflight_low_contrast": "Kontras rendah ({{ratio}}:1) pada {{target}}",
+  "designer_preflight_missing_media": "Sumber media tidak ditemukan pada {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Kontras perlu ditinjau secara visual di atas gambar pada {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Kontras perlu ditinjau secara visual di atas gradien pada {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Kontras perlu ditinjau secara visual untuk teks kaya pada {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Kesesuaian teks tidak dapat diukur pada {{target}}",
+  "designer_preflight_unassessed_geometry": "Geometri zona aman tidak dapat dinilai pada {{target}}"
 }

@@ -5435,5 +5435,13 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "designer_preflight_safe_zone": "Văn bản chồng lấn với {{zone}} trên {{target}}",
+  "designer_preflight_low_contrast": "Độ tương phản thấp ({{ratio}}:1) trên {{target}}",
+  "designer_preflight_missing_media": "Thiếu nguồn phương tiện trên {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Độ tương phản cần được xem xét trực quan trên hình ảnh trên {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Độ tương phản cần được xem xét trực quan trên gradient trên {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Độ tương phản cần được xem xét trực quan cho văn bản định dạng trên {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Không thể đo độ vừa vặn của văn bản trên {{target}}",
+  "designer_preflight_unassessed_geometry": "Không thể đánh giá hình học vùng an toàn trên {{target}}"
 }

@@ -5480,5 +5480,13 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "designer_preflight_safe_zone": "Tekst nakłada się na {{zone}} w {{target}}",
+  "designer_preflight_low_contrast": "Niski kontrast ({{ratio}}:1) w {{target}}",
+  "designer_preflight_missing_media": "Brak źródła multimediów w {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Kontrast wymaga sprawdzenia wizualnego na obrazie w {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Kontrast wymaga sprawdzenia wizualnego na gradiencie w {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Kontrast wymaga sprawdzenia wizualnego dla tekstu sformatowanego w {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Nie udało się zmierzyć dopasowania tekstu w {{target}}",
+  "designer_preflight_unassessed_geometry": "Nie udało się ocenić geometrii strefy bezpiecznej w {{target}}"
 }

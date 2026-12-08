@@ -5435,5 +5435,13 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "designer_preflight_safe_zone": "El texto se superpone a {{zone}} en {{target}}",
+  "designer_preflight_low_contrast": "Contraste bajo ({{ratio}}:1) en {{target}}",
+  "designer_preflight_missing_media": "Falta el origen del contenido multimedia en {{target}}",
+  "designer_preflight_unassessed_contrast_image": "El contraste necesita revisión visual sobre una imagen en {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "El contraste necesita revisión visual sobre un degradado en {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "El contraste necesita revisión visual para texto enriquecido en {{target}}",
+  "designer_preflight_unassessed_text_measurement": "No se pudo medir el ajuste del texto en {{target}}",
+  "designer_preflight_unassessed_geometry": "No se pudo evaluar la geometría de la zona segura en {{target}}"
 }
