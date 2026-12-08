@@ -446,13 +446,34 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   paint/marquee through its normal end handler, then the container capture phase suspends new tool
   commits until every finger lifts. Do not add mouse-only Stage handlers or reintroduce a
   synthetic-mouse duplicate commit after a touch gesture.
-- **Rich-text paste normalizes CSS into the save contract.** The content-editable commit path stores
+- **Inspector formatting preserves the active rich-text selection.** While text is being edited, the
+  Text panel remembers the last non-empty contenteditable range only while focus stays in the editor or
+  Inspector; collapsing the range or moving outside clears it. A partial edit on otherwise flat text
+  creates rich runs instead of changing the element-wide style. When an Inspector edit changes the runs
+  mid-edit, the editing overlay rewrites its contenteditable DOM from the new runs and restores the
+  saved range, so typing after the Inspector edit still commits the styled runs. If uncommitted typing
+  has diverged the editor text from the store text, the typed characters win: the overlay applies only
+  the style delta between the previous and new runs — mapped across the divergence — so typed
+  characters survive and pick up the style only when the selection visually covered them. The overlay
+  sets the editor's initial `innerHTML` imperatively — React-owned `dangerouslySetInnerHTML`
+  re-applies on every rerender and would wipe typing. The content-editable commit path stores
   only the primary font family from every quoted or unquoted stack (or inherits the element font),
   accepts only bounded pixel font sizes, and drops oversized run colors. Bounds come from
   `designer-doc.limits.ts` (`MAX_FONT_FAMILY_LEN`, `MAX_COLOR_LEN`, `MAX_RICH_TEXT_RUNS`), never local literals.
   Combined text is capped at `MAX_TEXT_LEN` with a visible toaster warning; runs beyond `MAX_RICH_TEXT_RUNS`
   are coalesced into the final run with a formatting-simplification warning so text is not lost.
   Enter-to-edit prevents the key's default action so selection/focus cannot replace the text with a newline.
+- **Selection offsets live in serialized text space.** Offsets the Text panel measures inside the
+  contenteditable editor count every text node character, one per `<br>`, and one `'\n'` before a
+  `div`/`p` block's content when something precedes it on the same line — exactly the text
+  `serializeNode` commits, because `applyStyleToRuns` slices run text in that space. A block always
+  ends its line, so a sibling after one starts on a new line even when the block is empty; Chrome's
+  trailing placeholder `<br>` is that empty line, not an extra break. The counting rule is shared in
+  `text-serialization.ts` so offsets and the commit serializer cannot drift.
+  Measuring with `Range.toString()` instead skips `<br>`s and block newlines and styles the wrong
+  slice of multi-line text. While an edit is in progress the editor text can also diverge from the
+  store run text (typing commits on blur); offsets are mapped across that divergence
+  (`text-run-map.ts`, common prefix/suffix) before they touch runs.
   Ordinary content-editable commits change only text/rich runs and retain the existing box's shrink-to-fit
   behavior. `measure-text.ts` owns growth for the explicit Inspector Size control: height grows for wrapping,
   width only for one unwrapped overflow word, growth never shrinks a manual box, and output bounds and
