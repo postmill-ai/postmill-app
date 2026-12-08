@@ -18,13 +18,27 @@ export const getTimezone = () => {
 };
 
 export const newDayjs = (config?: ConfigType) => {
+  const timezoneName = getTimezone();
+
   // A bare date-only string (YYYY-MM-DD) denotes a calendar date, so parse it as
   // midnight in the user's timezone — not the runtime's local time, which would
   // shift the day (and every hour column) when the two timezones differ.
-  const d =
-    typeof config === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(config)
-      ? dayjs.tz(config, getTimezone())
-      : dayjs(config).tz(getTimezone());
+  if (typeof config === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(config)) {
+    const calendarDate = dayjs.tz(config, timezoneName);
+    (calendarDate as any).local = () => calendarDate;
+    return calendarDate;
+  }
+
+  const plain = dayjs(config);
+  const zoned = plain.tz(timezoneName);
+
+  // dayjs's tz() re-derives the offset by formatting a locale string and parsing
+  // it back in the runtime zone. For an instant inside the repeated wall hour of
+  // a fall-back day, when the runtime zone already is the target zone, that parse
+  // picks the other offset: the result is shifted an hour and reports an
+  // impossible offset such as -09:00. There the runtime wall clock already is the
+  // target wall clock, so keep the untouched value.
+  const d = zoned.valueOf() === plain.valueOf() ? zoned : plain;
   (d as any).local = () => d;
   return d;
 };

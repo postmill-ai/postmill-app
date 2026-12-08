@@ -1,0 +1,59 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { newDayjs } from './set.timezone';
+
+const originalTz = process.env.TZ;
+
+// The dayjs timezone plugin reads the runtime zone, so these specs have to move
+// the host into the calendar zone to reproduce the repeated-hour bug.
+const useZones = (runtime: string, calendar: string) => {
+  process.env.TZ = runtime;
+  vi.stubGlobal('localStorage', { getItem: () => calendar });
+};
+
+describe('newDayjs', () => {
+  afterEach(() => {
+    process.env.TZ = originalTz;
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the instant and wall time inside the repeated hour', () => {
+    useZones('America/Los_Angeles', 'America/Los_Angeles');
+
+    // 01:30 PST is the second 01:00 on 1 November 2026.
+    const iso = '2026-11-01T09:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-11-01T01:30');
+  });
+
+  it('keeps the first occurrence of the repeated hour too', () => {
+    useZones('America/Los_Angeles', 'America/Los_Angeles');
+
+    // 01:30 PDT is the first 01:00 on 1 November 2026.
+    const iso = '2026-11-01T08:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-11-01T01:30');
+  });
+
+  it('keeps the instant when the zones differ', () => {
+    useZones('UTC', 'Asia/Manila');
+
+    const iso = '2026-11-01T09:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('HH:mm')).toBe('17:30');
+  });
+
+  it('still parses a date-only string as calendar midnight', () => {
+    useZones('UTC', 'America/Los_Angeles');
+
+    const date = newDayjs('2026-03-08');
+
+    expect(date.toISOString()).toBe('2026-03-08T08:00:00.000Z');
+    expect(date.format('YYYY-MM-DD')).toBe('2026-03-08');
+  });
+});
