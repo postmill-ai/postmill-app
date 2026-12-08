@@ -88,12 +88,14 @@ export const GradientEditor: FC<{
     }
     const before = [...sorted].reverse().find((s) => s.offset <= at) || sorted[0];
     patch({ stops: [...stops, { offset: at, color: before.color }] });
+    onCommit?.();
   };
 
   const removeStop = (index: number) => {
     // Two is the floor: one stop is a flat fill wearing a gradient's clothes.
     if (stops.length <= 2) return;
     patch({ stops: stops.filter((_, i) => i !== index) });
+    onCommit?.();
   };
 
   const offsetFromEvent = (clientX: number): number => {

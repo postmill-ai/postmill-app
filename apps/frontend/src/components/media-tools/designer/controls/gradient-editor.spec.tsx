@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GradientEditor } from './gradient-editor';
 
@@ -69,6 +69,46 @@ describe('GradientEditor drag commits', () => {
       fireEvent.pointerUp(stopEl(0), { pointerId: 1 });
     });
 
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
+});
+
+describe('GradientEditor add/remove commits', () => {
+  it('commits exactly once when a stop is added', () => {
+    const { onChange, onCommit } = renderEditor();
+
+    act(() => {
+      fireEvent.click(screen.getByText('Add stop'));
+    });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
+
+  it('commits exactly once when a stop is double-clicked away', () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <GradientEditor
+        value={{
+          type: 'linear',
+          angle: 0,
+          stops: [
+            { offset: 0, color: '#112233' },
+            { offset: 0.5, color: '#445566' },
+            { offset: 1, color: '#FFFFFF' },
+          ],
+        }}
+        onChange={onChange}
+        onCommit={onCommit}
+      />
+    );
+
+    act(() => {
+      fireEvent.dblClick(stopEl(1));
+    });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenCalledOnce();
   });
 });
