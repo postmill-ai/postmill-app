@@ -574,6 +574,16 @@ async function editText(page: Page) {
   await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 }
 
+async function selectDesignFormat(page: Page, id: string) {
+  const tab = page.locator(`[data-format-select="${id}"]`);
+  // The format tabs can re-render while the design finishes loading, which can
+  // swallow a single click. Retry until the selection is actually reflected.
+  await expect(async () => {
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current', 'true');
+  }).toPass({ timeout: 15_000 });
+}
+
 async function selectBodyCopy(page: Page) {
   await page.getByRole('tab', { name: 'Layers', exact: true }).click();
   const row = page.locator('[data-element-id="body-copy"]');
@@ -598,7 +608,9 @@ async function editBodyCopyWithPointer(page: Page) {
   const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
   const outputX = (box.width - 400 * scale) / 2;
   const outputY = (box.height - 400 * scale) / 2;
-  await stage.click({ position: { x: outputX + 10 * scale, y: outputY + 390 * scale } });
+  // Deselect on blank canvas. Use the bottom-right corner because the zoom
+  // controls sit at the bottom-start and the selection toolbar at the top.
+  await stage.click({ position: { x: outputX + 390 * scale, y: outputY + 390 * scale } });
   await stage.dblclick({ position: { x: outputX + 230 * scale, y: outputY + 50 * scale } });
   await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 }
@@ -1033,7 +1045,7 @@ test('shape insertion stays on an independent format through save, reload, and e
     expect(doc.outputs[0].contentLinkGroup).not.toBe(doc.outputs[1].contentLinkGroup);
   };
   await openDesigner(page);
-  await page.locator('[data-format-select="independent-output"]').click();
+  await selectDesignFormat(page, 'independent-output');
 
   const stage = page.locator('.konva-stage').first();
   // The canvas menu opens only on the bare stage: right of the 20px ruler,
@@ -1048,7 +1060,7 @@ test('shape insertion stays on an independent format through save, reload, and e
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
   await expect(page.locator('.konva-stage').first()).toBeVisible();
-  await page.locator('[data-format-select="independent-output"]').click();
+  await selectDesignFormat(page, 'independent-output');
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Save to Files' }).click();
   await page.getByRole('button', { name: 'Next: Choose Folder' }).click();
@@ -1172,8 +1184,10 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   const right = Math.max(...leaves.map((child: any) => child.x + child.width));
   const top = Math.min(...leaves.map((child: any) => child.y));
   const bottom = Math.max(...leaves.map((child: any) => child.y + child.height));
-  expect((left + right) / 2).toBeCloseTo(200, 0);
-  expect((top + bottom) / 2).toBeCloseTo(200, 0);
+  // Paste lands at the pointer, but browser pointer events report whole client
+  // pixels: allow one screen pixel in document units at the current zoom.
+  expect(Math.abs((left + right) / 2 - 200)).toBeLessThanOrEqual(1 / zoom);
+  expect(Math.abs((top + bottom) / 2 - 200)).toBeLessThanOrEqual(1 / zoom);
   expect(pasted.find((child: any) => child.type === 'image')).toMatchObject({
     crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
     focalPoint: { x: 0.25, y: 0.75 }, rotation: 8,
@@ -1582,13 +1596,17 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   await page.keyboard.press('Escape');
 
   const panel = page.locator('[data-workspace-panel="ai"]');
+  const zoomControls = page.getByRole('group', { name: 'Canvas zoom controls' });
   const dark = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const darkZoom = await zoomControls.evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.evaluate(() => {
     document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
     document.body.classList.add('light');
   });
   const light = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const lightZoom = await zoomControls.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(light).not.toBe(dark);
+  expect(lightZoom).not.toBe(darkZoom);
 
   await page.evaluate(() => { document.dir = 'rtl'; });
   const rtl = await panel.evaluate((element) => {
@@ -1600,10 +1618,124 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
   const expand = page.getByRole('button', { name: 'Expand properties panel', exact: true });
   await expect(expand).toHaveClass(/rounded-s-md/);
-  const arrowRotation = await expand.locator('span').evaluate((element) =>
+  await expect(expand).toContainText('Properties');
+  await expect(expand).toHaveAttribute('data-tooltip-content', 'Show properties');
+  const arrowRotation = await expand.locator('svg').evaluate((element) =>
     getComputedStyle(element).rotate
   );
   expect(arrowRotation).toBe('180deg');
+});
+
+test('canvas controls stay usable through workspace, viewport, and fullscreen changes', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openDesigner(page);
+
+  const canvas = page.getByRole('application', { name: 'Design canvas' });
+  const controls = page.getByRole('group', { name: 'Canvas zoom controls' });
+  const percentage = controls.locator('[aria-live="polite"]');
+  const output = state.doc.outputs[0];
+
+  const expectControlsInCanvas = async () => {
+    await expect(controls).toBeVisible();
+    const geometry = await controls.evaluate((element) => {
+      const toolbar = element.getBoundingClientRect();
+      const viewport = element.closest('[role="application"]')!.getBoundingClientRect();
+      const hit = document.elementFromPoint(toolbar.x + toolbar.width / 2, toolbar.y + toolbar.height / 2);
+      const ancestors: { className: string; left: number; scrollLeft: number }[] = [];
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        ancestors.push({
+          className: parent.className,
+          left: parent.getBoundingClientRect().left,
+          scrollLeft: parent.scrollLeft,
+        });
+      }
+      return {
+        inside: toolbar.left >= viewport.left && toolbar.bottom <= viewport.bottom,
+        startAnchored: Math.abs(toolbar.left - viewport.left - 12) < 2,
+        bottomAnchored: Math.abs(viewport.bottom - toolbar.bottom - 12) < 2,
+        hit: !!hit?.closest('[data-testid="canvas-zoom-controls"]'),
+        noScrolledAncestor: ancestors.every((ancestor) => ancestor.scrollLeft === 0),
+        diagnostics: {
+          toolbar: { x: toolbar.x, y: toolbar.y, width: toolbar.width, height: toolbar.height },
+          viewport: { x: viewport.left, width: viewport.width, scrollLeft: viewport.scrollLeft },
+          window: { width: window.innerWidth, scrollX: window.scrollX, direction: document.dir },
+          panel: document.querySelector('[data-workspace-panel]')?.getAttribute('data-workspace-panel'),
+          ancestors,
+          hit: hit?.outerHTML.slice(0, 300),
+        },
+      };
+    });
+    expect(geometry, JSON.stringify(geometry.diagnostics)).toMatchObject({
+      inside: true, startAnchored: true, bottomAnchored: true, hit: true, noScrolledAncestor: true,
+    });
+    expect(await canvas.evaluate((element) => element.closest('.overflow-y-auto')?.scrollLeft || 0)).toBe(0);
+  };
+
+  const expectFit = async () => {
+    await controls.getByRole('button', { name: 'Fit to screen', exact: true }).click();
+    const size = await canvas.evaluate((element) => ({ width: element.clientWidth, height: element.clientHeight }));
+    const zoom = Math.min(size.width / output.width, size.height / output.height) * 0.85;
+    await expect(percentage).toHaveText(`${Math.round(zoom * 100)}%`);
+  };
+
+  await expectControlsInCanvas();
+  await expectFit();
+  const fittedPercentage = await percentage.textContent();
+  await controls.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(percentage).not.toHaveText(fittedPercentage || '');
+  await expectFit();
+
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).hover();
+  await expect(page.locator('#tooltip')).toContainText('Full screen');
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Exit full screen', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expectControlsInCanvas();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Enter full screen', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /Save to Files/ })).toContainText('Export images or videos to your Files library');
+  await expect(page.getByRole('menuitem', { name: /Create Post/ })).toContainText('Export this design and start a new post');
+  await page.keyboard.press('Escape');
+
+  for (const width of [1440, 1280, 1100]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Enter full screen', exact: true })).toBeInViewport({ ratio: 1 });
+    for (const name of ['Inspector', 'Layers', 'Elements', 'Brand', 'AI']) {
+      await page.getByRole('tab', { name, exact: true }).evaluate((element: HTMLElement) => element.click());
+      await expect(page.locator(`[data-workspace-panel="${name.toLowerCase()}"]`)).toBeVisible();
+      await expectControlsInCanvas();
+    }
+    await expectFit();
+  }
+
+  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  const restore = page.getByRole('button', { name: 'Expand properties panel', exact: true });
+  await expect(restore).toContainText('Properties');
+  await expectControlsInCanvas();
+  await expectFit();
+  await restore.click();
+  await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.reload();
+  await expect(page.locator('[data-workspace-panel="ai"]')).toBeHidden();
+  await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
+  await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
+
+  await canvas.focus();
+  const beforeKeyboard = await percentage.textContent();
+  await page.keyboard.press('Control+=');
+  await expect(percentage).not.toHaveText(beforeKeyboard || '');
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Zoom Out/ }).click();
+  await expect(percentage).toHaveText(beforeKeyboard || '');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectControlsInCanvas();
+  await expect(page.getByRole('button', { name: 'Expand properties panel', exact: true })).toBeHidden();
 });
 
 test('Layers selection stays sticky and desktop workspace preferences survive reload', async ({ page }) => {

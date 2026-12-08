@@ -36,6 +36,7 @@ import { bakeElementTransform, buildResizePatch } from './transform-resize';
 import { useGeometryNonce } from './use-geometry-nonce';
 import { runGestureCommit } from './gesture-lifecycle';
 import { getTool, resolveToolShortcut } from './tools';
+import { fitCanvasToViewport } from './canvas-layout';
 import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { rectFromDrag, rectFromTap, isMeaningfulDraw, buildShapeElement, buildShapeClip } from './tool-draw';
 import { addText } from './add-text';
@@ -1649,14 +1650,13 @@ export const DesignerCanvas: FC<CanvasProps> = ({
 
   const fitToScreen = useCallback(() => {
     if (!stageSize.width || !stageSize.height) return;
-    const scaleX = stageSize.width / output.width;
-    const scaleY = stageSize.height / output.height;
-    const next = Math.min(scaleX, scaleY) * FIT_PADDING;
-    setZoom(next);
-    setViewport(
-      (stageSize.width - output.width * next) / 2,
-      (stageSize.height - output.height * next) / 2
+    const next = fitCanvasToViewport(
+      stageSize,
+      { width: output.width, height: output.height },
+      FIT_PADDING
     );
+    setZoom(next.zoom);
+    setViewport(next.x, next.y);
   }, [stageSize, output.width, output.height, setZoom, setViewport]);
 
   // Auto fit-to-screen once the stage is measured and whenever the doc's
@@ -2896,28 +2896,38 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         );
       })()}
 
-      <div className="absolute bottom-4 right-4 flex items-center gap-2 bg-newBgColorInner border border-studioBorder rounded-lg px-3 py-2 text-[12px] text-newTextColor/60">
+      <div
+        role="group"
+        aria-label={t('canvas_zoom_controls', 'Canvas zoom controls')}
+        data-testid="canvas-zoom-controls"
+        className="absolute bottom-3 start-3 z-10 flex items-center gap-1 rounded-lg border border-studioBorder bg-newBgColorInner px-2 py-1.5 text-[12px] text-textColor shadow-menu"
+      >
         <button
+          type="button"
           onClick={() => setZoom(zoom / 1.25)}
-          className="w-7 h-7 flex items-center justify-center rounded-sm hover:bg-studioBorder/30"
+          className="flex h-8 w-8 items-center justify-center rounded-sm text-[18px] hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           aria-label={t('zoom_out', 'Zoom out')}
         >
           −
         </button>
-        <span className="min-w-[40px] text-center">{Math.round(zoom * 100)}%</span>
+        <span aria-live="polite" aria-atomic="true" className="min-w-[48px] text-center tabular-nums">
+          {Math.round(zoom * 100)}%
+        </span>
         <button
+          type="button"
           onClick={() => setZoom(zoom * 1.25)}
-          className="w-7 h-7 flex items-center justify-center rounded-sm hover:bg-studioBorder/30"
+          className="flex h-8 w-8 items-center justify-center rounded-sm text-[18px] hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           aria-label={t('zoom_in', 'Zoom in')}
         >
           +
         </button>
         <button
+          type="button"
           onClick={fitToScreen}
-          className="w-7 h-7 flex items-center justify-center rounded-sm hover:bg-studioBorder/30 text-[10px]"
+          className="flex h-8 min-w-12 items-center justify-center rounded-sm px-2 font-medium hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           aria-label={t('fit_to_screen', 'Fit to screen')}
         >
-          ⊞
+          {t('fit', 'Fit')}
         </button>
       </div>
 

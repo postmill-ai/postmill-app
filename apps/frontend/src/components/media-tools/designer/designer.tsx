@@ -85,7 +85,7 @@ import { useBrandFonts } from './panels/use-brand-fonts';
 import { captureStageThumbnail } from './stage-thumbnail';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
-import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { DropdownArrowIcon, PanelRightOpenIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -1598,8 +1598,8 @@ const DesignerContent: FC<
   const mobileWorkspaceSheetOpen = !inspectorCollapsed || mobileToolsOpen || brandPanel.state.open;
 
   return (
-    <div className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
-      <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
+    <div className={`flex flex-col h-full w-full overflow-clip bg-newBgColorInner ${surface}`}>
+      <div className="flex flex-wrap items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
         <div className="flex items-center gap-2 shrink-0">
           <Logo size={26} className="" />
           {currentBatchId && (
@@ -1618,7 +1618,10 @@ const DesignerContent: FC<
           />
         </div>
 
-        <MenuBar actions={actions} />
+        <MenuBar
+          actions={actions}
+          className="min-[1026px]:max-[1560px]:order-3 min-[1026px]:max-[1560px]:w-full"
+        />
 
         <div className="mobile:hidden flex items-center text-[11px] min-w-0 shrink-0">
           {/* A smart-filter re-bake replays the whole stack and uploads; on a
@@ -1708,21 +1711,24 @@ const DesignerContent: FC<
             disabled={isSaving}
             className="px-3 py-1.5 rounded-md text-[12px] border border-studioBorder text-textColor hover:bg-boxHover disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             aria-label={translate('save_ctrl_s', 'Save (Ctrl+S)')}
+            data-tooltip-id="tooltip"
+            data-tooltip-content={translate('designer_save_description', 'Save changes to this design')}
           >
             {translate('save', 'Save')}
           </button>
           </div>
-          <FullscreenButton className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent shrink-0" />
+          <FullscreenButton className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border border-studioBorder text-textColor hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent" />
           <KebabMenu
             ariaLabel={translate('export', 'Export')}
             align="right"
-            triggerClassName={`px-4 py-1.5 rounded-md text-[12px] bg-designerAccent text-white hover:bg-designerAccent/80 font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white gap-1 ${
+            width={280}
+            triggerClassName={`px-3 py-1.5 rounded-md text-[12px] bg-designerAccent text-white hover:bg-designerAccent/80 font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white gap-2 ${
               isSaving ? 'opacity-50 pointer-events-none' : ''
             }`}
             trigger={
               <>
                 {translate('export', 'Export')}
-                <DropdownArrowIcon size={12} className="text-white" />
+                <DropdownArrowIcon size={16} className="text-white" />
               </>
             }
             items={[
@@ -1731,11 +1737,25 @@ const DesignerContent: FC<
                 onClick: () => openBulkCreate(),
               }] : []),
               {
-                label: translate('designer_save_to_files', 'Save to Files'),
+                label: (
+                  <span className="block">
+                    <span className="block">{translate('designer_save_to_files', 'Save to Files')}</span>
+                    <span className="mt-0.5 block text-[11px] leading-4 text-newTableText">
+                      {translate('designer_save_to_files_description', 'Export images or videos to your Files library')}
+                    </span>
+                  </span>
+                ),
                 onClick: handleSaveToFiles,
               },
               {
-                label: translate('designer_create_post', 'Create Post'),
+                label: (
+                  <span className="block">
+                    <span className="block">{translate('designer_create_post', 'Create Post')}</span>
+                    <span className="mt-0.5 block text-[11px] leading-4 text-newTableText">
+                      {translate('designer_create_post_description', 'Export this design and start a new post')}
+                    </span>
+                  </span>
+                ),
                 onClick: handleCreatePost,
               },
               ...((!permissions.isResolved || permissions.hasPermission('media', 'create')) ? [
@@ -1848,7 +1868,7 @@ const DesignerContent: FC<
           </FloatingPanel>
         )}
 
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto overflow-x-hidden">
           <div className={`relative flex-1 flex min-h-[240px] min-w-0 mobile:min-h-0 ${mobileWorkspaceSheetOpen ? 'mobile:grid mobile:flex-none mobile:grid-rows-[120px_auto] mobile:overflow-hidden' : 'mobile:flex-[1_0_auto]'}`}>
             <DesignerCanvas
               store={store}
@@ -1925,11 +1945,14 @@ const DesignerContent: FC<
             {inspectorCollapsed && (
               <button
                 onClick={() => openWorkspaceTab(workspaceTab)}
-                className="absolute end-0 top-2 z-20 px-1.5 py-3 rounded-s-md border border-e-0 border-studioBorder bg-newBgColorInner text-textColor/60 hover:text-textColor shadow-xl text-[14px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent focus-visible:ring-inset mobile:hidden"
+                className="absolute end-0 top-3 z-20 flex min-h-11 items-center gap-2 rounded-s-md border border-e-0 border-studioBorder bg-newBgColorInner px-3 py-2.5 text-[12px] font-medium text-textColor shadow-xl hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent focus-visible:ring-inset mobile:hidden"
                 title={translate('show_properties', 'Show properties')}
                 aria-label={translate('expand_properties_panel', 'Expand properties panel')}
+                data-tooltip-id="tooltip"
+                data-tooltip-content={translate('show_properties', 'Show properties')}
               >
-                <span className="inline-block rtl:rotate-180">‹</span>
+                <PanelRightOpenIcon size={18} aria-hidden="true" className="rtl:rotate-180" />
+                <span>{translate('properties', 'Properties')}</span>
               </button>
             )}
           </div>
