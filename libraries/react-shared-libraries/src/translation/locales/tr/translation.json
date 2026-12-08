@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "clipped": "Kırpıldı",
+  "expand": "Genişlet",
+  "collapse": "Daralt",
+  "hide_layer": "Katmanı gizle",
+  "show_layer": "Katmanı göster",
+  "unlock_layer": "Katman kilidini aç",
+  "lock_layer": "Katmanı kilitle",
+  "layer_effects": "Efektler",
+  "linked": "Bağlı",
+  "layers_panel_empty": "Bu çıktıda katman yok",
+  "designer_mask_disabled": "Maske devre dışı — etkinleştirmek için Shift+tıkla",
+  "designer_paint_mask": "Maskeyi boya — devre dışı bırakmak için Shift+tıkla",
+  "designer_move_panel": "{{title}} panelini taşı",
+  "designer_resize_panel": "{{title}} panelini yeniden boyutlandır"
 }

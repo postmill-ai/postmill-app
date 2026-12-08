@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "clipped": "Đã clip",
+  "expand": "Mở rộng",
+  "collapse": "Thu gọn",
+  "hide_layer": "Ẩn lớp",
+  "show_layer": "Hiện lớp",
+  "unlock_layer": "Mở khóa lớp",
+  "lock_layer": "Khóa lớp",
+  "layer_effects": "Hiệu ứng",
+  "linked": "Đã liên kết",
+  "layers_panel_empty": "Không có lớp nào trên đầu ra này",
+  "designer_mask_disabled": "Mặt nạ đã tắt — Shift+nhấp để bật",
+  "designer_paint_mask": "Tô mặt nạ — Shift+nhấp để tắt",
+  "designer_move_panel": "Di chuyển bảng {{title}}",
+  "designer_resize_panel": "Thay đổi kích thước bảng {{title}}"
 }

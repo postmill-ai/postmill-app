@@ -5434,5 +5434,19 @@
   "sell_job_error_unknown": "De gereedheidscontrole van de indiening heeft een probleem gemeld. Probeer het opnieuw en vraag een beheerder het achtergrondtaaksysteem te controleren als dit zich blijft voordoen.",
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
-  "sell_status_unknown": "Onbekende status"
+  "sell_status_unknown": "Onbekende status",
+  "clipped": "Geclipt",
+  "expand": "Uitklappen",
+  "collapse": "Inklappen",
+  "hide_layer": "Laag verbergen",
+  "show_layer": "Laag tonen",
+  "unlock_layer": "Laag ontgrendelen",
+  "lock_layer": "Laag vergrendelen",
+  "layer_effects": "Effecten",
+  "linked": "Gekoppeld",
+  "layers_panel_empty": "Geen lagen op deze uitvoer",
+  "designer_mask_disabled": "Masker uitgeschakeld — Shift+klik om in te schakelen",
+  "designer_paint_mask": "Verf het masker — Shift+klik om uit te schakelen",
+  "designer_move_panel": "Paneel {{title}} verplaatsen",
+  "designer_resize_panel": "Formaat van paneel {{title}} wijzigen"
 }

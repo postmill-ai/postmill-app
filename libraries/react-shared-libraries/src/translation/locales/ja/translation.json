@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "clipped": "クリップ済み",
+  "expand": "展開",
+  "collapse": "折りたたむ",
+  "hide_layer": "レイヤーを非表示",
+  "show_layer": "レイヤーを表示",
+  "unlock_layer": "レイヤーのロックを解除",
+  "lock_layer": "レイヤーをロック",
+  "layer_effects": "エフェクト",
+  "linked": "リンク済み",
+  "layers_panel_empty": "この出力にはレイヤーがありません",
+  "designer_mask_disabled": "マスクが無効 — Shift+クリックで有効化",
+  "designer_paint_mask": "マスクを描く — Shift+クリックで無効化",
+  "designer_move_panel": "{{title}}パネルを移動",
+  "designer_resize_panel": "{{title}}パネルのサイズを変更"
 }

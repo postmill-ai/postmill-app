@@ -5439,5 +5439,19 @@
   "sell_job_error_unknown": "Проверка готовности отправки выявила проблему. Повторите попытку, а если проблема повторится, попросите администратора проверить систему фоновых заданий.",
   "sell_mode_image": "Дизайн изображения",
   "sell_mode_video": "Дизайн видео",
-  "sell_status_unknown": "Неизвестный статус"
+  "sell_status_unknown": "Неизвестный статус",
+  "clipped": "Клип",
+  "expand": "Развернуть",
+  "collapse": "Свернуть",
+  "hide_layer": "Скрыть слой",
+  "show_layer": "Показать слой",
+  "unlock_layer": "Разблокировать слой",
+  "lock_layer": "Заблокировать слой",
+  "layer_effects": "Эффекты",
+  "linked": "Связан",
+  "layers_panel_empty": "Нет слоёв на этом выходе",
+  "designer_mask_disabled": "Маска отключена — Shift+клик для включения",
+  "designer_paint_mask": "Закрасить маску — Shift+клик для отключения",
+  "designer_move_panel": "Переместить панель «{{title}}»",
+  "designer_resize_panel": "Изменить размер панели «{{title}}»"
 }

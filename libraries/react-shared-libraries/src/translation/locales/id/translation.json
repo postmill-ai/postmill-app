@@ -5434,5 +5434,19 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "clipped": "Diclip",
+  "expand": "Bentangkan",
+  "collapse": "Ciutkan",
+  "hide_layer": "Sembunyikan layer",
+  "show_layer": "Tampilkan layer",
+  "unlock_layer": "Buka kunci layer",
+  "lock_layer": "Kunci layer",
+  "layer_effects": "Efek",
+  "linked": "Tertaut",
+  "layers_panel_empty": "Tidak ada layer pada output ini",
+  "designer_mask_disabled": "Masker dinonaktifkan — Shift+klik untuk mengaktifkan",
+  "designer_paint_mask": "Cat masker — Shift+klik untuk menonaktifkan",
+  "designer_move_panel": "Pindahkan panel {{title}}",
+  "designer_resize_panel": "Ubah ukuran panel {{title}}"
 }

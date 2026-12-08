@@ -5434,5 +5434,19 @@
   "sell_job_error_unknown": "The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.",
   "sell_mode_image": "Image design",
   "sell_mode_video": "Video design",
-  "sell_status_unknown": "Unknown status"
+  "sell_status_unknown": "Unknown status",
+  "clipped": "Clipped",
+  "expand": "Expand",
+  "collapse": "Collapse",
+  "hide_layer": "Hide layer",
+  "show_layer": "Show layer",
+  "unlock_layer": "Unlock layer",
+  "lock_layer": "Lock layer",
+  "layer_effects": "Effects",
+  "linked": "Linked",
+  "layers_panel_empty": "No layers on this output",
+  "designer_mask_disabled": "Mask disabled — shift-click to enable",
+  "designer_paint_mask": "Paint the mask — shift-click to disable",
+  "designer_move_panel": "Move {{title}} panel",
+  "designer_resize_panel": "Resize {{title}} panel"
 }

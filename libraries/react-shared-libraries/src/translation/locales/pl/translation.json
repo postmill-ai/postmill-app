@@ -5480,5 +5480,19 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "clipped": "Przycięte",
+  "expand": "Rozwiń",
+  "collapse": "Zwiń",
+  "hide_layer": "Ukryj warstwę",
+  "show_layer": "Pokaż warstwę",
+  "unlock_layer": "Odblokuj warstwę",
+  "lock_layer": "Zablokuj warstwę",
+  "layer_effects": "Efekty",
+  "linked": "Powiązane",
+  "layers_panel_empty": "Brak warstw na tym wyjściu",
+  "designer_mask_disabled": "Maska wyłączona — Shift+klik, aby włączyć",
+  "designer_paint_mask": "Maluj maskę — Shift+klik, aby wyłączyć",
+  "designer_move_panel": "Przenieś panel {{title}}",
+  "designer_resize_panel": "Zmień rozmiar panelu {{title}}"
 }
