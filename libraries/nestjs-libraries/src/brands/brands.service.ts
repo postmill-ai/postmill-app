@@ -56,10 +56,13 @@ export class BrandsService {
   }
 
   async updateBrand(orgId: string, brandId: string, data: BrandProfileInput) {
+    const existing = data.preferredFormats !== undefined
+      ? await this._repository.getBrand(orgId, brandId)
+      : null;
     const brand = await this._repository.updateBrand(
       orgId,
       brandId,
-      normalizeBrandProfilePatch(data),
+      normalizeBrandProfilePatch(data, existing?.preferredFormats),
     );
     return brand ? normalizeBrandProfile(brand) : null;
   }

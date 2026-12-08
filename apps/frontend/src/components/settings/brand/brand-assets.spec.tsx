@@ -247,9 +247,12 @@ describe('BrandAssets', () => {
     const preferredFormats = ['future-format', 'custom', 'ig-reel', 'custom-video', 'tiktok'];
     renderAssets({ ...initial, preferredFormats });
 
-    expect(screen.getByRole('checkbox', { name: 'Image: Custom Size, 1080 by 1080 pixels' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('button', { name: 'Image (2)', exact: true })).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: 'Image: Custom Size, 1080 by 1080 pixels' })).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'Image: Instagram Reel, 1080 by 1920 pixels' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: 'Image: TikTok Video, 1080 by 1920 pixels' })).toHaveProperty('checked', true);
     expect(screen.getByRole('checkbox', { name: 'Saved legacy format future-format' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: 'Saved legacy format custom' })).toHaveProperty('checked', true);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 
 export type BrandCustomFont = {
   fileId: string;
@@ -111,6 +112,9 @@ export const pickBrandProfileWrite = (data: BrandProfileWrite): BrandProfileWrit
   return picked;
 };
 
+const VALID_FORMAT_IDS = new Set(
+  CHANNEL_PRESETS.filter((preset) => preset.id !== 'custom').map((preset) => preset.id),
+);
 const COLOR_ROLES = new Set<string>(BRAND_COLOR_ROLES);
 const LOGO_ROLES = new Set<string>(BRAND_LOGO_ROLES);
 
@@ -195,6 +199,16 @@ export const normalizePreferredFormats = (value: unknown): string[] => {
   return [...new Set(formats)];
 };
 
+export const validatePreferredFormats = (value: unknown, savedPreferredFormats: readonly string[] = []): string[] => {
+  const formats = normalizePreferredFormats(value);
+  const savedSet = new Set(savedPreferredFormats);
+  const invalid = formats.filter((id) => !VALID_FORMAT_IDS.has(id) && !savedSet.has(id));
+  if (invalid.length) {
+    throw new BadRequestException(`Unknown brand format: ${invalid.join(', ')}`);
+  }
+  return formats;
+};
+
 export const normalizeBrandProfile = (brand: Record<string, any>): BrandKit => {
   const palette = normalizePalette(brand.palette);
   const logos = normalizeLogoFiles(brand.logoFileIds);
@@ -211,7 +225,10 @@ export const normalizeBrandProfile = (brand: Record<string, any>): BrandKit => {
   } as BrandKit;
 };
 
-export const normalizeBrandProfilePatch = (patch: BrandProfileInput): BrandProfileWrite => {
+export const normalizeBrandProfilePatch = (
+  patch: BrandProfileInput,
+  savedPreferredFormats: readonly string[] = [],
+): BrandProfileWrite => {
   const normalized = { ...patch } as BrandProfileWrite;
   if (patch.palette !== undefined) normalized.palette = normalizePalette(patch.palette, true).stored;
   if (patch.logoFileIds !== undefined) normalized.logoFileIds = normalizeLogoFiles(patch.logoFileIds, true).stored;
@@ -219,7 +236,7 @@ export const normalizeBrandProfilePatch = (patch: BrandProfileInput): BrandProfi
     normalized.fontFamilies = normalizeStrings(patch.fontFamilies, 'name');
   }
   if (patch.preferredFormats !== undefined) {
-    normalized.preferredFormats = normalizePreferredFormats(patch.preferredFormats);
+    normalized.preferredFormats = validatePreferredFormats(patch.preferredFormats, savedPreferredFormats);
   }
   return normalized;
 };

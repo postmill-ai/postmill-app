@@ -51,7 +51,7 @@ describe('StartDialog preferred formats', () => {
       expect(screen.getByRole('button', { name: new RegExp(name) }).getAttribute('aria-pressed')).toBe('true');
     }
     expect(screen.queryByText('legacy-format')).toBeNull();
-    expect(document.querySelector('[data-format-id="tiktok"]')).not.toBeNull();
+    expect(document.querySelector('[data-format-id="tiktok"]')).toBeNull();
     expect(document.querySelector('[data-format-id="tiktok-video"]')).toBeNull();
     expect(screen.queryByRole('button', { name: /Custom Size/ })).toBeNull();
 
@@ -69,14 +69,13 @@ describe('StartDialog preferred formats', () => {
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps story-category reel and TikTok presets selectable as image formats', () => {
-    const { store } = renderDialog(['tiktok', 'ig-reel', 'tiktok-video']);
+  it('hides story-category reel and TikTok presets from the image format list', () => {
+    renderDialog(['tiktok', 'ig-reel', 'tiktok-video']);
 
     fireEvent.click(screen.getByRole('button', { name: /New Photo/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Create (2)' }));
 
-    expect(store.getState().doc.outputs.map((output) => output.formatId)).toEqual(['tiktok', 'ig-reel']);
-    expect(store.getState().doc.mode).toBe('image');
+    expect(document.querySelector('[data-format-id="ig-reel"]')).toBeNull();
+    expect(document.querySelector('[data-format-id="tiktok"]')).toBeNull();
   });
 
   it('uses only the highest-priority video preference and preserves single-selection toggling', () => {

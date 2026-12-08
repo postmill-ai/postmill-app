@@ -116,6 +116,16 @@ describe('BrandsService', () => {
         isDefault: false,
       });
     });
+
+    it('rejects unknown preferred formats because there is no saved list', async () => {
+      repository.countBrands.mockResolvedValue(1);
+      repository.createBrand.mockResolvedValue({ id: 'b2' });
+
+      await expect(service.createBrand('org-1', {
+        name: 'B',
+        preferredFormats: ['legacy-format'],
+      })).rejects.toThrow('Unknown brand format: legacy-format');
+    });
   });
 
   describe('updateBrand', () => {
@@ -124,10 +134,31 @@ describe('BrandsService', () => {
 
       const result = await service.updateBrand('org-1', 'b1', { name: 'New' });
 
+      expect(repository.getBrand).not.toHaveBeenCalled();
       expect(repository.updateBrand).toHaveBeenCalledWith('org-1', 'b1', {
         name: 'New',
       });
       expect(result).toMatchObject({ id: 'b1', name: 'New' });
+    });
+
+    it('reads existing preferred formats so legacy ids survive the update', async () => {
+      repository.getBrand.mockResolvedValue({ id: 'b1', preferredFormats: ['legacy-format'] });
+      repository.updateBrand.mockResolvedValue({ id: 'b1', preferredFormats: ['legacy-format', 'ig-post'] });
+
+      const result = await service.updateBrand('org-1', 'b1', { preferredFormats: ['legacy-format', 'ig-post'] });
+
+      expect(repository.getBrand).toHaveBeenCalledWith('org-1', 'b1');
+      expect(repository.updateBrand).toHaveBeenCalledWith('org-1', 'b1', {
+        preferredFormats: ['legacy-format', 'ig-post'],
+      });
+      expect(result).toMatchObject({ preferredFormats: ['legacy-format', 'ig-post'] });
+    });
+
+    it('rejects newly unknown preferred formats even when other legacy ids exist', async () => {
+      repository.getBrand.mockResolvedValue({ id: 'b1', preferredFormats: ['legacy-format'] });
+
+      await expect(service.updateBrand('org-1', 'b1', { preferredFormats: ['legacy-format', 'made-up'] }))
+        .rejects.toThrow('Unknown brand format: made-up');
     });
 
     it('returns null for a brand outside the org (repository contract)', async () => {

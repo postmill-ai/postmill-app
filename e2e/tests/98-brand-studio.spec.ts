@@ -540,17 +540,15 @@ test('preferred formats survive legacy save and drive Start a design in priority
     'ig-story',
     'tiktok-video',
     'ig-post',
-    'custom',
   ];
   brand.preferredFormats = initialPreferences;
 
   await page.goto('/brands/brand-a/kit#formats');
-  await expect(page.getByRole('tab', { name: 'Image (4)', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Image (3)', exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Video (1)', exact: true })).toBeVisible();
   const legacy = page.getByRole('checkbox', { name: 'Saved legacy format legacy-format', exact: true });
   await expect(legacy).toBeChecked();
   await expect(page.locator('input[data-format-id="ig-story"]')).toBeChecked();
-  await expect(page.locator('input[data-format-id="custom"]')).toBeChecked();
 
   const xPost = page.locator('input[data-format-id="x-post"]');
   await xPost.focus();

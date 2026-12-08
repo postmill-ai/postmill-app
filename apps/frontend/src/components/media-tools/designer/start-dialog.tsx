@@ -27,6 +27,11 @@ type Step = 'home' | 'formats' | 'custom' | 'bulk';
 
 const FORMAT_GROUPS = groupFormatPresets();
 
+// `ig-reel`/`tiktok` are tagged category:'story' but are video surfaces
+// (they have dedicated category:'video' twins `reel`/`tiktok-video`),
+// so keep them out of the photo list.
+const VIDEO_SURFACE_IDS = new Set(['ig-reel', 'tiktok']);
+
 // Required startup modal over the editor (no dismiss): the user must Open an
 // existing design/template, or create a New one and pick ≥1 format. This
 // replaces the silent "blank → Instagram Post" default.
@@ -46,14 +51,18 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   const presets = useMemo(() => {
     const modePresets = FORMAT_GROUPS[mode]
       .flatMap((group) => group.presets)
-      .filter((preset) => mode === 'video' || preset.category !== 'custom');
+      .filter((preset) =>
+        mode === 'video'
+          ? preset.category !== 'custom'
+          : preset.category !== 'custom' && !VIDEO_SURFACE_IDS.has(preset.id),
+      );
     return sortFormatPresetsByPreference(modePresets, activeBrand?.preferredFormats || []);
   }, [activeBrand?.preferredFormats, mode]);
 
   const startNew = (m: 'image' | 'video') => {
     setMode(m);
     const preferred = preferredPresetIds(activeBrand?.preferredFormats || [], m)
-      .filter((id) => m === 'video' || id !== 'custom');
+      .filter((id) => m === 'video' ? id !== 'custom' : id !== 'custom' && !VIDEO_SURFACE_IDS.has(id));
     setSelected(m === 'video' ? preferred.slice(0, 1) : preferred);
     setStep('formats');
   };

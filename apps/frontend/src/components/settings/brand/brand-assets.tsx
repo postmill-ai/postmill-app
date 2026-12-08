@@ -10,6 +10,7 @@ import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import type { BrandColorRole, BrandLogoRole } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import {
   groupFormatPresets,
   preferredPresetIds,
@@ -57,7 +58,8 @@ const LOGO_ROLES: Array<{ value: BrandLogoRole; label: string }> = [
   { value: 'icon', label: 'Icon' },
   { value: 'dark', label: 'Dark version' },
 ];
-const FORMAT_GROUPS = groupFormatPresets();
+const BRAND_FORMAT_PRESETS = CHANNEL_PRESETS.filter((preset) => preset.id !== 'custom');
+const FORMAT_GROUPS = groupFormatPresets(BRAND_FORMAT_PRESETS);
 
 const BrandKitSection = ({ id, title, description, children }: {
   id: string;
@@ -119,10 +121,13 @@ export const BrandAssets = ({
     { key: 'formats', label: t('brand_kit_section_formats', 'Formats') },
     { key: 'templates', label: t('brand_kit_section_templates', 'Templates') },
   ], [t]);
-  const unknownFormats = useMemo(() => unknownPreferredFormatIds(preferredFormats), [preferredFormats]);
+  const unknownFormats = useMemo(
+    () => unknownPreferredFormatIds(preferredFormats, BRAND_FORMAT_PRESETS),
+    [preferredFormats],
+  );
   const selectedFormatCounts = useMemo(() => ({
-    image: preferredPresetIds(preferredFormats, 'image').length,
-    video: preferredPresetIds(preferredFormats, 'video').length,
+    image: preferredPresetIds(preferredFormats, 'image', BRAND_FORMAT_PRESETS).length,
+    video: preferredPresetIds(preferredFormats, 'video', BRAND_FORMAT_PRESETS).length,
   }), [preferredFormats]);
 
   useEffect(() => {
