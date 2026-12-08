@@ -97,10 +97,7 @@ export const CampaignsPage: FC = () => {
       children: (
         <CreateEditCampaignModal
           editing={campaign || null}
-          onDone={() => {
-            modal.closeAll();
-            swrMutate('/campaigns');
-          }}
+          onDone={modal.closeAll}
         />
       ),
     });
