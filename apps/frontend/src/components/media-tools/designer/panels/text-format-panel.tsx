@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useMemo } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DesignerElement,
   DesignerTextShadow,
@@ -64,6 +64,17 @@ export const buildTextElementPatch = (
   const merged: Partial<DesignerElement> = { ...elUpdate };
   if (!Object.keys(runUpdate).length) return merged;
   if (!el.richText?.length) {
+    if (selection) {
+      return {
+        ...merged,
+        richText: applyStyleToRuns(
+          [{ text: el.text ?? '' }],
+          selection.start,
+          selection.end,
+          runUpdate
+        ),
+      };
+    }
     const decorations = Object.keys(runUpdate).filter((k) => DECORATION_KEYS.has(k));
     if (decorations.length) {
       // Flat text becomes a one-run rich text so the decoration has somewhere
@@ -235,6 +246,52 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
 
   const element = textElements[0] ?? null;
   const pathMode = useMemo(() => detectPathMode(element), [element]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [savedSelection, setSavedSelection] = useState<{
+    elementId: string;
+    start: number;
+    end: number;
+  } | null>(null);
+  const elementId = element?.id;
+
+  useEffect(() => {
+    if (!elementId) return;
+    const captureSelection = () => {
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || !editor) return;
+      const range = selection.getRangeAt(0);
+      if (!editor.contains(range.commonAncestorContainer)) return;
+      if (range.collapsed) {
+        setSavedSelection(null);
+        return;
+      }
+      const offsets = getSelectionOffsets(elementId);
+      if (offsets) setSavedSelection({ elementId, ...offsets });
+    };
+    const clearOutsideEdit = (target: EventTarget | null) => {
+      const node = target as Node | null;
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      if (!node || (!editor?.contains(node) && !panelRef.current?.contains(node))) {
+        setSavedSelection(null);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => clearOutsideEdit(event.target);
+    const handleFocusOut = (event: FocusEvent) => {
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      const from = event.target as Node | null;
+      if (!from || !editor?.contains(from)) return;
+      clearOutsideEdit(event.relatedTarget);
+    };
+    document.addEventListener('selectionchange', captureSelection);
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('focusout', handleFocusOut);
+    return () => {
+      document.removeEventListener('selectionchange', captureSelection);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [elementId]);
 
   const brandColors = useBrandColors();
   const brandEnforcement = store((s) => s.brandEnforcement);
@@ -255,7 +312,11 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
 
       const selection =
         textElements.length === 1 && element
-          ? getSelectionOffsets(element.id)
+          ? getSelectionOffsets(element.id) ?? (
+              savedSelection?.elementId === element.id
+                ? { start: savedSelection.start, end: savedSelection.end }
+                : null
+            )
           : null;
 
       for (const el of textElements) {
@@ -270,7 +331,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
       // single history entry on release.
       if (commit) store.getState().pushHistory();
     },
-    [store, textElements, element, out.width, out.height]
+    [store, textElements, element, out.width, out.height, savedSelection]
   );
 
   const toggleAutoFit = useCallback(() => {
@@ -316,6 +377,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
 
   return (
     <div
+      ref={panelRef}
       className="flex flex-col gap-4"
       role="region"
       aria-label={t('designer_text_formatting', 'Text formatting')}

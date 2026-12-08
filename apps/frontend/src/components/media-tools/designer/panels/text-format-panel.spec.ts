@@ -181,6 +181,19 @@ describe('buildTextElementPatch', () => {
     ]);
   });
 
+  it('creates rich runs for a partial selection in otherwise flat text', () => {
+    const patch = buildTextElementPatch(
+      baseText(),
+      { fontWeight: 700 },
+      { start: 0, end: 5 }
+    );
+    expect(patch.fontWeight).toBeUndefined();
+    expect(patch.richText).toEqual([
+      { text: 'hello', fontWeight: 700 },
+      { text: ' world' },
+    ]);
+  });
+
   it('applies run styles straight to the element when it has no runs', () => {
     const patch = buildTextElementPatch(
       baseText(),
