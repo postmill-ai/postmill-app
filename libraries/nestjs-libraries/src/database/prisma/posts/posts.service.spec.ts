@@ -1162,7 +1162,7 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
-  it('returns 400 when the post becomes published before the conditional write', async () => {
+  it('returns 400 when the post changes state before the conditional write', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
       id: 'p1',
@@ -1181,7 +1181,8 @@ describe('4.1b — changeDate guards', () => {
       service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
     ).rejects.toMatchObject({
       status: 400,
-      message: 'Published posts cannot be rescheduled; duplicate the post instead',
+      message:
+        'This post is already published or being published; it cannot be rescheduled',
     });
     expect(startSpy).not.toHaveBeenCalled();
   });

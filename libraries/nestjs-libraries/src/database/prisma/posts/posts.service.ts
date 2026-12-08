@@ -1650,7 +1650,7 @@ export class PostsService {
           err.code === 'P2025'
         ) {
           throw new BadRequestException(
-            'Published posts cannot be rescheduled; duplicate the post instead'
+            'This post is already published or being published; it cannot be rescheduled'
           );
         }
         throw err;
