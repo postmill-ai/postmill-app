@@ -21,6 +21,10 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // jsdom's default about:blank is an opaque origin, which blocks
+    // localStorage/sessionStorage access (SecurityError). A real origin
+    // is required for any spec that exercises storage.
+    environmentOptions: { jsdom: { url: 'http://localhost' } },
     setupFiles: ['./vitest.setup.ts'],
     server: {
       deps: {
