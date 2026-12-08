@@ -211,7 +211,8 @@ export const Component: FC<{
 
   useHotkeys(
     'Escape',
-    () => {
+    (event) => {
+      if (event.defaultPrevented) return;
       if (isLast && modal.closeOnEscape !== false) {
         closeModalFunction();
       }
