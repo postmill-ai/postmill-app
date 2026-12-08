@@ -348,7 +348,6 @@ export class TemplateStoreSubmissionService {
     for (const cleanup of await this._repository.cleanupPendingSubmissions()) {
       await this.cleanup(cleanup.organizationId, cleanup.id, cleanup.status);
     }
-    await this.failStalledQueued();
     for (const expired of await this._repository.expiredSubmissions()) {
       const transitioned = await this._repository.transitionSubmission(
         expired.organizationId,
@@ -358,6 +357,7 @@ export class TemplateStoreSubmissionService {
       );
       if (transitioned.count) await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
     }
+    await this.failStalledQueued();
     const pending = await this._repository.pendingSubmissions();
     for (const submission of pending) await this.dispatch(submission.id);
     return { dispatched: pending.length };
