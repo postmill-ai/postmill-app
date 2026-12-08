@@ -1,4 +1,7 @@
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 export interface CampaignGoalProgress {
   metric: string;
@@ -16,13 +19,14 @@ export interface CampaignGoalEngagement {
 export function resolveCampaignGoalWindow(
   startDate?: Date | null,
   endDate?: Date | null,
-  now: dayjs.Dayjs = dayjs()
+  now: dayjs.Dayjs = dayjs.utc()
 ): { from: Date; to: Date } {
-  const today = now.endOf('day');
-  const requestedEnd = endDate ? dayjs(endDate).endOf('day') : today;
+  // Snapshot dates are UTC calendar dates, so the window uses UTC days.
+  const today = now.utc().endOf('day');
+  const requestedEnd = endDate ? dayjs.utc(endDate).endOf('day') : today;
   const to = requestedEnd.isAfter(today) ? today : requestedEnd;
   const requestedStart = startDate
-    ? dayjs(startDate).startOf('day')
+    ? dayjs.utc(startDate).startOf('day')
     : to.subtract(90, 'day').startOf('day');
   const from = requestedStart.isAfter(to) ? to.startOf('day') : requestedStart;
   return { from: from.toDate(), to: to.toDate() };
