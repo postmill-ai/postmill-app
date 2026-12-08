@@ -155,7 +155,8 @@ export function StepImport() {
   const retryValidation = Boolean(file && job?.status === 'uploading' && job.progress?.uploadedBytes === file.size);
   // Gate on resolved permissions: `!isResolved` used to treat "still loading" as
   // "owner", flashing enabled controls to non-owners before they got disabled.
-  const isOwner = permissions.isResolved && permissions.isOwner;
+  // Super admins bypass RBAC on the backend and are allowed to import here.
+  const isOwner = permissions.isResolved && (permissions.isOwner || permissions.isSuperAdmin);
 
   return (
     <StepFrame
