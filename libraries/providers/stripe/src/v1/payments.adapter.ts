@@ -163,11 +163,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         if (sub.metadata?.service !== SERVICE_TAG) {
           return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
-        const reminder = this._toReminder(
-          sub,
-          invoice,
-          sub.status === 'trialing' ? 'trial_end' : 'renewal',
-        );
+        // Trials are covered by customer.subscription.trial_will_end at the
+        // ticketed 3 days; invoice.upcoming fires on the dashboard's upcoming-
+        // events horizon (7 days) and would send the trial email a week early.
+        if (sub.status === 'trialing') {
+          break;
+        }
+        const reminder = this._toReminder(sub, invoice, 'renewal');
         if (reminder) {
           events.push(reminder);
         }

@@ -259,6 +259,23 @@ describe('receiveWebhook', () => {
     expect(r.events).toEqual([]);
     expect(r.skipRecord).toBeUndefined();
   });
+
+  it('produces no events for invoice.upcoming on a trialing subscription', async () => {
+    const invoice = {
+      amount_due: 2900,
+      currency: 'usd',
+      period_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000,
+      parent: { subscription_details: { subscription: 'sub_1' } },
+    };
+    mockStripe.subscriptions.retrieve.mockResolvedValue(
+      subEvent('customer.subscription.updated', 'trialing').data.object,
+    );
+    const r = await adapter.receiveWebhook(
+      webhookInput({ id: 'evt_trial_upcoming', type: 'invoice.upcoming', data: { object: invoice } }),
+    );
+    expect(r.events).toEqual([]);
+    expect(mockStripe.invoices.createPreview).not.toHaveBeenCalled();
+  });
 });
 
 describe('catalog + checkout', () => {

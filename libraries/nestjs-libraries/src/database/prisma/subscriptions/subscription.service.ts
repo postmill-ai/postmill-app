@@ -306,6 +306,10 @@ export class SubscriptionService {
     return this._subscriptionRepository.updateSchedule(organizationId, schedule);
   }
 
+  markScheduleChecked(organizationId: string, checkedAt: Date) {
+    return this._subscriptionRepository.markScheduleChecked(organizationId, checkedAt);
+  }
+
   findExpiredCancellations(before: Date, limit?: number) {
     return this._subscriptionRepository.findExpiredCancellations(before, limit);
   }

@@ -67,6 +67,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     findReminderCandidates: vi.fn().mockResolvedValue([]),
     findSubscriptionsMissingSchedule: vi.fn().mockResolvedValue([]),
     updateSchedule: vi.fn().mockResolvedValue(undefined),
+    markScheduleChecked: vi.fn().mockResolvedValue(undefined),
     getCode: vi.fn().mockResolvedValue(null),
   };
   const organizationService = {
@@ -436,6 +437,55 @@ describe('upcoming payment reminder sweep', () => {
     });
     expect(f.subscriptionService.findReminderCandidates).not.toHaveBeenCalled();
     expect(f.notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('backfills missing schedules and stamps the check even when live state is unavailable', async () => {
+    const now = new Date('2030-01-12T00:00:00.000Z');
+    const liveState = state({
+      period: 'MONTHLY',
+      status: 'active',
+      trialEndsAt: null,
+      currentPeriodEnd: new Date('2030-02-12T00:00:00.000Z'),
+    });
+
+    const synced = build(fakeCapability({ name: 'paypal' }), { paymentId: 'I-1', paymentProvider: 'paypal' });
+    synced.capability.fetchSubscriptionState.mockResolvedValue(liveState);
+    synced.subscriptionService.findSubscriptionsMissingSchedule.mockResolvedValue([
+      {
+        ...reminderSubscription({ provider: 'paypal', organizationId: 'org-1' }),
+        organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: false },
+      },
+    ]);
+    await expect(synced.service.sendUpcomingReminders(now)).resolves.toEqual({
+      checked: 0,
+      synced: 1,
+      reminded: 0,
+      failed: 0,
+    });
+    expect(synced.subscriptionService.markScheduleChecked).toHaveBeenCalledWith('org-1', now);
+    expect(synced.subscriptionService.updateSchedule).toHaveBeenCalledWith('org-1', {
+      trialEndsAt: null,
+      currentPeriodEnd: new Date('2030-02-12T00:00:00.000Z'),
+    });
+
+    // A row with no live provider state still counts as checked, so it is
+    // skipped for the recheck window instead of pinning the capped query.
+    const stuck = build(fakeCapability({ name: 'paypal' }), { paymentId: 'I-2', paymentProvider: 'paypal' });
+    stuck.capability.fetchSubscriptionState.mockResolvedValue(null);
+    stuck.subscriptionService.findSubscriptionsMissingSchedule.mockResolvedValue([
+      {
+        ...reminderSubscription({ provider: 'paypal', organizationId: 'org-2' }),
+        organization: { id: 'org-2', paymentId: 'I-2', paymentProvider: 'paypal', isTrailing: false },
+      },
+    ]);
+    await expect(stuck.service.sendUpcomingReminders(now)).resolves.toEqual({
+      checked: 0,
+      synced: 0,
+      reminded: 0,
+      failed: 0,
+    });
+    expect(stuck.subscriptionService.markScheduleChecked).toHaveBeenCalledWith('org-2', now);
+    expect(stuck.subscriptionService.updateSchedule).not.toHaveBeenCalled();
   });
 });
 

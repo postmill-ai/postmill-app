@@ -8,6 +8,10 @@ import { AddonExtraColumn } from '@postmill-ai/nestjs-libraries/database/prisma/
 import dayjs from 'dayjs';
 import { Organization } from '@prisma/client';
 
+// How long a swept-but-un-syncable subscription row is skipped before the
+// daily backfill retries it (see findSubscriptionsMissingSchedule).
+const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -341,7 +345,15 @@ export class SubscriptionRepository {
     });
   }
 
+  // Rows that can never sync (no paymentId, a provider without state, a fetch
+  // that throws) would otherwise stay in this set forever: with the oldest-200
+  // cap ordered by insertion, 200 stuck rows re-fetch every day and newer rows
+  // starve. So each swept row stamps `scheduleCheckedAt`, and the query skips
+  // anything checked within the last day — a failed row is retried after the
+  // cooldown while the cap rotates through the backlog. Never-checked rows
+  // sweep first, then the oldest retry batch.
   findSubscriptionsMissingSchedule(now: Date, limit = 200) {
+    const recheckBefore = new Date(now.getTime() - SCHEDULE_RECHECK_AFTER_MS);
     return this._subscription.model.subscription.findMany({
       where: {
         deletedAt: null,
@@ -353,14 +365,27 @@ export class SubscriptionRepository {
           { currentPeriodEnd: { lt: now } },
           { trialEndsAt: null, organization: { isTrailing: true } },
         ],
+        AND: [
+          { OR: [{ scheduleCheckedAt: null }, { scheduleCheckedAt: { lt: recheckBefore } }] },
+        ],
       },
       include: {
         organization: {
           select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
         },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [
+        { scheduleCheckedAt: { sort: 'asc', nulls: 'first' } },
+        { createdAt: 'asc' },
+      ],
       take: limit,
+    });
+  }
+
+  markScheduleChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { scheduleCheckedAt: checkedAt },
     });
   }
 

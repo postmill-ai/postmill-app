@@ -942,6 +942,10 @@ export class PaymentsService {
     )) as ReminderSubscription[];
     for (const subscription of missing) {
       try {
+        // Stamp the check first so a row that fails (or has no live state to
+        // sync) is skipped for the recheck window instead of pinning the
+        // oldest-200 cap forever; successes leave the set via updateSchedule.
+        await this._subscriptionService.markScheduleChecked(subscription.organizationId, now);
         const live = await this._liveReminderState(subscription);
         if (!live?.state) {
           continue;

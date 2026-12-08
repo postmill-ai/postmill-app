@@ -253,6 +253,7 @@ model Subscription {
   cancelAt          DateTime?
   trialEndsAt       DateTime?
   currentPeriodEnd  DateTime?
+  scheduleCheckedAt DateTime?
   period            String          @default("MONTHLY")
   totalChannels     Int
   isLifetime        Boolean          @default(false)
@@ -277,6 +278,7 @@ model Subscription {
   @@index([deletedAt])
   @@index([trialEndsAt])
   @@index([currentPeriodEnd])
+  @@index([scheduleCheckedAt])
 }
 
 // Webhook idempotency ledger for every payment provider. Mapped onto the
