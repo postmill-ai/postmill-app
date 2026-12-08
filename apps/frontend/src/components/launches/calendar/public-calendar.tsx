@@ -13,6 +13,7 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { LoadingRows } from '@postmill-ai/frontend/components/ui/loading-rows';
+import { getTimezoneAbbr } from '@postmill-ai/frontend/components/layout/set.timezone';
 import {
   formatCalendarShareDate,
   usePublicCalendar,
@@ -171,7 +172,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
       <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-[16px] p-[16px] lg:grid-cols-[minmax(0,1fr)_360px] lg:p-[24px]">
         <section className="min-w-0" aria-label={t('shared_calendar', 'Shared calendar')}>
           <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
-            <h2 className="text-[15px] font-[600]">{startDate.format('MMM D')} – {endDate.format('MMM D, YYYY')}</h2>
+            <h2 className="text-[15px] font-[600]">{startDate.format('MMM D')} – {endDate.format('MMM D, YYYY')} ({getTimezoneAbbr(startDate)})</h2>
             <div className="flex gap-[6px]">
               <Button secondary onClick={() => setReferenceDate(referenceDate.subtract(1, 'week'))}>{t('previous', 'Previous')}</Button>
               <Button secondary onClick={() => setReferenceDate(dayjs())}>{t('today', 'Today')}</Button>
@@ -247,7 +248,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   )}
                   <div className="min-w-0">
                     <h2 className="truncate text-[15px] font-[600]">{selectedPost.platform?.name || t('post_without_channel', 'Post without a channel')}</h2>
-                    <p className="text-[12px] text-newTableText">{formatCalendarShareDate(selectedPost.publishDate)}</p>
+                    <p className="text-[12px] text-newTableText">{formatCalendarShareDate(selectedPost.publishDate)} ({getTimezoneAbbr(dayjs(selectedPost.publishDate))})</p>
                   </div>
                 </div>
               </div>
@@ -267,6 +268,8 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   {t('approved_by_on', 'Approved by {{name}} on {{date}}.', {
                     name: selectedPost.clientApprovedBy || t('client', 'Client'),
                     date: formatCalendarShareDate(selectedPost.clientApprovedAt),
+                    // The client's typed name is plain text; i18next would HTML-escape it.
+                    interpolation: { escapeValue: false },
                   })}
                 </div>
               )}
@@ -277,6 +280,8 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                     {t('changes_requested_by_on', '{{name}} requested changes on {{date}}.', {
                       name: selectedPost.clientChangesRequestedBy || t('client', 'Client'),
                       date: formatCalendarShareDate(selectedPost.clientChangesRequestedAt),
+                      // The client's typed name is plain text; i18next would HTML-escape it.
+                      interpolation: { escapeValue: false },
                     })}
                   </p>
                   {selectedPost.clientChangeNote && <p className="mt-[8px] whitespace-pre-wrap">{selectedPost.clientChangeNote}</p>}

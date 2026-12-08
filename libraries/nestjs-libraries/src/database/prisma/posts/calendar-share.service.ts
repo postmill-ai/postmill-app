@@ -10,6 +10,7 @@ import { sanitizePostContent } from '@postmill-ai/helpers/utils/sanitize.post.co
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import {
   CalendarShareRepository,
   type CalendarShareTarget,
@@ -67,6 +68,7 @@ export class CalendarShareService {
     private readonly _repository: CalendarShareRepository,
     private readonly _campaigns: CampaignsService,
     private readonly _brands: BrandsService,
+    private readonly _audit: AuditService,
   ) {}
 
   private async _target(
@@ -256,15 +258,18 @@ export class CalendarShareService {
     return name;
   }
 
-  private _resolveReviewPost(share: ShareRecord, reference: string): Promise<string> {
+  private _resolveReviewPost(
+    share: ShareRecord,
+    reference: string,
+  ): Promise<{ id: string; campaignId: string }> {
     return this._repository.listPendingReviewPosts(share).then((posts) => {
       const expected = Buffer.from(reference);
       const match = posts.find((post) => {
         const actual = Buffer.from(this._reference(share.token, post.id));
         return actual.length === expected.length && timingSafeEqual(actual, expected);
       });
-      if (!match) throw new NotFoundException('Post unavailable');
-      return match.id;
+      if (!match?.campaignId) throw new NotFoundException('Post unavailable');
+      return { id: match.id, campaignId: match.campaignId };
     });
   }
 
@@ -282,7 +287,7 @@ export class CalendarShareService {
     if (trimmedNote && trimmedNote.length > 2000) {
       throw new BadRequestException('Change note is too long');
     }
-    const postId = await this._resolveReviewPost(share, reference);
+    const { id: postId, campaignId } = await this._resolveReviewPost(share, reference);
     const now = new Date();
     const result = await this._repository.transitionReview(
       share,
@@ -293,6 +298,17 @@ export class CalendarShareService {
       now,
     );
     if (!result.count) throw new NotFoundException('Post unavailable');
+    await this._audit.create({
+      organizationId: share.organizationId,
+      action:
+        action === 'approve'
+          ? 'campaign.draft.client_approve'
+          : 'campaign.draft.client_request_changes',
+      entity: 'campaign',
+      entityId: campaignId,
+      entityName: share.campaign?.name || undefined,
+      details: JSON.stringify({ postId, clientName: name }),
+    });
     return action === 'approve'
       ? {
           approvalStatus: 'approved',

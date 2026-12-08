@@ -33,7 +33,6 @@ const postSelect = {
       providerIdentifier: true,
       name: true,
       picture: true,
-      profile: true,
     },
   },
 } satisfies Prisma.PostSelect;
@@ -119,7 +118,7 @@ export class CalendarShareRepository {
         state: 'DRAFT',
         approvalStatus: 'pending',
       },
-      select: { id: true },
+      select: { id: true, campaignId: true },
       orderBy: { id: 'asc' },
       take: 1000,
     });

@@ -9,9 +9,14 @@ let calendarData: any;
 let calendarError: any = null;
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string, params?: Record<string, string>) => {
+  useT: () => (key: string, fallback?: string, params?: Record<string, any>) => {
     let text = fallback || key;
-    Object.entries(params || {}).forEach(([name, value]) => { text = text.replace(`{{${name}}}`, value); });
+    const shouldEscape = params?.interpolation?.escapeValue !== false;
+    Object.entries(params || {}).forEach(([name, value]) => {
+      if (name === 'interpolation') return;
+      const replaced = String(value ?? '');
+      text = text.replace(`{{${name}}}`, shouldEscape ? replaced.replace(/&/g, '&amp;').replace(/'/g, '&#39;') : replaced);
+    });
     return text;
   },
 }));
@@ -21,6 +26,11 @@ vi.mock('@postmill-ai/react/helpers/video.or.image', () => ({
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: ({ alt, src }: any) => <span role="img" aria-label={alt} data-src={src} />,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  getTimezoneAbbr: () => 'UTC',
+  getTimezone: () => 'UTC',
+  newDayjs: (config?: any) => dayjs(config),
 }));
 vi.mock('./calendar-sharing', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./calendar-sharing')>()),
@@ -113,6 +123,31 @@ describe('PublicCalendar', () => {
     expect(screen.getByText(/Approved by Client Name/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
+  });
+
+  it('renders client names with special characters without HTML escaping', () => {
+    calendarData = data([post({
+      approvalStatus: 'approved',
+      reviewable: false,
+      clientApprovedBy: "Siobhán O'Brien",
+      clientApprovedAt: '2026-12-07T12:00:00.000Z',
+    })]);
+    render(<PublicCalendar token="token" />);
+    selectPost();
+    expect(screen.getByText(/Approved by Siobhán O'Brien on/)).toBeTruthy();
+  });
+
+  it('renders change-request client names with special characters without HTML escaping', () => {
+    calendarData = data([post({
+      approvalStatus: 'rejected',
+      reviewable: false,
+      clientChangesRequestedBy: "Siobhán O'Brien",
+      clientChangesRequestedAt: '2026-12-07T12:00:00.000Z',
+      clientChangeNote: 'Use a different image',
+    })]);
+    render(<PublicCalendar token="token" />);
+    selectPost();
+    expect(screen.getByText(/Siobhán O'Brien requested changes on/)).toBeTruthy();
   });
 
   it('uses a generic unavailable state for a disabled or expired link', () => {

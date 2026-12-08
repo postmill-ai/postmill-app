@@ -49,6 +49,7 @@ describe('CalendarShareService', () => {
   let repository: Record<string, ReturnType<typeof vi.fn>>;
   let campaigns: { get: ReturnType<typeof vi.fn> };
   let brands: { getBrandOwnedStrict: ReturnType<typeof vi.fn> };
+  let audit: { create: ReturnType<typeof vi.fn> };
   let service: CalendarShareService;
 
   beforeEach(() => {
@@ -58,12 +59,13 @@ describe('CalendarShareService', () => {
       saveShare: vi.fn(),
       disableShare: vi.fn(),
       listPublicPosts: vi.fn().mockResolvedValue([]),
-      listPendingReviewPosts: vi.fn().mockResolvedValue([{ id: 'post-1' }]),
+      listPendingReviewPosts: vi.fn().mockResolvedValue([{ id: 'post-1', campaignId: 'campaign-1' }]),
       transitionReview: vi.fn().mockResolvedValue({ count: 1 }),
     };
     campaigns = { get: vi.fn().mockResolvedValue({ id: 'campaign-1', name: 'Launch' }) };
     brands = { getBrandOwnedStrict: vi.fn().mockResolvedValue({ id: 'brand-1', name: 'Sunny' }) };
-    service = new CalendarShareService(repository as any, campaigns as any, brands as any);
+    audit = { create: vi.fn().mockResolvedValue({}) };
+    service = new CalendarShareService(repository as any, campaigns as any, brands as any, audit as any);
   });
 
   it('creates a CSPRNG token with approval opt-in and safe management defaults', async () => {
@@ -180,6 +182,14 @@ describe('CalendarShareService', () => {
     expect(name).toBe('Client');
     expect(now).toBeInstanceOf(Date);
     expect(Object.keys(service)).not.toContain('changePostStatus');
+    expect(audit.create).toHaveBeenCalledOnce();
+    expect(audit.create).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: 'org-1',
+      action: 'campaign.draft.client_approve',
+      entity: 'campaign',
+      entityId: 'campaign-1',
+      details: JSON.stringify({ postId: 'post-1', clientName: 'Client' }),
+    }));
   });
 
   it('stores a trimmed request-changes name and note', async () => {
@@ -190,16 +200,40 @@ describe('CalendarShareService', () => {
       clientChangeNote: 'Revise the caption',
     });
     expect(repository.transitionReview.mock.calls[0][4]).toBe('Revise the caption');
+    expect(audit.create).toHaveBeenCalledOnce();
+    expect(audit.create).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: 'org-1',
+      action: 'campaign.draft.client_request_changes',
+      entity: 'campaign',
+      entityId: 'campaign-1',
+      details: JSON.stringify({ postId: 'post-1', clientName: 'Client' }),
+    }));
+  });
+
+  it('records the campaign name in the audit entry for campaign-scoped shares', async () => {
+    repository.findActiveByToken.mockResolvedValue(share({
+      scope: 'CAMPAIGN',
+      scopeKey: 'campaign:campaign-1',
+      campaignId: 'campaign-1',
+      campaign: { id: 'campaign-1', name: 'Launch', deletedAt: null },
+    }));
+    await service.reviewPost('token', postReference(), 'approve', 'Client');
+    expect(audit.create).toHaveBeenCalledWith(expect.objectContaining({
+      entityId: 'campaign-1',
+      entityName: 'Launch',
+    }));
   });
 
   it('does not write for an unknown reference or a lost concurrent transition', async () => {
     repository.listPendingReviewPosts.mockResolvedValue([]);
     await expect(service.reviewPost('token', 'unknown', 'approve', 'Client')).rejects.toBeInstanceOf(NotFoundException);
     expect(repository.transitionReview).not.toHaveBeenCalled();
+    expect(audit.create).not.toHaveBeenCalled();
 
-    repository.listPendingReviewPosts.mockResolvedValue([{ id: 'post-1' }]);
+    repository.listPendingReviewPosts.mockResolvedValue([{ id: 'post-1', campaignId: 'campaign-1' }]);
     repository.transitionReview.mockResolvedValue({ count: 0 });
     await expect(service.reviewPost('token', postReference(), 'approve', 'Client')).rejects.toBeInstanceOf(NotFoundException);
+    expect(audit.create).not.toHaveBeenCalled();
   });
 
   it('validates reviewer names and note length before writing', async () => {
