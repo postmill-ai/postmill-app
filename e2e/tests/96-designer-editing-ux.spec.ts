@@ -2873,15 +2873,15 @@ test('Bulk Create entry points preserve source context and batches survive navig
 
   await dialog.getByRole('link', { name: 'Open editable design' }).first().click();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Variation 1');
-  await expect(page.getByRole('link', { name: '← Back to batch' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Back to batch' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Variation 1');
-  await page.getByRole('link', { name: '← Back to batch' }).click();
+  await page.getByRole('link', { name: 'Back to batch' }).click();
 
   await expect(page).toHaveURL(/batchId=batch-1/);
   await expect(page.getByText('Variation 1', { exact: true })).toBeVisible();
   await expect(page.getByText('Variation 2', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '← All designs' }).click();
+  await page.getByRole('button', { name: 'All designs' }).click();
   await expect(page.getByText('Catalog Template', { exact: true })).toBeVisible();
   await expect(page.getByText('Variation 1', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Variation 2', { exact: true })).toHaveCount(0);
@@ -2891,7 +2891,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Variation 2');
   await expect(page).toHaveURL(/designId=variation-2/);
   await page.reload();
-  await expect(page.getByRole('link', { name: '← Back to batch' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Back to batch' })).toBeVisible();
 });
 
 
