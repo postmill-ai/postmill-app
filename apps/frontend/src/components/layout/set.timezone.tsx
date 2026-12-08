@@ -11,7 +11,7 @@ dayjs.extend(relativeTime);
 const { utc: originalUtc } = dayjs;
 
 export const getTimezone = () => {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !window.localStorage) {
     return dayjs.tz.guess();
   }
   return localStorage.getItem('timezone') || dayjs.tz.guess();
