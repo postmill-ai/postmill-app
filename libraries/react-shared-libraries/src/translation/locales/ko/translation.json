@@ -197,6 +197,8 @@
   "connect_telegram": "텔레그램 연결",
   "please_add_the_following_command_in_your_chat": "채팅에 다음 명령어를 추가해 주세요:",
   "copy": "복사",
+  "add_to_post": "게시물에 추가",
+  "replace_post_text": "게시물 텍스트 바꾸기",
   "settings": "설정",
   "integrations": "통합",
   "add_integration": "통합 추가",
