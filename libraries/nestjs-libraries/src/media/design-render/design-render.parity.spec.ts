@@ -587,10 +587,7 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(
-      doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Parity Sans' })])
-    );
-    const upper = await render(
+    const transformed = await render(
       doc([
         text({
           text: 'hello',
@@ -600,10 +597,15 @@ describe('parity: type', () => {
         }),
       ])
     );
-    // Same string, wider ink once uppercased.
-    const l = lower.inkBox()!;
-    const u = upper.inkBox()!;
-    expect(u.maxX - u.minX).toBeGreaterThan(l.maxX - l.minX);
+    const literal = await render(
+      doc([text({ text: 'HELLO', fontSize: 40, fontFamily: 'Parity Sans' })])
+    );
+    // The renderer must apply textTransform before measuring/wrapping, so the
+    // transformed render should match the literal uppercase render pixel-for-pixel.
+    const t = transformed.inkBox()!;
+    const l = literal.inkBox()!;
+    expect(t.maxX - t.minX).toBe(l.maxX - l.minX);
+    expect(t.maxY - t.minY).toBe(l.maxY - l.minY);
   });
 
   it('fills text with a gradient — the only type that ignored fillGradient', async () => {
