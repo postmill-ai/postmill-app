@@ -8,10 +8,6 @@ import { AddonExtraColumn } from '@postmill-ai/nestjs-libraries/database/prisma/
 import dayjs from 'dayjs';
 import { Organization } from '@prisma/client';
 
-// How long a sweep-failed expired row is skipped before the daily expiry cron
-// retries it (see findExpiredCancellations).
-const EXPIRY_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
-
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -311,19 +307,16 @@ export class SubscriptionRepository {
   // keys were removed, a vendor outage) would otherwise stay in this set
   // forever: with the oldest-200 cap ordered by cancelAt, 200 stuck rows
   // re-fetch every day and newer expired rows are never processed. So each
-  // swept row stamps `expiryCheckedAt`, and the query skips anything checked
-  // within the last day — a failed row is retried after the cooldown while the
-  // cap rotates through the backlog. Never-checked rows sweep first, then the
-  // oldest retry batch.
+  // swept row stamps `expiryCheckedAt`. The cap rotates through the backlog:
+  // never-checked rows sweep first, then the oldest previously-checked rows,
+  // so a failed row eventually comes back around without starving newer rows.
   findExpiredCancellations(before: Date, limit = 200) {
-    const recheckBefore = new Date(before.getTime() - EXPIRY_RECHECK_AFTER_MS);
     return this._subscription.model.subscription.findMany({
       where: {
         cancelAt: { lt: before },
         deletedAt: null,
         isLifetime: false,
         provider: { notIn: ['stripe', 'manual'] },
-        OR: [{ expiryCheckedAt: null }, { expiryCheckedAt: { lt: recheckBefore } }],
       },
       include: { organization: { select: { id: true, paymentId: true, paymentProvider: true } } },
       orderBy: [{ expiryCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
