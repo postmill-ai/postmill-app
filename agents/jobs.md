@@ -222,7 +222,7 @@ docker compose -f docker/docker-compose.dev.yaml --profile jobs up -d   # postgr
   `getFunctions()` list. No separate worker process exists — the backend process executes steps.
 - `DEV_DISABLE_CRON=true` disables the `@nestjs/schedule` module only; it has **no effect**
   on Inngest crons. To disable Inngest, unset `USE_INNGEST`.
-- Health: `/health` surfaces per-cron latest-run status from the `InngestFunctionRun` ledger.
+- Health: `/health` surfaces per-cron latest-run status from the `InngestFunctionRun` ledger and reports `missingRequiredFunctions` when a required handler such as `template-store-submission` is absent. Sell Design preflight refuses new submissions while this list is non-empty. Boot Guard checks the built backend's health manifest, not merely the introspection HTTP status/function count.
 
 ## 8. Testing
 

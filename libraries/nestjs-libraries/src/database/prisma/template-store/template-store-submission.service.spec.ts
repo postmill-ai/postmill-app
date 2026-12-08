@@ -701,6 +701,48 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
   });
 
+  it('advances a queued image submission through packaging and upload to pending review', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('ready');
+    expect(f.exports.buildBundleForDoc).toHaveBeenCalledOnce();
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.submission.storeTemplateId).toBe('store-template-1');
+    expect(f.store.request).toHaveBeenCalledWith(
+      'org-1',
+      '/templates',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'idempotency-key': 'stable-key' },
+      }),
+    );
+  });
+
+  it('redispatches a recovered queued intent and stops after it reaches pending review', async () => {
+    inngestState.enabled = true;
+    const f = fixture({ status: 'queued', archivePath: null });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
+    expect(inngestState.sent).toHaveLength(1);
+    expect(inngestState.sent[0]).toMatchObject({
+      name: 'template-store/submit',
+      data: { submissionId: 'sub-1' },
+    });
+
+    f.submission.status = 'pending_review';
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
   it('still dispatches active intents when jobs are enabled', async () => {
     inngestState.enabled = true;
     const f = fixture();

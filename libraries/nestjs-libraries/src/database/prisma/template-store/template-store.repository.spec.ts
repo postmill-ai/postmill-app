@@ -20,4 +20,27 @@ describe('TemplateStoreRepository active submission dedupe', () => {
       orderBy: { createdAt: 'desc' },
     });
   });
+
+  it('excludes terminal outcomes from media-jobs-poll redispatch', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new TemplateStoreRepository(
+      {} as any,
+      {} as any,
+      { model: { templateStoreSubmission: { findMany } } } as any
+    );
+
+    await repository.pendingSubmissions();
+
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        status: {
+          in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
+        },
+      }),
+    }));
+    const statuses = findMany.mock.calls[0][0].where.status.in;
+    expect(statuses).not.toContain('pending_review');
+    expect(statuses).not.toContain('live');
+    expect(statuses).not.toContain('failed');
+  });
 });
