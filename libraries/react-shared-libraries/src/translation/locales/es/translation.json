@@ -5435,5 +5435,22 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "report_a_problem": "Informar de un problema",
+  "help_and_report_a_problem": "Ayuda e informar de un problema",
+  "what_happened": "¿Qué ha pasado?",
+  "what_happened_and_what_did_you_expect": "¿Qué ha pasado? ¿Qué esperabas?",
+  "feedback_required": "(obligatorio)",
+  "send_report": "Enviar informe",
+  "feedback_confirm": "Confirmar",
+  "thank_you_for_your_report": "¡Gracias por tu informe!",
+  "add_a_screenshot": "Añadir una captura de pantalla",
+  "remove_screenshot": "Quitar captura de pantalla",
+  "feedback_highlight": "Resaltar",
+  "feedback_hide": "Ocultar",
+  "feedback_empty_message": "Describe qué ha pasado antes de enviar tu informe.",
+  "feedback_no_client": "Los informes no están configurados en esta implementación.",
+  "feedback_timeout": "No hemos podido confirmar que se haya enviado tu informe. Inténtalo de nuevo.",
+  "feedback_forbidden": "Esta implementación no tiene permiso para enviar informes.",
+  "feedback_generic_error": "No se ha podido enviar tu informe. Comprueba tu conexión o el bloqueador de anuncios e inténtalo de nuevo."
 }

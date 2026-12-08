@@ -5435,5 +5435,22 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "report_a_problem": "問題を報告",
+  "help_and_report_a_problem": "ヘルプと問題の報告",
+  "what_happened": "何が起きましたか？",
+  "what_happened_and_what_did_you_expect": "何が起きましたか？どうなると思っていましたか？",
+  "feedback_required": "（必須）",
+  "send_report": "レポートを送信",
+  "feedback_confirm": "確認",
+  "thank_you_for_your_report": "レポートありがとうございます！",
+  "add_a_screenshot": "スクリーンショットを追加",
+  "remove_screenshot": "スクリーンショットを削除",
+  "feedback_highlight": "ハイライト",
+  "feedback_hide": "非表示",
+  "feedback_empty_message": "レポートを送信する前に、何が起きたかを説明してください。",
+  "feedback_no_client": "このデプロイではレポートが設定されていません。",
+  "feedback_timeout": "レポートが送信されたことを確認できませんでした。もう一度お試しください。",
+  "feedback_forbidden": "このデプロイではレポートを送信できません。",
+  "feedback_generic_error": "レポートを送信できませんでした。接続または広告ブロッカーを確認して、もう一度お試しください。"
 }

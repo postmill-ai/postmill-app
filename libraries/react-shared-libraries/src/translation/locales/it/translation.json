@@ -5435,5 +5435,22 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "report_a_problem": "Segnala un problema",
+  "help_and_report_a_problem": "Aiuto e segnala un problema",
+  "what_happened": "Cosa è successo?",
+  "what_happened_and_what_did_you_expect": "Cosa è successo? Cosa ti aspettavi?",
+  "feedback_required": "(obbligatorio)",
+  "send_report": "Invia segnalazione",
+  "feedback_confirm": "Conferma",
+  "thank_you_for_your_report": "Grazie per la tua segnalazione!",
+  "add_a_screenshot": "Aggiungi uno screenshot",
+  "remove_screenshot": "Rimuovi screenshot",
+  "feedback_highlight": "Evidenzia",
+  "feedback_hide": "Nascondi",
+  "feedback_empty_message": "Descrivi cosa è successo prima di inviare la segnalazione.",
+  "feedback_no_client": "Le segnalazioni non sono configurate su questa distribuzione.",
+  "feedback_timeout": "Non siamo riusciti a confermare l'invio della segnalazione. Riprova.",
+  "feedback_forbidden": "Questa distribuzione non è autorizzata a inviare segnalazioni.",
+  "feedback_generic_error": "Impossibile inviare la segnalazione. Controlla la connessione o il blocco degli annunci e riprova."
 }

@@ -5434,5 +5434,22 @@
   "sell_job_error_unknown": "De gereedheidscontrole van de indiening heeft een probleem gemeld. Probeer het opnieuw en vraag een beheerder het achtergrondtaaksysteem te controleren als dit zich blijft voordoen.",
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
-  "sell_status_unknown": "Onbekende status"
+  "sell_status_unknown": "Onbekende status",
+  "report_a_problem": "Een probleem melden",
+  "help_and_report_a_problem": "Help en probleem melden",
+  "what_happened": "Wat is er gebeurd?",
+  "what_happened_and_what_did_you_expect": "Wat is er gebeurd? Wat had je verwacht?",
+  "feedback_required": "(verplicht)",
+  "send_report": "Rapport verzenden",
+  "feedback_confirm": "Bevestigen",
+  "thank_you_for_your_report": "Bedankt voor je rapport!",
+  "add_a_screenshot": "Schermafbeelding toevoegen",
+  "remove_screenshot": "Schermafbeelding verwijderen",
+  "feedback_highlight": "Markeren",
+  "feedback_hide": "Verbergen",
+  "feedback_empty_message": "Beschrijf wat er is gebeurd voordat je je rapport verzendt.",
+  "feedback_no_client": "Rapporten zijn niet geconfigureerd op deze implementatie.",
+  "feedback_timeout": "We konden niet bevestigen dat je rapport is verzonden. Probeer het opnieuw.",
+  "feedback_forbidden": "Deze implementatie mag geen rapporten verzenden.",
+  "feedback_generic_error": "Je rapport kon niet worden verzonden. Controleer je verbinding of adblocker en probeer het opnieuw."
 }

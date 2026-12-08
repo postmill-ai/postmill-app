@@ -5435,5 +5435,22 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "report_a_problem": "Sorun bildir",
+  "help_and_report_a_problem": "Yardım ve sorun bildir",
+  "what_happened": "Ne oldu?",
+  "what_happened_and_what_did_you_expect": "Ne oldu? Ne bekliyordunuz?",
+  "feedback_required": "(gerekli)",
+  "send_report": "Rapor gönder",
+  "feedback_confirm": "Onayla",
+  "thank_you_for_your_report": "Raporunuz için teşekkürler!",
+  "add_a_screenshot": "Ekran görüntüsü ekle",
+  "remove_screenshot": "Ekran görüntüsünü kaldır",
+  "feedback_highlight": "Vurgula",
+  "feedback_hide": "Gizle",
+  "feedback_empty_message": "Raporunuzu göndermeden önce ne olduğunu açıklayın.",
+  "feedback_no_client": "Raporlar bu dağıtımda yapılandırılmamış.",
+  "feedback_timeout": "Raporunuzun gönderildiğini doğrulayamadık. Lütfen tekrar deneyin.",
+  "feedback_forbidden": "Bu dağıtımın rapor göndermesine izin verilmiyor.",
+  "feedback_generic_error": "Raporunuz gönderilemedi. Bağlantınızı veya reklam engelleyicinizi kontrol edip tekrar deneyin."
 }

@@ -5435,5 +5435,22 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "report_a_problem": "Báo cáo sự cố",
+  "help_and_report_a_problem": "Trợ giúp và báo cáo sự cố",
+  "what_happened": "Đã xảy ra chuyện gì?",
+  "what_happened_and_what_did_you_expect": "Đã xảy ra chuyện gì? Bạn đã mong đợi điều gì?",
+  "feedback_required": "(bắt buộc)",
+  "send_report": "Gửi báo cáo",
+  "feedback_confirm": "Xác nhận",
+  "thank_you_for_your_report": "Cảm ơn bạn đã gửi báo cáo!",
+  "add_a_screenshot": "Thêm ảnh chụp màn hình",
+  "remove_screenshot": "Xóa ảnh chụp màn hình",
+  "feedback_highlight": "Làm nổi bật",
+  "feedback_hide": "Ẩn",
+  "feedback_empty_message": "Mô tả điều đã xảy ra trước khi gửi báo cáo.",
+  "feedback_no_client": "Báo cáo chưa được cấu hình trên bản triển khai này.",
+  "feedback_timeout": "Chúng tôi không thể xác nhận báo cáo đã được gửi. Vui lòng thử lại.",
+  "feedback_forbidden": "Bản triển khai này không được phép gửi báo cáo.",
+  "feedback_generic_error": "Không thể gửi báo cáo của bạn. Hãy kiểm tra kết nối hoặc trình chặn quảng cáo rồi thử lại."
 }
