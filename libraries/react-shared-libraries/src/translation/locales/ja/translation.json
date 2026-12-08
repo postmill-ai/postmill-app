@@ -5442,11 +5442,16 @@
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
   "sell_status_unknown": "不明なステータス",
-  "calendar_time": "Calendar time",
-  "use_my_time_zone": "Use my time zone ({{zone}})",
-  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
-  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
-  "your_time": "{{time}} your time",
+  "calendar_time": "カレンダー時刻",
+  "use_my_time_zone": "自分のタイムゾーンを使用する ({{zone}})",
+  "failed_to_save_calendar_timezone": "カレンダーのタイムゾーンを保存できませんでした",
+  "calendar_timezone_read_only": "クライアントのタイムゾーンを表示できますが、変更できるのはブランド編集者のみです。",
+  "your_time": "{{time}}（あなたの時間）",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "あなたの時間",
+  "you": "あなた",
+  "client": "クライアント",
+  "brand": "ブランド",
+  "time_zone": "タイムゾーン",
+  "saving": "保存中..."
 }

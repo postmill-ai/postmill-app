@@ -5442,11 +5442,16 @@
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
   "sell_status_unknown": "未知状态",
-  "calendar_time": "Calendar time",
-  "use_my_time_zone": "Use my time zone ({{zone}})",
-  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
-  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
-  "your_time": "{{time}} your time",
+  "calendar_time": "日历时间",
+  "use_my_time_zone": "使用我的时区 ({{zone}})",
+  "failed_to_save_calendar_timezone": "保存日历时区失败",
+  "calendar_timezone_read_only": "你可以查看客户时区，但只有品牌编辑可以更改。",
+  "your_time": "{{time}} 你的时间",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "你的时间",
+  "you": "你",
+  "client": "客户",
+  "brand": "品牌",
+  "time_zone": "时区",
+  "saving": "保存中..."
 }

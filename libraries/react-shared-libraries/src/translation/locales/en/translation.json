@@ -5447,5 +5447,10 @@
   "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
   "your_time": "{{time}} your time",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "your time",
+  "you": "you",
+  "client": "client",
+  "brand": "Brand",
+  "time_zone": "Time zone",
+  "saving": "Saving..."
 }

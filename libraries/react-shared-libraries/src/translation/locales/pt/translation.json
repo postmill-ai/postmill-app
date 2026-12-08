@@ -5442,11 +5442,16 @@
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
   "sell_status_unknown": "Status desconhecido",
-  "calendar_time": "Calendar time",
-  "use_my_time_zone": "Use my time zone ({{zone}})",
-  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
-  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
-  "your_time": "{{time}} your time",
+  "calendar_time": "Hora do calendário",
+  "use_my_time_zone": "Usar meu fuso horário ({{zone}})",
+  "failed_to_save_calendar_timezone": "Falha ao salvar fuso horário do calendário",
+  "calendar_timezone_read_only": "Você pode visualizar os fusos horários do cliente, mas apenas editores da marca podem alterá-los.",
+  "your_time": "{{time}} seu horário",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "seu horário",
+  "you": "você",
+  "client": "cliente",
+  "brand": "Marca",
+  "time_zone": "Fuso horário",
+  "saving": "Salvando..."
 }

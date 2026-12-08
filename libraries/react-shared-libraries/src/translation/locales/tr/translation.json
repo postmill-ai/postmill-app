@@ -5442,11 +5442,16 @@
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
   "sell_status_unknown": "Bilinmeyen durum",
-  "calendar_time": "Calendar time",
-  "use_my_time_zone": "Use my time zone ({{zone}})",
-  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
-  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
-  "your_time": "{{time}} your time",
+  "calendar_time": "Takvim saati",
+  "use_my_time_zone": "Benim saat dilimimi kullan ({{zone}})",
+  "failed_to_save_calendar_timezone": "Takvim saat dilimi kaydedilemedi",
+  "calendar_timezone_read_only": "Müşteri saat dilimlerini görüntüleyebilirsiniz, ancak bunları yalnızca marka düzenleyicileri değiştirebilir.",
+  "your_time": "{{time}} senin saatin",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "senin saatin",
+  "you": "sen",
+  "client": "müşteri",
+  "brand": "Marka",
+  "time_zone": "Saat dilimi",
+  "saving": "Kaydediliyor..."
 }

@@ -5442,11 +5442,16 @@
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
   "sell_status_unknown": "Trạng thái không xác định",
-  "calendar_time": "Calendar time",
-  "use_my_time_zone": "Use my time zone ({{zone}})",
-  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
-  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
-  "your_time": "{{time}} your time",
+  "calendar_time": "Giờ lịch",
+  "use_my_time_zone": "Sử dụng múi giờ của tôi ({{zone}})",
+  "failed_to_save_calendar_timezone": "Không thể lưu múi giờ lịch",
+  "calendar_timezone_read_only": "Bạn có thể xem múi giờ khách hàng, nhưng chỉ người chỉnh sửa thương hiệu mới có thể thay đổi.",
+  "your_time": "{{time}} giờ của bạn",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "giờ của bạn",
+  "you": "bạn",
+  "client": "khách hàng",
+  "brand": "Thương hiệu",
+  "time_zone": "Múi giờ",
+  "saving": "Đang lưu..."
 }

@@ -22,7 +22,13 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import copy from 'copy-to-clipboard';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 
-export { convertTimeFormatBasedOnLocality } from './time-format';
+export const convertTimeFormatBasedOnLocality = (time: number) => {
+  if (isUSCitizen()) {
+    return `${time % 12 || 12}:00 ${time >= 12 ? 'PM' : 'AM'}`;
+  } else {
+    return `${time}:00`;
+  }
+};
 
 export const hours = Array.from({ length: 24 }, (_, i) => i);
 

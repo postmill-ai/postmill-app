@@ -5441,11 +5441,16 @@
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
   "sell_status_unknown": "Onbekende status",
-  "calendar_time": "Calendar time",
-  "use_my_time_zone": "Use my time zone ({{zone}})",
-  "failed_to_save_calendar_timezone": "Failed to save calendar time zone",
-  "calendar_timezone_read_only": "You can view client time zones, but only brand editors can change them.",
-  "your_time": "{{time}} your time",
+  "calendar_time": "Kalendertijd",
+  "use_my_time_zone": "Mijn tijdzone gebruiken ({{zone}})",
+  "failed_to_save_calendar_timezone": "Kan tijdzone van agenda niet opslaan",
+  "calendar_timezone_read_only": "Je kunt klanttijdzones bekijken, maar alleen merkredacteuren kunnen deze wijzigen.",
+  "your_time": "{{time}} jouw tijd",
   "your_time_on_day": "{{day}}: {{time}}",
-  "your_time_suffix": "your time"
+  "your_time_suffix": "jouw tijd",
+  "you": "jij",
+  "client": "klant",
+  "brand": "Merk",
+  "time_zone": "Tijdzone",
+  "saving": "Opslaan..."
 }
