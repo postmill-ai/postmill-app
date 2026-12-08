@@ -831,6 +831,7 @@
   "billing_yes_continue": "はい、続行する",
   "top_title_finishing_trial": "トライアルを終了中",
   "inbox": "受信箱",
+  "inbox_unread_count": "受信箱、未読 {{count}} 件",
   "inbox_description": "各チャンネルの返信を管理・対応する",
   "developers": "開発者向け",
   "provider_not_found": "プロバイダー「{{provider}}」が見つかりません",

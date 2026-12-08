@@ -831,6 +831,7 @@
   "billing_yes_continue": "Ya, lanjutkan",
   "top_title_finishing_trial": "Menyelesaikan uji coba",
   "inbox": "Kotak masuk",
+  "inbox_unread_count": "Kotak masuk, {{count}} belum dibaca",
   "inbox_description": "Kelola dan tanggapi balasan di seluruh kanal",
   "developers": "Pengembang",
   "provider_not_found": "Penyedia \"{{provider}}\" tidak ditemukan",

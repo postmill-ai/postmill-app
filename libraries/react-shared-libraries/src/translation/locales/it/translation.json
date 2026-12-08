@@ -831,6 +831,7 @@
   "billing_yes_continue": "Sì, continua",
   "top_title_finishing_trial": "Conclusione della prova",
   "inbox": "Posta in arrivo",
+  "inbox_unread_count": "Posta in arrivo, {{count}} non letti",
   "inbox_description": "Gestisci e rispondi alle risposte su tutti i canali",
   "developers": "Sviluppatori",
   "provider_not_found": "Provider \"{{provider}}\" non trovato",

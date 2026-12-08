@@ -831,6 +831,7 @@
   "billing_yes_continue": "Yes, continue",
   "top_title_finishing_trial": "Finishing Trial",
   "inbox": "Inbox",
+  "inbox_unread_count": "Inbox, {{count}} unread",
   "inbox_description": "Manage and respond to replies across channels",
   "developers": "Developers",
   "provider_not_found": "Provider \"{{provider}}\" not found",

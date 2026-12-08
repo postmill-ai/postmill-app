@@ -831,6 +831,7 @@
   "billing_yes_continue": "是的，继续",
   "top_title_finishing_trial": "结束试用",
   "inbox": "收件箱",
+  "inbox_unread_count": "收件箱，{{count}} 条未读",
   "inbox_description": "管理并回复各渠道的消息",
   "developers": "开发者",
   "provider_not_found": "未找到提供商 “{{provider}}”",

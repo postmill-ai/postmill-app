@@ -831,6 +831,7 @@
   "billing_yes_continue": "Có, tiếp tục",
   "top_title_finishing_trial": "Đang kết thúc dùng thử",
   "inbox": "Hộp thư đến",
+  "inbox_unread_count": "Hộp thư đến, {{count}} chưa đọc",
   "inbox_description": "Quản lý và phản hồi các bình luận trên các kênh",
   "developers": "Nhà phát triển",
   "provider_not_found": "Không tìm thấy nhà cung cấp \"{{provider}}\"",

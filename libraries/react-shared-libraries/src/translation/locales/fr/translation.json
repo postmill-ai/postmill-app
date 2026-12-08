@@ -831,6 +831,7 @@
   "billing_yes_continue": "Oui, continuer",
   "top_title_finishing_trial": "Fin de l'essai",
   "inbox": "Boîte de réception",
+  "inbox_unread_count": "Boîte de réception, {{count}} non lus",
   "inbox_description": "Gérez et répondez aux réponses sur tous les canaux",
   "developers": "Développeurs",
   "provider_not_found": "Fournisseur « {{provider}} » introuvable",

@@ -831,6 +831,7 @@
   "billing_yes_continue": "Ja, doorgaan",
   "top_title_finishing_trial": "Proefperiode afronden",
   "inbox": "Inbox",
+  "inbox_unread_count": "Inbox, {{count}} ongelezen",
   "inbox_description": "Beheer en beantwoord reacties op al je kanalen",
   "developers": "Ontwikkelaars",
   "provider_not_found": "Provider \"{{provider}}\" niet gevonden",

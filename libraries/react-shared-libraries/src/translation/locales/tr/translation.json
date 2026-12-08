@@ -831,6 +831,7 @@
   "billing_yes_continue": "Evet, devam et",
   "top_title_finishing_trial": "Deneme Süresi Sonlandırılıyor",
   "inbox": "Gelen Kutusu",
+  "inbox_unread_count": "Gelen Kutusu, {{count}} okunmadı",
   "inbox_description": "Kanallar genelinde yanıtları yönetin ve cevaplayın",
   "developers": "Geliştiriciler",
   "provider_not_found": "\"{{provider}}\" sağlayıcısı bulunamadı",

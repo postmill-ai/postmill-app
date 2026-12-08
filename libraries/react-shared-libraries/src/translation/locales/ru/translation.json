@@ -831,6 +831,7 @@
   "billing_yes_continue": "Да, продолжить",
   "top_title_finishing_trial": "Завершение пробного периода",
   "inbox": "Входящие",
+  "inbox_unread_count": "Входящие, {{count}} непрочитано",
   "inbox_description": "Управляйте ответами по всем каналам и отвечайте на них",
   "developers": "Разработчикам",
   "provider_not_found": "Провайдер «{{provider}}» не найден",

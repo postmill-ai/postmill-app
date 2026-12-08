@@ -831,6 +831,7 @@
   "billing_yes_continue": "نعم، متابعة",
   "top_title_finishing_trial": "إنهاء الفترة التجريبية",
   "inbox": "صندوق الوارد",
+  "inbox_unread_count": "صندوق الوارد، {{count}} غير مقروء",
   "inbox_description": "إدارة الردود والرد عليها عبر القنوات",
   "developers": "المطورون",
   "provider_not_found": "المزوّد \"{{provider}}\" غير موجود",

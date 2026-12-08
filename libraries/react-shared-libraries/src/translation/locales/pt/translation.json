@@ -831,6 +831,7 @@
   "billing_yes_continue": "Sim, continuar",
   "top_title_finishing_trial": "Finalizando o período de teste",
   "inbox": "Caixa de entrada",
+  "inbox_unread_count": "Caixa de entrada, {{count}} não lidas",
   "inbox_description": "Gerencie e responda às interações em todos os canais",
   "developers": "Desenvolvedores",
   "provider_not_found": "Provedor \"{{provider}}\" não encontrado",

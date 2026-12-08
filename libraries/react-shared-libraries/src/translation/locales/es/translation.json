@@ -831,6 +831,7 @@
   "billing_yes_continue": "Sí, continuar",
   "top_title_finishing_trial": "Finalizando la prueba",
   "inbox": "Bandeja de entrada",
+  "inbox_unread_count": "Bandeja de entrada, {{count}} sin leer",
   "inbox_description": "Gestiona y responde a las interacciones en todos los canales",
   "developers": "Desarrolladores",
   "provider_not_found": "No se encontró el proveedor \"{{provider}}\"",
