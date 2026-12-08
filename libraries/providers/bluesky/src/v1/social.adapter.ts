@@ -33,9 +33,32 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
 import { metadata as providerMetadata } from './metadata';
+
+/**
+ * Channel-aware fetch used by the Bluesky adapter. It is `SocialAbstract.fetch`
+ * bound to the Bluesky identifier (SSRF-safe dispatcher, per-channel VPN egress,
+ * timeout + retry) with support for a per-call timeout override.
+ */
+type ChannelFetch = (
+  input: RequestInfo | URL,
+  init?: RequestInit & { timeoutMs?: number }
+) => Promise<Response>;
+
+/**
+ * Post media URLs are user-influenced, so they must be public HTTPS before they
+ * reach the channel transport. `SocialAbstract.fetch` guarantees connect-time
+ * private-IP blocking (and VPN egress), but unlike `safeFetch` it does not
+ * require HTTPS or re-validate redirect hops — establish that here first.
+ */
+async function assertSafeMediaUrl(url: string): Promise<void> {
+  if (!(await isSafePublicHttpsUrl(url))) {
+    throw new Error('Blocked URL');
+  }
+}
 
 // S-19: validate decoded callback payload before use.
 function validateBlueskyCallback(value: unknown): { service: string; identifier: string; password: string } {
@@ -74,10 +97,13 @@ function validateBlueskyCallback(value: unknown): { service: string; identifier:
 }
 async function reduceImageBySize(
   url: string,
-  fetchImpl: typeof globalThis.fetch,
+  fetchImpl: ChannelFetch,
   maxSizeKB = 976
 ) {
   try {
+    // The post image is user-influenced: require a public HTTPS URL before it
+    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    await assertSafeMediaUrl(url);
     const response = await fetchImpl(url);
     if (!response.ok) {
       throw new Error(`Failed to fetch image: ${response.statusText}`);
@@ -118,7 +144,7 @@ async function reduceImageBySize(
 async function uploadVideo(
   agent: AtpAgent,
   videoPath: string,
-  fetchImpl: typeof globalThis.fetch
+  fetchImpl: ChannelFetch
 ): Promise<AppBskyEmbedVideo.Main> {
   // The service-auth audience must be the account's OWN PDS, not the login
   // entryway: accounts on sharded bsky.network PDSes (e.g.
@@ -157,6 +183,9 @@ async function uploadVideo(
   async function downloadVideo(
     url: string
   ): Promise<{ video: Buffer; size: number }> {
+    // The post video is user-influenced: require a public HTTPS URL before it
+    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    await assertSafeMediaUrl(url);
     const response = await fetchImpl(url);
     if (!response.ok) {
       throw new Error(`Failed to fetch video: ${response.statusText}`);
@@ -183,6 +212,10 @@ async function uploadVideo(
       'Content-Length': video.size.toString(),
     },
     body: video.video,
+    // The video is downloaded first and then uploaded in one request, so a
+    // large video over a slow link can exceed the default 30 s budget. Give
+    // this single request the same 5 min ceiling `safeFetch` allows.
+    timeoutMs: 300_000,
   });
 
   const jobStatus = (await uploadResponse.json()) as AppBskyVideoDefs.JobStatus;

@@ -64,7 +64,7 @@ vi.mock('@atproto/api', () => ({
       return { data: { thread: { post: { likeCount: 0 } } } };
     }
     async searchActors() {
-      return { data: { actors: [] } };
+      return { data: { actors: [] as any[] } };
     }
     async post(record: any) {
       h.postArgs.push(record);
@@ -135,10 +135,16 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
 
+  installPorts();
+});
+
+function installPorts(
+  isSafePublicHttpsUrl: (url: string) => Promise<boolean> = async () => true
+) {
   setSocialFetchPorts({
     getVpnDispatcher: (): any => undefined,
     ssrfSafeDispatcher: undefined,
-    isSafePublicHttpsUrl: async (): Promise<boolean> => true,
+    isSafePublicHttpsUrl,
     undiciFetch: (async (): Promise<any> => new Response()) as any,
     RefreshTokenError: class extends Error {},
     BadBodyError: TestBadBody,
@@ -153,7 +159,7 @@ beforeEach(() => {
     readOrFetch: (async () => Buffer.from('x')) as any,
     safeFetch: safeFetch as any,
   } as any);
-});
+}
 
 const encodeCallback = (payload: Record<string, unknown>) =>
   Buffer.from(JSON.stringify(payload)).toString('base64');
@@ -326,6 +332,56 @@ describe('BlueskyProvider remediation', () => {
     expect(h.postArgs[0].text).toBe('hello bluesky world');
   });
 
+  it('rejects a non-HTTPS image URL before calling the transport', async () => {
+    installPorts(async (url) => url.startsWith('https://'));
+    const imageUrl = 'http://cdn.example.com/image.png';
+    const provider = new BlueskyProvider();
+    const transport = vi.spyOn(provider, 'fetch');
+
+    await expect(
+      provider.post(
+        'me.bsky.social',
+        'unused-access-token',
+        [
+          {
+            id: 'p1',
+            message: 'hello bluesky world',
+            media: [{ path: imageUrl }],
+            settings: {},
+          } as any,
+        ],
+        { customInstanceDetails: 'encrypted' } as any
+      )
+    ).rejects.toThrow('Blocked URL');
+
+    expect(transport.mock.calls.some(([url]) => url === imageUrl)).toBe(false);
+  });
+
+  it('rejects a non-HTTPS video URL before calling the transport', async () => {
+    installPorts(async (url) => url.startsWith('https://'));
+    const videoUrl = 'http://cdn.example.com/video.mp4';
+    const provider = new BlueskyProvider();
+    const transport = vi.spyOn(provider, 'fetch');
+
+    await expect(
+      provider.post(
+        'me.bsky.social',
+        'unused-access-token',
+        [
+          {
+            id: 'p1',
+            message: 'video post',
+            media: [{ path: videoUrl }],
+            settings: {},
+          } as any,
+        ],
+        { customInstanceDetails: 'encrypted' } as any
+      )
+    ).rejects.toThrow('Blocked URL');
+
+    expect(transport.mock.calls.some(([url]) => url === videoUrl)).toBe(false);
+  });
+
   it('POLL-07: caps video blob polling and fails terminally after max attempts', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
     const provider = new BlueskyProvider();
@@ -432,7 +488,7 @@ describe('BlueskyProvider remediation', () => {
     );
     expect(transport).toHaveBeenCalledWith(
       expect.stringContaining('app.bsky.video.uploadVideo'),
-      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({ method: 'POST', timeoutMs: 300_000 }),
       'bluesky'
     );
     expect(h.serviceAuthArgs[0].aud).toBe(
