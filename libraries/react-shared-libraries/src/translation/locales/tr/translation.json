@@ -5435,5 +5435,7 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "last_n_days_one": "Son {{count}} gün",
+  "last_n_days_other": "Son {{count}} gün"
 }

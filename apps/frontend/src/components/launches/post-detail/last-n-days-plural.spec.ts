@@ -25,12 +25,12 @@ const pluralSuffixes: Record<string, string[]> = {
   ru: ['_one', '_few', '_many', '_other'],
   pl: ['_one', '_few', '_many', '_other'],
   ar: ['_zero', '_one', '_two', '_few', '_many', '_other'],
-  ja: [],
-  zh: [],
-  ko: [],
-  vi: [],
-  id: [],
-  tr: [],
+  ja: ['_one', '_other'],
+  zh: ['_one', '_other'],
+  ko: ['_one', '_other'],
+  vi: ['_one', '_other'],
+  id: ['_one', '_other'],
+  tr: ['_one', '_other'],
 };
 
 // Some singular/zero/dual forms naturally omit the numeric placeholder.
@@ -41,7 +41,6 @@ const placeholderOmitted = new Set([
   'it:last_n_days_one',
   'pt:last_n_days_one',
   'nl:last_n_days_one',
-  'ru:last_n_days_one',
   'ar:last_n_days_zero',
   'ar:last_n_days_one',
   'ar:last_n_days_two',
@@ -95,9 +94,12 @@ describe('last_n_days plural forms', () => {
     expect(await resolve('en', 1)).toBe('Last 1 day');
     expect(await resolve('en', 7)).toBe('Last 7 days');
 
-    expect(await resolve('ru', 1)).toBe('Последний день');
+    expect(await resolve('ru', 1)).toBe('Последний 1 день');
     expect(await resolve('ru', 2)).toBe('Последние 2 дня');
     expect(await resolve('ru', 5)).toBe('Последние 5 дней');
+    // Russian uses the `one` category for 21, 31… so the numeral must stay.
+    expect(await resolve('ru', 21)).toBe('Последний 21 день');
+    expect(await resolve('ru', 31)).toBe('Последний 31 день');
 
     expect(await resolve('pl', 1)).toBe('Ostatni dzień: 1');
     expect(await resolve('pl', 2)).toBe('Ostatnie dni: 2');
@@ -109,8 +111,12 @@ describe('last_n_days plural forms', () => {
     expect(await resolve('ar', 5)).toBe('آخر 5 أيام');
     expect(await resolve('ar', 11)).toBe('آخر 11 يومًا');
 
-    // Single-form languages use the base key for all counts.
+    // Single-form languages resolve the same form for all counts.
     expect(await resolve('ja', 1)).toBe('過去1日間');
     expect(await resolve('ja', 7)).toBe('過去7日間');
+    expect(await resolve('tr', 1)).toBe('Son 1 gün');
+    expect(await resolve('tr', 7)).toBe('Son 7 gün');
+    expect(await resolve('id', 1)).toBe('1 hari terakhir');
+    expect(await resolve('id', 7)).toBe('7 hari terakhir');
   });
 });
