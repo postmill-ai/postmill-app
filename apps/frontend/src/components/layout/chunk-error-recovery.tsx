@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { FC, useEffect } from 'react';
 
@@ -28,8 +29,8 @@ export const ChunkErrorRecovery: FC = () => {
   useEffect(() => {
     const handler = (event: Event): void => {
       if (!isChunkError(event)) return;
-      if (sessionStorage.getItem(RELOAD_FLAG)) return;
-      sessionStorage.setItem(RELOAD_FLAG, '1');
+      if (storageGet(sessionStorage, RELOAD_FLAG)) return;
+      storageSet(sessionStorage, RELOAD_FLAG, '1');
       window.location.reload();
     };
     window.addEventListener('error', handler);

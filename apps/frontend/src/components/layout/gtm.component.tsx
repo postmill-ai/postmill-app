@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import Script from 'next/script';
 import { FC, useEffect } from 'react';
@@ -21,8 +22,8 @@ export const TrialTracker: FC = () => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('onboarding') !== 'true') return;
     const key = `gtm_start_trial_${user?.id}`;
-    if (localStorage.getItem(key)) return;
-    localStorage.setItem(key, '1');
+    if (storageGet(localStorage, key)) return;
+    storageSet(localStorage, key, '1');
     // @ts-expect-error
     gtag('event', 'conversion', {
       send_to: `${googleAdsId}/${googleAdsTrialTracking}`,

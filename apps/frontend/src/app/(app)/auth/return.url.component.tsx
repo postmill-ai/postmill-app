@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { useSearchParams } from 'next/navigation';
 import { FC, useCallback, useEffect } from 'react';
@@ -15,7 +16,7 @@ const ReturnUrlComponent: FC = () => {
       // check still rejects an absolute off-site value.
       const parsed = new URL(url!, window.location.origin);
       if (parsed.origin === window.location.origin) {
-        localStorage.setItem('returnUrl', url!);
+        storageSet(localStorage, 'returnUrl', url!);
       }
     } catch {
     }
@@ -25,8 +26,8 @@ const ReturnUrlComponent: FC = () => {
 export const useReturnUrl = () => {
   return {
     getAndClear: useCallback(() => {
-      const data = localStorage.getItem('returnUrl');
-      localStorage.removeItem('returnUrl');
+      const data = storageGet(localStorage, 'returnUrl');
+      storageRemove(localStorage, 'returnUrl');
       return data;
     }, []),
   };

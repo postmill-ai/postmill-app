@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { FC, useCallback, useState } from 'react';
 import clsx from 'clsx';
@@ -220,7 +221,7 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
           <div className="absolute z-500 top-[36px] left-0">
             <EmojiPicker
               height={360}
-              theme={(typeof window !== 'undefined' && (localStorage.getItem('mode') as Theme)) || Theme.DARK}
+              theme={(typeof window !== 'undefined' && (storageGet(localStorage, 'mode') as Theme)) || Theme.DARK}
               onEmojiClick={(e) => {
                 editor.chain().focus().insertContent(e.emoji).run();
                 setEmojiOpen(false);
