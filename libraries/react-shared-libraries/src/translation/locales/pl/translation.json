@@ -5494,8 +5494,8 @@
   "your_time": "{{time}} twój czas",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "twój czas",
-  "you": "ty",
-  "client": "klient",
+  "calendar_zone_owner_you": "ty",
+  "calendar_zone_owner_client": "klient",
   "brand": "Marka",
   "time_zone": "Strefa czasowa",
   "saving": "Zapisywanie..."

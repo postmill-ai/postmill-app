@@ -5448,8 +5448,8 @@
   "your_time": "{{time}} your time",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "your time",
-  "you": "you",
-  "client": "client",
+  "calendar_zone_owner_you": "you",
+  "calendar_zone_owner_client": "client",
   "brand": "Brand",
   "time_zone": "Time zone",
   "saving": "Saving..."

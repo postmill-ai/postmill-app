@@ -5453,8 +5453,8 @@
   "your_time": "{{time}} ваше время",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "ваше время",
-  "you": "вы",
-  "client": "клиент",
+  "calendar_zone_owner_you": "вы",
+  "calendar_zone_owner_client": "клиент",
   "brand": "Бренд",
   "time_zone": "Часовой пояс",
   "saving": "Сохранение..."

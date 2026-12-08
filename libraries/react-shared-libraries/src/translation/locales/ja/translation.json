@@ -5449,8 +5449,8 @@
   "your_time": "{{time}}（あなたの時間）",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "あなたの時間",
-  "you": "あなた",
-  "client": "クライアント",
+  "calendar_zone_owner_you": "あなた",
+  "calendar_zone_owner_client": "クライアント",
   "brand": "ブランド",
   "time_zone": "タイムゾーン",
   "saving": "保存中..."

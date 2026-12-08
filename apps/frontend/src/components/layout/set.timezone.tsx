@@ -26,8 +26,11 @@ export const newDayjs = (
     /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.test(
       config
     );
+  // dayjs.tz(string, zone) gets the instant right but can leave the wrong date
+  // fields when the runtime's own zone changes clocks that day, so re-read the
+  // instant in the zone.
   const d = isWallTime
-    ? dayjs.tz(config, timezoneName)
+    ? dayjs(dayjs.tz(config, timezoneName)).tz(timezoneName)
     : dayjs(config).tz(timezoneName);
   (d as any).local = () => d;
   return d;

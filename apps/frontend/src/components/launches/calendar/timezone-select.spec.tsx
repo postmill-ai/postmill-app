@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   setActiveBrandId: vi.fn(),
   setTimezone: vi.fn(),
   show: vi.fn(),
+  tKeys: [] as string[],
   calendar: {
     brands: [
       {
@@ -53,17 +54,43 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, params?: Record<string, string>) =>
-    Object.entries(params || {}).reduce(
+  useT: () => (key: string, fallback: string, params?: Record<string, string>) => {
+    mocks.tKeys.push(key);
+    return Object.entries(params || {}).reduce(
       (text, [key, value]) => text.replace(`{{${key}}}`, value),
       fallback
-    ),
+    );
+  },
 }));
 
 describe('CalendarTimezoneSelect', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.tKeys.length = 0;
+    mocks.calendar.timezone = 'Australia/Sydney';
     mocks.setTimezone.mockResolvedValue(true);
+  });
+
+  it('uses a calendar-specific key when the zone is the client zone', () => {
+    render(<CalendarTimezoneSelect />);
+
+    expect(
+      screen.getByRole('button', { name: 'Calendar time' }).textContent
+    ).toContain('(client)');
+    expect(mocks.tKeys).toContain('calendar_zone_owner_client');
+    expect(mocks.tKeys).not.toContain('client');
+  });
+
+  it('uses a calendar-specific key when the zone is the user zone', () => {
+    mocks.calendar.timezone = 'Asia/Manila';
+
+    render(<CalendarTimezoneSelect />);
+
+    expect(
+      screen.getByRole('button', { name: 'Calendar time' }).textContent
+    ).toContain('(you)');
+    expect(mocks.tKeys).toContain('calendar_zone_owner_you');
+    expect(mocks.tKeys).not.toContain('you');
   });
 
   it('switches the brand context without filtering posts', () => {

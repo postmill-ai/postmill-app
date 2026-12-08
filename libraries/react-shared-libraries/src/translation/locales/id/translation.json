@@ -5448,8 +5448,8 @@
   "your_time": "{{time}} waktu Anda",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "waktu Anda",
-  "you": "Anda",
-  "client": "klien",
+  "calendar_zone_owner_you": "Anda",
+  "calendar_zone_owner_client": "klien",
   "brand": "Merek",
   "time_zone": "Zona waktu",
   "saving": "Menyimpan..."

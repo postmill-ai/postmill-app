@@ -5448,8 +5448,8 @@
   "your_time": "{{time}} jouw tijd",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "jouw tijd",
-  "you": "jij",
-  "client": "klant",
+  "calendar_zone_owner_you": "jij",
+  "calendar_zone_owner_client": "klant",
   "brand": "Merk",
   "time_zone": "Tijdzone",
   "saving": "Opslaan..."

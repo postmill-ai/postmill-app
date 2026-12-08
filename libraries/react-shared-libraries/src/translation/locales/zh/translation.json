@@ -5449,8 +5449,8 @@
   "your_time": "{{time}} 你的时间",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "你的时间",
-  "you": "你",
-  "client": "客户",
+  "calendar_zone_owner_you": "你",
+  "calendar_zone_owner_client": "客户",
   "brand": "品牌",
   "time_zone": "时区",
   "saving": "保存中..."

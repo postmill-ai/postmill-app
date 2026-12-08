@@ -5457,8 +5457,8 @@
   "your_time": "{{time}} بتوقيتك",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "بتوقيتك",
-  "you": "أنت",
-  "client": "عميل",
+  "calendar_zone_owner_you": "أنت",
+  "calendar_zone_owner_client": "عميل",
   "brand": "العلامة التجارية",
   "time_zone": "المنطقة الزمنية",
   "saving": "جاري الحفظ..."

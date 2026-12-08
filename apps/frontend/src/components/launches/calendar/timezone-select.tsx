@@ -56,7 +56,10 @@ export const CalendarTimezoneSelect = () => {
 
   const place = getTimezonePlace(timezone);
   const abbreviation = getTimezoneAbbr(newDayjs(undefined, timezone), timezone);
-  const owner = timezone === userTimezone ? t('you', 'you') : t('client', 'client');
+  const owner =
+    timezone === userTimezone
+      ? t('calendar_zone_owner_you', 'you')
+      : t('calendar_zone_owner_client', 'client');
 
   const saveTimezone = async (value: string) => {
     const saved = await setTimezone(value || null);

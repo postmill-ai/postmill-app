@@ -5449,8 +5449,8 @@
   "your_time": "{{time}} seu horário",
   "your_time_on_day": "{{day}}: {{time}}",
   "your_time_suffix": "seu horário",
-  "you": "você",
-  "client": "cliente",
+  "calendar_zone_owner_you": "você",
+  "calendar_zone_owner_client": "cliente",
   "brand": "Marca",
   "time_zone": "Fuso horário",
   "saving": "Salvando..."

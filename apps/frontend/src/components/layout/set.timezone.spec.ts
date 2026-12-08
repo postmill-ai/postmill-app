@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newDayjs } from './set.timezone';
 
 describe('newDayjs', () => {
@@ -73,5 +73,19 @@ describe('newDayjs', () => {
     expect(newDayjs('2026-11-15T09:00:00').utc().toISOString()).toBe(
       '2026-11-15T17:00:00.000Z'
     );
+  });
+});
+
+describe('newDayjs on the runtime zone DST day', () => {
+  const original = process.env.TZ;
+  afterEach(() => {
+    process.env.TZ = original;
+  });
+
+  it('keeps the calendar date when the runtime zone changes clocks that day', () => {
+    process.env.TZ = 'Australia/Sydney'; // Sydney starts DST on 2026-10-04
+    const d = newDayjs('2026-10-04', 'Europe/Berlin');
+    expect(d.format('YYYY-MM-DD HH:mm')).toBe('2026-10-04 00:00');
+    expect(d.endOf('day').format('YYYY-MM-DD')).toBe('2026-10-04');
   });
 });
