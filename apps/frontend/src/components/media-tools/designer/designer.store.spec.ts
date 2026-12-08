@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createDesignerStore, migrateDoc, MAX_TRACKS, type DesignerDoc, type DesignerOutput, type DesignerStore } from './designer.store';
 import { subscribeToBaseDocument } from './collaboration-doc';
-import { resolveToolShortcut } from './tools';
+import { resolveToolShortcut, railMemoryKey } from './tools';
 
 /**
  * Focal detection is an async vision call; the store only consumes its
@@ -4155,10 +4155,21 @@ describe('pending tools', () => {
   it('tracks visual and legacy groups independently', () => {
     const store = createDesignerStore();
     store.getState().setActiveTool('dodge');
-    expect(store.getState().lastToolPerGroup).toMatchObject({ retouch: 'dodge', dodge: 'dodge' });
+    expect(store.getState().lastToolPerGroup).toMatchObject({ [railMemoryKey('retouch')]: 'dodge', dodge: 'dodge' });
     store.getState().setActiveTool('blur');
-    expect(store.getState().lastToolPerGroup).toMatchObject({ retouch: 'blur', dodge: 'dodge', blur: 'blur' });
+    expect(store.getState().lastToolPerGroup).toMatchObject({ [railMemoryKey('retouch')]: 'blur', dodge: 'dodge', blur: 'blur' });
     expect(resolveToolShortcut('o', false, 'blur', store.getState().lastToolPerGroup)).toBe('dodge');
+  });
+
+  it('keeps rail memory separate from shortcut group memory for overlapping ids', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('artboard');
+    store.getState().setActiveTool('direct-select');
+    // Direct Selection is in the path-select legacy group, but the rail 'move'
+    // group also contains Move/Artboard/Path Selection/Direct Selection. The V
+    // shortcut must return the last-used tool of the legacy 'move' group
+    // (Artboard), not the rail 'move' group's last-used tool (Direct Selection).
+    expect(resolveToolShortcut('v', false, 'direct-select', store.getState().lastToolPerGroup)).toBe('artboard');
   });
 
   it('does not activate Perspective Crop directly or retain it as last used', () => {

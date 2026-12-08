@@ -291,6 +291,10 @@ export const getTool = (id: string): DesignerTool | undefined => TOOL_BY_ID.get(
 
 export const getGroup = (id: string): DesignerToolGroup | undefined => GROUP_BY_ID.get(id);
 
+/** Storage key for a rail group's last-used tool, namespaced so it never
+ * collides with a legacy shortcut group id. */
+export const railMemoryKey = (railGroupId: string) => `rail:${railGroupId}`;
+
 const railGroup = (id: string, toolIds: string[]): DesignerRailGroup => ({
   id,
   tools: toolIds.map((toolId) => TOOL_BY_ID.get(toolId)!),

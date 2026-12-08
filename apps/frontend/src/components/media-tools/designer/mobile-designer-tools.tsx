@@ -3,7 +3,7 @@
 import React, { FC, ReactNode, useEffect, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { DeleteLayerIcon, DuplicateClipIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
-import { RAIL_GROUPS, groupOfTool } from './tools';
+import { RAIL_GROUPS, groupOfTool, railMemoryKey } from './tools';
 import { ToolOptionsBar } from './tool-options-bar';
 import { trySetPointerCapture } from './pointer-capture';
 
@@ -112,7 +112,7 @@ export const MobileToolsSheet: FC<MobileToolsSheetProps> = ({ activeTool, lastTo
           const tools = group.tools.filter((tool) => !tool.requiresAi || aiAvailable);
           if (!tools.length) return null;
           const available = tools.filter((tool) => !tool.pending);
-          const shown = available.find((tool) => tool.id === lastToolPerGroup[group.id]) || available[0];
+          const shown = available.find((tool) => tool.id === lastToolPerGroup[railMemoryKey(group.id)]) || available[0];
           const Icon = shown.icon;
           const groupLabel = t(`designer_tool_group_${group.id}`, group.id.charAt(0).toUpperCase() + group.id.slice(1));
           const expanded = expandedGroup === group.id;

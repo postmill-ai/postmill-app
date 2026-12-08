@@ -6,6 +6,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import {
   RAIL_GROUPS,
   groupOfTool,
+  railMemoryKey,
   type DesignerTool,
   type DesignerRailGroup,
 } from './tools';
@@ -44,7 +45,7 @@ const slotTool = (
   aiAvailable: boolean
 ): DesignerTool => {
   const tools = visibleTools(group, aiAvailable).filter((tool) => !tool.pending);
-  const remembered = tools.find((t) => t.id === lastToolPerGroup[group.id]);
+  const remembered = tools.find((t) => t.id === lastToolPerGroup[railMemoryKey(group.id)]);
   return remembered || tools[0] || group.tools[0];
 };
 
