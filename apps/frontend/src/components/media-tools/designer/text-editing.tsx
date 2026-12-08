@@ -166,6 +166,13 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
     .join('');
 };
 
+const isBlockTag = (tag: string): boolean => tag === 'div' || tag === 'p';
+
+/** A block starts on a new line: one `'\n'` separates it from content that
+ * precedes it on the same line. */
+const blockNeedsLeadingNewline = (tag: string, precedingText: string): boolean =>
+  isBlockTag(tag) && precedingText.length > 0 && !precedingText.endsWith('\n');
+
 const serializeNode = (
   node: Node,
   inherited: Partial<TextRun>
@@ -202,24 +209,42 @@ const serializeNode = (
     if (color && color.length <= MAX_COLOR_LEN) nextInherited.fill = color;
   }
 
-  const runs: TextRun[] = [];
-  el.childNodes.forEach((child) => {
-    runs.push(...serializeNode(child, nextInherited));
-  });
-
-  if ((tag === 'div' || tag === 'p') && runs.length && !runs[runs.length - 1].text.endsWith('\n')) {
-    runs.push({ text: '\n', ...inherited } as TextRun);
-  }
-
-  return runs;
+  return serializeChildren(el, nextInherited, isBlockTag(tag));
 };
+
+/**
+ * Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
+ * block from content that precedes it on the same line. A block always ends
+ * its line, so a sibling that follows one starts a new line even when the
+ * block was empty. Chrome keeps an empty line open with a placeholder `<br>`
+ * as the block's last child; that `<br>` is not an extra line.
+ */
+function serializeChildren(
+  parent: Node,
+  inherited: Partial<TextRun>,
+  inBlock = false
+): TextRun[] {
+  const runs: TextRun[] = [];
+  let afterBlock = false;
+  parent.childNodes.forEach((child) => {
+    const tag =
+      child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+    // A trailing <br> is Chrome's placeholder for an empty line in a block.
+    if (inBlock && tag === 'br' && child === parent.lastChild) return;
+    const last = runs[runs.length - 1];
+    if (afterBlock || blockNeedsLeadingNewline(tag, last?.text ?? '')) {
+      runs.push({ text: '\n', ...inherited } as TextRun);
+    }
+    runs.push(...serializeNode(child, inherited));
+    afterBlock = isBlockTag(tag);
+  });
+  return runs;
+}
 
 const serializeHtml = (html: string, el: DesignerElement): TextRun[] => {
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
-  const runs: TextRun[] = [];
-  tmp.childNodes.forEach((child) => runs.push(...serializeNode(child, {})));
-  return mergeRuns(runs, el);
+  return mergeRuns(serializeChildren(tmp, {}), el);
 };
 
 const mergeRuns = (runs: TextRun[], el: DesignerElement): TextRun[] => {
