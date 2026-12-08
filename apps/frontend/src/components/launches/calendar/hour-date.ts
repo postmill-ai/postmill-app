@@ -40,7 +40,7 @@ export const hourRange = (date: dayjs.Dayjs, hour: number) => ({
 // zoned `startOf`/`endOf` (and the comparisons built on them) read the runtime
 // zone's fields, which is wrong whenever the calendar zone differs from it.
 export const isInHourRange = (
-  publishDate: string | dayjs.Dayjs,
+  publishDate: dayjs.ConfigType,
   range: { start: dayjs.Dayjs; end: dayjs.Dayjs }
 ) => {
   // Only the instant matters here, so do not resolve the zone: dayjs's tz
