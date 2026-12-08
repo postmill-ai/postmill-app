@@ -57,6 +57,7 @@ import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
+import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -906,8 +907,72 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
+  const renderTags = useCallback(
+    (key: string) => (
+      <TagsComponent
+        key={key}
+        name="tags"
+        label={t('tags', 'Tags')}
+        initial={tags}
+        onChange={(event) => {
+          setTags(event.target.value);
+        }}
+        onTagColor={(color) => {
+          // The tag's colour becomes the post colour — until the user
+          // picks one themselves, after which theirs wins for good.
+          if (colorUserToggled.current || !color) {
+            return;
+          }
+          setGroupColor(color);
+        }}
+      />
+    ),
+    [setTags, t, tags]
+  );
+
+  const openTags = useCallback(() => {
+    modal.openModal({
+      title: t('tags', 'Tags'),
+      children: <div className="min-w-[280px]">{renderTags('modal-tags')}</div>,
+    });
+  }, [modal, renderTags, t]);
+
+  const openColorPicker = useCallback(() => {
+    modal.openModal({
+      title: t('post_color', 'Post color'),
+      withCloseButton: true,
+      children: (
+        <ColorPick
+          initial={groupColor}
+          onApply={(color) => {
+            colorUserToggled.current = true;
+            setGroupColor(color);
+            modal.closeAll();
+          }}
+        />
+      ),
+    });
+  }, [groupColor, modal, t]);
+
+  const openRepeat = useCallback(() => {
+    modal.openModal({
+      title: t('repeat_post_every', 'Repeat Post Every...'),
+      children: (
+        <div className="min-w-[280px]">
+          <RepeatComponent
+            repeat={repeater}
+            onChange={(value) => {
+              setRepeater(value);
+              modal.closeAll();
+            }}
+          />
+        </div>
+      ),
+    });
+  }, [modal, repeater, setRepeater, t]);
+
   return (
-    <div className={clsx('w-full h-full flex-1 flex relative', props.padding ?? 'p-[8px] lg:p-[40px]')}>
+    <div className={clsx('w-full h-full flex-1 flex relative', props.padding ?? 'p-[8px] lg:p-[40px] lg:custom:p-[8px]')}>
       <div className="flex flex-1 bg-newBgColorInner rounded-[20px] flex-col overflow-hidden">
         <div className="lg:hidden flex items-center justify-center p-[8px] border-b border-newBorder bg-newBgColor">
           <div className="flex bg-newBgColorInner border border-newBorder rounded-[8px] overflow-hidden">
@@ -944,7 +1009,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               mobileTab === 'preview' ? 'hidden lg:flex' : 'flex'
             )}
           >
-            <div className="bg-newBgColor h-[65px] lg:rounded-s-[20px] rounded-b-none! hidden lg:flex items-center gap-[12px] px-[20px] text-[20px] font-[600]">
+            <div className="bg-newBgColor h-[65px] lg:custom:h-[44px] shrink-0 lg:rounded-s-[20px] rounded-b-none! hidden lg:flex items-center gap-[12px] px-[20px] text-[20px] font-[600]">
               {t('create_post_title', 'Create Post')}
               <CreationMethodBadge
                 creationMethod={existingData?.posts?.[0]?.creationMethod}
@@ -956,18 +1021,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 <div
                   id="social-content"
                   ref={socialContentRef}
-                  className="gap-[12px] md:gap-[32px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] ps-[20px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
+                  className="gap-[12px] md:gap-[32px] lg:custom:gap-[8px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] lg:custom:pt-[12px] ps-[20px] lg:custom:ps-[12px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
                 >
-                  {/* Two groups, reordered below 2xl: the destination pickers
-                      (channels + brand) sit on their own full-width row below
-                      the actions, which is the only way three pills and two
-                      buttons fit without wrapping mid-group. At lg–xl widths the
-                      shared row squeezes this group (min-w-0) until the
-                      shrink-proof "Select Channels" pill paints over the brand
-                      pill, so the swap holds until 2xl, where the row is wide
-                      enough for both groups side by side. */}
-                  <div className="flex w-full items-center gap-[8px] flex-wrap">
-                    <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
+                  {/* The destination pickers move below the actions below 2xl
+                      to avoid squeezing the brand pill. Short desktop heights
+                      keep one row and hide the Assistant label to preserve
+                      vertical space for the editor. */}
+                  <div className="flex w-full items-center gap-[8px] flex-wrap lg:custom:flex-nowrap">
+                    <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0 lg:custom:order-1 lg:custom:w-auto lg:custom:flex-1">
                       <div className="flex min-w-0">
                         {existingData.integration && (
                           <PicksSocialsComponent toolTip={true} />
@@ -975,7 +1036,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
                     </div>
-                    <div className="order-1 2xl:order-2 flex items-center gap-[8px] flex-wrap">
+                    <div className="order-1 2xl:order-2 flex items-center gap-[8px] flex-wrap lg:custom:order-2 lg:custom:flex-nowrap">
                     {!dummy && !addEditSets && (
                       <button
                         type="button"
@@ -1035,7 +1096,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         <path d="M12 3l1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
                         <path d="M19 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z" />
                       </svg>
-                      <span className="hidden sm:inline">
+                      <span className="hidden sm:inline lg:custom:hidden">
                         {t('assistant', 'Assistant')}
                       </span>
                     </button>
@@ -1121,7 +1182,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       id="social-settings"
                       className="flex flex-col gap-[12px] text-[14px] text-textColor"
                     />
-                    <div id="social-empty" className="pb-[16px]" />
+                    <div id="social-empty" className="pb-[16px] lg:custom:pb-0" />
                   </div>
                 </div>
               </div>
@@ -1137,7 +1198,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               mobileTab === 'compose' ? 'hidden lg:flex' : 'flex'
             )}
           >
-            <div className="bg-newBgColor h-[65px] lg:rounded-e-[20px] rounded-b-none! hidden lg:flex items-center px-[20px] text-[20px] font-[600]">
+            <div className="bg-newBgColor h-[65px] lg:custom:h-[44px] shrink-0 lg:rounded-e-[20px] rounded-b-none! hidden lg:flex items-center px-[20px] text-[20px] font-[600]">
               <div className="flex-1">{t('post_preview', 'Post Preview')}</div>
             </div>
             <div className="flex-1 relative min-h-0">
@@ -1151,54 +1212,27 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
         </div>
         <div
+          data-composer-footer
           className={clsx(
-            // min-h, not h: the pills wrap on narrow desktops and a fixed
-            // 84px sliced the second row in half.
-            'select-none h-auto lg:min-h-[84px] py-[10px] lg:py-[20px] border-t border-newBorder flex-col lg:flex-row items-start lg:items-center gap-[8px] lg:gap-0',
+            // Keep the desktop footer on one row; secondary options move to
+            // More when width or height is constrained.
+            'select-none h-auto lg:min-h-[84px] lg:custom:min-h-[56px] py-[10px] lg:py-[20px] lg:custom:py-[6px] shrink-0 border-t border-newBorder flex-col lg:flex-row items-start lg:items-center gap-[8px] lg:gap-0',
             // Preview is a preview: no fields, no actions.
             mobileTab === 'preview' ? 'hidden lg:flex' : 'flex'
           )}
         >
-          <div className="flex-1 flex ps-[20px] gap-[8px] flex-wrap">
+          <div className="flex-1 flex ps-[20px] lg:custom:ps-[12px] gap-[8px] flex-wrap lg:flex-nowrap min-w-0">
             {!dummy && (
-              <TagsComponent
-                name="tags"
-                label={t('tags', 'Tags')}
-                initial={tags}
-                onChange={(e) => {
-                  setTags(e.target.value);
-                }}
-                onTagColor={(color) => {
-                  // The tag's colour becomes the post colour — until the user
-                  // picks one themselves, after which theirs wins for good.
-                  if (colorUserToggled.current || !color) {
-                    return;
-                  }
-                  setGroupColor(color);
-                }}
-              />
+              <div className="lg:maxMedia:hidden lg:custom:hidden">
+                {renderTags('inline-tags')}
+              </div>
             )}
             {!dummy && (
               <button
                 type="button"
                 aria-label={t('post_color', 'Post color')}
-                onClick={() =>
-                  modal.openModal({
-                    title: t('post_color', 'Post color'),
-                    withCloseButton: true,
-                    children: (
-                      <ColorPick
-                        initial={groupColor}
-                        onApply={(color) => {
-                          colorUserToggled.current = true;
-                          setGroupColor(color);
-                          modal.closeAll();
-                        }}
-                      />
-                    ),
-                  })
-                }
-                className="border rounded-[8px] border-newTextColor/10 h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] flex items-center gap-[8px] text-[13px] lg:text-[15px] font-[600] text-textColor select-none"
+                onClick={openColorPicker}
+                className="border rounded-[8px] border-newTextColor/10 h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] flex items-center gap-[8px] text-[13px] lg:text-[15px] font-[600] text-textColor select-none lg:maxMedia:hidden lg:custom:hidden"
               >
                 <span
                   className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
@@ -1208,7 +1242,33 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               </button>
             )}
             {!dummy && (
-              <RepeatComponent repeat={repeater} onChange={setRepeater} />
+              <div className="lg:maxMedia:hidden lg:custom:hidden">
+                <RepeatComponent repeat={repeater} onChange={setRepeater} />
+              </div>
+            )}
+            {!dummy && (
+              <KebabMenu
+                ariaLabel={t('more', 'More')}
+                align="left"
+                openDirection="up"
+                width={200}
+                trigger={
+                  <span className="flex items-center gap-[8px]">
+                    {t('more', 'More')}
+                    <DropdownArrowSmallIcon />
+                  </span>
+                }
+                triggerClassName="border rounded-[8px] border-newTextColor/10 h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px] font-[600] text-textColor select-none hover:bg-boxHover"
+                className="hidden lg:maxMedia:block lg:custom:block"
+                items={[
+                  { label: t('tags', 'Tags'), onClick: openTags },
+                  { label: t('post_color', 'Post color'), onClick: openColorPicker },
+                  {
+                    label: t('repeat_post_every', 'Repeat Post Every...'),
+                    onClick: openRepeat,
+                  },
+                ]}
+              />
             )}
             {/* Nothing to shorten without a link — including the "connect a
                 provider" call-to-action, which otherwise advertises a feature
@@ -1223,7 +1283,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             )}
           </div>
-          <div className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto">
+          <div className="pe-[20px] lg:custom:pe-[12px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap lg:flex-nowrap w-full lg:w-auto">
             {existingData?.integration && (
               <button
                 onClick={deletePost}

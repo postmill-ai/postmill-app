@@ -74,6 +74,7 @@ a ⋮ menu**; at desktop widths everything stays inline.
   variant="underline"        // 'underline' | 'pill' | 'outline'
   semantics="tabs"           // 'tabs' → tablist/tab · 'nav' → aria-current · 'toolbar' → aria-pressed
   ariaLabel={t('more_tabs', 'More tabs')}
+  maxVisible={7}             // optional desktop cap; mobile always keeps 3
   renderItem={…}             // only for a bespoke selected style; must apply `slotProps`
 />
 ```
@@ -147,7 +148,7 @@ Notes on the v9 line (very different from the old v5 behavior):
 | `DataTable<T>` + `StatusPill` + `AvatarCell` | `data-table.tsx` | Generic table: `columns: Column<T>[]` (`key`, `header`, `align`, `width`, `sortable`, `render`), `data`, `keyExtractor`, optional `loading` (built-in skeleton), `error`+`onRetry`, sorting, row selection, pagination, `emptyState`, `onRowClick`, `leadingRows`, `rowProps`. Handles its own loading/error/empty states. `StatusPill`: `status: 'green'\|'blue'\|'amber'\|'red'`. |
 | `EmptyState` | `empty-state.tsx` | **Canonical** empty state: `icon?`, `title`, `description?`, `action?`, `className?`. Standard-card styled. |
 | `PageHeader` | `page-header.tsx` | `title`, `description?`, `action?`. The standard page top — use it (current adoption is low; it is still the standard). |
-| `KebabMenu` / `KebabMenuItem` | `kebab-menu.tsx` | `items` (label/onClick, or `href`+`download`, `divider`, `danger`), `ariaLabel` (required), `align`, `width`, `insideLink`, `active`, `size`, `triggerClassName`. Anchors to its own trigger — for pointer-anchored menus use `ContextMenu`. |
+| `KebabMenu` / `KebabMenuItem` | `kebab-menu.tsx` | `items` (label/onClick, or `href`+`download`, `divider`, `danger`), `ariaLabel` (required), `align`, `openDirection` (`down` default; use `up` for bottom-pinned controls), `width`, `insideLink`, `active`, `size`, `triggerClassName`. Anchors to its own trigger — for pointer-anchored menus use `ContextMenu`. |
 | `ContextMenu` / `ContextMenuItem` | `context-menu.tsx` | Pointer-anchored menu for right-click and long-press: `x`, `y`, `items` (label/onClick, `divider`, `danger`, `disabled`), `onClose`, `ariaLabel` (required), `width`. Portals to `document.body` (a `fixed` menu is otherwise clipped by scrolling or transformed ancestors), closes on outside **mousedown** (not click — click would swallow the first click of the action underneath), Escape, scroll and resize; clamps to the viewport on all four edges; `role="menu"` with arrow/Home/End roving focus and focus restored to the opener on close. |
 | `useContextMenu<T>()` | `use-context-menu.ts` | `{ menu, openAt, close }` — tracks `{x, y, target}` for a `ContextMenu`. `openAt` falls back to the element's bounding rect when `clientX/Y` are 0, so keyboard invocation (Shift+F10 / Menu key) anchors correctly. |
 | `useLongPress<T>()` | `use-long-press.ts` | Touch equivalent of right-click: `bind(payload)` returns the touch handlers for one element, so a single instance can serve a whole list. 500ms hold, cancelled by >10px drift. Its `onClickCapture` **swallows the synthetic click** touchend emits after firing — without it the underlying tile handler runs beneath the menu. Pair with `select-none` + `WebkitTouchCallout: 'none'` and `preventDefault()` in `onContextMenu` for iOS Safari. |

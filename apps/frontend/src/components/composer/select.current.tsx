@@ -67,11 +67,11 @@ export const SelectCurrent: FC<{
   return (
     <div
       className={clsx(
-        'w-full select-none px-[20px]',
+        'w-full select-none px-[20px] lg:custom:px-[12px]',
         locked && 'pointer-events-none opacity-50',
       )}
     >
-      <div className="mb-[8px] flex items-center gap-[12px]">
+      <div className="mb-[8px] flex items-center gap-[12px] lg:custom:mb-[4px]">
         <div className="flex-1 text-[11px] font-[600] uppercase tracking-wider text-newTableText">
           {t('post_to_channels', 'Post To · {{count}} channel', {
             count: selectedIntegrations.length,
@@ -89,6 +89,7 @@ export const SelectCurrent: FC<{
         <OverflowTabs
           items={items}
           activeKey={current}
+          maxVisible={7}
           semantics="tabs"
           ariaLabel={t('more_channels', 'More channels')}
           listAriaLabel={t('post_channels', 'Post channels')}
@@ -106,7 +107,7 @@ export const SelectCurrent: FC<{
                   onClick={item.onClick}
                   {...slotProps}
                   className={clsx(
-                    'me-[6px] flex h-[56px] w-[56px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
+                    'me-[6px] flex h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
                     active ? 'border-btnPrimary' : 'border-newTableBorder',
                     slotProps.className,
                   )}
@@ -136,7 +137,7 @@ export const SelectCurrent: FC<{
               <div
                 {...slotProps}
                 className={clsx(
-                  'group relative me-[6px] h-[56px] w-[56px] shrink-0',
+                  'group relative me-[6px] h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0',
                   slotProps.className,
                 )}
               >
@@ -209,7 +210,7 @@ export const SelectCurrent: FC<{
           data-tooltip-id="tooltip"
           data-tooltip-content={t('add_channels', 'Add channels')}
           onClick={onEditChannels}
-          className="flex h-[56px] w-[56px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-dashed border-newTableBorder bg-newBgColorInner p-0 text-newTableText hover:bg-boxHover hover:text-textColor"
+          className="flex h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-dashed border-newTableBorder bg-newBgColorInner p-0 text-newTableText hover:bg-boxHover hover:text-textColor"
         >
           <PlusIcon size={22} />
         </button>

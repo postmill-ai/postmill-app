@@ -51,6 +51,13 @@ describe('splitOverflowItems', () => {
     }
   });
 
+  it('supports an independent desktop limit while keeping three mobile items', () => {
+    const { visible, overflow } = splitOverflowItems(items(12), 'k11', 7);
+    expect(visible).toHaveLength(7);
+    expect(visible.at(-1)?.key).toBe('k11');
+    expect(overflow).toHaveLength(5);
+  });
+
   it('handles the boundary counts', () => {
     expect(splitOverflowItems([], 'x').visible).toHaveLength(0);
     expect(splitOverflowItems(items(4), 'k3').visible.map((i) => i.key)).toEqual([
@@ -169,6 +176,20 @@ describe('OverflowTabs', () => {
     const menu = screen.getByRole('menu');
     expect(within(menu).getByText('AI Media')).toBeTruthy();
     expect(within(menu).getByText('Content Pack')).toBeTruthy();
+  });
+
+  it('keeps mobile at three while folding a larger desktop set behind its own menu', () => {
+    render(
+      <OverflowTabs items={items(12)} activeKey="k11" maxVisible={7} ariaLabel="More tabs" />
+    );
+
+    expect(inlineNames()).toEqual(['Tab 0', 'Tab 1', 'Tab 11']);
+    const triggers = screen.getAllByRole('button', { name: 'More tabs' });
+    expect(triggers).toHaveLength(2);
+    fireEvent.click(triggers[1]);
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(5);
+    expect(within(menu).queryByRole('menuitem', { name: 'Tab 11' })).toBeNull();
   });
 
   it('skips the desktop copies entirely when the host is mobile-only', () => {
