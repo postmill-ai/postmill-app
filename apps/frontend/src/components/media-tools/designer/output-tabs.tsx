@@ -11,6 +11,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { pageChildren, pageCount } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { outputsLinkedForInsertion } from '@postmill-ai/nestjs-libraries/media/designer-doc/apply-linked';
 import { FormatThumbnail } from './format-thumbnail';
 import { analyzeDesignerPreflight } from './design-preflight';
 
@@ -204,6 +205,7 @@ const FORMAT_CHECK_DEBOUNCE_MS = 300;
 
 const useFormatsNeedingCheck = (doc: any) => {
   const [formats, setFormats] = useState<Set<number>>(() => new Set());
+  const [findingsByOutput, setFindingsByOutput] = useState<Map<number, any[]>>(() => new Map());
 
   useEffect(() => {
     let cancelled = false;
@@ -218,9 +220,17 @@ const useFormatsNeedingCheck = (doc: any) => {
           : [0],
       })));
       if (cancelled) return;
-      const next = new Set<number>(result.findings
-        .filter((finding) => ['text-overlap', 'text-overflow'].includes(finding.rule))
-        .map((finding) => finding.outputIndex));
+      const relevant = result.findings.filter((finding) =>
+        ['text-overlap', 'text-overflow', 'missing-elements'].includes(finding.rule)
+      );
+      const next = new Set<number>(relevant.map((finding) => finding.outputIndex));
+      const nextFindings = new Map<number, any[]>();
+      relevant.forEach((finding) => {
+        nextFindings.set(finding.outputIndex, [
+          ...(nextFindings.get(finding.outputIndex) || []), finding,
+        ]);
+      });
+      setFindingsByOutput(nextFindings);
       setFormats((current) =>
         current.size === next.size && [...current].every((index) => next.has(index))
           ? current
@@ -243,7 +253,7 @@ const useFormatsNeedingCheck = (doc: any) => {
     };
   }, [doc]);
 
-  return formats;
+  return { formats, findingsByOutput };
 };
 
 export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContentAdded }: OutputTabsProps) {
@@ -257,9 +267,10 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const currentOutput = store((s: any) => s.currentOutput);
   const currentPage = store((s: any) => s.currentPage ?? 0);
   const editFormatOnly = store((s: any) => s.editFormatOnly);
+  const elementMutationNotice = store((s: any) => s.elementMutationNotice);
   const outputs: any[] = doc.outputs;
   const mode: 'image' | 'video' = doc.mode || 'image';
-  const formatsNeedingCheck = useFormatsNeedingCheck(doc);
+  const { formats: formatsNeedingCheck, findingsByOutput } = useFormatsNeedingCheck(doc);
 
   const activeOriginIds = new Set(
     (pageChildren(outputs[currentOutput], currentPage) || []).filter((c: any) => c?.originId).map((c: any) => c.originId)
@@ -292,10 +303,15 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const sourceOutput = outputs[currentOutput];
   const sourceHasProductScene = !!sourceOutput?.children?.some((element: any) => element.productSceneProductId) ||
     !!sourceOutput?.pages?.some((page: any) => page.children?.some((element: any) => element.productSceneProductId));
+  const hasLinkedFormats = mode === 'image' && outputs.some((output, index) =>
+    outputs.some((candidate, candidateIndex) => candidateIndex !== index &&
+      outputsLinkedForInsertion(output, candidate))
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
+  const lastMutationNotice = useRef<number>(elementMutationNotice?.id ?? 0);
 
   const closePopover = useCallback(() => setPopover(null), []);
 
@@ -305,6 +321,26 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
     },
     [],
   );
+
+  useEffect(() => {
+    if (!elementMutationNotice || elementMutationNotice.id === lastMutationNotice.current) return;
+    lastMutationNotice.current = elementMutationNotice.id;
+    const count = elementMutationNotice.affectedOutputs.length;
+    if (!count) return;
+    const action = elementMutationNotice.kind === 'add' ? 'added' : 'removed';
+    const message = count === 1
+      ? t(`designer_element_${action}_this_format`, action === 'added'
+        ? 'Added to this format only'
+        : 'Removed from this format only')
+      : t(`designer_element_${action}_linked_formats`, action === 'added'
+        ? 'Added to {{count}} linked formats'
+        : 'Removed from {{count}} linked formats', { count });
+    const skipped = elementMutationNotice.skippedFrozenOutputs.length;
+    toaster.show(
+      `${message}${skipped ? ` ${t('designer_frozen_formats_skipped', '{{count}} frozen format(s) unchanged', { count: skipped })}` : ''}`,
+      'success'
+    );
+  }, [elementMutationNotice, t, toaster]);
 
   useEffect(() => {
     if (!removedFormat) return;
@@ -421,6 +457,21 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
     );
   };
 
+  const handleRestoreMissing = (index: number) => {
+    const state = store.getState();
+    const name = state.doc.outputs[index]?.name;
+    const restored = state.restoreMissingElements(index);
+    toaster.show(
+      restored
+        ? t('designer_missing_elements_restored', '{{count}} missing element(s) added to {{name}}', { count: restored, name })
+        : state.doc.outputs[index]?.frozen
+          ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
+          : t('designer_no_missing_elements', 'No missing linked elements to add'),
+      restored ? 'success' : 'warning'
+    );
+    if (restored) closePopover();
+  };
+
   const handleAddFormats = () => {
     const s = store.getState();
     if (pendingFormats.size > MAX_OUTPUTS - s.doc.outputs.length) {
@@ -531,6 +582,17 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
     ? null
     : outputs[formatActionsIndex];
   const needsCheckText = t('designer_needs_a_check', 'Needs a check');
+  const needsCheckHint = t('designer_needs_a_check_hint', 'Needs a check. Open Format actions to review.');
+  const formatActionsFindings = formatActionsIndex === null
+    ? []
+    : findingsByOutput.get(formatActionsIndex) || [];
+  const formatActionsTextIssues = formatActionsFindings.filter((finding) =>
+    ['text-overlap', 'text-overflow'].includes(finding.rule)
+  ).length;
+  const formatActionsMissingCount = formatActionsFindings.reduce(
+    (count, finding) => count + (finding.rule === 'missing-elements' ? Number(finding.vars.count) || 1 : 0),
+    0
+  );
 
   return (
     <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 border-t border-studioBorder bg-newBgColorInner">
@@ -623,7 +685,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                     role="img"
                     aria-label={needsCheckText}
                     data-tooltip-id="tooltip"
-                    data-tooltip-content={needsCheckText}
+                    data-tooltip-content={needsCheckHint}
                     className="h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
                   />
                 )}
@@ -750,7 +812,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                           role="img"
                           aria-label={needsCheckText}
                           data-tooltip-id="tooltip"
-                          data-tooltip-content={needsCheckText}
+                          data-tooltip-content={needsCheckHint}
                           className="ms-1 inline-block h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
                         />
                       )}
@@ -796,17 +858,38 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
         )}
       </div>
 
-      {editFormatOnly && (
-        <button
-          type="button"
-          onClick={() => store.getState().setEditFormatOnly(false)}
-          aria-label={t('designer_resume_linked_editing', 'Resume linked editing')}
-          data-tooltip-id="tooltip"
-          data-tooltip-content={t('designer_format_only_editing_hint', 'Edits stay local on whichever format is active. Click to resume linked editing.')}
-          className="h-7 shrink-0 rounded-md border border-designerAccent bg-designerAccent/10 px-2 text-[10px] font-medium text-btnPrimaryAccent hover:bg-designerAccent/15 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+      {hasLinkedFormats && (
+        <div
+          role="group"
+          aria-label={t('designer_element_editing_scope', 'Element editing scope')}
+          className="flex h-7 shrink-0 items-center rounded-md border border-studioBorder bg-newBgColor p-0.5 text-[10px] font-medium"
         >
-          {t('designer_format_only_editing', 'Format-only editing')}
-        </button>
+          <button
+            type="button"
+            aria-pressed={editFormatOnly}
+            onClick={() => store.getState().setEditFormatOnly(true)}
+            className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+              editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
+            }`}
+          >
+            {t('designer_this_format_only', 'This format only')}
+          </button>
+          <button
+            type="button"
+            aria-label={editFormatOnly
+              ? t('designer_resume_linked_editing', 'Resume linked editing')
+              : t('designer_all_formats', 'All formats')}
+            aria-pressed={!editFormatOnly}
+            onClick={() => store.getState().setEditFormatOnly(false)}
+            data-tooltip-id="tooltip"
+            data-tooltip-content={t('designer_all_formats_hint', 'Add or edit matching elements in every linked format. Delete affects this format only. Frozen formats stay unchanged.')}
+            className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+              !editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
+            }`}
+          >
+            {t('designer_all_formats', 'All formats')}
+          </button>
+        </div>
       )}
 
       {/* Add-format is available in BOTH modes now: image docs seed linked
@@ -1011,6 +1094,31 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
             <div className="px-2 py-1.5 text-[11px] font-medium text-textColor/60 truncate">
               {formatActionsOutput.name}
             </div>
+            {!!formatActionsFindings.length && (
+              <div className="mx-1 mb-1 rounded-sm border border-priorityMedium/40 bg-priorityMedium/10 px-2 py-1.5 text-[11px] text-textColor" role="status">
+                <div className="font-medium">{needsCheckText}</div>
+                {formatActionsTextIssues > 0 && (
+                  <div className="mt-0.5 text-textColor/60">
+                    {t('designer_format_text_issues', '{{count}} text overflow or overlap issue(s)', { count: formatActionsTextIssues })}
+                  </div>
+                )}
+                {formatActionsMissingCount > 0 && (
+                  <div className="mt-0.5 text-textColor/60">
+                    {t('designer_format_missing_elements', '{{count}} linked element(s) missing', { count: formatActionsMissingCount })}
+                  </div>
+                )}
+              </div>
+            )}
+            {formatActionsMissingCount > 0 && formatActionsIndex > 0 && (
+              <button
+                type="button"
+                disabled={formatActionsOutput.frozen === true}
+                onClick={() => handleRestoreMissing(formatActionsIndex)}
+                className="w-full min-h-9 rounded-sm px-2 py-1.5 text-start text-[12px] font-medium text-btnPrimaryAccent hover:bg-designerAccent/10 disabled:opacity-30"
+              >
+                {t('designer_add_missing_elements', 'Add missing elements')}
+              </button>
+            )}
             <button
               type="button"
               disabled={formatActionsOutput.frozen === true}

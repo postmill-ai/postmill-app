@@ -322,9 +322,15 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   available. Each output card contains its Freeze, actions, and Remove controls; Remove appears on
   the selected or hovered card and offers an Undo message while the removal is still the latest edit.
   The card's actions menu holds Resize, Rename, and Link/Unlink. Link/Unlink selects that card and
-  toggles the store-wide `editFormatOnly` flag, which applies to whichever output is active; a visible
-  **Format-only editing** status remains beside Add Format while the flag is on and clicking it resumes
-  linked editing. The toggle never rewrites existing element/clip links. Custom formats default to
+  toggles the store-wide `editFormatOnly` flag, which applies to whichever output is active. Whenever
+  multiple static formats are linked, a persistent **This format only / All formats** control exposes
+  that state beside Add Format. Page-1 insertion follows the selected scope: All formats inserts
+  matching origins across eligible linked outputs and reports the actual affected and frozen-skipped
+  formats. Ordinary deletion stays in the current format regardless of this toggle; only an explicit
+  store call with `scope: 'all'` removes matching origins across eligible linked outputs. Linked
+  deletion reports affected and frozen-skipped formats and commits one Undo for a multi-selection.
+  Independent and frozen outputs stay unchanged, and later-page edits remain local. The toggle never
+  rewrites existing element/clip links. Custom formats default to
   **Custom size** with dimensions shown separately and can be renamed from the same menu. Add, resize,
   and rename suffix colliding output names, and export filenames disambiguate legacy duplicates by
   dimensions and occurrence. Static page-1 insertion
@@ -908,11 +914,17 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Safe zones are scaled, editor-only obstruction guides.** `designer-doc/safe-zones.ts` resolves the reference-space `ChannelPreset.safeZones` onto the active output with independent x/y scaling; the canvas, export preflight, reflow insets, and AI vision-critic context must all use that resolver. Preset zones are approximate platform UI that may cover artwork, so every obstruction is shaded and the generic custom/unknown-format fallback is an unshaded 5%-inset title-safe outline. `safeZoneLayout: 'guide-only'` draws feed regions only on the canvas, while layout, preflight, and the vision critic treat the format as zone-less; `'preserve-generic-margins'` retains 5% on unobstructed sides of newly zoned real overlays and checks preflight against both generic margins and obstructions, while existing edge-to-edge presets retain their prior default. Labels and the `Shaded = may be covered · Platform UI is approximate` legend are zoom-compensated and non-listening. Overlays never enter the document or PNG, PDF, SVG, poster, or video renderers.
 - **Export preflight is scoped, conservative, and non-blocking.** `design-preflight.ts` audits only
   the selected outputs/pages and returns stable element/clip targets for low solid-background
-  contrast, unsafe-zone text, structurally missing media, measured text overflow, and measured
-  text-on-text overlap. Static text uses `fit-text.ts`; video text uses `layoutVideoText`. Identical
+  contrast, unsafe-zone text, structurally missing media, measured text overflow (including measured
+  canvas overflow), measured text-on-text overlap, and primary origins missing from linked outputs.
+  Static text uses `fit-text.ts`; video text uses `layoutVideoText`. Identical
   overlapping text is exempt so deliberate layered headlines stay quiet. The format strip derives a
-  non-blocking **Needs a check** marker only from text overlap and overflow across every output/page,
-  debounced and analyzed off the render path rather than on every drag frame. Safe-zone checks use the measured line
+  non-blocking **Needs a check** marker from text overlap/overflow across every output/page and
+  missing linked elements on page 1, debounced and analyzed off the render path rather than on every
+  drag frame. The affected card's Format actions menu summarizes its findings and offers **Add
+  missing elements** when appropriate. That action seeds only absent visible primary origins into
+  the selected linked target, preserves every existing target element and its geometry, remaps
+  parent/product references, keeps primary-relative z-order, and commits one Undo; frozen and
+  independent outputs are ineligible. Safe-zone checks use the measured line
   extents, including alignment and static vertical alignment, rather than the full text box. Hidden
   layers are skipped; rotated bounds and solid-shape backdrops are assessed directly, while
   image/gradient/obscured backgrounds and unavailable measurements remain unassessed rather than

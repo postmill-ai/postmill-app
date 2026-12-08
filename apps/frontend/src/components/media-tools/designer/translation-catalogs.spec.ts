@@ -43,3 +43,78 @@ describe('Edit as Video translation catalogs', () => {
     }
   });
 });
+
+const formatScopeKeys = [
+  'designer_needs_a_check_hint',
+  'designer_format_text_issues',
+  'designer_format_missing_elements',
+  'designer_add_missing_elements',
+  'designer_missing_elements_restored',
+  'designer_no_missing_elements',
+  'designer_element_editing_scope',
+  'designer_this_format_only',
+  'designer_all_formats',
+  'designer_all_formats_hint',
+  'designer_element_added_this_format',
+  'designer_element_removed_this_format',
+  'designer_element_added_linked_formats',
+  'designer_element_removed_linked_formats',
+  'designer_frozen_formats_skipped',
+  'designer_preflight_text_overflow',
+  'designer_preflight_missing_linked_elements',
+];
+
+describe('Designer format-scope translation catalogs', () => {
+  it('has every key localized outside English with matching placeholders', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of formatScopeKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+const pluralKeys = [
+  'designer_format_text_issues',
+  'designer_format_missing_elements',
+  'designer_missing_elements_restored',
+  'designer_frozen_formats_skipped',
+  'designer_preflight_missing_linked_elements',
+  'designer_element_added_linked_formats',
+  'designer_element_removed_linked_formats',
+];
+const basePluralSuffixes = ['one', 'other'];
+const extraPluralSuffixes: Record<string, string[]> = {
+  ar: ['zero', 'two', 'few', 'many'],
+  pl: ['few', 'many'],
+  ru: ['few', 'many'],
+};
+
+describe('Designer format-scope plural catalogs', () => {
+  it('has plural forms for every counted string, with placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of pluralKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        for (const suffix of [...basePluralSuffixes, ...(extraPluralSuffixes[locale] ?? [])]) {
+          const formKey = `${key}_${suffix}`;
+          expect(catalog[formKey], `${locale} ${formKey}`).toBeTruthy();
+          expect(placeholders(catalog[formKey]), `${locale} ${formKey} placeholders`)
+            .toEqual(placeholders(english[key]));
+          expect(catalog[formKey], `${locale} ${formKey} keeps the count`)
+            .toContain('{{count}}');
+          if (locale !== 'en') {
+            expect(catalog[formKey], `${locale} ${formKey} is translated`)
+              .not.toBe(english[formKey] ?? english[key]);
+          }
+        }
+      }
+    }
+  });
+});
