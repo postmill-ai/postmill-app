@@ -73,6 +73,28 @@ describe('PostsRepository changeDate (integration)', () => {
         releaseURL: 'https://example.com/published-post',
       });
 
+      // Defense-in-depth: a caller that knows the row is published may still
+      // reach changeDate with action 'schedule'; it must only move the date.
+      await repository.changeDate(
+        'posts-change-date-org',
+        'posts-change-date-post',
+        updatedDate.toISOString(),
+        false,
+        'schedule',
+        true
+      );
+
+      expect(
+        await prisma.post.findUniqueOrThrow({
+          where: { id: 'posts-change-date-post' },
+        })
+      ).toMatchObject({
+        publishDate: updatedDate,
+        state: 'PUBLISHED',
+        releaseId: 'release-1',
+        releaseURL: 'https://example.com/published-post',
+      });
+
       await repository.changeDate(
         'posts-change-date-org',
         'posts-change-date-post',

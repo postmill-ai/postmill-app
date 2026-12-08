@@ -157,6 +157,48 @@ describe('PostsRepository', () => {
         data: { publishDate: dayjs('2030-01-01').toDate() },
       });
     });
+
+    it('changes only the date for a published row even on the schedule action', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate(
+        'org-1',
+        'post-1',
+        '2030-01-01',
+        false,
+        'schedule',
+        true
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', id: 'post-1' },
+        data: { publishDate: dayjs('2030-01-01').toDate() },
+      });
+    });
+
+    it('keeps the draft reset when scheduling a draft', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2030-01-01', true, 'schedule');
+
+      expect(update).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          id: 'post-1',
+          state: { not: 'PUBLISHED' },
+        },
+        data: {
+          publishDate: dayjs('2030-01-01').toDate(),
+          state: 'DRAFT',
+          releaseId: null,
+          releaseURL: null,
+        },
+      });
+    });
   });
 
   describe('searchForMissingThreeHoursPosts (2.1)', () => {
