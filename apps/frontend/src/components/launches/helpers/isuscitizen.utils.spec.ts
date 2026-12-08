@@ -47,6 +47,18 @@ describe('isUSCitizen', () => {
     expect(isUSCitizen()).toBe(false);
   });
 
+  it('falls back to the locale when reading localStorage throws', () => {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Access is denied', 'SecurityError');
+      },
+    });
+    // @ts-ignore
+    globalThis.navigator = { language: 'en-US' };
+    expect(isUSCitizen()).toBe(true);
+  });
+
   it('does not crash when localStorage and navigator are unavailable', () => {
     vi.unstubAllGlobals();
     // @ts-ignore
