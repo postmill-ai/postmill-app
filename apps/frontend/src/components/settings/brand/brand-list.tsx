@@ -220,7 +220,7 @@ export const BrandList = () => {
               ];
               const logoContent = logo ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={logo.path} alt={t('brand_logo_for', '{{name}} logo', { name: brand.name })} className="h-full w-full object-contain p-[6px]" />
+                <img src={logo.path} alt={t('brand_logo_for', '{{name}} logo', { name: brand.name, interpolation: { escapeValue: false } })} className="h-full w-full object-contain p-[6px]" />
               ) : (
                 <span className="text-[22px] font-[600] text-btnPrimaryAccent">{getBrandInitials(brand.name)}</span>
               );
@@ -240,7 +240,7 @@ export const BrandList = () => {
                           secondary
                           onClick={() => openLogoPicker(brand)}
                           loading={logoSavingId === brand.id}
-                          aria-label={t('change_brand_logo', 'Change logo for {{name}}', { name: brand.name })}
+                          aria-label={t('change_brand_logo', 'Change logo for {{name}}', { name: brand.name, interpolation: { escapeValue: false } })}
                           className="h-[64px]! w-[64px] shrink-0 overflow-hidden p-0!"
                         >
                           {logoContent}
@@ -252,7 +252,7 @@ export const BrandList = () => {
                       )}
                       <KebabMenu
                         items={menuItems}
-                        ariaLabel={t('brand_actions', 'Actions for {{name}}', { name: brand.name })}
+                        ariaLabel={t('brand_actions', 'Actions for {{name}}', { name: brand.name, interpolation: { escapeValue: false } })}
                         size={32}
                       />
                     </div>

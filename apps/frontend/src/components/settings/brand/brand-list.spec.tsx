@@ -25,11 +25,15 @@ let brandsState: {
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toasterShow }) }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
-    Object.entries(params || {}).reduce(
-      (text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)),
-      fallback,
-    ),
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([key]) => key !== 'interpolation')
+      .reduce((text, [key, value]) => text.replaceAll(
+        `{{${key}}}`,
+        escapeValue ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;') : String(value),
+      ), fallback);
+  },
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
@@ -240,6 +244,19 @@ describe('BrandList', () => {
       ],
     });
     expect(fetchMock.mock.calls.some(([url, options]) => url === '/brands/brand-b' && (options as { method?: string })?.method === 'PUT')).toBe(false);
+  });
+
+  it('renders user text unescaped in logo alt text and action labels', async () => {
+    brandsState = {
+      data: [brand({ id: 'brand-c', name: "Rick's Café", isDefault: false })],
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    await screen.findByRole('img', { name: "Rick's Café logo" });
+    expect(screen.getByRole('button', { name: "Change logo for Rick's Café" })).toBeTruthy();
+    expect(screen.getByRole('button', { name: "Actions for Rick's Café" })).toBeTruthy();
   });
 
   it('opens the same New brand dialog from the header and final grid card', async () => {
