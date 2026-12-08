@@ -167,7 +167,7 @@ per-provider setup: [Subscriptions & payment providers](./subscriptions.md).
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `NEXT_PUBLIC_BILLING_CONTACT_EMAIL` | — | Optional public billing-contact address. When set, `/billing` and `/settings/subscription` show a `Questions about your bill?` email link below the plan area; unset = no contact line |
+| `BILLING_CONTACT_EMAIL` | — | Optional public billing-contact address. When set, `/billing` and `/settings/subscription` show a `Questions about your bill?` email link below the plan area; unset = no contact line |
 | `PAYMENTS_PROVIDER` | — | Which enabled provider serves web checkout when several are enabled (`stripe`, …). Unset with several enabled → error logged, Stripe preferred |
 | `STRIPE_PUBLISHABLE_KEY` | — | Stripe publishable key — enables the Stripe provider |
 | `STRIPE_SECRET_KEY` | — | Stripe secret key |

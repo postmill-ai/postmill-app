@@ -21,7 +21,7 @@ export function paymentsVariables(): {
   const active = config.providers.find((p) => p.providerId === config.defaultProvider);
   return {
     billingEnabled: billingEnabled(),
-    billingContactEmail: process.env.NEXT_PUBLIC_BILLING_CONTACT_EMAIL?.trim() || '',
+    billingContactEmail: process.env.BILLING_CONTACT_EMAIL?.trim() || '',
     payments: active
       ? {
           provider: active.providerId,

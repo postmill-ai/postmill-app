@@ -68,7 +68,7 @@ services:
       # SPA fires 15-30 API calls per page navigation, so 30/hr 429s normal use.
 
       # === Payment providers (billing is on when at least one is configured)
-      # NEXT_PUBLIC_BILLING_CONTACT_EMAIL: '' # Optional billing-contact link below the plan cards
+      # BILLING_CONTACT_EMAIL: '' # Optional billing-contact link below the plan cards
       # PAYMENTS_PROVIDER: 'stripe'
       STRIPE_PUBLISHABLE_KEY: ''
       STRIPE_SECRET_KEY: ''

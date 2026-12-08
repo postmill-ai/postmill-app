@@ -15,7 +15,7 @@ Want to plug in a provider that isn't shipped (a regional PSP, say)? See the dev
 
 ## Billing contact
 
-Set `NEXT_PUBLIC_BILLING_CONTACT_EMAIL` to the public address that should answer billing questions,
+Set `BILLING_CONTACT_EMAIL` to the public address that should answer billing questions,
 for example `billing@example.com`. Both `/billing` and Settings → Subscription then show a
 `Questions about your bill?` email link below the plan area. This is independent of the payment
 provider and works for self-hosted deployments; use an address controlled by your organization.

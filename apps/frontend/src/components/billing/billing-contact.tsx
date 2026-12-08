@@ -5,9 +5,8 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const BillingContact: FC = () => {
-  const { billingContactEmail } = useVariables();
+  const { billingContactEmail: email } = useVariables();
   const t = useT();
-  const email = billingContactEmail.trim();
 
   if (!email) {
     return null;
