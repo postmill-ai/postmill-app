@@ -1146,9 +1146,16 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await page.mouse.move(box.x + 45, box.y + 40, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
+  // Chromium dispatches mouse events on integer device pixels, so a fractional
+  // target here can land up to a pixel away from the document point this test
+  // models. Rounding keeps the click and the expected 200,200 center aligned
+  // across layout/font-size changes.
   await stage.click({
     button: 'right',
-    position: { x: outputX + 15 + 200 * zoom, y: outputY + 10 + 200 * zoom },
+    position: {
+      x: Math.round(outputX + 15 + 200 * zoom),
+      y: Math.round(outputY + 10 + 200 * zoom),
+    },
   });
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
@@ -1935,7 +1942,10 @@ test('safe zones scale to platform formats and keep the custom guide unshaded', 
     {
       name: 'Story enlarged', width: 2118, height: 3763,
       samples: [
-        { x: 1059, y: 20, expected: 'shaded' },
+        // Sample the top band right of its label: at this zoom the label's
+        // screen-space padding reaches y=20 near the centerline, so a font-size
+        // change can antialias the sample onto the label edge.
+        { x: 2000, y: 40, expected: 'shaded' },
         { x: 1059, y: 3700, expected: 'shaded' },
         { x: 1059, y: 1800, expected: 'clear' },
       ],

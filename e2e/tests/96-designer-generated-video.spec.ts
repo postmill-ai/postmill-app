@@ -4060,8 +4060,10 @@ test.describe('Designer non-destructive cutout refinement', () => {
 
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 50)).toEqual([0, 0, 0, 255]);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 125)).toEqual([255, 0, 0, 255]);
+    // The cutout's red row ends at document y≈175; sample far enough below the
+    // antialiased boundary that a sub-pixel layout shift cannot pick up red.
     await expect.poll(async () => {
-      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 175);
+      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 190);
       return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 2 && rgba[3] === 255;
     }).toBe(true);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 250)).toEqual([0, 0, 0, 255]);

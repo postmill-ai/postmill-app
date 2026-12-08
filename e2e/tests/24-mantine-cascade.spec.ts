@@ -43,10 +43,13 @@ test('Mantine Popover dropdown keeps its intrinsic padding and border', async ({
   const computed = await page.evaluate(() => {
     const probe = document.createElement('div');
     probe.className = 'm_38a85659';
-    // Mantine's dropdown border color is scoped to its color-scheme attribute;
-    // set it so the border-width declaration is valid at computed-value time.
-    probe.setAttribute('data-mantine-color-scheme', 'light');
-    document.body.appendChild(probe);
+    // Mantine scopes the dropdown border color to a [data-mantine-color-scheme]
+    // ancestor. The attribute must be on the parent (the app does not set it),
+    // not on the probe itself, or --popover-border-color stays undefined.
+    const scheme = document.createElement('div');
+    scheme.setAttribute('data-mantine-color-scheme', 'light');
+    scheme.appendChild(probe);
+    document.body.appendChild(scheme);
     const style = getComputedStyle(probe);
     const result = {
       paddingTop: style.paddingTop,
@@ -58,7 +61,7 @@ test('Mantine Popover dropdown keeps its intrinsic padding and border', async ({
       borderLeftWidth: style.borderLeftWidth,
       borderRightWidth: style.borderRightWidth,
     };
-    probe.remove();
+    scheme.remove();
     return result;
   });
 
