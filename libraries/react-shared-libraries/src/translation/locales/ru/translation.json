@@ -4452,6 +4452,8 @@
   "entity_post_templates": "Шаблоны постов",
   "entity_signatures": "Подписи",
   "unread_comments_one": "{{count}} непрочитанный ответ",
+  "unread_comments_few": "{{count}} непрочитанных ответа",
+  "unread_comments_many": "{{count}} непрочитанных ответов",
   "unread_comments_other": "{{count}} непрочитанных ответа",
   "reply_index": "Ответ {{index}}",
   "failed_to_connect_to_provider": "Не удалось подключиться к провайдеру",
