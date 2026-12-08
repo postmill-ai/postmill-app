@@ -1607,7 +1607,7 @@ const DesignerContent: FC<
               href={`/media/designer?batchId=${encodeURIComponent(currentBatchId)}`}
               className="px-2 py-1 rounded-md text-[12px] text-btnPrimaryAccent hover:bg-designerAccent/10 whitespace-nowrap"
             >
-              {translate('designer_back_to_batch', '← Back to batch')}
+              {translate('designer_back_to_batch', 'Back to batch')}
             </a>
           )}
           <input
