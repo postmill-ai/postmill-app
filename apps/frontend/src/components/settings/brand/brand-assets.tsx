@@ -365,7 +365,7 @@ export const BrandAssets = ({
       <BrandKitSection
         id="colors"
         title={t('color_palette', 'Your brand colours')}
-        description={t('brand_color_roles_hint', 'Optionally tell AI Designer how to use each colour. Colours can share a role as ordered choices; unassigned colours stay in the palette.')}
+        description={t('brand_color_roles_hint', 'Optionally tell AI Designer how to use each color. Colors can share a role as ordered choices; unassigned colors stay in the palette.')}
       >
         <div className="flex flex-wrap items-start gap-[10px]">
           {palette.map((entry, index) => (
@@ -375,7 +375,7 @@ export const BrandAssets = ({
               <select
                 value={entry.role || ''}
                 disabled={!canEdit}
-                aria-label={t('brand_color_role_for', 'Colour role for {{color}}', { color: entry.hex })}
+                aria-label={t('brand_color_role_for', 'Color role for {{color}}', { color: entry.hex })}
                 onChange={(event) => setPalette((current) => current.map((color, colorIndex) => colorIndex === index
                   ? { ...color, role: (event.target.value || undefined) as BrandColorRole | undefined }
                   : color))}
