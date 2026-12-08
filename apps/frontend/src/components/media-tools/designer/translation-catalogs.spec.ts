@@ -43,3 +43,39 @@ describe('Edit as Video translation catalogs', () => {
     }
   });
 });
+
+const formatScopeKeys = [
+  'designer_needs_a_check_hint',
+  'designer_format_text_issues',
+  'designer_format_missing_elements',
+  'designer_add_missing_elements',
+  'designer_missing_elements_restored',
+  'designer_no_missing_elements',
+  'designer_element_editing_scope',
+  'designer_this_format_only',
+  'designer_all_formats',
+  'designer_all_formats_hint',
+  'designer_element_added_this_format',
+  'designer_element_removed_this_format',
+  'designer_element_added_linked_formats',
+  'designer_element_removed_linked_formats',
+  'designer_frozen_formats_skipped',
+  'designer_preflight_text_overflow',
+  'designer_preflight_missing_linked_elements',
+];
+
+describe('Designer format-scope translation catalogs', () => {
+  it('has every key localized outside English with matching placeholders', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of formatScopeKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
