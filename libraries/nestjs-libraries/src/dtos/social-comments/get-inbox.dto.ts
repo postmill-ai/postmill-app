@@ -34,6 +34,11 @@ export class GetInboxDto {
   @IsString()
   integrationId?: string;
 
+  // Comma-separated brand ids. Absent/empty = all brands.
+  @IsOptional()
+  @IsString()
+  brandId?: string;
+
   @IsOptional()
   @IsNumber()
   @Transform(({ value }) => (value ? parseInt(value, 10) : undefined))

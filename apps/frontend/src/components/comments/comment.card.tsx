@@ -29,9 +29,17 @@ export interface InboxComment {
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
   sentimentConfidence?: number | null;
+  handledAt?: string | null;
+  handledBy?: {
+    id: string;
+    email?: string | null;
+    profile?: { name?: string | null } | null;
+  } | null;
   post?: {
     id: string;
     content?: string;
+    brandId?: string | null;
+    brand?: { id: string; name?: string | null } | null;
     integration?: {
       name: string;
       providerIdentifier: string;
@@ -51,6 +59,10 @@ interface CommentCardProps {
   teamMembers?: TeamMemberItem[];
   /** Ring and scroll to this card — the target of `/replies?comment=<id>`. */
   highlighted?: boolean;
+  /** Hide "Draft with AI" for orgs with no active AI provider. Defaults on. */
+  enableAiSuggestions?: boolean;
+  /** Brand voice for AI drafts (falls back to the org default brand). */
+  brandId?: string | null;
 }
 
 const STATUS_DOT: Record<string, string> = {
@@ -90,6 +102,8 @@ export const CommentCard: FC<CommentCardProps> = ({
   enableStatusCycle,
   teamMembers,
   highlighted,
+  enableAiSuggestions = true,
+  brandId,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -264,6 +278,16 @@ export const CommentCard: FC<CommentCardProps> = ({
 
         <p className="text-[13px] text-textColor wrap-break-word whitespace-pre-wrap mb-[8px]">{comment.content}</p>
 
+        {currentStatus === 'handled' && comment.handledAt && (
+          <p className="text-[11px] text-newTableText mb-[8px]">
+            {t('comment_inbox.handled_by', 'Handled by')}{' '}
+            {comment.handledBy?.profile?.name ||
+              comment.handledBy?.email ||
+              t('comment_inbox.a_teammate', 'a teammate')}{' '}
+            · {dayjs(comment.handledAt).fromNow()}
+          </p>
+        )}
+
         {postId && (
           <button
             type="button"
@@ -360,6 +384,8 @@ export const CommentCard: FC<CommentCardProps> = ({
             replyToCommentId={comment.id}
             integrationName={integration.name}
             parentCommentText={comment.content}
+            brandId={brandId ?? comment.post?.brandId}
+            enableAiSuggestions={enableAiSuggestions}
             onClose={() => setReplying(false)}
             onSubmitted={() => {
               setReplying(false);

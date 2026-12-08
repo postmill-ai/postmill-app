@@ -191,6 +191,7 @@ export const CampaignCommentsSection: FC<CampaignCommentsSectionProps> = ({
                   enableLike
                   enableStatusCycle
                   teamMembers={team}
+                  enableAiSuggestions={(data as any)?.aiSuggestionsEnabled !== false}
                 />
               </div>
             </div>

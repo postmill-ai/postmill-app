@@ -101,6 +101,112 @@ describe('SocialCommentsService — controller-moved logic', () => {
         service.parseInboxFilters({ integrationId: 'not-a-cuid' } as any)
       ).toThrow(BadRequestException);
     });
+
+    it('splits and validates the brand filter list as cuids', () => {
+      const result = service.parseInboxFilters({
+        brandId: 'clabcdefghijklmnopqrs123, clstuvwxyz1234567890',
+      } as any);
+      expect(result.brandIds).toEqual([
+        'clabcdefghijklmnopqrs123',
+        'clstuvwxyz1234567890',
+      ]);
+    });
+
+    it('rejects invalid brandId values', () => {
+      expect(() =>
+        service.parseInboxFilters({ brandId: 'not-a-cuid' } as any)
+      ).toThrow(BadRequestException);
+    });
+  });
+
+  describe('getInbox', () => {
+    it('reports AI suggestion availability alongside the comments', async () => {
+      repository.getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+      const resolution = {
+        resolve: vi.fn().mockResolvedValue({ providerId: 'openai', version: 'v1' }),
+      };
+      const withAi = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        resolution as any,
+      );
+
+      const result = await withAi.getInbox('org-1', 'user-1', {} as any);
+
+      expect(resolution.resolve).toHaveBeenCalledWith('ai', 'high-reasoning', 'org-1');
+      expect(result.aiSuggestionsEnabled).toBe(true);
+    });
+
+    it('hides AI suggestions when no default resolves', async () => {
+      repository.getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+      const resolution = { resolve: vi.fn().mockResolvedValue(null) };
+      const withAi = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        resolution as any,
+      );
+
+      const result = await withAi.getInbox('org-1', 'user-1', {} as any);
+
+      expect(result.aiSuggestionsEnabled).toBe(false);
+    });
+
+    it('treats an unavailable AI stack as suggestions-off', async () => {
+      repository.getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+
+      await expect(service.getInbox('org-1', 'user-1', {} as any)).resolves.toEqual({
+        comments: [],
+        nextCursor: undefined,
+        aiSuggestionsEnabled: false,
+      });
+    });
+  });
+
+  describe('saved replies', () => {
+    it('scopes creation to the org and rejects a cross-org brand', async () => {
+      const brands = { getBrand: vi.fn().mockResolvedValue(null) };
+      const withBrands = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        undefined,
+        undefined,
+        brands as any,
+      );
+
+      await expect(
+        withBrands.createSavedReply('org-1', 'user-1', {
+          name: 'Hi',
+          content: 'Hello',
+          brandId: 'clbrandnotinorg000000000',
+        } as any)
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('does not create a saved reply for a missing record on update', async () => {
+      repository.getSavedReply = vi.fn().mockResolvedValue(null);
+
+      await expect(
+        service.updateSavedReply('org-1', 'sr-1', { name: 'x' } as any)
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('addComment', () => {

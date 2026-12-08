@@ -15,10 +15,14 @@ import {
   useTeamMembers,
   TeamMemberItem,
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import { groupCommentsByPost } from './comment.grouping';
 
 interface InboxResponse {
   comments: InboxComment[];
   nextCursor?: string;
+  /** False when the org has no active AI provider — hides "Draft with AI". */
+  aiSuggestionsEnabled?: boolean;
 }
 
 // Inbox-local filter shape. Channels/campaigns are multi-select (arrays) — sent to the
@@ -29,6 +33,7 @@ interface ReplyFilters {
   assigneeId?: string;
   integrationIds: string[];
   campaignIds: string[];
+  brandIds: string[];
   unreadOnly: boolean;
   sentiment?: 'positive' | 'neutral' | 'negative';
   priority?: 'high' | 'medium' | 'low';
@@ -48,6 +53,7 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
     assigneeId: params.get('assigneeId') || undefined,
     integrationIds: list('integrationId'),
     campaignIds: list('campaignId'),
+    brandIds: list('brandId'),
     unreadOnly: params.get('unreadOnly') === 'true',
     sentiment: (params.get('sentiment') as ReplyFilters['sentiment']) || undefined,
     priority: (params.get('priority') as ReplyFilters['priority']) || undefined,
@@ -87,6 +93,7 @@ export const CommentInbox: FC = () => {
       if (filters.assigneeId) params.set('assigneeId', filters.assigneeId);
       if (filters.integrationIds.length) params.set('integrationId', filters.integrationIds.join(','));
       if (filters.campaignIds.length) params.set('campaignId', filters.campaignIds.join(','));
+      if (filters.brandIds.length) params.set('brandId', filters.brandIds.join(','));
       if (filters.sentiment) params.set('sentiment', filters.sentiment);
       if (filters.priority) params.set('priority', filters.priority);
       if (filters.sortBy) params.set('sortBy', filters.sortBy);
@@ -139,6 +146,8 @@ export const CommentInbox: FC = () => {
   );
   const { data: teamData } = useTeamMembers();
   const teamMembers = useMemo(() => (teamData || []) as TeamMemberItem[], [teamData]);
+  const { data: brandData } = useBrands();
+  const brands = useMemo(() => (brandData || []) as Brand[], [brandData]);
 
   // --- Pagination ------------------------------------------------------------
   const comments = useMemo(
@@ -159,6 +168,15 @@ export const CommentInbox: FC = () => {
         (c.authorUsername || '').toLowerCase().includes(q)
     );
   }, [comments, search]);
+
+  // Group the loaded replies under their post, newest activity first. Grouping
+  // happens after pagination accumulation, so a group grows as more pages load
+  // instead of forking into a second copy of the same post.
+  const groups = useMemo(
+    () => groupCommentsByPost(visibleComments),
+    [visibleComments]
+  );
+
   const moreCursor = extraPages.length
     ? extraPages[extraPages.length - 1].nextCursor
     : data?.nextCursor;
@@ -277,6 +295,9 @@ export const CommentInbox: FC = () => {
           campaigns={campaigns}
           selectedCampaigns={filters.campaignIds}
           onCampaignsChange={(ids) => updateFilters({ campaignIds: ids })}
+          brands={brands.map((b) => ({ id: b.id, name: b.name }))}
+          selectedBrands={filters.brandIds}
+          onBrandsChange={(ids) => updateFilters({ brandIds: ids })}
           teamMembers={teamMembers}
           assigneeId={filters.assigneeId}
           onAssigneeChange={(assigneeId) => updateFilters({ assigneeId })}
@@ -385,18 +406,53 @@ export const CommentInbox: FC = () => {
         </div>
       )}
 
-      <div className="flex flex-col gap-[8px]">
-        {visibleComments.map((comment) => (
-          <CommentCard
-            key={comment.id}
-            comment={comment}
-            onChanged={mutate}
-            enableReply
-            enableLike
-            enableStatusCycle
-            teamMembers={teamMembers}
-            highlighted={comment.id === highlightCommentId}
-          />
+      <div className="flex flex-col gap-[14px]">
+        {groups.map((group) => (
+          <section key={group.key} className="flex flex-col gap-[8px]">
+            {group.post && (
+              <div className="flex items-start gap-[10px] rounded-[8px] border border-newTableBorder bg-newBgColor px-[12px] py-[10px]">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-[8px] flex-wrap text-[11px] text-newTableText">
+                    <span className="font-medium text-textColor">
+                      {t('comment_inbox.on_this_post', 'On this post')}
+                    </span>
+                    {group.post.integration?.name && (
+                      <span>{group.post.integration.name}</span>
+                    )}
+                    {group.post.brand?.name && (
+                      <span className="px-[6px] py-px rounded-full border border-newTableBorder">
+                        {group.post.brand.name}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-[2px] text-[13px] text-textColor line-clamp-2">
+                    {group.post.content ||
+                      t('comment_inbox.untitled_post', 'Untitled post')}
+                  </p>
+                </div>
+                <span className="shrink-0 text-[11px] text-newTableText">
+                  {group.comments.length}{' '}
+                  {group.comments.length === 1
+                    ? t('comment_inbox.reply_one', 'reply')
+                    : t('comment_inbox.reply_many', 'replies')}
+                </span>
+              </div>
+            )}
+            {group.comments.map((comment) => (
+              <CommentCard
+                key={comment.id}
+                comment={comment}
+                onChanged={mutate}
+                enableReply
+                enableLike
+                enableStatusCycle
+                teamMembers={teamMembers}
+                highlighted={comment.id === highlightCommentId}
+                enableAiSuggestions={data?.aiSuggestionsEnabled !== false}
+                brandId={group.post?.brandId}
+              />
+            ))}
+          </section>
         ))}
       </div>
 

@@ -33,6 +33,7 @@ model Organization {
   plugs               Plugs[]
   post                Post[]               @relation("organization")
   socialComments      SocialComment[]
+  inboxSavedReplies   InboxSavedReply[]
   watchedAccounts     WatchedAccount[]
   campaigns           Campaign[]
   sets                Sets[]
@@ -143,7 +144,9 @@ model User {
   oauthAuthorizations   OAuthAuthorization[]
   federationGrants      FederationGrant[]
   commentReads          PostCommentRead[]
-  assignedComments      SocialComment[]
+  assignedComments      SocialComment[]       @relation("SocialCommentAssignee")
+  handledComments       SocialComment[]       @relation("SocialCommentHandledBy")
+  inboxSavedReplies     InboxSavedReply[]
   aiSettingsAudits      AISettingsAudit[]
   aiSpendLogs           AISpendLog[]
   aiMediaJobs           AIMediaJob[]
@@ -578,6 +581,10 @@ model SocialComment {
   priority                String?
   sentimentConfidence     Float?
   assigneeId              String?
+  // "Needs reply" → "Done" audit: who marked the thread handled, and when.
+  // Null for comments that were never handled (and cleared when reopened).
+  handledById             String?
+  handledAt               DateTime?
   createdAt               DateTime  @default(now())
   updatedAt               DateTime  @updatedAt
   deletedAt               DateTime?
@@ -585,7 +592,8 @@ model SocialComment {
   post         Post         @relation(fields: [postId], references: [id], onDelete: Cascade)
   integration  Integration  @relation(fields: [integrationId], references: [id], onDelete: Cascade)
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  assignee     User?        @relation(fields: [assigneeId], references: [id])
+  assignee     User?        @relation("SocialCommentAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  handledBy    User?        @relation("SocialCommentHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
 
   @@unique([integrationId, platformCommentId])
   @@index([postId])
@@ -596,6 +604,7 @@ model SocialComment {
   @@index([postId, deletedAt, isOwn, platformCreatedAt])
   @@index([status])
   @@index([assigneeId])
+  @@index([handledById])
   @@index([organizationId, platformCreatedAt])
   @@index([authorId])
   @@index([organizationId, sentiment])
@@ -616,6 +625,30 @@ model PostCommentRead {
   @@unique([userId, postId])
   @@index([postId])
   @@index([userId])
+}
+
+// Reusable canned replies for the inbox. Scoped to the organization; an
+// optional brandId narrows one to a brand (brand-specific replies are offered
+// alongside the org-wide ones when that brand is selected).
+model InboxSavedReply {
+  id             String       @id @default(uuid())
+  organizationId String
+  brandId        String?
+  name           String
+  content        String
+  createdById    String?
+  usageCount     Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brand        AIBrandProfile? @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  createdBy    User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([organizationId, brandId])
+  @@index([deletedAt])
 }
 
 model Notifications {
@@ -1585,6 +1618,7 @@ model AIBrandProfile {
   posts             Post[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
+  inboxSavedReplies InboxSavedReply[]
 
   @@index([organizationId])
 }

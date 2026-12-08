@@ -13,6 +13,7 @@ describe('SocialCommentsRepository', () => {
   let mockPostCommentRead: Record<string, ReturnType<typeof vi.fn>>;
   let mockUserOrganization: Record<string, ReturnType<typeof vi.fn>>;
   let mockPost: Record<string, ReturnType<typeof vi.fn>>;
+  let mockSavedReply: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -40,6 +41,14 @@ describe('SocialCommentsRepository', () => {
       findMany: vi.fn().mockResolvedValue([]),
     };
 
+    mockSavedReply = {
+      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue({}),
+      update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+
     const socialCommentRepo = new (PrismaRepository as any)();
     socialCommentRepo.model = { socialComment: mockSocialComment };
 
@@ -52,11 +61,15 @@ describe('SocialCommentsRepository', () => {
     const postRepo = new (PrismaRepository as any)();
     postRepo.model = { post: mockPost };
 
+    const savedReplyRepo = new (PrismaRepository as any)();
+    savedReplyRepo.model = { inboxSavedReply: mockSavedReply };
+
     repository = new SocialCommentsRepository(
       socialCommentRepo,
       postCommentReadRepo,
       userOrganizationRepo,
       postRepo,
+      savedReplyRepo,
     );
   });
 
@@ -167,6 +180,108 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getInbox filters', () => {
+    it('joins the brand filter through Post.brandId', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', { brandIds: ['brand1'] } as any);
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            post: { deletedAt: null, brandId: { in: ['brand1'] } },
+          }),
+        })
+      );
+    });
+
+    it('combines campaign and brand filters instead of overwriting one', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', {
+        campaignIds: ['c-1'],
+        brandIds: ['brand1'],
+      } as any);
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            post: {
+              deletedAt: null,
+              campaignId: { in: ['c-1'] },
+              brandId: { in: ['brand1'] },
+            },
+          }),
+        })
+      );
+    });
+
+    it('includes the handler and the post brand in the inbox payload', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', {} as any);
+
+      const call = mockSocialComment.findMany.mock.calls[0][0];
+      expect(call.include.post.select.brand).toEqual({
+        select: { id: true, name: true },
+      });
+      expect(call.include.handledBy).toBeTruthy();
+    });
+  });
+
+  describe('saved replies', () => {
+    it('lists org-wide and brand-scoped replies when a brand is selected', async () => {
+      await repository.getSavedReplies('org1', 'brand1');
+
+      expect(mockSavedReply.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org1',
+          deletedAt: null,
+          OR: [{ brandId: null }, { brandId: 'brand1' }],
+        },
+        orderBy: [{ usageCount: 'desc' }, { createdAt: 'desc' }],
+      });
+    });
+
+    it('lists only live replies for the org without a brand filter', async () => {
+      await repository.getSavedReplies('org1');
+
+      expect(mockSavedReply.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org1', deletedAt: null },
+        orderBy: [{ usageCount: 'desc' }, { createdAt: 'desc' }],
+      });
+    });
+
+    it('creates a reply with the creator and brand scope', async () => {
+      mockSavedReply.create.mockResolvedValue({ id: 'sr1' });
+      await repository.createSavedReply('org1', 'u1', {
+        name: 'Shipping',
+        content: 'Orders ship in 2 days.',
+        brandId: 'brand1',
+      });
+
+      expect(mockSavedReply.create).toHaveBeenCalledWith({
+        data: {
+          organizationId: 'org1',
+          createdById: 'u1',
+          name: 'Shipping',
+          content: 'Orders ship in 2 days.',
+          brandId: 'brand1',
+        },
+      });
+    });
+
+    it('soft-deletes a saved reply', async () => {
+      mockSavedReply.update.mockResolvedValue({ id: 'sr1' });
+      await repository.deleteSavedReply('sr1', 'org1');
+
+      expect(mockSavedReply.update).toHaveBeenCalledWith({
+        where: { id: 'sr1', organizationId: 'org1' },
+        data: { deletedAt: expect.any(Date) },
+      });
+    });
+  });
+
   describe('isOrganizationMember', () => {
     it('returns true when the user belongs to the organization', async () => {
       mockUserOrganization.findFirst.mockResolvedValue({ userId: 'u1' });
@@ -216,9 +331,35 @@ describe('SocialCommentsRepository', () => {
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
         where: { id: 'c1', organizationId: 'org1' },
-        data: { status: 'handled' },
+        data: { status: 'handled', handledAt: expect.any(Date) },
       });
       expect(result.status).toBe('handled');
+    });
+
+    it('records who handled it and when', async () => {
+      mockSocialComment.update.mockResolvedValue({ id: 'c1', status: 'handled' });
+
+      await repository.updateCommentStatus('c1', 'org1', 'handled', 'u1');
+
+      expect(mockSocialComment.update).toHaveBeenCalledWith({
+        where: { id: 'c1', organizationId: 'org1' },
+        data: {
+          status: 'handled',
+          handledAt: expect.any(Date),
+          handledById: 'u1',
+        },
+      });
+    });
+
+    it('clears the handled audit fields when reopened', async () => {
+      mockSocialComment.update.mockResolvedValue({ id: 'c1', status: 'needs_reply' });
+
+      await repository.updateCommentStatus('c1', 'org1', 'needs_reply', 'u1');
+
+      expect(mockSocialComment.update).toHaveBeenCalledWith({
+        where: { id: 'c1', organizationId: 'org1' },
+        data: { status: 'needs_reply', handledAt: null, handledById: null },
+      });
     });
 
     it('rejects cross-org updates', async () => {
@@ -238,9 +379,20 @@ describe('SocialCommentsRepository', () => {
 
       expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['c1', 'c2', 'c3'] }, organizationId: 'org1', status: 'needs_reply' },
-        data: { status: 'handled' },
+        data: { status: 'handled', handledAt: expect.any(Date) },
       });
       expect(result).toEqual({ count: 2 });
+    });
+
+    it('records who marked the threads handled', async () => {
+      mockSocialComment.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.bulkMarkRead(['c1'], 'org1', 'u1');
+
+      expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['c1'] }, organizationId: 'org1', status: 'needs_reply' },
+        data: { status: 'handled', handledAt: expect.any(Date), handledById: 'u1' },
+      });
     });
 
     it('is a no-op for an empty id list', async () => {

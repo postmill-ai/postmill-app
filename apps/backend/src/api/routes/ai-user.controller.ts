@@ -214,6 +214,12 @@ class CommentActionDto {
   @IsOptional()
   @IsString()
   action?: 'reply' | 'sentiment' | 'summary';
+
+  // The inbox comment's brand, so the draft uses that brand voice.
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  brandId?: string;
 }
 
 class CommentReplyDto {
@@ -628,8 +634,9 @@ Draft a friendly, professional reply from the social media manager's perspective
       prompt,
       {
         system:
-          'You are a helpful social media assistant. Draft a reply to a comment on a social media post.',
+          'You are a helpful social media assistant. Draft a reply to a comment on a social media post. Return only the reply text — no preamble, quotes, or explanation.',
         orgId: org.id,
+        brandId: body.brandId,
       },
     );
 

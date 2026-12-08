@@ -4,6 +4,7 @@ import { providerErrorFromBody, providerErrorToastText } from '@postmill-ai/fron
 import React, { FC, useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { SavedRepliesMenu } from '@postmill-ai/frontend/components/comments/saved-replies';
 
 interface CommentComposerProps {
   postId: string;
@@ -12,6 +13,13 @@ interface CommentComposerProps {
   integrationName: string;
   onSubmitted: () => void;
   parentCommentText?: string;
+  /** Brand voice for AI drafts; omitted falls back to the org default brand. */
+  brandId?: string | null;
+  /**
+   * The inbox hides AI drafting when the org has no active AI provider.
+   * Defaults on so the post-detail composer keeps its existing behaviour.
+   */
+  enableAiSuggestions?: boolean;
 }
 
 const humanizeAiError = (
@@ -72,6 +80,8 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   integrationName,
   onSubmitted,
   parentCommentText,
+  brandId,
+  enableAiSuggestions = true,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -79,6 +89,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiDrafted, setAiDrafted] = useState(false);
 
   const handleSend = async () => {
     if (!message.trim() || sending) return;
@@ -115,6 +126,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         body: JSON.stringify({
           commentId: replyToCommentId || '',
           postContent: parentCommentText || '',
+          ...(brandId ? { brandId } : {}),
         }),
       });
       if (!res.ok) {
@@ -126,6 +138,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
       }
       const data = await res.json();
       setMessage(data.suggestion || '');
+      setAiDrafted(true);
     } catch (err: any) {
       if (err.status) {
         setError(humanizeAiError(t, err.status, err.body));
@@ -135,13 +148,18 @@ export const CommentComposer: FC<CommentComposerProps> = ({
     } finally {
       setAiLoading(false);
     }
-  }, [fetch, replyToCommentId, parentCommentText, t]);
+  }, [fetch, replyToCommentId, parentCommentText, brandId, t]);
 
   return (
     <div className="flex flex-col gap-[6px] mt-[8px]">
       <div className="text-[11px] text-newTableText">
         {t('replying_as', 'Replying as')} {integrationName}
       </div>
+      {aiDrafted && (
+        <div className="text-[11px] text-btnPrimaryAccent">
+          {t('ai_draft_label', 'AI draft — edit before sending')}
+        </div>
+      )}
       <textarea
         value={message}
         onChange={(e) => setMessage(e.target.value)}
@@ -159,17 +177,24 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         <div className="text-[12px] text-red-500" role="alert">{error}</div>
       )}
       <div className="flex flex-col gap-[6px]">
-        <div className="flex gap-[6px]">
-          <button
-            type="button"
-            onClick={handleAiDraft}
-            disabled={aiLoading || sending}
-            className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
-          >
-            {aiLoading
-              ? t('ai_drafting', '✨ Drafting...')
-              : t('ai_draft', '✨ Draft with AI')}
-          </button>
+        <div className="flex flex-wrap items-center gap-[8px]">
+          {enableAiSuggestions && (
+            <button
+              type="button"
+              onClick={handleAiDraft}
+              disabled={aiLoading || sending}
+              className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
+            >
+              {aiLoading
+                ? t('ai_drafting', '✨ Drafting...')
+                : t('ai_draft', '✨ Draft with AI')}
+            </button>
+          )}
+          <SavedRepliesMenu
+            brandId={brandId}
+            onInsert={(content) => setMessage(content)}
+          />
+          {enableAiSuggestions && (
           <button
             type="button"
             onClick={async () => {
@@ -203,6 +228,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
               ? t('summarizing', '📋 Summarizing...')
               : t('summarize', '📋 Summarize')}
           </button>
+          )}
         </div>
         <div className="flex gap-[6px] justify-between items-center">
           <div />
