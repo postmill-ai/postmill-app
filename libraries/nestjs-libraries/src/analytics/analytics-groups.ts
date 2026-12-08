@@ -120,8 +120,10 @@ const GROUPS: GroupDefinition[] = [
 ];
 
 export const metricGroupId = (id: string) => `group:${id}`;
-export const isMetricGroup = (metric: string) =>
-  metric.startsWith('group:') && GROUPS.some((g) => g.id === metric.slice(6));
+export const isMetricGroup = (metric: unknown): metric is string =>
+  typeof metric === 'string' &&
+  metric.startsWith('group:') &&
+  GROUPS.some((g) => g.id === metric.slice(6));
 
 const dateKey = (date: Date) => dayjs(date).format('YYYY-MM-DD');
 

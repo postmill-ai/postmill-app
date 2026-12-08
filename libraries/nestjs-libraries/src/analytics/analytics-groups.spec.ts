@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import dayjs from 'dayjs';
-import { buildMetricGroups } from './analytics-groups';
+import { buildMetricGroups, isMetricGroup } from './analytics-groups';
 import { aggregateSnapshots, buildFilledDayMap } from './analytics-aggregation';
 import { SnapshotLike } from './analytics.types';
 
@@ -132,5 +132,22 @@ describe('analytics metric groups', () => {
       [1, 0],
     ]);
     expect(posts.byChannel.every((channel) => channel.reported)).toBe(true);
+  });
+});
+
+describe('isMetricGroup', () => {
+  it('accepts only registered group ids', () => {
+    expect(isMetricGroup('group:views')).toBe(true);
+    expect(isMetricGroup('group:followers_gained')).toBe(true);
+    expect(isMetricGroup('views')).toBe(false);
+    expect(isMetricGroup('group:unknown')).toBe(false);
+    expect(isMetricGroup('group:')).toBe(false);
+  });
+
+  it('rejects non-string query values such as a repeated ?metric param', () => {
+    expect(isMetricGroup(['group:followers', 'group:views'])).toBe(false);
+    expect(isMetricGroup(undefined)).toBe(false);
+    expect(isMetricGroup(null)).toBe(false);
+    expect(isMetricGroup(42)).toBe(false);
   });
 });
