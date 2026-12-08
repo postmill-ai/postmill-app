@@ -179,13 +179,15 @@ export const CommentComposer: FC<CommentComposerProps> = ({
                 const res = await fetch('/ai/comment-reply', {
                   method: 'POST',
                   body: JSON.stringify({
-                    postId,
+                    commentId: replyToCommentId || '',
+                    postContent: parentCommentText || '',
                     action: 'summary',
                   }),
                 });
                 if (!res.ok) throw { status: res.status, body: await res.json().catch(() => null) };
                 const data = await res.json();
-                setMessage(data.suggestion || '');
+                if (!data?.summary) throw new Error('summary_missing');
+                setMessage(data.summary);
               } catch (err: any) {
                 if (err.status) {
                   setError(humanizeAiError(t, err.status, err.body));
