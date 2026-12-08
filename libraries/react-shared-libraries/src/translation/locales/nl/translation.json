@@ -5439,6 +5439,8 @@
   "calendar_legend": "Kalenderlegenda",
   "campaign": "Campagne",
   "channel_count": "{{count}} kanalen",
+  "channel_count_one": "{{count}} kanaal",
+  "channel_count_other": "{{count}} kanalen",
   "in_review": "In beoordeling",
   "no_campaign": "Geen campagne"
 }

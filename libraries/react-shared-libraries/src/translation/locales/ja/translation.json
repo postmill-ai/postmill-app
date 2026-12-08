@@ -5440,6 +5440,8 @@
   "calendar_legend": "カレンダーの凡例",
   "campaign": "キャンペーン",
   "channel_count": "チャンネル{{count}}件",
+  "channel_count_one": "チャンネル{{count}}件",
+  "channel_count_other": "チャンネル{{count}}件",
   "in_review": "レビュー中",
   "no_campaign": "キャンペーンなし"
 }

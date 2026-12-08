@@ -5440,6 +5440,8 @@
   "calendar_legend": "Takvim lejantı",
   "campaign": "Kampanya",
   "channel_count": "{{count}} kanal",
+  "channel_count_one": "{{count}} kanal",
+  "channel_count_other": "{{count}} kanal",
   "in_review": "İncelemede",
   "no_campaign": "Kampanya yok"
 }

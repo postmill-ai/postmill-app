@@ -5440,6 +5440,8 @@
   "calendar_legend": "캘린더 범례",
   "campaign": "캠페인",
   "channel_count": "채널 {{count}}개",
+  "channel_count_one": "채널 {{count}}개",
+  "channel_count_other": "채널 {{count}}개",
   "in_review": "검토 중",
   "no_campaign": "캠페인 없음"
 }

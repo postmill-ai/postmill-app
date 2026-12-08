@@ -5439,6 +5439,8 @@
   "calendar_legend": "Legenda kalender",
   "campaign": "Kampanye",
   "channel_count": "{{count}} kanal",
+  "channel_count_one": "{{count}} kanal",
+  "channel_count_other": "{{count}} kanal",
   "in_review": "Dalam tinjauan",
   "no_campaign": "Tanpa kampanye"
 }

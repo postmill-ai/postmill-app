@@ -5440,6 +5440,8 @@
   "calendar_legend": "日历图例",
   "campaign": "活动",
   "channel_count": "{{count}} 个频道",
+  "channel_count_one": "{{count}} 个频道",
+  "channel_count_other": "{{count}} 个频道",
   "in_review": "审核中",
   "no_campaign": "无活动"
 }

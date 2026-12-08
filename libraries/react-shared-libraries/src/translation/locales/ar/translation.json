@@ -5446,8 +5446,14 @@
   "sell_status_unknown": "حالة غير معروفة",
   "calendar_filters": "فلاتر التقويم",
   "calendar_legend": "مفتاح التقويم",
-  "campaign": "الحملة",
+  "campaign": "حملة",
   "channel_count": "{{count}} قنوات",
+  "channel_count_zero": "{{count}} قنوات",
+  "channel_count_one": "{{count}} قناة",
+  "channel_count_two": "{{count}} قناتان",
+  "channel_count_few": "{{count}} قنوات",
+  "channel_count_many": "{{count}} قناة",
+  "channel_count_other": "{{count}} قناة",
   "in_review": "قيد المراجعة",
   "no_campaign": "بدون حملة"
 }

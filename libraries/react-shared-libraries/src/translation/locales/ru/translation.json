@@ -5444,6 +5444,10 @@
   "calendar_legend": "Легенда календаря",
   "campaign": "Кампания",
   "channel_count": "{{count}} каналов",
+  "channel_count_one": "{{count}} канал",
+  "channel_count_few": "{{count}} канала",
+  "channel_count_many": "{{count}} каналов",
+  "channel_count_other": "{{count}} канала",
   "in_review": "На проверке",
   "no_campaign": "Без кампании"
 }

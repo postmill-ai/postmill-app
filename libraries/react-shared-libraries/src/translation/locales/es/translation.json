@@ -5440,6 +5440,8 @@
   "calendar_legend": "Leyenda del calendario",
   "campaign": "Campaña",
   "channel_count": "{{count}} canales",
+  "channel_count_one": "{{count}} canal",
+  "channel_count_other": "{{count}} canales",
   "in_review": "En revisión",
   "no_campaign": "Sin campaña"
 }

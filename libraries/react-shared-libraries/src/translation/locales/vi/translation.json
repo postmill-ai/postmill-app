@@ -5440,6 +5440,8 @@
   "calendar_legend": "Chú giải lịch",
   "campaign": "Chiến dịch",
   "channel_count": "{{count}} kênh",
+  "channel_count_one": "{{count}} kênh",
+  "channel_count_other": "{{count}} kênh",
   "in_review": "Đang xem xét",
   "no_campaign": "Không có chiến dịch"
 }
