@@ -1683,6 +1683,23 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
   const layersBounds = await layersDialog.boundingBox();
   expect(layersBounds!.x).toBeGreaterThanOrEqual(0);
   expect(layersBounds!.x + layersBounds!.width).toBeLessThanOrEqual(390);
+
+  // Full screen lifts the Designer root into a fixed overlay above everything
+  // but modals — the panel must still paint on top of it and stay in the
+  // viewport, not slide behind the immersive canvas.
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).click();
+  await expect(layersDialog).toBeVisible();
+  const fullscreenBounds = await layersDialog.boundingBox();
+  expect(fullscreenBounds!.x).toBeGreaterThanOrEqual(0);
+  expect(fullscreenBounds!.x + fullscreenBounds!.width).toBeLessThanOrEqual(390);
+  const topmostLabel = await page.evaluate(([x, y]) => {
+    const top = document.elementFromPoint(x, y);
+    return top?.closest('[role="dialog"]')?.getAttribute('aria-label') ?? top?.tagName ?? null;
+  }, [fullscreenBounds!.x + fullscreenBounds!.width / 2, fullscreenBounds!.y + 20]);
+  expect(topmostLabel).toBe('Layers');
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect(layersDialog).toBeVisible();
+
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);

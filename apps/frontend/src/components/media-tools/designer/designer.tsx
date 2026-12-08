@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
 import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
 import { manualSaveToastKind, runManualSave } from './manual-save';
@@ -1597,9 +1597,28 @@ const DesignerContent: FC<
   const surface = useFullscreenSurface('relative mobile:h-[calc(100dvh-200px)]');
   const mobileWorkspaceSheetOpen = !inspectorCollapsed || mobileToolsOpen || brandPanel.state.open;
 
+  // The mobile Layers panel portals into this root (see FloatingPanel) and
+  // clamps below the header, so it needs both elements and the header's live
+  // bottom edge — a fixed inset would drift whenever the header height changes.
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const [headerEl, setHeaderEl] = useState<HTMLDivElement | null>(null);
+  const [headerBottom, setHeaderBottom] = useState(0);
+  useLayoutEffect(() => {
+    if (!headerEl) return undefined;
+    const update = () => setHeaderBottom(Math.round(headerEl.getBoundingClientRect().bottom));
+    update();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(headerEl);
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [headerEl, surface, mobileLayout]);
+
   return (
-    <div className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
-      <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
+    <div ref={setRootEl} className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
+      <div ref={setHeaderEl} className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
         <div className="flex items-center gap-2 shrink-0">
           <Logo size={26} className="" />
           {currentBatchId && (
@@ -1836,6 +1855,8 @@ const DesignerContent: FC<
         {mobileLayout && layersPanel.state.open && (
           <FloatingPanel
             mobile
+            topInset={headerBottom}
+            portalContainer={rootEl}
             title={translate('panel_layers', 'Layers')}
             onClose={() => layersPanel.setOpen(false)}
             position={layersPanel.state}

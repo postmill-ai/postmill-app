@@ -31,7 +31,7 @@ describe('FloatingPanel mobile viewport', () => {
   it('portals to the viewport and clamps below the Designer header', () => {
     const onPositionChange = vi.fn();
     render(
-      <FloatingPanel {...props} mobile onPositionChange={onPositionChange}>
+      <FloatingPanel {...props} mobile topInset={176} onPositionChange={onPositionChange}>
         <div>Layer rows</div>
       </FloatingPanel>
     );
@@ -50,6 +50,7 @@ describe('FloatingPanel mobile viewport', () => {
       <FloatingPanel
         {...props}
         mobile
+        topInset={176}
         position={{ x: 500, y: 800, height: 600 }}
         onPositionChange={onPositionChange}
       >
@@ -58,6 +59,32 @@ describe('FloatingPanel mobile viewport', () => {
     );
 
     expect(onPositionChange).toHaveBeenCalledWith({ x: 122, y: 236, height: 600 });
+  });
+
+  it('honors the measured header inset instead of a hard-coded header height', () => {
+    const onPositionChange = vi.fn();
+    render(
+      <FloatingPanel {...props} mobile topInset={40} onPositionChange={onPositionChange}>
+        <div>Layer rows</div>
+      </FloatingPanel>
+    );
+
+    expect(onPositionChange).toHaveBeenCalledWith({ x: 72, y: 40, height: 360 });
+  });
+
+  it('portals into the provided container instead of the body', () => {
+    const onPositionChange = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    render(
+      <FloatingPanel {...props} mobile topInset={176} portalContainer={host} onPositionChange={onPositionChange}>
+        <div>Layer rows</div>
+      </FloatingPanel>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Layers' });
+    expect(dialog.parentElement).toBe(host);
+    host.remove();
   });
 
   it('keeps desktop panels in their existing relative container', () => {

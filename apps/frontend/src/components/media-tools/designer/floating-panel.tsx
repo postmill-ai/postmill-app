@@ -40,6 +40,19 @@ interface FloatingPanelProps {
   /** Portal to the viewport when an off-screen editor row would clip the panel. */
   mobile?: boolean;
   /**
+   * Bottom edge of the Designer header, in viewport coordinates — the floor
+   * for a mobile panel's y position. The Designer measures its header so the
+   * clamp tracks the real layout instead of a hard-coded height. Only the
+   * pre-measure fallback lives here.
+   */
+  topInset?: number;
+  /**
+   * Where the mobile portal mounts. Pass the Designer root so the panel
+   * inherits the Designer's stacking context — above the full-screen studio
+   * layer (z-100) and inside modals (z-200+) — instead of document.body.
+   */
+  portalContainer?: HTMLElement | null;
+  /**
    * Pinned below the scroll area — an action row belongs to the panel, not to
    * its content, so it must not scroll away with a long list.
    */
@@ -53,6 +66,9 @@ interface FloatingPanelProps {
 }
 
 const MARGIN = 8;
+// The Designer measures its real header bottom and passes it as `topInset`;
+// this only covers renders that happen before the first measurement.
+const TOP_INSET_FALLBACK = 176;
 
 export const FloatingPanel: FC<FloatingPanelProps> = ({
   title,
@@ -60,6 +76,8 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   children,
   footer,
   mobile = false,
+  topInset = TOP_INSET_FALLBACK,
+  portalContainer,
   width = 260,
   position,
   onPositionChange,
@@ -87,7 +105,7 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   const clamp = useCallback(
     (next: FloatingPanelPosition): FloatingPanelPosition => {
       const { w, h } = bounds();
-      const topMargin = mobile ? 176 : MARGIN;
+      const topMargin = mobile ? Math.max(topInset, MARGIN) : MARGIN;
       const height = Math.max(
         minHeight,
         Math.min(next.height, maxHeight, h - topMargin - MARGIN)
@@ -98,7 +116,7 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
         height,
       };
     },
-    [bounds, mobile, width, minHeight, maxHeight]
+    [bounds, mobile, topInset, width, minHeight, maxHeight]
   );
 
   // A restored position can land off-screen if the window shrank since it was
@@ -252,6 +270,6 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   );
 
   return mobile && typeof document !== 'undefined'
-    ? createPortal(panel, document.body)
+    ? createPortal(panel, portalContainer ?? document.body)
     : panel;
 };
