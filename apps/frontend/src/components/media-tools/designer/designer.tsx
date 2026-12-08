@@ -1857,6 +1857,7 @@ const DesignerContent: FC<
               showRulers={showRulers}
               safeZonePreset={safeZonePreset}
               touchpadMode={touchpadMode}
+              aiAvailable={aiActive}
               onAddImage={onOpenMedia}
               onInsertMedia={insertMedia}
               sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
