@@ -38,6 +38,29 @@ describe('newDayjs', () => {
     expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-11-01T01:30');
   });
 
+  it.each([
+    'America/Los_Angeles',
+    'America/Denver',
+    'America/New_York',
+    'Europe/London',
+    'UTC',
+    'Asia/Tokyo',
+  ])('shows the calendar wall clock when the host is %s', (runtime) => {
+    useZones(runtime, 'America/Los_Angeles');
+
+    // 01:30 PDT is the first occurrence and 01:30 PST the second one.
+    for (const [iso, offset] of [
+      ['2026-11-01T08:30:00.000Z', '-07:00'],
+      ['2026-11-01T09:30:00.000Z', '-08:00'],
+    ]) {
+      const date = newDayjs(iso);
+
+      expect(date.toISOString()).toBe(iso);
+      expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-11-01T01:30');
+      expect(date.format('Z')).toBe(offset);
+    }
+  });
+
   it('keeps the instant when the zones differ', () => {
     useZones('UTC', 'Asia/Manila');
 
