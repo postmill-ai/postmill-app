@@ -28,7 +28,7 @@ const threadKeys = [
   'show_less_replies',
   'show_more_replies',
   'summarize_comments',
-  'summarizing',
+  'summarizing_comments',
 ];
 
 const composerKeys = [
@@ -40,6 +40,7 @@ const composerKeys = [
   'replying_as',
   'summarize',
   'summarize_failed',
+  'summarizing',
   'upgrade_now',
   'write_a_reply',
 ];
@@ -66,6 +67,14 @@ describe('post-detail comment translation catalogs', () => {
           );
         }
       }
+    }
+  });
+
+  it('keeps the composer summarizing label aligned with its summarize action', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      expect(readCatalog(locale).summarizing, `${locale} summarizing`).toContain(
+        '📋',
+      );
     }
   });
 });
