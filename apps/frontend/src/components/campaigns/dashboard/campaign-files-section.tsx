@@ -269,6 +269,9 @@ export const CampaignFilesSection: FC<{
     title: t('add_files_to_campaign', 'Add files to campaign'),
     multiple: true,
     requireFile: true,
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_campaign', 'Add to campaign')
+      : t('add_to_campaign_count', 'Add {{count}} to campaign', { count }),
     onConfirm: async (items) => {
       const ids = items.map((i) => i.fileId).filter(Boolean) as string[];
       if (ids.length === 0) return;

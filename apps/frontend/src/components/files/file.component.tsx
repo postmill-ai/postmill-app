@@ -376,6 +376,9 @@ export const MultiFileComponent: FC<{
     excludeTabs: ['Stock Stickers', 'Stock Icons'],
     // Deliberately no `requireFile`: this flow imports stock into a dated
     // "Composer imports" folder itself, with placeholder tiles while it runs.
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_post', 'Add to post')
+      : t('add_to_post_count', 'Add {{count}} to post', { count }),
     onConfirm: handleConfirm,
   });
 

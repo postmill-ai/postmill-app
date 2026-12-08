@@ -1808,7 +1808,7 @@ test('File Library and Insert Image stock drags replace without uploads or sourc
   await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
   await expect.poll(() => state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
   await openPicker();
-  await page.getByRole('tab', { name: 'Photos', exact: true }).click();
+  await page.getByRole('tab', { name: 'Stock Photos', exact: true }).click();
   await dragToImage(page.getByRole('button', { name: 'Picker stock photo', exact: true }));
   await expect.poll(() => state.doc.outputs[0].children[1].src).toBe(STOCK_IMAGE_URL);
   expect(state.doc.outputs[0].children).toHaveLength(2);

@@ -66,31 +66,23 @@ const TAB_TO_KIND: Record<MediaTab, MediaKind | null> = {
 // displayed label is translated, via this lookup.
 const TAB_LABEL_KEYS: Record<MediaTab, string> = {
   'My Files': 'my_files_tab',
-  'Stock Audio': 'audio',
-  'Stock Icons': 'icons',
-  'Stock Photos': 'photos',
-  'Stock Stickers': 'stickers',
+  'Stock Audio': 'stock_audio_tab',
+  'Stock Icons': 'stock_icons_tab',
+  'Stock Photos': 'stock_photos_tab',
+  'Stock Stickers': 'stock_stickers_tab',
   'Stock Vectors': 'stock_vectors_tab',
-  'Stock Videos': 'videos',
+  'Stock Videos': 'stock_videos_tab',
 };
 
-/**
- * Displayed labels drop the word "Stock" — the bar carries it once as a group
- * label instead of repeating it on every tab.
- */
 const TAB_LABELS: Record<MediaTab, string> = {
   'My Files': 'My Files',
-  'Stock Audio': 'Audio',
-  'Stock Icons': 'Icons',
-  'Stock Photos': 'Photos',
-  'Stock Stickers': 'Stickers',
-  'Stock Vectors': 'Vectors',
-  'Stock Videos': 'Videos',
+  'Stock Audio': 'Stock Audio',
+  'Stock Icons': 'Stock Icons',
+  'Stock Photos': 'Stock Photos',
+  'Stock Stickers': 'Stock Stickers',
+  'Stock Vectors': 'Stock Vectors',
+  'Stock Videos': 'Stock Videos',
 };
-
-/** Everything but My Files sits under one "Stock" heading. */
-const tabSection = (tab: MediaTab): string | undefined =>
-  tab === 'My Files' ? undefined : 'Stock';
 
 const useFocusTrap = (
   containerRef: React.RefObject<HTMLElement | null>,
@@ -153,6 +145,8 @@ export interface MediaSelectorModalProps {
   multiple?: boolean;
   /** Multi-select confirmation callback. Receives the accumulated batch. */
   onConfirm?: (items: MediaSelectorItem[]) => void | Promise<void>;
+  /** Context-aware action label for the current selection count. */
+  getConfirmLabel?: (count: number) => React.ReactNode;
   /**
    * Exactly these tabs, in this order — an allow-list that beats `kinds` and
    * `excludeTabs` when given.
@@ -191,6 +185,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   onMediaDragStart,
   multiple,
   onConfirm,
+  getConfirmLabel,
   tabs: tabsProp,
   kinds,
   excludeTabs,
@@ -489,11 +484,9 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
             items={tabs.map((tab) => ({
               key: tab,
               label: t(TAB_LABEL_KEYS[tab], TAB_LABELS[tab]),
-              section: tabSection(tab),
             }))}
             activeKey={activeTab}
             onSelect={setActiveTab}
-            showSectionLabels
             ariaLabel={t('more_media_sources', 'More media sources')}
             listAriaLabel={t('media_source_aria', 'Media source')}
             className="mt-3 pb-2"
@@ -657,9 +650,13 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
             >
               {isResolving
                 ? t('importing_media', 'Importing…')
-                : t('confirm_count', 'Confirm ({{count}})', {
-                    count: selection.length,
-                  })}
+                : getConfirmLabel?.(selection.length) ?? (
+                    selection.length === 0
+                      ? t('add_selected_media', 'Add selected media')
+                      : t('add_selected_media_count', 'Add {{count}} selected media', {
+                          count: selection.length,
+                        })
+                  )}
             </button>
           </div>
         )}
