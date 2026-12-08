@@ -211,7 +211,7 @@ const runsTextOf = (el: DesignerElement): string =>
  * measured in DOM text would style the wrong slice of the store runs; the
  * alignment maps them across the divergence instead.
  */
-const selectionForElement = (
+export const selectionForElement = (
   el: DesignerElement,
   selection: { start: number; end: number }
 ): { start: number; end: number } => {
