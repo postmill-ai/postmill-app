@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import dayjs from 'dayjs';
 import { WeekView } from './week.view';
+import { isInHourRange } from './hour-date';
 
-const capturedDates: dayjs.Dayjs[] = [];
+type Row = { start: dayjs.Dayjs; end: dayjs.Dayjs };
+
+const capturedRows: Row[] = [];
 const state = { startDate: '2026-03-08' };
 
 vi.mock('./context', () => ({
@@ -15,9 +18,21 @@ vi.mock('./context', () => ({
 }));
 
 vi.mock('./grid', () => ({
-  CalendarColumn: ({ getDate }: { getDate: dayjs.Dayjs }) => {
-    capturedDates.push(getDate);
-    return <div data-testid="calendar-cell" data-iso={getDate.toISOString()} />;
+  CalendarColumn: ({
+    getDate,
+    getEndDate,
+  }: {
+    getDate: dayjs.Dayjs;
+    getEndDate: dayjs.Dayjs;
+  }) => {
+    capturedRows.push({ start: getDate, end: getEndDate });
+    return (
+      <div
+        data-testid="calendar-cell"
+        data-start={getDate.toISOString()}
+        data-end={getEndDate.toISOString()}
+      />
+    );
   },
 }));
 
@@ -32,14 +47,31 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
 
-const hoursForDay = (dayIndex: number) =>
-  Array.from({ length: 24 }, (_, hour) =>
-    capturedDates[hour * 7 + dayIndex].toISOString()
-  );
+const rowsForDay = (dayIndex: number) =>
+  Array.from({ length: 24 }, (_, hour) => capturedRows[hour * 7 + dayIndex]);
+
+const rowsContaining = (iso: string, rows: Row[]) =>
+  rows.filter((row) => isInHourRange(iso, row)).length;
+
+// A local day's rows must tile it: each row starts where the previous ended, the
+// first starts at the day's first instant, and the last ends at the next day's
+// first instant. Empty rows (a skipped wall hour) are allowed — that is how a
+// 23-hour day is represented.
+const expectContiguousCoverage = (
+  rows: Row[],
+  dayStartIso: string,
+  nextDayStartIso: string
+) => {
+  expect(rows[0].start.toISOString()).toBe(dayStartIso);
+  for (let i = 1; i < rows.length; i++) {
+    expect(rows[i].start.toISOString()).toBe(rows[i - 1].end.toISOString());
+  }
+  expect(rows[rows.length - 1].end.toISOString()).toBe(nextDayStartIso);
+};
 
 describe('WeekView hours', () => {
   beforeEach(() => {
-    capturedDates.length = 0;
+    capturedRows.length = 0;
     state.startDate = '2026-03-08';
     vi.stubGlobal('localStorage', {
       getItem: () => 'America/Los_Angeles',
@@ -50,29 +82,42 @@ describe('WeekView hours', () => {
     vi.unstubAllGlobals();
   });
 
-  it('resolves each hour in the offset for that hour on a spring-forward day', () => {
+  it('shows every instant of a spring-forward day in exactly one row', () => {
     render(<WeekView />);
 
-    const hours = hoursForDay(0);
+    const rows = rowsForDay(0);
 
-    // America/Los_Angeles springs forward at 02:00 on 8 March 2026.
-    // 02:00 does not exist; 03:00 PDT is 10:00 UTC and 04:00 PDT is 11:00 UTC.
-    // Adding hours to midnight kept the PST offset and gave 03:00 PST (11:00 UTC).
-    expect(hours[2]).toBe('2026-03-08T10:00:00.000Z');
-    expect(hours[3]).toBe('2026-03-08T10:00:00.000Z');
-    expect(hours[4]).toBe('2026-03-08T11:00:00.000Z');
+    // America/Los_Angeles skips 02:00 on 8 March 2026. The 02:00 row is empty
+    // rather than duplicating the 03:00 row.
+    expect(rows[2].start.toISOString()).toBe('2026-03-08T10:00:00.000Z');
+    expect(rows[2].end.toISOString()).toBe('2026-03-08T10:00:00.000Z');
+
+    // 03:30 PDT (10:30 UTC) lands in the 03:00 row only.
+    expect(rowsContaining('2026-03-08T10:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-03-08T10:30:00.000Z', rows[3])).toBe(true);
+
+    expectContiguousCoverage(rows, '2026-03-08T08:00:00.000Z', '2026-03-09T07:00:00.000Z');
   });
 
-  it('resolves each hour in the offset for that hour on a fall-back day', () => {
+  it('shows every instant of a fall-back day in exactly one row', () => {
     state.startDate = '2026-11-01';
     render(<WeekView />);
 
-    const hours = hoursForDay(0);
+    const rows = rowsForDay(0);
 
-    // America/Los_Angeles falls back at 02:00 on 1 November 2026.
-    // 02:00 PST is 10:00 UTC; adding hours to midnight kept the PDT offset and
-    // gave 02:00 PDT (09:00 UTC).
-    expect(hours[2]).toBe('2026-11-01T10:00:00.000Z');
-    expect(hours[3]).toBe('2026-11-01T11:00:00.000Z');
+    // America/Los_Angeles repeats 01:00 on 1 November 2026. The first 01:00
+    // occurrence stays in the 00:00 row (which spans two wall hours) and the
+    // second gets the 01:00 row — neither is dropped and neither is duplicated.
+    expect(rows[0].start.toISOString()).toBe('2026-11-01T07:00:00.000Z');
+    expect(rows[0].end.toISOString()).toBe('2026-11-01T09:00:00.000Z');
+    expect(rows[1].start.toISOString()).toBe('2026-11-01T09:00:00.000Z');
+    expect(rows[1].end.toISOString()).toBe('2026-11-01T10:00:00.000Z');
+
+    // 01:30 PST (09:30 UTC) is the repeated occurrence — it must still show,
+    // once, in the 01:00 row.
+    expect(rowsContaining('2026-11-01T09:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-11-01T09:30:00.000Z', rows[1])).toBe(true);
+
+    expectContiguousCoverage(rows, '2026-11-01T07:00:00.000Z', '2026-11-02T08:00:00.000Z');
   });
 });
