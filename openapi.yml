@@ -11359,9 +11359,9 @@ components:
             - comments
             - likes
             - followers
-            - impressions
-            - clicks
             - posts
+            - clicks
+            - impressions
         target:
           type: number
       required:
@@ -12584,10 +12584,10 @@ components:
         digestFrequency:
           type: string
           enum:
-            - never
             - instant
             - daily
             - weekly
+            - never
     RegisterPushTokenDto:
       type: object
       properties:
