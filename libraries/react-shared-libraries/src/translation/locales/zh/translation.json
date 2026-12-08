@@ -5105,6 +5105,7 @@
   "designer_bulk_source": "来源：{{name}}",
   "designer_bulk_open_batch": "打开批次",
   "designer_back_to_batch": "← 返回批次",
+  "designer_back_to_designs": "返回设计",
   "my_designs_panel_all_designs": "← 所有设计",
   "my_designs_panel_batch_failed": "无法加载批次",
   "my_designs_panel_variation_count_one": "{{count}} 个变体",

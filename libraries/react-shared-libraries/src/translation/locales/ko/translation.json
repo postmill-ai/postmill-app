@@ -5105,6 +5105,7 @@
   "designer_bulk_source": "소스: {{name}}",
   "designer_bulk_open_batch": "배치 열기",
   "designer_back_to_batch": "← 배치로 돌아가기",
+  "designer_back_to_designs": "디자인으로 돌아가기",
   "my_designs_panel_all_designs": "← 모든 디자인",
   "my_designs_panel_batch_failed": "배치를 불러오지 못했습니다",
   "my_designs_panel_variation_count_one": "변형 {{count}}개",

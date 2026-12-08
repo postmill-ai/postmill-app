@@ -79,7 +79,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
       if (!res.ok) throw new Error('Failed to load designs');
       return res.json();
     },
-    { keepPreviousData: true }
+    { keepPreviousData: true, revalidateOnMount: true, dedupingInterval: 0 }
   );
   const {
     data: batchData,

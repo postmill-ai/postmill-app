@@ -5105,6 +5105,7 @@
   "designer_bulk_source": "Origem: {{name}}",
   "designer_bulk_open_batch": "Abrir lote",
   "designer_back_to_batch": "← Voltar ao lote",
+  "designer_back_to_designs": "Voltar aos designs",
   "my_designs_panel_all_designs": "← Todos os designs",
   "my_designs_panel_batch_failed": "Falha ao carregar o lote",
   "my_designs_panel_variation_count_one": "{{count}} variação",

@@ -4,6 +4,7 @@ import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
 import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
 import { manualSaveToastKind, runManualSave } from './manual-save';
+import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
 import type { TimelineAwareness, ImageAwareness } from './collaboration';
@@ -1028,6 +1029,52 @@ const DesignerContent: FC<
     return true;
   }, [store, translate, decision]);
 
+  const [returningToDesigns, setReturningToDesigns] = useState(false);
+  const returningToDesignsRef = useRef(false);
+  const returnToDesigns = useCallback(async () => {
+    if (showStart || setMedia || closeModal || returningToDesignsRef.current) return;
+    returningToDesignsRef.current = true;
+    setReturningToDesigns(true);
+    try {
+      if (designLoadError) store.getState().reset();
+      const shouldShowStart = designLoadError || await saveAndResetForDesignerHome({
+        store,
+        designAutosave,
+        confirmDiscardIfDirty,
+        onSaveFailed: () => toaster.show(translate('save_failed', 'Failed to save'), 'warning'),
+      });
+      if (!shouldShowStart) return;
+      setDesignLoadError(false);
+      window.history.replaceState(null, '', '/media/designer');
+      setShowStart(true);
+    } finally {
+      returningToDesignsRef.current = false;
+      setReturningToDesigns(false);
+    }
+  }, [
+    showStart,
+    setMedia,
+    closeModal,
+    designLoadError,
+    store,
+    designAutosave,
+    confirmDiscardIfDirty,
+    toaster,
+    translate,
+  ]);
+
+  useEffect(() => {
+    if (setMedia || closeModal) return;
+    const onClick = (event: MouseEvent) => {
+      if (!isDesignerHomeClick(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void returnToDesigns();
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, [setMedia, closeModal, returnToDesigns]);
+
   // --- .pdesign import/export (stage 2: bundled interchange file) ---
   const importInputRef = useRef<HTMLInputElement>(null);
   const [pdesignExporting, setPdesignExporting] = useState(false);
@@ -1281,6 +1328,8 @@ const DesignerContent: FC<
             <NewDesignDialog store={store} onClose={close} guard={confirmDiscardIfDirty} />
           ),
         }),
+      onBackToDesigns: () => void returnToDesigns(),
+      returningToDesigns,
       onOpenDesigns: () =>
         modals.openModal({
           title: translate('open_design', 'Open design'),
@@ -1545,6 +1594,8 @@ const DesignerContent: FC<
       onOpenMedia,
       onInsertMedia,
       confirmDiscardIfDirty,
+      returnToDesigns,
+      returningToDesigns,
       selectedImageId,
       runAi,
       translate,
@@ -1601,7 +1652,21 @@ const DesignerContent: FC<
     <div className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
       <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
         <div className="flex items-center gap-2 shrink-0">
-          <Logo size={26} className="" />
+          {setMedia || closeModal ? (
+            <Logo size={26} className="" />
+          ) : (
+            <button
+              type="button"
+              onClick={() => void returnToDesigns()}
+              disabled={returningToDesigns}
+              aria-label={translate('designer_back_to_designs', 'Back to designs')}
+              data-tooltip-id="tooltip"
+              data-tooltip-content={translate('designer_back_to_designs', 'Back to designs')}
+              className="w-[26px] h-[26px] p-0 shrink-0 rounded-md hover:bg-designerAccent/10 disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+            >
+              <Logo size={26} className="" />
+            </button>
+          )}
           {currentBatchId && (
             <a
               href={`/media/designer?batchId=${encodeURIComponent(currentBatchId)}`}
