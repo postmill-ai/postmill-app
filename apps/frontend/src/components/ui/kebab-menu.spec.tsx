@@ -126,6 +126,23 @@ describe('KebabMenu', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('closes on Tab so focus can move on', () => {
+    render(
+      <KebabMenu
+        ariaLabel="Actions"
+        items={[{ label: 'Edit', onClick: vi.fn() }, { label: 'Delete', onClick: vi.fn() }]}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Actions' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Edit' }));
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Tab' });
+
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('opens at the last item with ArrowUp and restores focus after selection', () => {
     const onClick = vi.fn();
     render(

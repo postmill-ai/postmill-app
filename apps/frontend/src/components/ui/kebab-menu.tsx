@@ -107,6 +107,12 @@ export const KebabMenu: FC<KebabMenuProps> = ({
   }, [open]);
 
   const onMenuKeyDown = (e: React.KeyboardEvent) => {
+    // Tab closes without preventDefault: items are tabIndex={-1}, so focus
+    // falls through to the next control instead of the open menu overlaying it.
+    if (e.key === 'Tab') {
+      setOpen(false);
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     const items = menuItems();
