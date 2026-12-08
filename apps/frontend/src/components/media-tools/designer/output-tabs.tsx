@@ -594,7 +594,10 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const safeZoneText = (finding: any): string => String(
     finding.vars.zone === 'Profile Photo'
       ? t('designer_format_profile_photo_safe_zone', 'Text is under the profile photo area')
-      : t(finding.key, 'Text overlaps {{zone}} on {{target}}', finding.vars)
+      : t(finding.key, 'Text overlaps {{zone}} on {{target}}', {
+          ...finding.vars,
+          interpolation: { escapeValue: false },
+        })
   );
   const formatCheckLabel = (index: number) => {
     const finding = safeZoneFinding(index);

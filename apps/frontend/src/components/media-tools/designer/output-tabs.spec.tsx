@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import i18next from 'i18next';
 import { computePopoverLeft, computePopoverPlacement, OutputTabs } from './output-tabs';
 import { createDesignerStore } from './designer.store';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
@@ -35,11 +36,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const tDelegate = vi.hoisted(() => ({
+  current: undefined as
+    | undefined
+    | ((_k: string, d: string, vars?: Record<string, unknown>) => string),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
     (_k: string, d: string, vars?: Record<string, unknown>) =>
-      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+      tDelegate.current
+        ? tDelegate.current(_k, d, vars)
+        : vars
+          ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k]))
+          : d,
 }));
 
 describe('computePopoverLeft', () => {
@@ -948,6 +959,33 @@ describe('OutputTabs text-layout warnings', () => {
     await waitFor(() => expect(screen.queryByRole('img', {
       name: 'Text is under the profile photo area',
     })).toBeNull());
+  });
+
+  it('keeps slashes and apostrophes in the safe-zone target with real i18next interpolation', async () => {
+    // The mocked t above cannot catch i18next's default escapeValue escaping
+    // (e.g. "/" -> "&#x2F;"), so drive useT with a real instance here.
+    const instance = i18next.createInstance();
+    await instance.init({ resources: {}, lng: 'en', fallbackLng: 'en' });
+    tDelegate.current = instance.t.bind(instance);
+    try {
+      const store = createDesignerStore();
+      store.getState().addOutput({ formatId: 'linkedin-banner', name: 'LinkedIn Banner', width: 1584, height: 396 });
+      preflightFindings.push({
+        rule: 'safe-zone',
+        key: 'designer_preflight_safe_zone',
+        outputIndex: 1,
+        vars: { zone: 'Title Safe (5%)', target: 'Joe\'s banner / Page 1' },
+      });
+      render(<OutputTabs store={store} />);
+
+      const label = 'Text overlaps Title Safe (5%) on Joe\'s banner / Page 1';
+      await waitFor(() => expect(screen.getByRole('img', { name: label })).toBeTruthy());
+      expect(screen.getByRole('img', { name: label }).getAttribute('data-tooltip-content')).toBe(label);
+      fireEvent.click(screen.getByRole('button', { name: 'Format actions for LinkedIn Banner' }));
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    } finally {
+      tDelegate.current = undefined;
+    }
   });
 
   it('shows the warning on both the inline card and its More formats row', async () => {
