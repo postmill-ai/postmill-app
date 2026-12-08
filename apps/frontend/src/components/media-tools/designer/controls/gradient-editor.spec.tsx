@@ -74,7 +74,7 @@ describe('GradientEditor drag commits', () => {
 });
 
 describe('GradientEditor add/remove commits', () => {
-  it('commits exactly once when a stop is added', () => {
+  it('commits exactly once, after the new stop is present, when a stop is added', () => {
     const { onChange, onCommit } = renderEditor();
 
     act(() => {
@@ -82,10 +82,15 @@ describe('GradientEditor add/remove commits', () => {
     });
 
     expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].stops).toHaveLength(3);
     expect(onCommit).toHaveBeenCalledOnce();
+    // The commit snapshots the document *after* the patch was written.
+    expect(onChange.mock.invocationCallOrder[0]).toBeLessThan(
+      onCommit.mock.invocationCallOrder[0]
+    );
   });
 
-  it('commits exactly once when a stop is double-clicked away', () => {
+  it('commits exactly once, after the stop is gone, when a stop is double-clicked away', () => {
     const onChange = vi.fn();
     const onCommit = vi.fn();
     render(
@@ -109,6 +114,13 @@ describe('GradientEditor add/remove commits', () => {
     });
 
     expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].stops).toEqual([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
     expect(onCommit).toHaveBeenCalledOnce();
+    expect(onChange.mock.invocationCallOrder[0]).toBeLessThan(
+      onCommit.mock.invocationCallOrder[0]
+    );
   });
 });
