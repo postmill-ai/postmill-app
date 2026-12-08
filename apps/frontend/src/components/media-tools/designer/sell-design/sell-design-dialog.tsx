@@ -90,7 +90,7 @@ const Preview = ({ src, name, outputs, mode }: { src?: string; name: string; out
     </div>
     <div className="border-t border-studioBorder/50 pt-[16px] mobile:border-t-0 mobile:pt-0 mobile:min-w-0">
       <div className="text-[17px] font-[650] leading-[1.35] text-textColor break-words">{name}</div>
-      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {outputs === 1 ? t('sell_format_one', 'format') : t('sell_format_other', 'formats')}</div>
+      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {t('sell_format', outputs === 1 ? 'format' : 'formats', { count: outputs })}</div>
     </div>
   </aside>
   );
