@@ -5434,5 +5434,7 @@
   "sell_job_error_unknown": "De gereedheidscontrole van de indiening heeft een probleem gemeld. Probeer het opnieuw en vraag een beheerder het achtergrondtaaksysteem te controleren als dit zich blijft voordoen.",
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
-  "sell_status_unknown": "Onbekende status"
+  "sell_status_unknown": "Onbekende status",
+  "caption_optional": "Bijschrift (optioneel)",
+  "designer_bg_result_outdated": "Het ontwerp is gewijzigd terwijl dit resultaat werd voorbereid. Genereer het opnieuw."
 }

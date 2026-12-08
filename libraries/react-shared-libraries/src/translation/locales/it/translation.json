@@ -5435,5 +5435,7 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "caption_optional": "Didascalia (opzionale)",
+  "designer_bg_result_outdated": "Il design è cambiato mentre questo risultato veniva preparato. Ricrealo."
 }

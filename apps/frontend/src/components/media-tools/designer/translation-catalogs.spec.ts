@@ -20,6 +20,8 @@ const oldMenuKey = 'designer_action_convert_mode_convert_to_video_mode';
 const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
 
+const missingKeys = ['caption_optional', 'designer_bg_result_outdated'];
+
 describe('Edit as Video translation catalogs', () => {
   it('uses the generated menu key and localized dialog strings in every locale', () => {
     expect(menuKey).toBe('designer_action_convert_mode_edit_as_video');
@@ -39,6 +41,22 @@ describe('Edit as Video translation catalogs', () => {
       }
       if (locale !== 'en') {
         expect(catalog[menuKey], `${locale} menu label is translated`).not.toBe(english[menuKey]);
+      }
+    }
+  });
+});
+
+describe('Missing i18n keys translation catalogs', () => {
+  it('has caption_optional and designer_bg_result_outdated in every locale with matching placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of missingKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
       }
     }
   });

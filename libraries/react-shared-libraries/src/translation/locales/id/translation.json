@@ -5434,5 +5434,7 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "caption_optional": "Keterangan (opsional)",
+  "designer_bg_result_outdated": "Desain berubah saat hasil ini sedang disiapkan. Silakan buat lagi."
 }

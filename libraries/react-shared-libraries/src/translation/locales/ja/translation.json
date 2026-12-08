@@ -5435,5 +5435,7 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "caption_optional": "キャプション（任意）",
+  "designer_bg_result_outdated": "結果を準備中にデザインが変更されました。もう一度生成してください。"
 }
