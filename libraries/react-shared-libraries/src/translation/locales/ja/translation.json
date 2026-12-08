@@ -4139,7 +4139,7 @@
   "dashboard_date_format": "M月D日 (dddd)",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",
-  "chart_date_format": "MMM D",
+  "chart_date_format": "M月D日",
   "your_channels": "チャンネル",
   "connected_status": "接続済み",
   "disabled": "無効",

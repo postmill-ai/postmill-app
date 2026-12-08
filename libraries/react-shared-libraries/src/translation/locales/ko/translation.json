@@ -4139,7 +4139,7 @@
   "dashboard_date_format": "M월 D일 dddd",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",
-  "chart_date_format": "MMM D",
+  "chart_date_format": "M월 D일",
   "your_channels": "내 채널",
   "connected_status": "연결됨",
   "disabled": "비활성화됨",

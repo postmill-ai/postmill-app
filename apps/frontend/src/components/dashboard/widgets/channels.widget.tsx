@@ -85,7 +85,7 @@ export const ChannelsWidget: FC = () => {
 
   const addButton = (
     <Button secondary onClick={addChannel} className="h-[32px] px-[12px] text-[12px]">
-      + {t('add_channel', 'Add channel')}
+      + {t('add_channel', 'Add Channel')}
     </Button>
   );
 

@@ -1,15 +1,35 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import i18next from 'i18next';
+import en from '@postmill-ai/react/translation/locales/en/translation.json';
+
+const translation = vi.hoisted(() => ({
+  t: ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
+    vars
+      ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k] ?? ''))
+      : fallback) as (
+    key: string,
+    fallback: string,
+    vars?: Record<string, unknown>
+  ) => string,
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars
-        ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k] ?? ''))
-        : fallback,
+  useT: () => translation.t,
 }));
+
+beforeAll(async () => {
+  const instance = i18next.createInstance();
+  await instance.init({
+    lng: 'en',
+    fallbackLng: 'en',
+    defaultNS: 'translation',
+    resources: { en: { translation: en } },
+  });
+  translation.t = (key, fallback, vars) =>
+    instance.t(key, { defaultValue: fallback, ...vars }) as string;
+});
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -176,7 +196,7 @@ describe('DashboardComponent shell', () => {
     expect(screen.queryByText('Your channels')).toBeNull();
   });
 
-  it('formats Home chart dates with a month name', () => {
+  it('formats Home chart dates through the real English catalog', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
