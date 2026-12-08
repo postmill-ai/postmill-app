@@ -10115,6 +10115,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}/metric/{metric}:
@@ -11355,9 +11359,9 @@ components:
             - comments
             - likes
             - followers
-            - posts
-            - clicks
             - impressions
+            - clicks
+            - posts
         target:
           type: number
       required:
@@ -12580,10 +12584,10 @@ components:
         digestFrequency:
           type: string
           enum:
+            - never
             - instant
             - daily
             - weekly
-            - never
     RegisterPushTokenDto:
       type: object
       properties:
