@@ -801,6 +801,91 @@ test('Inspector font weight styles only the highlighted text run', async ({ page
   ]);
   expect(state.doc.outputs[0].children[0].fontWeight).toBeUndefined();
   expect(state.doc.outputs[0].children[0].text).toBe('Hello world');
+
+  // The ticket's own flow: after the Inspector edit, keep typing in the
+  // editor, then leave — the run must survive the commit with the new text.
+  await editText(page);
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    // The committed runs render as multiple text nodes — walk them so the
+    // range addresses the same serialized offsets in either layout.
+    const range = document.createRange();
+    let startSet = false;
+    let pos = 0;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const len = (node.textContent || '').length;
+      if (!startSet && 6 <= pos + len) {
+        range.setStart(node, 6 - pos);
+        startSet = true;
+      }
+      if (startSet && 11 <= pos + len) {
+        range.setEnd(node, 11 - pos);
+        break;
+      }
+      pos += len;
+      node = walker.nextNode();
+    }
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.locator('[data-text-editor-id="body-copy"]').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hello world!');
+  // The caret sat inside the bold run, so the typed character joins it — the
+  // regression that matters is that the Inspector's run (and the typing)
+  // both survive the commit.
+  await expect.poll(() => state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world!', fontWeight: 700 },
+  ]);
+
+  // Typing BEFORE the Inspector edit must never lose the typed character:
+  // the overlay declines to rewrite the DOM from store runs while uncommitted
+  // typing has diverged the text, and commits the DOM as the user left it.
+  await editText(page);
+  await page.locator('[data-text-editor-id="body-copy"]').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('?');
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    let startSet = false;
+    let pos = 0;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const len = (node.textContent || '').length;
+      if (!startSet && 6 <= pos + len) {
+        range.setStart(node, 6 - pos);
+        startSet = true;
+      }
+      if (startSet && 11 <= pos + len) {
+        range.setEnd(node, 11 - pos);
+        break;
+      }
+      pos += len;
+      node = walker.nextNode();
+    }
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hello world!?');
+  // As in the earlier phase, the caret sat at the end of the bold run, so
+  // the typed character extends it — the guard's promise is that the typing
+  // and the Inspector's run both survive the commit untouched.
+  await expect.poll(() => state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world!?', fontWeight: 700 },
+  ]);
 });
 
 test('Edit as Video preserves the source and opens a timed editable design through resize and reload', async ({ page }) => {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useRef } from 'react';
 import type { DesignerElement, DesignerOutput, TextRun, VideoOutput } from './designer.store';
 import type { SymbolDefinition } from '@postmill-ai/nestjs-libraries/media/designer-doc/symbols';
 import {
@@ -158,8 +158,11 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
     .map((run) => {
       const text = escapeHtml(run.text || '').replace(/\n/g, '<br>');
       const css = runStyleToCss(run, el);
+      // A raw style attribute needs kebab-case CSS properties — camelCase
+      // React keys such as `fontWeight` are dropped by the CSS parser, which
+      // both hid run styling inside the editor and lost it on serialize.
       const style = Object.entries(css)
-        .map(([k, v]) => `${k}:${v}`)
+        .map(([k, v]) => `${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}:${v}`)
         .join(';');
       return style ? `<span style="${style}">${text}</span>` : text;
     })
@@ -220,6 +223,66 @@ const serializeHtml = (html: string, el: DesignerElement): TextRun[] => {
   const runs: TextRun[] = [];
   tmp.childNodes.forEach((child) => runs.push(...serializeNode(child, {})));
   return mergeRuns(runs, el);
+};
+
+/**
+ * Offsets of the current non-collapsed selection inside the editor, measured
+ * the same way the Text panel measures them (Range text length, so a `<br>`
+ * line break counts as nothing — see `getSelectionOffsets` there; the two must
+ * agree or an Inspector edit and this overlay would address different text).
+ */
+const editorSelectionOffsets = (
+  editor: HTMLElement
+): { start: number; end: number } | null => {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return null;
+  const pre = document.createRange();
+  pre.selectNodeContents(editor);
+  pre.setEnd(range.startContainer, range.startOffset);
+  const start = pre.toString().length;
+  const end = start + range.toString().length;
+  if (start === end) return null;
+  return { start, end };
+};
+
+/** Range for text offsets inside the editor, or null when they don't fit. */
+const offsetsToRange = (
+  editor: HTMLElement,
+  start: number,
+  end: number
+): Range | null => {
+  const range = document.createRange();
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let last: Text | null = null;
+  let startSet = false;
+  let endSet = false;
+  let node = walker.nextNode();
+  while (node) {
+    const text = node as Text;
+    const length = (text.data || '').length;
+    if (length === 0) {
+      node = walker.nextNode();
+      continue;
+    }
+    last = text;
+    if (!startSet && start <= pos + length) {
+      range.setStart(text, start - pos);
+      startSet = true;
+    }
+    if (!endSet && end <= pos + length) {
+      range.setEnd(text, end - pos);
+      endSet = true;
+      break;
+    }
+    pos += length;
+    node = walker.nextNode();
+  }
+  if (!startSet || !last) return null;
+  if (!endSet) range.setEnd(last, (last.data || '').length);
+  return range;
 };
 
 const mergeRuns = (runs: TextRun[], el: DesignerElement): TextRun[] => {
@@ -332,18 +395,30 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  // Last non-empty selection offsets inside the editor (null once collapsed),
+  // so an Inspector-driven DOM rewrite can put the highlight back where the
+  // user had it. The Text panel keeps the same offsets for applying the run
+  // style; the two models agree by both measuring Range text length.
+  const savedOffsetsRef = useRef<{ start: number; end: number } | null>(null);
+  // JSON key of the store runs the editor DOM currently reflects. The DOM is
+  // built once at edit start; an Inspector edit changes the store runs
+  // mid-edit, and the difference is what triggers the rewrite below.
+  const syncedRunsKeyRef = useRef<string | null>(null);
   // Our own handle on the editor node: React detaches `editorRef` BEFORE the
   // passive unmount cleanup runs, but the DOM object outlives removal, so the
   // unmount commit can still read the final innerHTML from this one.
   const editorNodeRef = useRef<HTMLDivElement | null>(null);
   const initialElementRef = useRef(element);
   const fontSizeDeltaRef = useRef(0);
-  const [html] = useState(() => {
-    if (element.richText?.length) {
-      return runsToHtml(element.richText, element);
-    }
-    return escapeHtml(element.text || '').replace(/\n/g, '<br>');
-  });
+  // The editor's starting markup, computed once — React must never own it:
+  // with dangerouslySetInnerHTML every rerender re-applies the initial HTML
+  // and discards anything typed since editing started (see the mount effect).
+  const initialHtmlRef = useRef<string | null>(null);
+  if (initialHtmlRef.current === null) {
+    initialHtmlRef.current = element.richText?.length
+      ? runsToHtml(element.richText, element)
+      : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+  }
   const scale = stageRect.scale || 1;
   const toaster = useToaster();
   const t = useT();
@@ -352,6 +427,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     const el = editorRef.current;
     if (!el) return;
     editorNodeRef.current = el;
+    el.innerHTML = initialHtmlRef.current ?? '';
     el.focus();
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -359,6 +435,58 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     sel?.removeAllRanges();
     sel?.addRange(range);
   }, []);
+
+  useEffect(() => {
+    const capture = () => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      savedOffsetsRef.current = editorSelectionOffsets(editor);
+    };
+    document.addEventListener('selectionchange', capture);
+    return () => document.removeEventListener('selectionchange', capture);
+  }, []);
+
+  /**
+   * An Inspector edit (Text panel) writes run changes through the store while
+   * this overlay owns the editor DOM, which was built once at edit start.
+   * Rewrite the DOM from the new runs so the commit — including one after the
+   * user keeps typing — serializes the styled runs instead of the stale flat
+   * DOM. While the editor text has diverged from the store text (characters
+   * typed but not yet committed), the DOM stays the source of truth for text
+   * and the rewrite is skipped rather than discarding the typing.
+   */
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const key = JSON.stringify(element.richText ?? []);
+    if (syncedRunsKeyRef.current === null) {
+      syncedRunsKeyRef.current = key;
+      return;
+    }
+    if (key === syncedRunsKeyRef.current) return;
+    syncedRunsKeyRef.current = key;
+    const nextRuns = element.richText ?? [];
+    const nextText = nextRuns.length
+      ? nextRuns.map((run) => run.text).join('')
+      : (element.text ?? '');
+    const domText = serializeHtml(editor.innerHTML, element)
+      .map((run) => run.text)
+      .join('');
+    if (domText !== nextText) return;
+    const nextHtml = nextRuns.length
+      ? runsToHtml(nextRuns, element)
+      : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+    if (nextHtml === editor.innerHTML) return;
+    editor.innerHTML = nextHtml;
+    const offsets = savedOffsetsRef.current;
+    if (!offsets) return;
+    const range = offsetsToRange(editor, offsets.start, offsets.end);
+    const selection = window.getSelection();
+    if (range && selection) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  });
 
   /**
    * An overlay settles exactly once. `settled` guards the three exits (blur
@@ -537,7 +665,6 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
         suppressContentEditableWarning
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
-        dangerouslySetInnerHTML={{ __html: html }}
         style={{
           position: 'absolute',
           left: `${left}px`,
