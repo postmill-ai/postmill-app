@@ -6,15 +6,16 @@
  * key is missing from `en/translation.json`, i18next silently falls back to the
  * English default, so the only way to notice is reading the English UI in a
  * non-English locale. This tool extracts every statically-known key used by the
- * frontend/shared UI code and writes the committed used-key manifest.
+ * frontend/shared UI code and audits them against the en catalog.
  *
  * The companion spec (`libraries/nestjs-libraries/src/ai/defaults/i18n-guard.spec.ts`)
- * fails CI when a used key is absent from `en` — closing the hole that let ~1700
- * keys drift out of the catalogs.
+ * runs this extractor directly and fails CI when a used key is absent from `en`
+ * — closing the hole that let ~1700 keys drift out of the catalogs. There is no
+ * committed manifest on purpose: it would conflict with every parallel UI PR.
  *
  * Usage:
- *   node tools/codegen/collect-i18n-keys.mjs           # rewrite the manifest
- *   node tools/codegen/collect-i18n-keys.mjs --check    # verify it is current
+ *   node tools/codegen/collect-i18n-keys.mjs           # audit used keys against en
+ *   node tools/codegen/collect-i18n-keys.mjs --list    # print the used keys
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,9 +25,9 @@ import ts from 'typescript';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, '../..');
 
-export const MANIFEST_PATH = path.join(
+export const EN_CATALOG_PATH = path.join(
   REPO_ROOT,
-  'libraries/react-shared-libraries/src/translation/i18n-used-keys.json'
+  'libraries/react-shared-libraries/src/translation/locales/en/translation.json'
 );
 
 /** Directories whose strings ship in the UI. Specs/fixtures are skipped. */
@@ -141,34 +142,25 @@ export function collectUsedI18nKeys({ root = REPO_ROOT, dirs = DEFAULT_SCAN_DIRS
   return { keys: [...details.keys()].sort(), details };
 }
 
-export function readManifest(manifestPath = MANIFEST_PATH) {
-  return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-}
-
-export function writeManifest(keys, manifestPath = MANIFEST_PATH) {
-  fs.writeFileSync(manifestPath, JSON.stringify(keys, null, 2) + '\n');
-}
-
 function main() {
-  const check = process.argv.includes('--check');
+  const list = process.argv.includes('--list');
   const { keys } = collectUsedI18nKeys();
-  if (check) {
-    const current = readManifest();
-    const added = keys.filter((key) => !current.includes(key));
-    const removed = current.filter((key) => !keys.includes(key));
-    if (added.length || removed.length) {
-      console.error(
-        `i18n used-key manifest is stale — run node tools/codegen/collect-i18n-keys.mjs\n` +
-          `  missing from manifest: ${added.join(', ') || '—'}\n` +
-          `  no longer used: ${removed.join(', ') || '—'}`
-      );
-      process.exit(1);
-    }
-    console.log(`i18n used-key manifest is current (${keys.length} keys).`);
+  if (list) {
+    console.log(keys.join('\n'));
     return;
   }
-  writeManifest(keys);
-  console.log(`Wrote ${keys.length} keys to ${path.relative(REPO_ROOT, MANIFEST_PATH)}`);
+  const en = JSON.parse(fs.readFileSync(EN_CATALOG_PATH, 'utf8'));
+  const pluralSuffixes = ['_zero', '_one', '_two', '_few', '_many', '_other'];
+  const resolves = (key) =>
+    key in en || pluralSuffixes.some((suffix) => `${key}${suffix}` in en);
+  const unresolved = keys.filter((key) => !resolves(key));
+  if (unresolved.length) {
+    console.error(
+      `i18n used-key audit failed — ${unresolved.length} key(s) have no en entry:\n  ${unresolved.join(', ')}`
+    );
+    process.exit(1);
+  }
+  console.log(`i18n used-key audit passed (${keys.length} keys).`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {

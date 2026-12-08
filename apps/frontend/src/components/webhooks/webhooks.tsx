@@ -176,8 +176,8 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
           {testResult && (
             <div className={clsx('mt-[12px] p-[12px] rounded-[4px] text-[13px]', testResult.success ? 'bg-green-500/10 text-green-700 dark:text-green-400' : 'bg-red-500/10 text-dangerText')}>
               {testResult.success
-                ? t('webhook_test_success', 'Webhook responded with status {{status}}', { status: String(testResult.status) })
-                : t('webhook_test_failed', 'Webhook test failed: {{error}}', { error: testResult.error || 'Unknown error' })}
+                ? t('webhook_test_success', 'Webhook responded with status {{status}}', { status: String(testResult.status), interpolation: { escapeValue: false } })
+                : t('webhook_test_failed', 'Webhook test failed: {{error}}', { error: testResult.error || 'Unknown error', interpolation: { escapeValue: false } })}
             </div>
           )}
         </div>
@@ -232,9 +232,9 @@ export const Webhooks: FC = () => {
       const res = await fetch(`/webhooks/test-ping/${webhook.id}`, { method: 'POST' });
       const result = await res.json();
       if (result.success) {
-        toaster.show(t('webhook_ping_ok', 'Webhook responded with status {{status}}', { status: String(result.status) }), 'success');
+        toaster.show(t('webhook_ping_ok', 'Webhook responded with status {{status}}', { status: String(result.status), interpolation: { escapeValue: false } }), 'success');
       } else {
-        toaster.show(t('webhook_ping_fail', 'Webhook test failed: {{error}}', { error: result.error || 'Unknown' }), 'warning');
+        toaster.show(t('webhook_ping_fail', 'Webhook test failed: {{error}}', { error: result.error || 'Unknown', interpolation: { escapeValue: false } }), 'warning');
       }
     } catch {
       toaster.show(t('webhook_ping_error', 'Failed to test webhook'), 'warning');

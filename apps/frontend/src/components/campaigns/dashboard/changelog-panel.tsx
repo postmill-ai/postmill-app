@@ -44,49 +44,75 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
           text = t(
             'changelog_item_add',
             '{{user}} added this campaign to {{itemName}}',
-            { user: userName, itemName: details.itemName || t('unknown_item', 'an item') }
+            {
+              user: userName,
+              itemName: details.itemName || t('unknown_item', 'an item'),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.item.remove':
           text = t(
             'changelog_item_remove',
             '{{user}} removed this campaign from {{itemName}}',
-            { user: userName, itemName: details.itemName || t('unknown_item', 'an item') }
+            {
+              user: userName,
+              itemName: details.itemName || t('unknown_item', 'an item'),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.copy':
           text = t(
             'changelog_copy',
             '{{user}} copied this campaign from {{sourceName}}',
-            { user: userName, sourceName: details.sourceName || t('unknown_campaign', 'another campaign') }
+            {
+              user: userName,
+              sourceName: details.sourceName || t('unknown_campaign', 'another campaign'),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.promote':
           text = t(
             'changelog_promote',
             '{{user}} promoted {{count}} drafts',
-            { user: userName, count: Number(details.count || 0) }
+            {
+              user: userName,
+              count: Number(details.count || 0),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.draft.approve':
           text = t(
             'changelog_draft_approve',
             '{{user}} approved a draft',
-            { user: userName }
+            {
+              user: userName,
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.draft.reject':
           text = t(
             'changelog_draft_reject',
             '{{user}} rejected a draft',
-            { user: userName }
+            {
+              user: userName,
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         default:
           text = t(
             'changelog_fallback',
             '{{user}} performed {{action}}',
-            { user: userName, action: log.action }
+            {
+              user: userName,
+              action: log.action,
+              interpolation: { escapeValue: false },
+            }
           );
       }
 
