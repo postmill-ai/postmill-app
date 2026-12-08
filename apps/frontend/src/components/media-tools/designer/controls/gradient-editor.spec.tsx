@@ -1,0 +1,74 @@
+import React from 'react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GradientEditor } from './gradient-editor';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
+afterEach(cleanup);
+
+const renderEditor = () => {
+  const onChange = vi.fn();
+  const onCommit = vi.fn();
+  render(
+    <GradientEditor
+      value={{
+        type: 'linear',
+        angle: 0,
+        stops: [
+          { offset: 0, color: '#112233' },
+          { offset: 1, color: '#FFFFFF' },
+        ],
+      }}
+      onChange={onChange}
+      onCommit={onCommit}
+    />
+  );
+  return { onChange, onCommit };
+};
+
+const stopEl = (index: number) =>
+  document.querySelector(`[data-stop-index="${index}"]`)!;
+
+describe('GradientEditor drag commits', () => {
+  it('does not commit when a stop is clicked without moving', () => {
+    const { onChange, onCommit } = renderEditor();
+
+    act(() => {
+      fireEvent.pointerDown(stopEl(0), { pointerId: 1, clientX: 10 });
+      fireEvent.pointerUp(stopEl(0), { pointerId: 1 });
+    });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('commits exactly once when a stop is dragged', () => {
+    const { onChange, onCommit } = renderEditor();
+
+    act(() => {
+      fireEvent.pointerDown(stopEl(0), { pointerId: 1, clientX: 10 });
+      fireEvent.pointerMove(stopEl(0), { pointerId: 1, clientX: 20 });
+      fireEvent.pointerMove(stopEl(0), { pointerId: 1, clientX: 30 });
+      fireEvent.pointerUp(stopEl(0), { pointerId: 1 });
+    });
+
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
+
+  it('commits on pointer-leave mid-drag and does not commit twice', () => {
+    const { onCommit } = renderEditor();
+
+    act(() => {
+      fireEvent.pointerDown(stopEl(0), { pointerId: 1, clientX: 10 });
+      fireEvent.pointerMove(stopEl(0), { pointerId: 1, clientX: 20 });
+      fireEvent.pointerLeave(stopEl(0), { pointerId: 1 });
+      fireEvent.pointerUp(stopEl(0), { pointerId: 1 });
+    });
+
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
+});
