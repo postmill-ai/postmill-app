@@ -217,6 +217,44 @@ describe('CommentComposer', () => {
     expect(textarea.getAttribute('placeholder')).toBe('Write a reply...');
   });
 
+  it('summarizes with the comment context and renders the returned summary', async () => {
+    // Flush any unconsumed one-shot mock left by an earlier case (the
+    // "does not send on plain Enter" test queues one without dispatching).
+    mockFetchFn.mockReset();
+    const json = vi.fn().mockResolvedValue({
+      summary: 'A concise summary',
+      keyPoints: ['Point 1'],
+      actionItems: [],
+    });
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="When does it ship?"
+      />
+    );
+
+    await act(async () => {
+      screen.getByText('📋 Summarize').click();
+    });
+
+    expect(mockFetchFn).toHaveBeenCalledWith('/ai/comment-reply', {
+      method: 'POST',
+      body: JSON.stringify({
+        commentId: 'c1',
+        postContent: 'When does it ship?',
+        action: 'summary',
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(
+        (screen.getByLabelText('Reply') as HTMLTextAreaElement).value
+      ).toBe('A concise summary');
+    });
+    expect(json).toHaveBeenCalledOnce();
+  });
+
   it('calls onClose when Cancel button is clicked', () => {
     const onClose = vi.fn();
     render(<CommentComposer {...defaultProps} onClose={onClose} />);

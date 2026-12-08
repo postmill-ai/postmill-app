@@ -176,16 +176,20 @@ export const CommentComposer: FC<CommentComposerProps> = ({
               setAiLoading(true);
               setError('');
               try {
+                // The summary branch requires the same comment context as a
+                // draft; sending postId alone was rejected by the whitelist
+                // pipe (400) and the branch returns `summary`, not `suggestion`.
                 const res = await fetch('/ai/comment-reply', {
                   method: 'POST',
                   body: JSON.stringify({
-                    postId,
+                    commentId: replyToCommentId || '',
+                    postContent: parentCommentText || '',
                     action: 'summary',
                   }),
                 });
                 if (!res.ok) throw { status: res.status, body: await res.json().catch(() => null) };
                 const data = await res.json();
-                setMessage(data.suggestion || '');
+                setMessage(data.summary || '');
               } catch (err: any) {
                 if (err.status) {
                   setError(humanizeAiError(t, err.status, err.body));
