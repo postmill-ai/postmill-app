@@ -79,6 +79,13 @@ const memoryStorage = (): Storage => {
     }),
   } as Storage;
 
+  // Specs also spy on the storage's own prototype
+  // (`vi.spyOn(Object.getPrototypeOf(window.sessionStorage), 'setItem')`).
+  // Give the shim `Storage.prototype` as its prototype so that form finds
+  // `setItem`; the own methods above still shadow it and route calls through
+  // the prototype as before.
+  if (typeof Storage !== 'undefined') Object.setPrototypeOf(storage, Storage.prototype);
+
   return storage;
 };
 

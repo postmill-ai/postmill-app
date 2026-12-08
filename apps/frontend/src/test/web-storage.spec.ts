@@ -51,6 +51,20 @@ describe('web storage shim', () => {
     expect(() => sessionStorage.setItem('kan-291', 'value')).toThrowError(/full/);
   });
 
+  it('lets a spec spy on the storage instance prototype', () => {
+    replaceStorage('sessionStorage', undefined);
+    installMemoryStorage('sessionStorage');
+
+    const setItem = vi
+      .spyOn(Object.getPrototypeOf(window.sessionStorage), 'setItem')
+      .mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+
+    expect(() => sessionStorage.setItem('kan-291', 'value')).toThrowError(/full/);
+    expect(setItem).toHaveBeenCalledWith('kan-291', 'value');
+  });
+
   it('keeps a storage that is already backed by Storage.prototype', () => {
     const existing = {
       getItem: Storage.prototype.getItem,
