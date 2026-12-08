@@ -18,13 +18,18 @@ export const getTimezone = () => {
 };
 
 export const newDayjs = (config?: ConfigType) => {
-  // A bare date-only string (YYYY-MM-DD) denotes a calendar date, so parse it as
-  // midnight in the user's timezone — not the runtime's local time, which would
-  // shift the day (and every hour column) when the two timezones differ.
-  const d =
-    typeof config === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(config)
-      ? dayjs.tz(config, getTimezone())
-      : dayjs(config).tz(getTimezone());
+  // Zone-less ISO strings (a date, or a date and time with "T" or a space) are
+  // wall times in the user's timezone, so parse them there; reading them in the
+  // browser's timezone shifts the time (and the day) when the two differ.
+  // Strings with "Z" or an offset are instants and keep their meaning.
+  const isWallTime =
+    typeof config === 'string' &&
+    /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.test(
+      config
+    );
+  const d = isWallTime
+    ? dayjs.tz(config, getTimezone())
+    : dayjs(config).tz(getTimezone());
   (d as any).local = () => d;
   return d;
 };
