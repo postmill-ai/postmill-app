@@ -5473,6 +5473,8 @@
   "sell_video_allowance_shortfall": "Wymagane eksporty wideo: {{required}} · dostępne tylko: {{available}}. Zwolnij limit eksportu lub usuń formaty przed przesłaniem.",
   "sell_design_preview": "Podgląd projektu",
   "sell_format_one": "format",
+  "sell_format_few": "formaty",
+  "sell_format_many": "formatów",
   "sell_format_other": "formaty",
   "sell_job_error_inngest_health": "Nie udało się sprawdzić stanu systemu zadań w tle (Inngest). Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie.",
   "sell_job_error_inngest_not_ready": "System zadań w tle (Inngest) nie jest jeszcze gotowy. Poczekaj chwilę i spróbuj ponownie.",
