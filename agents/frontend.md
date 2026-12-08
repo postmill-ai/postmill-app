@@ -496,6 +496,7 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   growth cannot move an active clip drag; without a sheet, the canvas retains its flexible sizing. Long sheet
   bodies scroll independently and Brand mounts only in its active mobile layout. Mobile keeps design rename
   and timeline collapse/zoom-to-fit available.
+  Layers keeps blend/opacity and all eight labeled actions in one pinned header above the independently scrolling list on desktop and mobile. Row mutations and drag/drop use `isEffectivelyLocked` plus output freeze, direct locks remain unlockable, and deleting a group removes its complete eligible subtree in one history entry. Generated names are unique and type-specific (media basenames when safe), never internal ids; thumbnails prefer live Konva capture, then real image pixels, then Designer SVG fallbacks. Selected groups/members get a non-listening dotted canvas outline derived from `groupBounds` and a matching Layers row treatment; this is editor-only feedback and never changes flat `parentId` membership or stored group geometry.
   The video timeline also has organization-scoped local preferences for comfortable/compact density,
   per-track/all-track collapse, whole-panel collapse, and height. These are editor-only store fields,
   never document/history data. Compact mode subtracts the reclaimed row height from the panel so the
