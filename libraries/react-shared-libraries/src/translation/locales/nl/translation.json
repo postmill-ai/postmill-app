@@ -4259,6 +4259,7 @@
   "webhook_date_format": "D MMM YYYY",
   "label_secret_hmac": "Geheim (HMAC-sleutel)",
   "approved_app_date_format": "D MMM YYYY",
+  "are_you_sure_revoke_access": "Weet je zeker dat je de toegang voor {{name}} wilt intrekken?",
   "import_failed_with_message": "Importeren mislukt: {{message}}",
   "api_key_date_format": "D MMM YYYY",
   "notification_full_date_format": "D MMM YYYY HH:mm",
