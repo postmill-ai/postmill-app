@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 const mockT = vi.fn((_key: string, fallback?: string, opts?: Record<string, any>) => {
@@ -16,6 +16,14 @@ let mockTimeseriesData: any[] = [];
 let mockLoading = false;
 let mockError: Error | null = null;
 let mockConfigData: any = null;
+let mockConfigLoading = false;
+let permissionAllowed = true;
+const mockPush = vi.fn();
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
+}));
 
 vi.mock('../kit/stat-tile', () => ({
   StatTile: ({ label, value }: { label: string; value: string }) => (
@@ -38,7 +46,7 @@ vi.mock('../hooks/useShortLinks', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/shortlinks/hooks/useShortlinksConfig', () => ({
-  useShortlinksConfig: () => ({ data: mockConfigData }),
+  useShortlinksConfig: () => ({ data: mockConfigData, isLoading: mockConfigLoading }),
 }));
 
 const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -53,6 +61,8 @@ beforeEach(() => {
   mockTimeseriesData = [];
   mockLoading = false;
   mockError = null;
+  mockConfigLoading = false;
+  permissionAllowed = true;
   mockConfigData = {
     active: {
       identifier: 'bitly',
@@ -87,25 +97,17 @@ describe('Analytics ShortlinksTab', () => {
   });
 
   describe('Empty State (U7)', () => {
-    it('shows no-links message when provider has stats but no links', async () => {
-      mockShortLinksData = [];
-      mockConfigData = {
-        active: {
-          identifier: 'bitly',
-          name: 'Bitly',
-          capabilities: { create: true, statistics: true, customDomain: true },
-        },
-        providers: [],
-      };
-
+    it('explains short links and opens the composer when a provider is active', async () => {
       const { ShortlinksTab } = await import('./shortlinks.tab');
       render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
 
       expect(screen.getByText('No short links have been created yet.')).toBeDefined();
+      expect(screen.getByText('Short links replace long URLs in your posts and count the clicks. They are created when you post a link.')).toBeDefined();
+      fireEvent.click(screen.getByRole('button', { name: 'Create a post with a link' }));
+      expect(mockPush).toHaveBeenCalledWith('/posts/post');
     });
 
     it('shows no-stats message when provider does not have statistics capability', async () => {
-      mockShortLinksData = [];
       mockConfigData = {
         active: {
           identifier: 'tinyurl',
@@ -119,16 +121,49 @@ describe('Analytics ShortlinksTab', () => {
       render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
 
       expect(screen.getByText("Your active short-link provider doesn't expose click analytics.")).toBeDefined();
+      expect(screen.getByRole('button', { name: 'Create a post with a link' })).toBeDefined();
     });
 
-    it('shows no-links message when config is null (no active provider)', async () => {
-      mockShortLinksData = [];
-      mockConfigData = null;
+    it('opens short-link settings when no provider is active', async () => {
+      mockConfigData = { active: null, providers: [] };
 
       const { ShortlinksTab } = await import('./shortlinks.tab');
       render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
 
       expect(screen.getByText('No short links have been created yet.')).toBeDefined();
+      fireEvent.click(screen.getByRole('button', { name: 'Set up short links' }));
+      expect(mockPush).toHaveBeenCalledWith('/settings/shortlinks');
+    });
+
+    it('hides unusable actions from users without the required permissions', async () => {
+      permissionAllowed = false;
+      mockConfigData = { active: null, providers: [] };
+
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      const { rerender } = render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+
+      expect(screen.queryByRole('button', { name: 'Set up short links' })).toBeNull();
+
+      mockConfigData = {
+        active: {
+          identifier: 'bitly',
+          name: 'Bitly',
+          capabilities: { create: true, statistics: true, customDomain: true },
+        },
+        providers: [],
+      };
+      rerender(<ShortlinksTab from="2026-01-01" to="2026-01-31" />);
+      expect(screen.queryByRole('button', { name: 'Create a post with a link' })).toBeNull();
+    });
+
+    it('does not show an action while provider configuration is loading', async () => {
+      mockConfigData = undefined;
+      mockConfigLoading = true;
+
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+
+      expect(screen.queryByRole('button')).toBeNull();
     });
   });
 

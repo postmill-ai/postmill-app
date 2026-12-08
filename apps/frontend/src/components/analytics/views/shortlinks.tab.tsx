@@ -1,13 +1,18 @@
 'use client';
 
 import React, { useMemo } from 'react';
+import { useRouter } from 'next/navigation';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { Button } from '@postmill-ai/react/form/button';
 import { useShortLinks, useShortLinksTimeseries } from '../hooks/useShortLinks';
 import { StatTile } from '../kit/stat-tile';
 import { TabSkeleton, ErrorState } from '../kit/states';
 import { useShortlinksConfig } from '@postmill-ai/frontend/components/settings/shortlinks/hooks/useShortlinksConfig';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
 import type { Column } from '@postmill-ai/frontend/components/ui/data-table';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { LinkIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 interface ShortlinksTabProps {
   from: string;
@@ -16,10 +21,12 @@ interface ShortlinksTabProps {
 
 export const ShortlinksTab = ({ from, to }: ShortlinksTabProps) => {
   const t = useT();
+  const router = useRouter();
+  const permissions = usePermissions();
   const { data: links, isLoading, error } = useShortLinks(from, to);
   const { data: timeseries } = useShortLinksTimeseries(from, to);
 
-  const { data: shortlinksConfig } = useShortlinksConfig();
+  const { data: shortlinksConfig, isLoading: shortlinksConfigLoading } = useShortlinksConfig();
   const activeProviderHasStats = shortlinksConfig?.active?.capabilities?.statistics ?? true;
 
   const totalClicks = timeseries?.reduce((sum, p) => sum + p.clicks, 0) || 0;
@@ -69,14 +76,41 @@ export const ShortlinksTab = ({ from, to }: ShortlinksTabProps) => {
   }
 
   if (!links || links.length === 0) {
+    const canManageShortlinks =
+      !permissions.isResolved || permissions.hasPermission('shortlink-config', 'manage');
+    const canCreatePost = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+    let action: React.ReactNode;
+
+    if (!shortlinksConfigLoading && shortlinksConfig !== undefined) {
+      if (!shortlinksConfig?.active && canManageShortlinks) {
+        action = (
+          <Button onClick={() => router.push('/settings/shortlinks')}>
+            {t('set_up_short_links', 'Set up short links')}
+          </Button>
+        );
+      } else if (shortlinksConfig?.active && canCreatePost) {
+        action = (
+          <Button onClick={() => router.push('/posts/post')}>
+            {t('create_post_with_link', 'Create a post with a link')}
+          </Button>
+        );
+      }
+    }
+
     return (
-      <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] text-center">
-        <div className="text-[14px] text-newTableText">
-          {activeProviderHasStats
+      <EmptyState
+        icon={<LinkIcon />}
+        title={
+          activeProviderHasStats
             ? t('no_links_yet', 'No short links have been created yet.')
-            : t('no_stats_for_provider', 'Your active short-link provider doesn\'t expose click analytics.')}
-        </div>
-      </div>
+            : t('no_stats_for_provider', 'Your active short-link provider doesn\'t expose click analytics.')
+        }
+        description={t(
+          'shortlinks_empty_description',
+          'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.'
+        )}
+        action={action}
+      />
     );
   }
 

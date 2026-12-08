@@ -999,3 +999,9 @@ export const AlignJustifyIcon: FC<IconProps> = ({
     />
   </svg>
 );
+
+export const LinkIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <path d="m9 15 6-6M7 17H5a4 4 0 0 1 0-8h4M17 7h2a4 4 0 0 1 0 8h-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
