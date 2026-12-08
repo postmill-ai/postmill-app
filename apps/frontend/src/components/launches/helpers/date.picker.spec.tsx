@@ -26,6 +26,25 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
+// This jsdom/Node combination exposes no localStorage (same host gap as
+// KAN-227): isUSCitizen() reads it during render, so stub it before imports.
+vi.hoisted(() => {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return values.size;
+      },
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
+      removeItem: (key: string) => values.delete(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    } satisfies Storage,
+  });
+});
+
 import { DatePicker } from './date.picker';
 
 describe('DatePicker (composer/calendar date editor)', () => {
