@@ -653,7 +653,7 @@ export class SocialCommentsService {
     }
 
     try {
-      const resolved = await this._defaultsResolution.resolve('ai', 'low_reasoning', orgId);
+      const resolved = await this._defaultsResolution.resolve('ai', 'low-reasoning', orgId);
       if (!resolved || !resolved.model) {
         return;
       }
