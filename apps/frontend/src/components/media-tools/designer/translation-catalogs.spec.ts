@@ -79,3 +79,42 @@ describe('Designer format-scope translation catalogs', () => {
     }
   });
 });
+
+const pluralKeys = [
+  'designer_format_text_issues',
+  'designer_format_missing_elements',
+  'designer_missing_elements_restored',
+  'designer_frozen_formats_skipped',
+  'designer_preflight_missing_linked_elements',
+  'designer_element_added_linked_formats',
+  'designer_element_removed_linked_formats',
+];
+const basePluralSuffixes = ['one', 'other'];
+const extraPluralSuffixes: Record<string, string[]> = {
+  ar: ['zero', 'two', 'few', 'many'],
+  pl: ['few', 'many'],
+  ru: ['few', 'many'],
+};
+
+describe('Designer format-scope plural catalogs', () => {
+  it('has plural forms for every counted string, with placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of pluralKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        for (const suffix of [...basePluralSuffixes, ...(extraPluralSuffixes[locale] ?? [])]) {
+          const formKey = `${key}_${suffix}`;
+          expect(catalog[formKey], `${locale} ${formKey}`).toBeTruthy();
+          expect(placeholders(catalog[formKey]), `${locale} ${formKey} placeholders`)
+            .toEqual(placeholders(english[key]));
+          expect(catalog[formKey], `${locale} ${formKey} keeps the count`)
+            .toContain('{{count}}');
+          if (locale !== 'en') {
+            expect(catalog[formKey], `${locale} ${formKey} is translated`)
+              .not.toBe(english[formKey] ?? english[key]);
+          }
+        }
+      }
+    }
+  });
+});
