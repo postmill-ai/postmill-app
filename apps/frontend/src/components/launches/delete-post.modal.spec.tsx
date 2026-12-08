@@ -86,11 +86,15 @@ describe('DeletePostModal', () => {
   it('explains unavailable channels and keeps Postmill-only removal distinct', async () => {
     mockFetch.mockResolvedValue(response(preview({
       canDelete: false,
-      channels: [channel({ supported: false, reason: 'No platform deletion API' })],
+      channels: [channel({
+        supported: false,
+        reasonCode: 'unsupported_provider',
+        reason: 'Platform deletion is unavailable for this channel version',
+      })],
     })));
     const props = renderModal();
 
-    expect(await screen.findByText('No platform deletion API')).toBeTruthy();
+    expect(await screen.findByText('Platform deletion is unavailable for this channel version')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Delete everywhere' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remove from Postmill only' }));
     expect(props.onRemoveLocal).toHaveBeenCalled();
@@ -104,7 +108,7 @@ describe('DeletePostModal', () => {
       channels: [channel({
         supported: true,
         status: 'failed',
-        releases: [{ postId: 'post-1', status: 'failed', message: 'Reconnect this channel, then retry deletion' }],
+        releases: [{ postId: 'post-1', status: 'failed', code: 'reconnect_required', message: 'Reconnect this channel, then retry deletion' }],
       })],
     };
     mockFetch.mockImplementation((url: string) =>

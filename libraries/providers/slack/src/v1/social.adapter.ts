@@ -8,7 +8,7 @@ import {
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
+import { makeId, makeOauthState, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -245,7 +245,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       const result = await response.json();
       if (!result.ok) {
         if (result.error === 'message_not_found') {
-          throw Object.assign(new Error('Message not found'), { status: 404 });
+          throw new SocialNotFoundError('Slack message not found');
         }
         throw new Error('Slack deletion failed');
       }

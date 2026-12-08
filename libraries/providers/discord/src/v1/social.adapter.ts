@@ -16,7 +16,7 @@ import { Integration } from '@prisma/client';
 import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
-import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
@@ -216,12 +216,22 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       postDetails.releaseURL?.match(
         /^https:\/\/discord\.com\/channels\/[^/]+\/([^/]+)\/[^/]+$/
       )?.[1] || postDetails.settings?.channel;
-    return runSocialDelete(() =>
-      this.fetch(`https://discord.com/api/channels/${channel}/messages/${postDetails.releaseId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bot ${clientInformation?.token || ''}` },
-      })
-    );
+    return runSocialDelete(async () => {
+      const response = await this.fetch(
+        `https://discord.com/api/channels/${channel}/messages/${postDetails.releaseId}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bot ${clientInformation?.token || ''}` },
+        }
+      );
+      if (!response.ok) {
+        const body = await response.text().catch(() => '');
+        if (response.status === 404 && body.includes('10008')) {
+          throw new SocialNotFoundError('Discord message not found');
+        }
+        throw Object.assign(new Error('Discord deletion failed'), { status: response.status });
+      }
+    });
   }
 
   async post(

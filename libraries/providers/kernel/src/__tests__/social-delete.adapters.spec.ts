@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { TelegramProvider } from '@postmill-ai/provider-telegram';
 import { FacebookProvider } from '@postmill-ai/provider-facebook';
 import { ThreadsProvider } from '@postmill-ai/provider-threads';
 import { PinterestProvider } from '@postmill-ai/provider-pinterest';
@@ -225,6 +226,44 @@ describe('social deletePost REST adapters', () => {
     );
 
     const result = await provider.deletePost('account', 'token', details(), integration, credentials);
+
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+
+  it('maps Discord Unknown Message (code 10008) to already_deleted', async () => {
+    const provider = new DiscordProvider() as any;
+    provider.fetch = vi.fn().mockResolvedValue(
+      new Response('{"message": "Unknown Message", "code": 10008}', { status: 404 })
+    );
+
+    const result = await provider.deletePost(
+      'account',
+      'token',
+      details({ releaseURL: 'https://discord.com/channels/G1/C1/release-1' }),
+      integration,
+      credentials
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+
+  it('maps Telegram message to delete not found to already_deleted', async () => {
+    const provider = new TelegramProvider() as any;
+    (provider as any).createBot = vi.fn(() => ({
+      deleteMessage: vi.fn(async () => {
+        throw Object.assign(new Error('ETELEGRAM: 400 Bad Request: message to delete not found'), {
+          code: 'EFATAL',
+        });
+      }),
+    }));
+
+    const result = await provider.deletePost(
+      'account',
+      '-1001',
+      details(),
+      integration,
+      { client_id: 'bot-token' } as any
+    );
 
     expect(result).toEqual({ status: 'already_deleted' });
   });

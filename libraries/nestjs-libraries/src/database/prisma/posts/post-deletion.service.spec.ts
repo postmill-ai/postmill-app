@@ -108,7 +108,21 @@ describe('PostDeletionService', () => {
 
     expect(result.canDelete).toBe(false);
     expect(result.releaseCount).toBe(0);
-    expect(result.channels[0].reason).toBe('No published releases are available to delete');
+    expect(result.channels[0].reasonCode).toBe('missing_release_id');
+    expect(result.channels[0].reason).toBe('A published release has no platform ID');
+  });
+
+  it('reports a missing release id with a reason code', async () => {
+    provider.deletePost = undefined as any;
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({ releaseId: null, state: 'PUBLISHED' }),
+    ]);
+
+    const result = await service.getCapabilities('org-1', 'group-1');
+
+    expect(result.canDelete).toBe(false);
+    expect(result.channels[0].reasonCode).toBe('missing_release_id');
+    expect(result.channels[0].reason).toBe('A published release has no platform ID');
   });
 
   it('ignores queued channels while deleting every published channel', async () => {

@@ -26,6 +26,11 @@ export type RemoteDeletionErrorCode =
   | 'provider_rejected'
   | 'unknown';
 
+export type RemoteDeletionReasonCode =
+  | 'no_releases'
+  | 'missing_release_id'
+  | 'unsupported_provider';
+
 export type RemoteDeletionChannel = {
   integrationId: string;
   providerIdentifier: string;
@@ -34,6 +39,7 @@ export type RemoteDeletionChannel = {
   releaseCount: number;
   supported: boolean;
   reason?: string;
+  reasonCode?: RemoteDeletionReasonCode;
 };
 
 export type RemoteDeletionPreview = {
@@ -208,6 +214,13 @@ export class PostDeletionService {
       );
       const supported =
         !missingRelease && (releases.length === 0 || !!provider?.deletePost);
+      const reasonCode: RemoteDeletionReasonCode | undefined = supported
+        ? undefined
+        : missingRelease
+          ? 'missing_release_id'
+          : releases.length === 0
+            ? 'no_releases'
+            : 'unsupported_provider';
 
       return {
         integrationId,
@@ -216,12 +229,13 @@ export class PostDeletionService {
         channelName: integration.name,
         releaseCount: releases.length,
         supported,
+        reasonCode,
         reason: supported
           ? undefined
-          : releases.length === 0
-            ? 'No published releases are available to delete'
-            : missingRelease
-              ? 'A published release has no platform ID'
+          : missingRelease
+            ? 'A published release has no platform ID'
+            : releases.length === 0
+              ? 'No published releases are available to delete'
               : 'Platform deletion is unavailable for this channel version',
       };
     });

@@ -16,6 +16,7 @@ type DeletionChannel = {
   releaseCount: number;
   supported: boolean;
   reason?: string;
+  reasonCode?: 'no_releases' | 'missing_release_id' | 'unsupported_provider';
 };
 
 type DeletionPreview = {
@@ -158,15 +159,19 @@ export const DeletePostModal: FC<{
                     {'status' in channel
                       ? statusLabel(channel.status)
                       : channel.supported
-                        ? t('supported', 'Supported')
+                        ? t('supported_status', 'Supported')
                         : t('unavailable', 'Unavailable')}
                   </div>
                 </div>
-                {!channel.supported && channel.reason && (
-                  <div className="text-[13px] text-newTableText">{channel.reason}</div>
+                {!channel.supported && channel.reasonCode && (
+                  <div className="text-[13px] text-newTableText">
+                    {t(`remote_delete_reason_${channel.reasonCode}`, channel.reason || '')}
+                  </div>
                 )}
-                {failedRelease?.message && (
-                  <div className="text-[13px] text-dangerText">{failedRelease.message}</div>
+                {failedRelease?.code && (
+                  <div className="text-[13px] text-dangerText">
+                    {t(`remote_delete_error_${failedRelease.code}`, failedRelease.message || '')}
+                  </div>
                 )}
               </div>
             );

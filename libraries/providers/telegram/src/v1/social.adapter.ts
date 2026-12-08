@@ -17,7 +17,7 @@ import TelegramBot from 'node-telegram-bot-api';
 import { Integration } from '@prisma/client';
 import striptags from 'striptags';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
-import { ClientInformation, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { ClientInformation, runSocialDelete, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
@@ -352,16 +352,16 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ) {
     const bot = this.createBot(this.botToken(clientInformation));
-    try {
-      return await runSocialDelete(() =>
-        bot.deleteMessage(accessToken, Number(postDetails.releaseId))
-      );
-    } catch (error: any) {
-      if (String(error?.message).includes('message to delete not found')) {
-        return { status: 'already_deleted' as const };
+    return runSocialDelete(async () => {
+      try {
+        await bot.deleteMessage(accessToken, Number(postDetails.releaseId));
+      } catch (error: any) {
+        if (String(error?.message).includes('message to delete not found')) {
+          throw new SocialNotFoundError('Telegram message not found');
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   async post(
