@@ -966,6 +966,19 @@ export class PaymentsService {
     let failed = 0;
     for (const sub of expired) {
       const org = sub.organization;
+      // Stamp the check first so a row that can never be torn down (no
+      // paymentId, a provider whose keys were removed, a vendor outage) ages
+      // out of the recheck window instead of pinning the oldest-200 cap and
+      // starving newer expired rows.
+      try {
+        await this._subscriptionService.markExpiryChecked(sub.organizationId, now);
+      } catch (err) {
+        failed += 1;
+        this._logger.error(
+          `Expiry check stamp failed for subscription ${sub.id} (${sub.provider}): ${(err as Error)?.message ?? err}`
+        );
+        continue;
+      }
       if (!org?.paymentId || sub.provider === MANUAL_PROVIDER) {
         continue;
       }
