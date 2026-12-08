@@ -1,54 +1,135 @@
-import { describe, expect, it, vi } from 'vitest';
-import { storageGet, storageRemove, storageSet } from './safe-storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getStorage,
+  storageGet,
+  storageRemove,
+  storageSet,
+  type StorageKind,
+} from './safe-storage';
+
+type StorageName = 'localStorage' | 'sessionStorage';
+
+const memoryStorage = (): Storage => {
+  const values = new Map<string, string>();
+
+  return {
+    get length() {
+      return values.size;
+    },
+    clear: () => values.clear(),
+    getItem: (key: string) => values.get(key) ?? null,
+    key: (index: number) => Array.from(values.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  } as Storage;
+};
+
+const install = (name: StorageName, value: Storage) => {
+  Object.defineProperty(window, name, { configurable: true, value });
+};
+
+const block = (name: StorageName) => {
+  Object.defineProperty(window, name, {
+    configurable: true,
+    get() {
+      throw new DOMException('Site data is blocked', 'SecurityError');
+    },
+  });
+};
+
+const kindFor = (name: StorageName): StorageKind =>
+  name === 'localStorage' ? 'local' : 'session';
+
+const storageNames: StorageName[] = ['localStorage', 'sessionStorage'];
 
 describe('safe-storage', () => {
-  it('returns null when storage is undefined', () => {
-    expect(storageGet(undefined, 'key')).toBeNull();
+  let localDescriptor: PropertyDescriptor | undefined;
+  let sessionDescriptor: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    localDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    sessionDescriptor = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+    install('localStorage', memoryStorage());
+    install('sessionStorage', memoryStorage());
   });
 
-  it('returns the stored value when storage works', () => {
-    const storage = {
-      getItem: vi.fn().mockReturnValue('value'),
-      setItem: vi.fn(),
-      removeItem: vi.fn(),
-      key: vi.fn(),
-      clear: vi.fn(),
-      length: 0,
-    } as unknown as Storage;
-
-    expect(storageGet(storage, 'key')).toBe('value');
-    expect(storage.getItem).toHaveBeenCalledWith('key');
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (localDescriptor) {
+      Object.defineProperty(window, 'localStorage', localDescriptor);
+    } else {
+      delete (window as unknown as Partial<Window>).localStorage;
+    }
+    if (sessionDescriptor) {
+      Object.defineProperty(window, 'sessionStorage', sessionDescriptor);
+    } else {
+      delete (window as unknown as Partial<Window>).sessionStorage;
+    }
   });
 
-  it('swallows getItem errors and returns null', () => {
-    const storage = {
-      getItem: vi.fn().mockImplementation(() => {
-        throw new DOMException('SecurityError');
-      }),
-    } as unknown as Storage;
+  it('reads, writes and removes values in local storage', () => {
+    storageSet('local', 'key', 'value');
 
-    expect(storageGet(storage, 'key')).toBeNull();
+    expect(storageGet('local', 'key')).toBe('value');
+
+    storageRemove('local', 'key');
+
+    expect(storageGet('local', 'key')).toBeNull();
   });
 
-  it('swallows setItem errors', () => {
-    const storage = {
-      setItem: vi.fn().mockImplementation(() => {
-        throw new DOMException('QuotaExceededError');
-      }),
-    } as unknown as Storage;
+  it('reads, writes and removes values in session storage', () => {
+    storageSet('session', 'key', 'value');
 
-    expect(() => storageSet(storage, 'key', 'value')).not.toThrow();
-    expect(storage.setItem).toHaveBeenCalledWith('key', 'value');
+    expect(storageGet('session', 'key')).toBe('value');
+
+    storageRemove('session', 'key');
+
+    expect(storageGet('session', 'key')).toBeNull();
   });
 
-  it('swallows removeItem errors', () => {
-    const storage = {
-      removeItem: vi.fn().mockImplementation(() => {
-        throw new DOMException('SecurityError');
-      }),
-    } as unknown as Storage;
+  it.each(storageNames)(
+    'does not throw when reading window.%s throws',
+    (name) => {
+      block(name);
+      const kind = kindFor(name);
 
-    expect(() => storageRemove(storage, 'key')).not.toThrow();
-    expect(storage.removeItem).toHaveBeenCalledWith('key');
+      expect(() => storageGet(kind, 'key')).not.toThrow();
+      expect(storageGet(kind, 'key')).toBeNull();
+      expect(() => storageSet(kind, 'key', 'value')).not.toThrow();
+      expect(() => storageRemove(kind, 'key')).not.toThrow();
+    },
+  );
+
+  it.each(storageNames)(
+    'swallows window.%s method errors',
+    (name) => {
+      const kind = kindFor(name);
+      const storage = memoryStorage();
+
+      vi.spyOn(storage, 'getItem').mockImplementation(() => {
+        throw new DOMException('Blocked', 'SecurityError');
+      });
+      vi.spyOn(storage, 'setItem').mockImplementation(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      });
+      vi.spyOn(storage, 'removeItem').mockImplementation(() => {
+        throw new DOMException('Blocked', 'SecurityError');
+      });
+      install(name, storage);
+
+      expect(storageGet(kind, 'key')).toBeNull();
+      expect(() => storageSet(kind, 'key', 'value')).not.toThrow();
+      expect(() => storageRemove(kind, 'key')).not.toThrow();
+    },
+  );
+
+  it('returns undefined when resolving storage is blocked', () => {
+    block('localStorage');
+
+    expect(getStorage('local')).toBeUndefined();
   });
 });

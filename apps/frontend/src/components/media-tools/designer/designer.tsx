@@ -20,6 +20,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { getStorage } from '@postmill-ai/frontend/lib/safe-storage';
 import { TemplatesPanel } from './panels/templates-panel';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { LayersPanel } from './panels/layers-panel';
@@ -309,14 +310,14 @@ const DesignerContent: FC<
   useEffect(() => {
     setWorkspacePreferenceReady(false);
     if (mobileLayout || isMobileDesignerViewport()) return;
-    const preference = readDesktopWorkspacePreference(localStorage, user?.orgId);
+    const preference = readDesktopWorkspacePreference(getStorage('local'), user?.orgId);
     setWorkspaceTab(preference.activeTab);
     setInspectorCollapsed(preference.collapsed);
     setWorkspacePreferenceReady(true);
   }, [mobileLayout, user?.orgId]);
   useEffect(() => {
     if (!workspacePreferenceReady || mobileLayout) return;
-    writeDesktopWorkspacePreference(localStorage, user?.orgId, {
+    writeDesktopWorkspacePreference(getStorage('local'), user?.orgId, {
       activeTab: workspaceTab,
       collapsed: inspectorCollapsed,
     });

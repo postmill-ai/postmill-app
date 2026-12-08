@@ -1,5 +1,5 @@
 'use client';
-import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
+import { storageGet, storageRemove } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { useEffect, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -34,7 +34,7 @@ export function useOAuthReturn(opts: {
     if (!code || !state || processing) return;
 
     setProcessing(true);
-    const storedIdentifier = storageGet(sessionStorage, storageKey);
+    const storedIdentifier = storageGet('session', storageKey);
     if (!storedIdentifier) {
       toaster.show(
         t('oauth_lost_context', 'Could not resume the connection — please retry.'),
@@ -64,7 +64,7 @@ export function useOAuthReturn(opts: {
         url.searchParams.delete('code');
         url.searchParams.delete('state');
         window.history.replaceState({}, '', url.toString());
-        storageRemove(sessionStorage, storageKey);
+        storageRemove('session', storageKey);
         setProcessing(false);
       }
     })();

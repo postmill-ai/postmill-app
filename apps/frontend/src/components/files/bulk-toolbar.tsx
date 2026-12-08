@@ -1,5 +1,5 @@
 'use client';
-import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, { FC, useCallback, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -89,7 +89,7 @@ export const BulkToolbar: FC<{
           };
         })
       );
-      storageSet(window.sessionStorage, 'designer:bulk-assets', JSON.stringify(assets));
+      storageSet('session', 'designer:bulk-assets', JSON.stringify(assets));
       router.push('/media/designer?bulk=1');
     } finally {
       setOpening(false);

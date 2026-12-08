@@ -28,12 +28,12 @@ export const isMobileDesignerViewport = () =>
   typeof window !== 'undefined' && window.matchMedia('(max-width: 1025px)').matches;
 
 export const readDesktopWorkspacePreference = (
-  storage: Pick<Storage, 'getItem'>,
+  storage: Pick<Storage, 'getItem'> | undefined,
   orgId?: string | null
 ): DesktopWorkspacePreference => {
   const suffix = storageSuffix(orgId);
   try {
-    const saved = JSON.parse(storage.getItem(`designer-workspace-panel${suffix}`) || 'null');
+    const saved = JSON.parse(storage?.getItem(`designer-workspace-panel${suffix}`) || 'null');
     if (workspaceTabs.has(saved?.activeTab) && typeof saved?.collapsed === 'boolean') {
       return saved;
     }
@@ -43,7 +43,7 @@ export const readDesktopWorkspacePreference = (
 
   const legacyOpen = (panel: 'layers' | 'brand') => {
     try {
-      return !!JSON.parse(storage.getItem(`designer-${panel}-panel${suffix}`) || 'null')?.open;
+      return !!JSON.parse(storage?.getItem(`designer-${panel}-panel${suffix}`) || 'null')?.open;
     } catch {
       return false;
     }
@@ -55,12 +55,12 @@ export const readDesktopWorkspacePreference = (
 };
 
 export const writeDesktopWorkspacePreference = (
-  storage: PreferenceStorage,
+  storage: PreferenceStorage | undefined,
   orgId: string | null | undefined,
   preference: DesktopWorkspacePreference
 ) => {
   try {
-    storage.setItem(
+    storage?.setItem(
       `designer-workspace-panel${storageSuffix(orgId)}`,
       JSON.stringify(preference)
     );

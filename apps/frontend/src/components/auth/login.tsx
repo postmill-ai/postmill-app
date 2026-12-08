@@ -1,5 +1,5 @@
 'use client';
-import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { useForm, SubmitHandler, FormProvider } from 'react-hook-form';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -108,7 +108,7 @@ export function Login() {
       }
       setLoading(false);
     } else {
-      storageSet(localStorage, 'lastLogin', new Date().toISOString());
+      storageSet('local', 'lastLogin', new Date().toISOString());
     }
   };
 

@@ -64,7 +64,7 @@ export function SetupWizard() {
   // survives same-tab navigation, so we resume on the step the user left instead of step 0.
   const [currentStep, setCurrentStep] = useState<number>(() => {
     if (typeof window === 'undefined') return 0;
-    const saved = storageGet(window.sessionStorage, 'setup:step');
+    const saved = storageGet('session', 'setup:step');
     const n = saved ? parseInt(saved, 10) : 0;
     return Number.isInteger(n) && n >= 0 && n < STEP_COMPONENTS.length ? n : 0;
   });
@@ -110,7 +110,7 @@ export function SetupWizard() {
   // Persist the active step so it survives an OAuth round-trip / gate remount (see above).
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      storageSet(window.sessionStorage, 'setup:step', String(currentStep));
+      storageSet('session', 'setup:step', String(currentStep));
     }
   }, [currentStep]);
 
@@ -160,7 +160,7 @@ export function SetupWizard() {
         { revalidate: true }
       );
       if (typeof window !== 'undefined') {
-        storageRemove(window.sessionStorage, 'setup:step');
+        storageRemove('session', 'setup:step');
       }
       router.replace('/dashboard');
     } catch (err) {

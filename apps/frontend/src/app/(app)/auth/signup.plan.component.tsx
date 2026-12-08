@@ -40,14 +40,11 @@ const SignupPlanComponent: FC = () => {
     }
     // Merge with what's already stored — visiting /auth?plan=X and later
     // /auth?period=Y must not drop the first value.
-    storageSet(localStorage, 
-      SIGNUP_PLAN_KEY,
-      JSON.stringify({
-        ...readSignupPlan(),
-        ...(validPlan ? { plan: validPlan } : {}),
-        ...(validPeriod ? { period: validPeriod } : {}),
-      })
-    );
+    storageSet('local', SIGNUP_PLAN_KEY, JSON.stringify({
+      ...readSignupPlan(),
+      ...(validPlan ? { plan: validPlan } : {}),
+      ...(validPeriod ? { period: validPeriod } : {}),
+    }));
   }, [plan, period]);
   return null;
 };
@@ -64,7 +61,7 @@ export const readSignupPlan = (): StoredSignupPlan => {
     return {};
   }
   try {
-    const data = storageGet(localStorage, SIGNUP_PLAN_KEY);
+    const data = storageGet('local', SIGNUP_PLAN_KEY);
     return data ? JSON.parse(data) : {};
   } catch {
     return {};
@@ -72,7 +69,7 @@ export const readSignupPlan = (): StoredSignupPlan => {
 };
 
 export const clearSignupPlan = () => {
-  storageRemove(localStorage, SIGNUP_PLAN_KEY);
+  storageRemove('local', SIGNUP_PLAN_KEY);
 };
 
 export default SignupPlanComponent;

@@ -57,7 +57,7 @@ interface TimelineHandoff {
 function readHandoff(key: string): unknown {
   if (typeof window === 'undefined') return undefined;
   try {
-    const raw = storageGet(window.sessionStorage, key);
+    const raw = storageGet('session', key);
     return raw ? JSON.parse(raw) : undefined;
   } catch {
     return undefined;
@@ -74,7 +74,7 @@ function readCrossTabTimelineHandoff(id: string | null): unknown {
   }
   const key = `designer:timeline-handoff:${id}`;
   try {
-    const raw = storageGet(window.localStorage, key);
+    const raw = storageGet('local', key);
     if (!raw) return undefined;
     const parsed: unknown = JSON.parse(raw);
     if (!isObj(parsed) || asNum(parsed.expiresAt) === undefined || Number(parsed.expiresAt) < Date.now()) {
@@ -209,11 +209,11 @@ function DesignerWithParams() {
   const { initialAssets, initialCaptionVideo, initialTimelineMedia } = handoffs;
   useEffect(() => {
     const cleanup = window.setTimeout(() => {
-      storageRemove(window.sessionStorage, 'designer:timeline-handoff');
-      storageRemove(window.sessionStorage, 'designer:caption-handoff');
-      storageRemove(window.sessionStorage, 'designer:bulk-assets');
+      storageRemove('session', 'designer:timeline-handoff');
+      storageRemove('session', 'designer:caption-handoff');
+      storageRemove('session', 'designer:bulk-assets');
       if (timelineHandoffId) {
-        storageRemove(window.localStorage, `designer:timeline-handoff:${timelineHandoffId}`);
+        storageRemove('local', `designer:timeline-handoff:${timelineHandoffId}`);
       }
     }, 1000);
     return () => window.clearTimeout(cleanup);

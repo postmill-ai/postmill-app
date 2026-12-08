@@ -1,5 +1,5 @@
 'use client';
-import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, { useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -47,7 +47,7 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
         return;
       }
       const { url } = await res.json();
-      storageSet(sessionStorage, sessionKey, identifier);
+      storageSet('session', sessionKey, identifier);
       window.location.href = url;
     } catch {
       toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');

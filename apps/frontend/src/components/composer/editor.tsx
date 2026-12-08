@@ -1,5 +1,5 @@
 'use client';
-import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
+import { storageGet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, {
   FC,
@@ -879,7 +879,7 @@ export const Editor: FC<{
                             <EmojiPicker
                               height={400}
                               theme={
-                                (storageGet(localStorage, 'mode') as Theme) ||
+                                (storageGet('local', 'mode') as Theme) ||
                                 Theme.DARK
                               }
                               onEmojiClick={(e) => {

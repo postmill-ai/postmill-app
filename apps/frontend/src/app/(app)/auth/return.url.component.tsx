@@ -16,7 +16,7 @@ const ReturnUrlComponent: FC = () => {
       // check still rejects an absolute off-site value.
       const parsed = new URL(url!, window.location.origin);
       if (parsed.origin === window.location.origin) {
-        storageSet(localStorage, 'returnUrl', url!);
+        storageSet('local', 'returnUrl', url!);
       }
     } catch {
     }
@@ -26,8 +26,8 @@ const ReturnUrlComponent: FC = () => {
 export const useReturnUrl = () => {
   return {
     getAndClear: useCallback(() => {
-      const data = storageGet(localStorage, 'returnUrl');
-      storageRemove(localStorage, 'returnUrl');
+      const data = storageGet('local', 'returnUrl');
+      storageRemove('local', 'returnUrl');
       return data;
     }, []),
   };
