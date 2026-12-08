@@ -186,7 +186,9 @@ curl --fail-with-body --request PUT \
   "${INNGEST_SERVE_ORIGIN}${INNGEST_SERVE_PATH:-/api/inngest}"
 ```
 
-Confirm that `template-store-submission` appears in the connected app's registered function list with the `template-store/submit` trigger. Do not create a replacement submission. The next `media-jobs-poll` sweep redispatches existing active submissions; processing retains the original archive, stable store idempotency key and upload state. Once a submission reaches `pending_review`, `live`, or another inactive status, the sweep no longer selects or redispatches it. Expired active submissions move to `needs_reconciliation` rather than being uploaded again.
+Confirm that `template-store-submission` appears in the connected app's registered function list with the `template-store/submit` trigger. Do not create a replacement submission. Submissions that are still active are redispatched by the next `media-jobs-poll` sweep; processing retains the original archive, stable store idempotency key and upload state. Once a submission reaches `pending_review`, `live`, or another inactive status, the sweep no longer selects or redispatches it. Expired active submissions move to `needs_reconciliation` rather than being uploaded again.
+
+The redispatch loop is bounded: a submission still `queued` after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This turns an unconsumed handler into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key.
 
 ## Agent digest
 
