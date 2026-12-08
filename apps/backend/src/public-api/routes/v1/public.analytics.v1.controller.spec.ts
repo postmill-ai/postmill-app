@@ -452,6 +452,21 @@ describe('PublicAnalyticsV1Controller', () => {
         'Asia/Shanghai',
       );
     });
+
+    it('returns the legacy best-time title together with structured data', async () => {
+      const recommendations = [
+        {
+          type: 'best_time',
+          title: 'Best time to post: Wednesday at 12:00',
+          bestTime: { day: 3, hour: 12, tz: 'UTC', sampleSize: 22 },
+        },
+      ];
+      (service.getRecommendations as any).mockResolvedValue({ recommendations });
+
+      const result = await controller.getRecommendations(mockOrg, 'UTC');
+
+      expect(result).toEqual({ recommendations });
+    });
   });
 
   describe('data-health (6.6)', () => {

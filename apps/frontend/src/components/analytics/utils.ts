@@ -1,3 +1,5 @@
+import { MIN_BEST_TIME_POSTS } from '@postmill-ai/nestjs-libraries/analytics/analytics-constants';
+
 export interface KPI {
   metric: string;
   label: string;
@@ -218,16 +220,16 @@ type AnalyticsTranslate = (
   params?: Record<string, unknown>,
 ) => string;
 
-export const MIN_BEST_TIME_SAMPLE = 4;
+export const MIN_BEST_TIME_SAMPLE = MIN_BEST_TIME_POSTS;
 
 const FULL_DAY_LABELS = [
-  { key: 'day_full_sun', fallback: 'Sunday' },
-  { key: 'day_full_mon', fallback: 'Monday' },
-  { key: 'day_full_tue', fallback: 'Tuesday' },
-  { key: 'day_full_wed', fallback: 'Wednesday' },
-  { key: 'day_full_thu', fallback: 'Thursday' },
-  { key: 'day_full_fri', fallback: 'Friday' },
-  { key: 'day_full_sat', fallback: 'Saturday' },
+  { key: 'sunday', fallback: 'Sunday' },
+  { key: 'monday', fallback: 'Monday' },
+  { key: 'tuesday', fallback: 'Tuesday' },
+  { key: 'wednesday', fallback: 'Wednesday' },
+  { key: 'thursday', fallback: 'Thursday' },
+  { key: 'friday', fallback: 'Friday' },
+  { key: 'saturday', fallback: 'Saturday' },
 ];
 
 export function formatBestTimeSlot(
@@ -239,10 +241,12 @@ export function formatBestTimeSlot(
   const time = t('best_time_hour', '{{hour}}:00 {{period}}', {
     hour: slot.hour % 12 || 12,
     period,
+    interpolation: { escapeValue: false },
   });
   return t('best_time_slot', '{{day}} · {{time}}', {
     day: t(day.key, day.fallback),
     time,
+    interpolation: { escapeValue: false },
   });
 }
 
@@ -250,16 +254,17 @@ export function formatBestTimeSample(
   t: AnalyticsTranslate,
   count: number,
 ): string {
-  return count === 1
-    ? t('best_time_sample_one', 'Based on {{count}} post', { count })
-    : t('best_time_sample_other', 'Based on {{count}} posts', { count });
+  return t('best_time_sample', 'Based on {{count}} posts', { count });
 }
 
 export function formatBestTimeZone(
   t: AnalyticsTranslate,
   timezone: string,
 ): string {
-  return t('best_time_zone', '{{tz}} time', { tz: timezone });
+  return t('best_time_zone', '{{tz}} time', {
+    tz: timezone,
+    interpolation: { escapeValue: false },
+  });
 }
 
 export function hasEnoughBestTimeSample(sampleSize: number): boolean {

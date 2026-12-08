@@ -1,4 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import i18next from 'i18next';
+import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
+import ar from '@postmill-ai/react/translation/locales/ar/translation.json';
+import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import {
   formatCompactNumber,
   formatPercent,
@@ -83,30 +89,112 @@ describe('formatPercent', () => {
   });
 });
 
-
 describe('best-time formatting', () => {
-  const t = (
-    _key: string,
-    fallback: string,
-    vars?: Record<string, unknown>,
-  ) => vars
-    ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key]))
-    : fallback;
+  const createTranslator = async (
+    locale: string,
+    translation?: Record<string, unknown>,
+  ) => {
+    const instance = i18next.createInstance();
+    await instance.init({
+      lng: locale,
+      fallbackLng: 'en',
+      defaultNS: 'translation',
+      resources: translation ? { [locale]: { translation } } : {},
+    });
+    return instance.t;
+  };
 
-  it('formats full translated days and 12-hour times', () => {
+  it('formats full translated days and 12-hour times without escaping values', async () => {
+    const t = await createTranslator('en');
     expect(formatBestTimeSlot(t, { day: 1, hour: 4 })).toBe('Monday · 4:00 AM');
     expect(formatBestTimeSlot(t, { day: 0, hour: 0 })).toBe('Sunday · 12:00 AM');
     expect(formatBestTimeSlot(t, { day: 6, hour: 20 })).toBe('Saturday · 8:00 PM');
+    expect(formatBestTimeZone(t, 'America/Los_Angeles')).toBe(
+      'America/Los_Angeles time',
+    );
+    expect(formatBestTimeSlot(t, { day: 1, hour: 9 })).toBe('Monday · 9:00 AM');
   });
 
-  it('formats singular and plural samples', () => {
+  it('does not escape apostrophes in nested translated values', async () => {
+    const t = await createTranslator('en', {
+      monday: "Monday's",
+      best_time_hour: '{{hour}}:00 {{period}}',
+      best_time_slot: '{{day}} · {{time}}',
+      time_am: 'AM',
+    });
+    expect(formatBestTimeSlot(t, { day: 1, hour: 9 })).toBe(
+      "Monday's · 9:00 AM",
+    );
+  });
+
+  it('formats singular and plural samples through the real English catalog', async () => {
+    const t = await createTranslator('en', en);
     expect(formatBestTimeSample(t, 1)).toBe('Based on 1 post');
     expect(formatBestTimeSample(t, 2)).toBe('Based on 2 posts');
   });
 
-  it('formats the zone and applies the minimum sample threshold', () => {
-    expect(formatBestTimeZone(t, 'Asia/Shanghai')).toBe('Asia/Shanghai time');
+  it('uses every Arabic plural category through the real catalog', async () => {
+    const t = await createTranslator('ar', ar);
+    expect([0, 1, 2, 3, 11, 100].map((count) => formatBestTimeSample(t, count))).toEqual([
+      'بناءً على 0 منشورات',
+      'بناءً على 1 منشور',
+      'بناءً على 2 منشورين',
+      'بناءً على 3 منشورات',
+      'بناءً على 11 منشورًا',
+      'بناءً على 100 منشور',
+    ]);
+  });
+
+  it('applies the minimum sample threshold', () => {
     expect(hasEnoughBestTimeSample(3)).toBe(false);
     expect(hasEnoughBestTimeSample(4)).toBe(true);
+  });
+});
+
+describe('best-time locale catalogs', () => {
+  const localeRoot = path.resolve(
+    __dirname,
+    '../../../../../libraries/react-shared-libraries/src/translation/locales',
+  );
+  const requiredKeys = [
+    'best_time_hour',
+    'best_time_slot',
+    'best_time_zone',
+    'best_time_not_enough',
+    'best_time_no_engagement_title',
+    'best_time_no_engagement_desc',
+    'schedule_a_post',
+    'time_am',
+    'time_pm',
+  ];
+  const placeholders: Record<string, string[]> = {
+    best_time_hour: ['hour', 'period'],
+    best_time_slot: ['day', 'time'],
+    best_time_zone: ['tz'],
+    best_time_no_engagement_desc: ['sample'],
+    best_time_sample: ['count'],
+  };
+  const variablesIn = (value: string) =>
+    [...value.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]).sort();
+
+  it.each(SUPPORTED_LANGUAGES)('%s has every key and plural category', (locale) => {
+    const catalog = JSON.parse(
+      fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    const categories = new Intl.PluralRules(locale).resolvedOptions().pluralCategories;
+    const keys = [
+      ...requiredKeys,
+      'best_time_sample',
+      ...categories.map((category) => `best_time_sample_${category}`),
+    ];
+
+    for (const key of keys) {
+      expect(catalog[key], `${locale}:${key}`).toBeTypeOf('string');
+      expect(String(catalog[key]).trim(), `${locale}:${key}`).not.toBe('');
+      const sampleKey = key.startsWith('best_time_sample') ? 'best_time_sample' : key;
+      expect(variablesIn(String(catalog[key])), `${locale}:${key} placeholders`).toEqual(
+        placeholders[sampleKey] || [],
+      );
+    }
   });
 });

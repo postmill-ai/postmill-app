@@ -18,6 +18,7 @@ import {
 } from './analytics.types';
 import {
   bestTimeConfidence,
+  MIN_BEST_TIME_POSTS,
   buildFilledDayMap,
   computeContentInsights,
   ContentInsightPost,
@@ -31,6 +32,16 @@ dayjs.extend(timezone);
 // no-provider rule is absolute — NO env-key fallback, ever.
 const AI_NOT_CONFIGURED_MESSAGE =
   'AI is not configured for this organization. Go to Settings → AI to configure a provider.';
+
+const DAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
 
 @Injectable()
 export class AnalyticsInsightsService {
@@ -154,9 +165,12 @@ export class AnalyticsInsightsService {
     const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
     if (bestTime.bestSlots.length > 0) {
       const slot = bestTime.bestSlots[0];
+      const enoughData = (slot.postCount || 0) >= MIN_BEST_TIME_POSTS;
       recommendations.push({
         type: 'best_time',
-        title: 'Best time to post',
+        title: enoughData
+          ? `Best time to post: ${DAY_NAMES[slot.day]} at ${slot.hour}:00`
+          : 'Best time to post',
         description: 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.',
         action: 'Schedule a post',
         link: `/posts`,
@@ -165,7 +179,10 @@ export class AnalyticsInsightsService {
           day: slot.day,
           hour: slot.hour,
           tz: bestTime.tz || timeZone,
-          sampleSize: slot.postCount || 0,
+          sampleSize: bestTime.heatmap.reduce(
+            (total, candidate) => total + (candidate.postCount || 0),
+            0
+          ),
         },
       });
     }
@@ -276,9 +293,13 @@ export class AnalyticsInsightsService {
       }
     }
 
-    const bestSlots = heatmap
+    const ranked = heatmap
       .filter((e) => e.postCount > 0)
-      .sort((a, b) => b.avgEngagement - a.avgEngagement)
+      .sort((a, b) => b.avgEngagement - a.avgEngagement);
+    const bestSlots = [
+      ...ranked.filter((e) => e.postCount >= MIN_BEST_TIME_POSTS),
+      ...ranked.filter((e) => e.postCount < MIN_BEST_TIME_POSTS),
+    ]
       .slice(0, 10)
       .map(({ day, hour, avgEngagement, postCount, confidence }) => ({
         day,

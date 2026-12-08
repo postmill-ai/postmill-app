@@ -1612,6 +1612,44 @@ describe('AnalyticsService', () => {
         sampleSize: 1,
       });
     });
+
+    it('names a well-sampled slot when single-post slots have a higher average', async () => {
+      seedCurrent(500);
+      const oneOffPosts = Array.from({ length: 10 }, (_, hour) => ({
+        id: `thin-${hour}`,
+        publishDate: new Date(Date.UTC(2024, 0, 1, hour)),
+        integrationId: 'i1',
+        lastViews: 1000 + hour,
+        lastLikes: 0,
+        lastComments: 0,
+      }));
+      const reliablePosts = Array.from({ length: 12 }, (_, index) => ({
+        id: `reliable-${index}`,
+        publishDate: new Date(Date.UTC(2024, 0, 3, 12)),
+        integrationId: 'i1',
+        lastViews: 10,
+        lastLikes: 0,
+        lastComments: 0,
+      }));
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        ...oneOffPosts,
+        ...reliablePosts,
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'UTC',
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.title).toBe('Best time to post: Wednesday at 12:00');
+      expect(recommendation.bestTime).toEqual({
+        day: 3,
+        hour: 12,
+        tz: 'UTC',
+        sampleSize: 22,
+      });
+    });
   });
 
   // ── 6.2: engagement-rate derived metrics (pure math) ──
