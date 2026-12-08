@@ -1623,6 +1623,14 @@ export class PostsService {
         'Published posts cannot be rescheduled; duplicate the post instead'
       );
     }
+    // A PUBLISHING row is already claimed by an in-flight publish run. Re-queuing
+    // it would let a second run claim and publish it again, and the first run's
+    // terminal write would clobber the new state.
+    if (action === 'schedule' && getPostById.state === 'PUBLISHING') {
+      throw new BadRequestException(
+        'This post is currently being published; try again in a moment'
+      );
+    }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
