@@ -70,6 +70,22 @@ describe('RagController Brand Kit contract', () => {
     expect(ragService.refreshSettings).toHaveBeenCalled();
   });
 
+  it('clears stored secrets when an explicit empty string is supplied', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, vectorStore: 'qdrant' },
+      secretSettings: { qdrantApiKey: 'old-key', pgUrl: 'old-url', pineconeApiKey: 'old-key' },
+    });
+    await controller.saveSettings(superAdmin, {
+      enabled: true,
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+    expect(settingsService.upsertSystemSettings).toHaveBeenCalledWith(expect.objectContaining({
+      secretSettings: { qdrantApiKey: '', pgUrl: '', pineconeApiKey: '' },
+    }));
+  });
+
   it('preserves a disabled Knowledge response as a client error', async () => {
     ragService.indexContent.mockRejectedValueOnce(new BadRequestException('RAG is not enabled for this organization'));
     await expect(controller.indexContent(org, user, { sourceType: 'text', content: 'Fact' }))

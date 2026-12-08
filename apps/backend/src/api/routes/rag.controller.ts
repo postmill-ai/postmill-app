@@ -305,10 +305,11 @@ export class RagController {
 
     // Secrets are merged into the encrypted secretSettings blob — only overwrite a
     // secret when a new value is supplied (the form omits unchanged secrets).
+    // An explicit empty string clears the stored secret.
     const secret: Record<string, any> = { ...((settings as any)?.secretSettings || {}) };
-    if (body.qdrantApiKey) secret.qdrantApiKey = body.qdrantApiKey;
-    if (body.pgUrl) secret.pgUrl = body.pgUrl;
-    if (body.pineconeApiKey) secret.pineconeApiKey = body.pineconeApiKey;
+    if (body.qdrantApiKey !== undefined) secret.qdrantApiKey = body.qdrantApiKey;
+    if (body.pgUrl !== undefined) secret.pgUrl = body.pgUrl;
+    if (body.pineconeApiKey !== undefined) secret.pineconeApiKey = body.pineconeApiKey;
 
     await this._aiSettingsService.upsertSystemSettings({
       ragSettings: rag,
