@@ -277,7 +277,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[13px] text-newTableText mb-5">
@@ -323,7 +323,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[12px] text-textColor/50 mb-4">
@@ -409,7 +409,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('formats')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <div className="flex items-center gap-2 mb-5">
