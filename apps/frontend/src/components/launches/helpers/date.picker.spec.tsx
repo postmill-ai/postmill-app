@@ -45,7 +45,7 @@ describe('DatePicker (composer/calendar date editor)', () => {
   it('opens the Mantine date/time popover without a provider crash', () => {
     const onChange = vi.fn();
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={onChange} />
+      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={onChange} />
     );
 
     const trigger = view.container.querySelector('.cursor-pointer')!;
@@ -59,7 +59,7 @@ describe('DatePicker (composer/calendar date editor)', () => {
 
   it('uses the shared month-first date and US time display by default', () => {
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />,
+      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={vi.fn()} />,
     );
 
     expect(view.getByText('Aug 28, 2026 03:36 PM')).toBeTruthy();
@@ -69,7 +69,7 @@ describe('DatePicker (composer/calendar date editor)', () => {
     const onClear = vi.fn();
     const view = render(
       <DatePicker
-        date={dayjs('2026-08-28T15:36:00Z')}
+        date={dayjs('2026-08-28T15:36:00')}
         onChange={vi.fn()}
         onClear={onClear}
         showTime={false}
