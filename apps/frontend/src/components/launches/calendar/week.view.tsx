@@ -28,10 +28,13 @@ export const WeekView = () => {
     const currentLanguage = resolvedLanguage || 'en';
     dayjs.locale(currentLanguage);
 
+    // Step through calendar dates in UTC (no DST there), then turn each date
+    // into midnight in the user's timezone. Adding days to a zoned dayjs keeps
+    // the old UTC offset, so across a DST change a day repeats or goes missing.
     const days = [];
-    const weekStart = newDayjs(startDate);
+    const weekStart = dayjs.utc(startDate);
     for (let i = 0; i < 7; i++) {
-      const day = weekStart.add(i, 'day');
+      const day = newDayjs(weekStart.add(i, 'day').format('YYYY-MM-DD'));
       days.push({
         name: day.format('dddd'),
         day: day.format('L'),
