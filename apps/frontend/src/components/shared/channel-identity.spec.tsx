@@ -1,12 +1,16 @@
 import React from 'react';
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import {
   ChannelIdentity,
   formatChannelCompactLabel,
 } from './channel-identity';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string) => fallback ?? key,
+}));
 
 describe('ChannelIdentity', () => {
   it('renders the platform before the account name', () => {
