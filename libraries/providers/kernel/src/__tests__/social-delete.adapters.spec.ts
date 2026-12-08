@@ -180,7 +180,7 @@ describe('social deletePost REST adapters', () => {
   });
 
   it.each([
-    'facebook', 'threads', 'pinterest', 'gmb', 'tumblr', 'reddit', 'discord',
+    'facebook', 'threads', 'pinterest', 'gmb', 'tumblr', 'reddit',
     'wordpress', 'pixelfed', 'peertube', 'lemmy', 'vk', 'mastodon', 'misskey', 'linkedin',
   ])('%s treats not found as already deleted', async (name) => {
     const provider = providers()[name as keyof ReturnType<typeof providers>] as any;
@@ -232,8 +232,11 @@ describe('social deletePost REST adapters', () => {
 
   it('maps Discord Unknown Message (code 10008) to already_deleted', async () => {
     const provider = new DiscordProvider() as any;
-    provider.fetch = vi.fn().mockResolvedValue(
-      new Response('{"message": "Unknown Message", "code": 10008}', { status: 404 })
+    provider.fetch = vi.fn().mockRejectedValue(
+      Object.assign(new Error('Unknown Message'), {
+        status: 404,
+        json: '{"message": "Unknown Message", "code": 10008}',
+      })
     );
 
     const result = await provider.deletePost(
@@ -245,6 +248,26 @@ describe('social deletePost REST adapters', () => {
     );
 
     expect(result).toEqual({ status: 'already_deleted' });
+  });
+
+  it('does not treat a bare Discord 404 as already_deleted', async () => {
+    const provider = new DiscordProvider() as any;
+    provider.fetch = vi.fn().mockRejectedValue(
+      Object.assign(new Error('Not Found'), {
+        status: 404,
+        json: '{"message": "Not Found", "code": 0}',
+      })
+    );
+
+    await expect(
+      provider.deletePost(
+        'account',
+        'token',
+        details({ releaseURL: 'https://discord.com/channels/G1/C1/release-1' }),
+        integration,
+        credentials
+      )
+    ).rejects.toThrow('Not Found');
   });
 
   it('maps Telegram message to delete not found to already_deleted', async () => {
