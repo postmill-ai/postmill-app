@@ -4263,6 +4263,7 @@
   "webhook_date_format": "D MMM YYYY",
   "label_secret_hmac": "Sekret (klucz HMAC)",
   "approved_app_date_format": "D MMM YYYY",
+  "are_you_sure_revoke_access": "Czy na pewno chcesz odebrać dostęp dla {{name}}?",
   "import_failed_with_message": "Import nie powiódł się: {{message}}",
   "api_key_date_format": "D MMM YYYY",
   "notification_full_date_format": "D MMM YYYY, HH:mm",
