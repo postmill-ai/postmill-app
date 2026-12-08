@@ -3972,6 +3972,8 @@
   "peer_number": "Par {{n}}",
   "peer_selected_count": " · {{count}} selecionado(s)",
   "brand_colors_enforced": "Cores da marca aplicadas",
+  "color_palette": "Cores da marca",
+  "brand_enforcement_description_v2": "Quando ativado, você receberá um aviso gentil antes de salvar um design que use cores ou fontes fora da sua marca.",
   "hex_color": "Cor hexadecimal",
   "pick_color_from_screen": "Selecionar cor da tela",
   "brand_locked": "Marca (bloqueada)",

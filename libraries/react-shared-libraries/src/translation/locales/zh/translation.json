@@ -3972,6 +3972,8 @@
   "peer_number": "协作者 {{n}}",
   "peer_selected_count": " · 已选 {{count}} 个",
   "brand_colors_enforced": "已强制使用品牌颜色",
+  "color_palette": "品牌颜色",
+  "brand_enforcement_description_v2": "开启后，保存使用品牌外颜色或字体的设计前，你会收到温和的提醒。",
   "hex_color": "十六进制颜色",
   "pick_color_from_screen": "从屏幕取色",
   "brand_locked": "品牌（已锁定）",

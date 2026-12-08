@@ -3985,6 +3985,8 @@
   "peer_number": "Rekan {{n}}",
   "peer_selected_count": " · {{count}} dipilih",
   "brand_colors_enforced": "Warna brand diwajibkan",
+  "color_palette": "Warna brand Anda",
+  "brand_enforcement_description_v2": "Jika aktif, Anda akan mendapat pemberitahuan sebelum menyimpan desain yang menggunakan warna atau font di luar brand Anda.",
   "hex_color": "Warna hex",
   "pick_color_from_screen": "Ambil warna dari layar",
   "brand_locked": "Brand (terkunci)",
