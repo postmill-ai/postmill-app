@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "delay_hours_value_one": "{{count}} hora",
+  "delay_hours_value_other": "{{count}} horas",
+  "delay_minutes_value_one": "{{count}} minuto",
+  "delay_minutes_value_other": "{{count}} minutos",
+  "delay_after": "{{label}} después",
+  "right_after": "Justo después",
+  "custom_delay_option": "Personalizado…",
+  "custom_delay_invalid": "Introduce un número entero mayor que 0.",
+  "custom_delay_maximum": "El retraso máximo es de 24 horas (1440 minutos).",
+  "custom_delay_label": "Retraso personalizado",
+  "delay_unit": "Unidad de retraso",
+  "hours": "Horas",
+  "custom_delay_limit_hint": "Hasta 24 horas (1440 minutos).",
+  "set_delay": "Establecer retraso",
+  "comment_estimated_post_time": "Se publica alrededor de las {{time}}, {{delay}} después de la publicación",
+  "comments_not_posted_to_platforms": "No se publica en {{platforms}}: estas plataformas no aceptan comentarios de Postmill"
 }

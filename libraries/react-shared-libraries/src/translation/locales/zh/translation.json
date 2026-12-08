@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "提交就绪检查报告了问题。请重试；如果问题反复出现，请联系管理员检查后台任务系统。",
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
-  "sell_status_unknown": "未知状态"
+  "sell_status_unknown": "未知状态",
+  "delay_hours_value_one": "{{count}} 小时",
+  "delay_hours_value_other": "{{count}} 小时",
+  "delay_minutes_value_one": "{{count}} 分钟",
+  "delay_minutes_value_other": "{{count}} 分钟",
+  "delay_after": "{{label}}后",
+  "right_after": "紧接着",
+  "custom_delay_option": "自定义…",
+  "custom_delay_invalid": "请输入大于 0 的整数。",
+  "custom_delay_maximum": "最长延迟为 24 小时（1440 分钟）。",
+  "custom_delay_label": "自定义延迟",
+  "delay_unit": "延迟单位",
+  "hours": "小时",
+  "custom_delay_limit_hint": "最长 24 小时（1440 分钟）。",
+  "set_delay": "设置延迟",
+  "comment_estimated_post_time": "将在帖子发布后 {{delay}}，约 {{time}} 发布",
+  "comments_not_posted_to_platforms": "不会发布到 {{platforms}}：这些平台不接受来自 Postmill 的评论"
 }

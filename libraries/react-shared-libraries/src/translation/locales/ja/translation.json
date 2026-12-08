@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "delay_hours_value_one": "{{count}}時間",
+  "delay_hours_value_other": "{{count}}時間",
+  "delay_minutes_value_one": "{{count}}分",
+  "delay_minutes_value_other": "{{count}}分",
+  "delay_after": "{{label}}後",
+  "right_after": "すぐ後",
+  "custom_delay_option": "カスタム…",
+  "custom_delay_invalid": "0より大きい整数を入力してください。",
+  "custom_delay_maximum": "遅延の上限は24時間（1440分）です。",
+  "custom_delay_label": "カスタム遅延",
+  "delay_unit": "遅延の単位",
+  "hours": "時間",
+  "custom_delay_limit_hint": "最大24時間（1440分）まで。",
+  "set_delay": "遅延を設定",
+  "comment_estimated_post_time": "投稿の{{delay}}後に、{{time}}頃投稿されます",
+  "comments_not_posted_to_platforms": "{{platforms}}には投稿されません: これらのプラットフォームはPostmillからのコメントを受け付けません"
 }

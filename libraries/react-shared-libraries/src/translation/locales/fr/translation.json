@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "delay_hours_value_one": "{{count}} heure",
+  "delay_hours_value_other": "{{count}} heures",
+  "delay_minutes_value_one": "{{count}} minute",
+  "delay_minutes_value_other": "{{count}} minutes",
+  "delay_after": "{{label}} après",
+  "right_after": "Juste après",
+  "custom_delay_option": "Personnalisé…",
+  "custom_delay_invalid": "Saisissez un nombre entier supérieur à 0.",
+  "custom_delay_maximum": "Le délai maximal est de 24 heures (1440 minutes).",
+  "custom_delay_label": "Délai personnalisé",
+  "delay_unit": "Unité de délai",
+  "hours": "Heures",
+  "custom_delay_limit_hint": "Jusqu'à 24 heures (1440 minutes).",
+  "set_delay": "Définir le délai",
+  "comment_estimated_post_time": "Publication vers {{time}}, {{delay}} après la publication",
+  "comments_not_posted_to_platforms": "Non publié sur {{platforms}} : ces plateformes n'acceptent pas les commentaires de Postmill"
 }

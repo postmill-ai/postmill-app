@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "delay_hours_value_one": "{{count}} saat",
+  "delay_hours_value_other": "{{count}} saat",
+  "delay_minutes_value_one": "{{count}} dk",
+  "delay_minutes_value_other": "{{count}} dk",
+  "delay_after": "{{label}} sonra",
+  "right_after": "Hemen sonra",
+  "custom_delay_option": "Özel…",
+  "custom_delay_invalid": "0'dan büyük bir tam sayı girin.",
+  "custom_delay_maximum": "Maksimum gecikme 24 saattir (1440 dakika).",
+  "custom_delay_label": "Özel gecikme",
+  "delay_unit": "Gecikme birimi",
+  "hours": "Saat",
+  "custom_delay_limit_hint": "24 saate kadar (1440 dakika).",
+  "set_delay": "Gecikmeyi ayarla",
+  "comment_estimated_post_time": "Gönderiden {{delay}} sonra, yaklaşık {{time}} civarında yayınlanır",
+  "comments_not_posted_to_platforms": "{{platforms}} üzerinde yayınlanmaz: bu platformlar Postmill'den yorum kabul etmez"
 }

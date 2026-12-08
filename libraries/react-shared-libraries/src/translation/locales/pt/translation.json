@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "delay_hours_value_one": "{{count}} hora",
+  "delay_hours_value_other": "{{count}} horas",
+  "delay_minutes_value_one": "{{count}} minuto",
+  "delay_minutes_value_other": "{{count}} minutos",
+  "delay_after": "{{label}} depois",
+  "right_after": "Logo depois",
+  "custom_delay_option": "Personalizado…",
+  "custom_delay_invalid": "Introduza um número inteiro maior que 0.",
+  "custom_delay_maximum": "O atraso máximo é de 24 horas (1440 minutos).",
+  "custom_delay_label": "Atraso personalizado",
+  "delay_unit": "Unidade de atraso",
+  "hours": "Horas",
+  "custom_delay_limit_hint": "Até 24 horas (1440 minutos).",
+  "set_delay": "Definir atraso",
+  "comment_estimated_post_time": "Publicado por volta das {{time}}, {{delay}} após a publicação",
+  "comments_not_posted_to_platforms": "Não publicado em {{platforms}}: estas plataformas não aceitam comentários do Postmill"
 }
