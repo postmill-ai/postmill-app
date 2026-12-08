@@ -184,7 +184,7 @@ const CalendarColumn: FC<{
                           resolve('schedule');
                         }}
                       >
-                        {t('reschedule_post', 'Reschedule the post')}
+                        {t('reschedule_post', 'Reschedule post')}
                       </Button>
                     </div>
                   </div>
