@@ -5185,7 +5185,6 @@
   "designer_ai_outpaint_desc": "Amplía la imagen seleccionada o toda la página más allá de sus límites actuales.",
   "designer_focal_preview": "Vista previa del punto focal",
   "designer_focal_cover_hint": "El punto focal se aplica cuando la imagen se recorta (Cover).",
-  "designer_focal_explicit_crop_hint": "Restablece el recorte explícito de abajo para ajustar el punto focal.",
   "designer_focal_quick_positions": "Posiciones focales rápidas",
   "designer_focal_quick_position": "Establecer punto focal: {{x}} %, {{y}} %",
   "designer_focal_x_percent": "X focal (%)",
