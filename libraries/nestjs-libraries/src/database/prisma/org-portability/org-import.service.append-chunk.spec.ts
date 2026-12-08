@@ -45,6 +45,7 @@ describe('OrgImportService.appendChunk', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
     const bytes = Buffer.alloc(8 * 1024 * 1024);
 

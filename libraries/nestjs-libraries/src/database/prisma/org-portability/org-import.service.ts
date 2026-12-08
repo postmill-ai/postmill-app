@@ -22,6 +22,7 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { assertSupportedDesignerDocVersion } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.version';
 import { rewriteDocFileRefs, type FileRefRemap } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
@@ -106,6 +107,17 @@ interface MemberInvite {
   roleId: string;
 }
 
+interface SkippedInvite {
+  email: string;
+  roleId: string;
+  reason: string;
+}
+
+interface InvitationReport {
+  sent: number;
+  skipped: SkippedInvite[];
+}
+
 interface ImportMaps {
   organizationId: string;
   defaultLocalProviderId: string | null;
@@ -134,6 +146,7 @@ export class OrgImportService {
     private readonly _encryption: EncryptionService,
     private readonly _designerDoc: DesignerDocService,
     private readonly _organizations: OrganizationService,
+    private readonly _roles: RolesService,
     private readonly _audit: AuditService,
   ) {}
 
@@ -405,8 +418,6 @@ export class OrgImportService {
         return {
           invites,
           videoFileIds: maps.videoFileIds,
-          ownerId: maps.ownerId,
-          ownerEmail: maps.ownerEmail,
         };
       });
       committed = true;
@@ -419,9 +430,29 @@ export class OrgImportService {
         resourceId: jobId,
         metadata: { counts: (job.progress as any)?.counts || {} },
       }).catch((error) => this._logger.warn(`Import audit failed for ${jobId}: ${safeError(error)}`));
-      // Invitations are issued as the destination owner so the import can restore
-      // roles up to the owner ceiling, even when an admin ran the import.
-      await this._sendInvitations(job.organizationId, result.ownerId, result.ownerEmail, result.invites);
+      // Invitations are issued as the importing user, so an admin-run import cannot
+      // grant a role beyond the admin's own assignment ceiling. The destination
+      // owner remains the authorship fallback above, not the invitation actor.
+      const invitations = await this._sendInvitations(job.organizationId, job.ownerId, result.invites);
+      if (result.invites.length) {
+        const completedJob = await this._repository.getJob(jobId);
+        if (completedJob) {
+          await this._repository.updateProgress(jobId, {
+            ...((completedJob.progress as any) || {}),
+            invitations,
+          }).catch((error) => this._logger.warn(`Import invitation report failed for ${jobId}: ${safeError(error)}`));
+        }
+        if (invitations.skipped.length) {
+          await this._audit.record({
+            orgId: job.organizationId,
+            userId: job.ownerId,
+            action: 'org.import.invitations-skipped',
+            resource: 'OrgPortabilityJob',
+            resourceId: jobId,
+            metadata: { sent: invitations.sent, skipped: invitations.skipped },
+          }).catch((error) => this._logger.warn(`Import invitation audit failed for ${jobId}: ${safeError(error)}`));
+        }
+      }
       await this._regenerateThumbnails(jobId, job.organizationId, result.videoFileIds);
     } catch (error) {
       if (!committed) {
@@ -914,21 +945,39 @@ export class OrgImportService {
   private async _sendInvitations(
     orgId: string,
     actorId: string,
-    actorEmail: string,
     invites: MemberInvite[],
-  ): Promise<void> {
-    const actor = { id: actorId, email: actorEmail, isSuperAdmin: false } as User;
+  ): Promise<InvitationReport> {
+    const actor = { id: actorId, isSuperAdmin: false } as User;
+    const report: InvitationReport = { sent: 0, skipped: [] };
     for (const invite of invites) {
+      try {
+        // The importer's own role ceiling applies exactly as it does to a normal
+        // team invite. An archive role above that ceiling is skipped and reported
+        // for the owner instead of being issued with the importer's authority.
+        await this._roles.assertCanAssignRole(orgId, actor, invite.roleId);
+      } catch (error) {
+        report.skipped.push({
+          email: invite.email,
+          roleId: invite.roleId,
+          reason: `Role is not assignable by the importer: ${safeError(error)}`,
+        });
+        continue;
+      }
       try {
         await this._organizations.inviteTeamMember(orgId, actor, {
           email: invite.email,
           roleId: invite.roleId,
           sendEmail: true,
         });
+        report.sent++;
       } catch (error) {
-        this._logger.warn(`Imported member invitation failed: ${safeError(error)}`);
+        report.skipped.push({ email: invite.email, roleId: invite.roleId, reason: safeError(error) });
       }
     }
+    if (report.skipped.length) {
+      this._logger.warn(`Organization import skipped ${report.skipped.length} of ${invites.length} invitations.`);
+    }
+    return report;
   }
 
   private async _regenerateThumbnails(jobId: string, orgId: string, fileIds: string[]): Promise<void> {

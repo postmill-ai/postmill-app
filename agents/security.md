@@ -375,9 +375,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   one transaction; staged paths are recorded for retry cleanup. Imported integrations/providers/
   automation are disabled, missing File rows are skipped with their references nulled, missing font
   entries are removed, thumbnails regenerate, and source bucket paths are never retained. Existing
-  destination users are never auto-joined: active members receive the standard team invite flow,
-  disabled memberships are skipped, and historical authorship falls back to the destination
-  organization owner (not the importing admin).
+  destination users are never auto-joined: active members receive the standard team invite flow
+  issued as the importing owner/admin, disabled memberships are skipped, and historical authorship
+  falls back to the destination organization owner (not the importing admin). An archive role above
+  the importer's own assignment ceiling is not invited; it is listed as a skipped invitation in the
+  job result and audit metadata so the owner can send it.
 
 ## Checklist
 
