@@ -250,12 +250,13 @@ describe('TextFormatPanel auto-fit controls', () => {
     editor.setAttribute('data-text-editor-id', 'copy');
     editor.setAttribute('contenteditable', 'true');
     editor.tabIndex = 0;
-    // What Enter inside the contenteditable produces in Chrome: one div per
-    // line, and the commit serializer appends a '\n' after each div.
-    editor.innerHTML = '<div>ab</div><div>cd</div><div>ef</div>';
+    // What Enter inside the contenteditable produces in Chrome: a div starts
+    // the rest of the line, and the commit serializer puts the block's '\n'
+    // before its content.
+    editor.innerHTML = 'ab<div>cd</div><div>ef</div>';
     document.body.appendChild(editor);
     editor.focus();
-    const ef = editor.querySelectorAll('div')[2].firstChild as Text;
+    const ef = editor.querySelectorAll('div')[1].firstChild as Text;
     const range = document.createRange();
     range.setStart(ef, 0);
     range.setEnd(ef, 2);
@@ -322,12 +323,12 @@ describe('TextFormatPanel auto-fit controls', () => {
     editor.setAttribute('data-text-editor-id', 'copy');
     editor.setAttribute('contenteditable', 'true');
     editor.tabIndex = 0;
-    // Chrome split the line on Enter; the serializer appends a '\n' after
-    // each div, so the editor reads 'ab\ncd\n' while the store is 'abcd'.
-    editor.innerHTML = '<div>ab</div><div>cd</div>';
+    // Chrome split the line on Enter; the serializer puts the block's '\n'
+    // before 'cd', so the editor reads 'ab\ncd' while the store is 'abcd'.
+    editor.innerHTML = 'ab<div>cd</div>';
     document.body.appendChild(editor);
     editor.focus();
-    const cd = editor.querySelectorAll('div')[1].firstChild as Text;
+    const cd = editor.querySelector('div')!.firstChild as Text;
     const range = document.createRange();
     range.setStart(cd, 0);
     range.setEnd(cd, 2);

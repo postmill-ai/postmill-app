@@ -464,8 +464,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   are coalesced into the final run with a formatting-simplification warning so text is not lost.
   Enter-to-edit prevents the key's default action so selection/focus cannot replace the text with a newline.
 - **Selection offsets live in serialized text space.** Offsets the Text panel measures inside the
-  contenteditable editor count every text node character, one per `<br>`, and the trailing `'\n'`
-  a `div`/`p` block contributes when its content does not already end in one — exactly the text
+  contenteditable editor count every text node character, one per `<br>`, and one `'\n'` before a
+  `div`/`p` block's content when something precedes it on the same line — exactly the text
   `serializeNode` commits, because `applyStyleToRuns` slices run text in that space. The counting
   rule is shared in `text-serialization.ts` so offsets and the commit serializer cannot drift.
   Measuring with `Range.toString()` instead skips `<br>`s and block newlines and styles the wrong

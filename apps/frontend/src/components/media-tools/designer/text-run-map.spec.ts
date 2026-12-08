@@ -49,14 +49,14 @@ describe('domToStoreOffset', () => {
   });
 
   it('aligns a typed div-block line using the shared serialized text', () => {
-    // Chrome inserts one <div> per line on Enter. The serializer (and the
-    // panel/overlay offset helpers) append a '\n' after each block, so the
-    // DOM text is 'ab\ncd\n' even though the store still reads 'ab\ncd'
-    // until blur. Counting only text nodes made the DOM text 'abcd' and
-    // shifted the selection by the missing block newlines.
+    // Chrome wraps the rest of the line in one <div> on Enter, starting from
+    // the editor's bare text. The serializer (and the panel/overlay offset
+    // helpers) put the block's newline before its content, so the DOM text is
+    // 'ab\ncd'. Counting only text nodes made the DOM text 'abcd' and shifted
+    // the selection by the missing block newline.
     const editor = document.createElement('div');
-    editor.innerHTML = '<div>ab</div><div>cd</div>';
-    expect(serializedContentText(editor)).toBe('ab\ncd\n');
+    editor.innerHTML = 'ab<div>cd</div>';
+    expect(serializedContentText(editor)).toBe('ab\ncd');
 
     const align = alignEditorTexts(serializedContentText(editor), 'ab\ncd');
     // Selecting 'cd' in the DOM is offsets [3, 5) in serialized space.
@@ -64,11 +64,11 @@ describe('domToStoreOffset', () => {
     expect(domToStoreOffset(align, 5)).toBe(5);
   });
 
-  it('ignores the final block newline when the typed line is uncommitted', () => {
+  it('aligns a typed line the store has not seen yet', () => {
     // The same Enter, but the store still reads 'abcd' (no newline) until
-    // blur. The DOM's trailing block newline must not break the suffix match.
+    // blur. The block newline must not break the suffix match.
     const editor = document.createElement('div');
-    editor.innerHTML = '<div>ab</div><div>cd</div>';
+    editor.innerHTML = 'ab<div>cd</div>';
     const align = alignEditorTexts(serializedContentText(editor), 'abcd');
     // 'cd' is [3, 5) in the DOM's serialized text and [2, 4) in the store.
     expect(domToStoreOffset(align, 3)).toBe(2);

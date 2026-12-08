@@ -15,7 +15,12 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { resolveTextEditTarget } from './symbol-edit';
 import { fittedFontSize } from './measure-text';
 import { boundedFontSize, fontSizeShortcutDelta } from './text-shortcuts';
-import { blockAddsTrailingNewline, serializedOffsetBefore, serializedTextLength } from './text-serialization';
+import {
+  blockNeedsLeadingNewline,
+  serializedNodeText,
+  serializedOffsetBefore,
+  serializedTextLength,
+} from './text-serialization';
 import { alignEditorTexts, storeToDomOffset } from './text-run-map';
 
 interface TextEditingProps {
@@ -207,34 +212,39 @@ const serializeNode = (
     if (color && color.length <= MAX_COLOR_LEN) nextInherited.fill = color;
   }
 
-  const runs: TextRun[] = [];
-  el.childNodes.forEach((child) => {
-    runs.push(...serializeNode(child, nextInherited));
-  });
-
-  const content = runs.map((run) => run.text).join('');
-  if (blockAddsTrailingNewline(tag, content)) {
-    runs.push({ text: '\n', ...inherited } as TextRun);
-  }
-
-  return runs;
+  return serializeChildren(el, nextInherited);
 };
+
+/** Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
+ * block from content that precedes it on the same line. Mirrors
+ * `blockNeedsLeadingNewline` in text-serialization.ts. */
+function serializeChildren(parent: Node, inherited: Partial<TextRun>): TextRun[] {
+  const runs: TextRun[] = [];
+  parent.childNodes.forEach((child) => {
+    const tag =
+      child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+    const last = runs[runs.length - 1];
+    if (blockNeedsLeadingNewline(tag, last?.text ?? '')) {
+      runs.push({ text: '\n', ...inherited } as TextRun);
+    }
+    runs.push(...serializeNode(child, inherited));
+  });
+  return runs;
+}
 
 const serializeHtml = (html: string, el: DesignerElement): TextRun[] => {
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
-  const runs: TextRun[] = [];
-  tmp.childNodes.forEach((child) => runs.push(...serializeNode(child, {})));
-  return mergeRuns(runs, el);
+  return mergeRuns(serializeChildren(tmp, {}), el);
 };
 
 /**
  * Serialized-text offsets of the current non-collapsed selection inside the
  * editor. Measured with the same counting rule as the Text panel (see
  * `text-serialization.ts`): text node characters, one per `<br>`, plus the
- * trailing newline a `div`/`p` block contributes — the text space the commit
- * serializer and the run slices use. An Inspector edit and this overlay must
- * address the same characters.
+ * `'\n'` that separates a `div`/`p` block from the content before it — the
+ * text space the commit serializer and the run slices use. An Inspector edit
+ * and this overlay must address the same characters.
  */
 const editorSelectionOffsets = (
   editor: HTMLElement
@@ -250,8 +260,8 @@ const editorSelectionOffsets = (
 };
 
 /** Range for serialized-text offsets inside the editor, or null when they
- * don't fit. A position on a `div`/`p` block's synthetic trailing newline has
- * no DOM node of its own, so it attaches just after the block's content. */
+ * don't fit. A block's leading separator has no DOM node of its own, so a
+ * position on it attaches to the block's start. */
 const offsetsToRange = (
   editor: HTMLElement,
   start: number,
@@ -266,8 +276,18 @@ const offsetsToRange = (
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     const children = Array.from((node as Element).childNodes);
     let before = 0;
+    let precedingText = '';
     for (let index = 0; index < children.length; index++) {
       const child = children[index];
+      const tag =
+        child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+      const separator = blockNeedsLeadingNewline(tag, precedingText) ? '\n' : '';
+      if (separator) {
+        // A separator has no DOM node of its own; attach it to the block start.
+        if (target <= before + separator.length) return { node, offset: index };
+        before += separator.length;
+        precedingText += separator;
+      }
       const length = serializedTextLength(child);
       if (target <= before + length) {
         const within = target - before;
@@ -277,10 +297,10 @@ const offsetsToRange = (
         }
         const inner = positionAt(child, within);
         if (inner) return inner;
-        // The rest of a block is its synthetic trailing newline.
         return { node, offset: index + 1 };
       }
       before += length;
+      precedingText += serializedNodeText(child);
     }
     return { node, offset: children.length };
   };

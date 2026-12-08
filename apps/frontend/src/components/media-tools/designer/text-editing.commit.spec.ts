@@ -186,6 +186,50 @@ describe('TextEditingOverlay Inspector edits', () => {
       ],
     });
   });
+
+  it('keeps a Chrome div line break when an Inspector edit styles its text', () => {
+    const flat = {
+      ...el,
+      text: 'abcd',
+      richText: undefined,
+    } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    // Pressing Enter after 'ab' wraps the rest of the line in a div.
+    editor.innerHTML = 'ab<div>cd</div>';
+    fireEvent.input(editor);
+    const styled = {
+      ...flat,
+      richText: [{ text: 'ab' }, { text: 'cd', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    // The break belongs between the lines, so the Inspector rewrite must not
+    // merge them; only the visually selected 'cd' picks up the weight.
+    expect(editor.innerHTML).toContain('ab<br>');
+    expect(editor.innerHTML).toContain('<span style="font-weight:700">cd</span>');
+
+    fireEvent.blur(editor);
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd',
+      richText: [{ text: 'ab\n' }, { text: 'cd', fontWeight: 700 }],
+    });
+  });
 });
 
 describe('TextEditingOverlay font-size shortcuts', () => {

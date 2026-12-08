@@ -11,7 +11,7 @@
  * Both texts are compared in serialized-text space — see
  * `text-serialization.ts`, the single counting rule the panel, the overlay and
  * the commit serializer share (text node characters, one per `<br>`, and the
- * trailing newline a `div`/`p` block contributes).
+ * `'\n'` that separates a `div`/`p` block from the content before it).
  *
  * The alignment is the usual common-prefix/common-suffix split of the two
  * texts; offsets inside the divergent middle are clamped to its nearest edge
@@ -42,19 +42,13 @@ export const alignTexts = (domText: string, storeText: string): TextAlignment =>
   return { prefix, domSuffix: domText.length - suffix, storeSuffix: storeText.length - suffix };
 };
 
-const withoutTrailingNewline = (text: string): string =>
-  text.endsWith('\n') ? text.slice(0, -1) : text;
-
 /**
- * Alignment for the editor-vs-store comparison. A contenteditable that Chrome
- * has split into `div`/`p` blocks serializes with a trailing `'\n'` after the
- * last block (see `text-serialization.ts`), which the store has not seen until
- * the edit commits. Stripping one trailing newline from each side keeps that
- * synthetic break from breaking the common-suffix match, so a typed line
- * before the selection still maps onto the run text.
+ * Alignment for the editor-vs-store comparison. Both sides are already in the
+ * shared serialized-text space (see `text-serialization.ts`), so this is a
+ * plain alignment; the helper stays named for the editor/store call sites.
  */
 export const alignEditorTexts = (domText: string, storeText: string): TextAlignment =>
-  alignTexts(withoutTrailingNewline(domText), withoutTrailingNewline(storeText));
+  alignTexts(domText, storeText);
 
 /**
  * Map a DOM-text offset into store-text space (panel side: the measured
