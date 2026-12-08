@@ -6,8 +6,10 @@ const localeRoot = path.resolve(
   __dirname,
   '../../../../../libraries/react-shared-libraries/src/translation/locales',
 );
+const readCatalogText = (locale: string) =>
+  fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8');
 const readCatalog = (locale: string) => JSON.parse(
-  fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8'),
+  readCatalogText(locale),
 ) as Record<string, string>;
 
 const expectedEnglish = {
@@ -36,6 +38,21 @@ describe('shared setup and brand translation catalogs', () => {
           expect(catalog[key], `${locale} ${key} is translated`).not.toBe(englishValue);
         }
       }
+    }
+  });
+
+  // JSON.parse keeps the last duplicate key, so a merge that re-adds one of these
+  // keys to a catalog would still render, just with the wrong value. Scan the raw
+  // text instead so a duplicate added by an overlapping PR fails here.
+  it('has no duplicate top-level keys in any locale catalog', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const seen = new Set<string>();
+      const duplicates = new Set<string>();
+      for (const match of readCatalogText(locale).matchAll(/^ {2}"([^"]+)"\s*:/gm)) {
+        if (seen.has(match[1])) duplicates.add(match[1]);
+        seen.add(match[1]);
+      }
+      expect([...duplicates], `${locale} duplicate keys`).toEqual([]);
     }
   });
 });
