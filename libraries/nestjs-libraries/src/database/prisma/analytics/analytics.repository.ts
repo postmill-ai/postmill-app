@@ -192,6 +192,8 @@ export class AnalyticsRepository {
     return rows.map((r) => ({ integrationId: r.integrationId, date: r._max.date }));
   }
 
+  // createdAt is the last time the row was written (upsert update or batch
+  // recreate), bounded to recent metric dates so old weekly rollups cannot win.
   async getLastSyncedDates(
     orgId: string,
     integrationIds: string[],
@@ -519,6 +521,8 @@ export class AnalyticsRepository {
 
   // ── AnalyticsActivity extraction (D2): collection-sweep data access ──
 
+  // createdAt is intentionally refreshed on update so it tracks the last sync
+  // time, matching the batch recreate path in upsertChannelSnapshots.
   upsertChannelSnapshot(params: {
     organizationId: string;
     integrationId: string;

@@ -97,13 +97,22 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   }, [data]);
 
   const oldestSync = useMemo(() => {
-    const selected = (health || []).filter((item) =>
-      integrations.includes(item.integrationId)
+    // Only active channels that collect analytics; a channel without analytics
+    // support (or a paused/disabled one) never gets a sync time and would blank
+    // the whole org-level "Updated ..." line.
+    const synced = (health || [])
+      .filter(
+        (item) =>
+          integrations.includes(item.integrationId) &&
+          item.supportsAnalytics &&
+          !item.disabled &&
+          item.lastSyncedAt,
+      )
+      .map((item) => item.lastSyncedAt as string);
+    if (!synced.length) return null;
+    return synced.reduce((oldest, at) =>
+      dayjs(at).isBefore(dayjs(oldest)) ? at : oldest,
     );
-    if (!selected.length || selected.some((item) => !item.lastSyncedAt)) return null;
-    return selected.reduce((oldest, item) =>
-      dayjs(item.lastSyncedAt).isBefore(dayjs(oldest)) ? item.lastSyncedAt : oldest
-    , selected[0].lastSyncedAt);
   }, [health, integrations]);
 
   const series = useMemo(() => {

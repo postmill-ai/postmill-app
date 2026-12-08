@@ -133,8 +133,18 @@ describe('OverviewTab', () => {
     mockBarChart.mockClear();
     mockUseHealth.mockReturnValue({
       data: [
-        { integrationId: 'i1', lastSyncedAt: dayjs().subtract(5, 'hour').toISOString() },
-        { integrationId: 'i2', lastSyncedAt: dayjs().subtract(2, 'day').toISOString() },
+        {
+          integrationId: 'i1',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(5, 'hour').toISOString(),
+        },
+        {
+          integrationId: 'i2',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(2, 'day').toISOString(),
+        },
       ],
       isLoading: false,
     });
@@ -188,6 +198,43 @@ describe('OverviewTab', () => {
     expect(screen.getByText(
       'Numbers are collected once a day. Some platforms report results up to 48 hours late.'
     )).toBeTruthy();
+  });
+
+  it('ignores unsupported or unsynced channels when computing the oldest update', () => {
+    mockUseHealth.mockReturnValue({
+      data: [
+        {
+          integrationId: 'i1',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(5, 'hour').toISOString(),
+        },
+        {
+          integrationId: 'i2',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(2, 'day').toISOString(),
+        },
+        {
+          integrationId: 'i3',
+          supportsAnalytics: false,
+          disabled: false,
+          lastSyncedAt: null,
+        },
+      ],
+      isLoading: false,
+    });
+
+    render(
+      <OverviewTab
+        {...baseProps}
+        integrations={['i1', 'i2', 'i3']}
+        loading={false}
+        data={sampleData}
+      />
+    );
+
+    expect(screen.getByText('Updated 2 days ago')).toBeTruthy();
   });
 
   it('renders KPI cards from data', () => {

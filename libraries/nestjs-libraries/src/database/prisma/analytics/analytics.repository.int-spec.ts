@@ -60,6 +60,13 @@ describe('AnalyticsRepository synchronization times (integration)', () => {
         ],
       });
 
+      const oldRow = await prisma.analyticsSnapshot.findFirstOrThrow({
+        where: {
+          integrationId,
+          date: new Date('2024-01-03T00:00:00.000Z'),
+        },
+      });
+
       await repository.replaceRolledUpSnapshots(
         organizationId,
         new Date('2024-02-01T00:00:00.000Z'),
@@ -80,7 +87,7 @@ describe('AnalyticsRepository synchronization times (integration)', () => {
           date: new Date('2024-01-01T00:00:00.000Z'),
         },
       });
-      expect(weekly.createdAt).not.toEqual(recentSync);
+      expect(weekly.createdAt.getTime()).toBeGreaterThan(oldRow.createdAt.getTime());
       await expect(
         repository.getLastSyncedDates(
           organizationId,
