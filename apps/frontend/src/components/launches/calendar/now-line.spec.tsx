@@ -121,6 +121,23 @@ describe('calendar now line', () => {
     );
   });
 
+  it('shows the now line when the local date differs from the UTC date', () => {
+    // New York: 21:30 on the 16th — already the 17th in UTC.
+    vi.setSystemTime(new Date('2026-11-17T02:30:00.000Z'));
+    startDate = '2026-11-16';
+    render(<DayView />);
+
+    const line = screen.getByTestId('now-line');
+    const cell = line.parentElement?.querySelector(
+      '[data-testid="calendar-cell"]'
+    );
+    expect(cell?.getAttribute('data-hour')).toBe(
+      String(dayjs('2026-11-17T02:00:00.000Z').hour())
+    );
+    expect(cell?.getAttribute('data-minute')).toBe('0');
+    expect(line.style.top).toBe('50%');
+  });
+
   it('does not render on a different visible week', () => {
     startDate = '2026-11-17';
     render(<WeekView />);

@@ -17,7 +17,10 @@ export const DayView = () => {
   // Day-view slots are minutes from UTC midnight (see `time` below), so the
   // now line must use the same reference to land in the right row.
   const nowUtc = now.utc();
-  const isToday = dayjs.utc(startDate).isSame(nowUtc, 'day');
+  // `startDate` is the user's local calendar date; compare it with `now` in the
+  // stored time zone so the line survives hours where the local and UTC dates
+  // differ (for example 21:30 in New York is already the next day in UTC).
+  const isToday = newDayjs(startDate).isSame(now, 'day');
   const currentHourStart = nowUtc
     .startOf('hour')
     .diff(nowUtc.startOf('day'), 'minute');
