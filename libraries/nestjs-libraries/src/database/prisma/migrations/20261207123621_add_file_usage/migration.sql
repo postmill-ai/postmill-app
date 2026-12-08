@@ -23,12 +23,6 @@ CREATE INDEX "FileUsageEvent_fileId_idx" ON "FileUsageEvent"("fileId");
 -- CreateIndex
 CREATE UNIQUE INDEX "FileUsageEvent_organizationId_actionId_key" ON "FileUsageEvent"("organizationId", "actionId");
 
--- CreateIndex
-CREATE INDEX "File_organizationId_lastUsedAt_idx" ON "File"("organizationId", "lastUsedAt");
-
--- CreateIndex
-CREATE INDEX "File_organizationId_usageCount_idx" ON "File"("organizationId", "usageCount");
-
 -- AddForeignKey
 ALTER TABLE "FileUsageEvent" ADD CONSTRAINT "FileUsageEvent_organizationId_fkey" FOREIGN KEY ("organizationId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

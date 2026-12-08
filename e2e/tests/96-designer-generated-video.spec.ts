@@ -911,6 +911,11 @@ class DesignerMocks {
         return;
       }
 
+      if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+        await json(route, { success: true, recorded: true });
+        return;
+      }
+
       if (pathname === '/files/folders' && method === 'GET') {
         await json(route, []);
         return;
