@@ -641,6 +641,7 @@ export class IntegrationService {
             ? 1
             : 3600
         );
+        await ioRedis.del(failureKey).catch(() => undefined);
         return loadAnalytics;
       } catch (e) {
         if (e instanceof RefreshToken) {

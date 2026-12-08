@@ -14,6 +14,7 @@ const redis = vi.hoisted(() => {
       store.set(key, value);
       return 'OK';
     }),
+    del: vi.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
   };
 });
 
@@ -312,6 +313,26 @@ describe('IntegrationService.checkAnalytics', () => {
     expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
     expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
     expect(analytics).not.toHaveBeenCalled();
+  });
+
+  it('clears the failure marker once a forced refresh succeeds', async () => {
+    const rows = [{ label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] }];
+    const analytics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce(rows);
+    const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' });
+    const { service } = build(analytics, refresh);
+    const org = { id: 'org-1' } as any;
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'provider unavailable'
+    );
+    await expect(service.checkAnalytics(org, 'i1', '30', true)).resolves.toEqual(
+      rows
+    );
+    await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
+    expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
   });
 });
 
