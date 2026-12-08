@@ -80,10 +80,10 @@ super-admin branch to the billing path.
 
 | Model | Key fields |
 |---|---|
-| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
+| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
-| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id, `type`, `provider`, `processedAt` — webhook idempotency ledger for every provider |
+| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt` — webhook idempotency ledger for every provider; upcoming reminders atomically claim their per-charge id before sending and release it on failure |
 | `Credits` | `organizationId`, `credits Int`, `type` — the only live credit dimension is **`video_export`**; a regression guard (`no-ai-credits.invariant.spec.ts`) fails the build if removed AI-credit types (`ai_images`, …) resurface in app source |
 
 ## Services

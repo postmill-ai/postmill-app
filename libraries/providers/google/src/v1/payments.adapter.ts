@@ -197,6 +197,9 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
     const expiresAt = item.expiryTime ? new Date(item.expiryTime) : null;
     const autoRenew = item.autoRenewingPlan?.autoRenewEnabled !== false;
     const status = this._toStatus(purchase.subscriptionState);
+    const priceChange = item.autoRenewingPlan?.priceChangeDetails;
+    const nextPrice = priceChange?.priceChangeState === 'CONFIRMED' ? priceChange.newPrice : null;
+    const nextUnits = nextPrice?.units == null ? null : Number(nextPrice.units);
     return {
       tier: plan.tier,
       period: plan.period,
@@ -207,6 +210,16 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       cancelAt: !autoRenew || purchase.subscriptionState === 'SUBSCRIPTION_STATE_CANCELED' ? expiresAt : null,
       pendingTier: null,
       expiresAt,
+      trialEndsAt: null,
+      currentPeriodEnd: expiresAt,
+      ...(nextUnits !== null && Number.isFinite(nextUnits)
+        ? {
+            upcomingAmountCents: Math.round(nextUnits * 100 + (nextPrice?.nanos || 0) / 10_000_000),
+          }
+        : {}),
+      ...(nextPrice?.currencyCode
+        ? { upcomingCurrency: nextPrice.currencyCode.toLowerCase() }
+        : {}),
     };
   }
 

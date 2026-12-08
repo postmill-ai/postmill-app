@@ -91,9 +91,38 @@ describe('verifyPurchase', () => {
           cancelAt: null,
           pendingTier: null,
           expiresAt: new Date('2030-01-01T00:00:00Z'),
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2030-01-01T00:00:00Z'),
         },
       },
     ]);
+  });
+
+  it('maps a scheduled Play price change to the upcoming normalized charge', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.team.yearly',
+            expiryTime: '2030-01-15T00:00:00Z',
+            autoRenewingPlan: {
+              autoRenewEnabled: true,
+              priceChangeDetails: {
+                priceChangeState: 'CONFIRMED',
+                newPrice: { currencyCode: 'USD', units: '49', nanos: 500000000 },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({
+      state: {
+        currentPeriodEnd: new Date('2030-01-15T00:00:00Z'),
+        upcomingAmountCents: 4950,
+        upcomingCurrency: 'usd',
+      },
+    });
   });
 
   it('does not re-acknowledge, and rejects a missing or foreign account id (the app must tag the purchase)', async () => {

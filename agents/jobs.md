@@ -55,6 +55,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `retention-purge` | `TZ=UTC 30 3 * * *` | — | Data-retention purge. |
 | `org-portability-expiry` | `17 * * * *` (hourly) | — | Marks expired organization-portability jobs `expired` (`OrgPortabilityRepository.expireJobs`), clears their temporary archive keys and removes their private spool archives (`OrgPortabilityService.purgeExpired`). `ready`/`completed`/`failed` jobs expire at `expiresAt`; active `uploading`/`validating`/`pending`/`processing` jobs are kept past it until they have also been idle (no `updatedAt` bump) for a full 24h TTL, so a running job never loses its archive mid-run while a stuck one is still reaped. A completed export's `expiresAt` restarts at completion + 24h. |
 | `payments-expire-canceled` | `TZ=UTC 15 3 * * *` | — | Tears down subscriptions whose `cancelAt` passed (+1 day) for payment providers without period-end cancel (Stripe and manual rows are excluded at the query), then counts Stripe rows past `cancelAt` with no teardown webhook and warns with sample ids (observability only). Returns `{checked, tornDown, failed, staleStripe}`. `PaymentsService.expireCanceledSubscriptions`. |
+| `payments-renewal-reminders` | `TZ=UTC 45 3 * * *` | — | Reconciles missing/elapsed PayPal, Apple, and Google billing schedules, then sends owner-only trial reminders within 3 days and annual renewal reminders within 7 days after refreshing live provider state. Stripe uses `trial_will_end`/`invoice.upcoming` webhooks. Per-charge `PaymentEvent` claims suppress duplicates across retries; returns `{checked, synced, reminded, failed}`. `PaymentsService.sendUpcomingReminders`. |
 
 ### Event-triggered functions
 
@@ -130,7 +131,7 @@ Backed by Prisma model `InngestFunctionRun` (schema.prisma ~L1938): one row per 
 Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 `inngestRunRepository.getAllLatest()`) for `/health`. Used by: `analytics-collection`,
 `comments-collection`, `media-jobs-poll`, `missing-post-finder`, `campaign-tag-purge`,
-`retention-purge`, `payments-expire-canceled`.
+`retention-purge`, `payments-expire-canceled`, `payments-renewal-reminders`.
 
 ## 4. Recipe: add a new function (5 steps)
 
