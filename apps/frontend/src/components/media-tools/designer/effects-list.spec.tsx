@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import React from 'react';
 import { EffectsList } from './panels/effects-list';
 import { createDesignerStore, type DesignerElement } from './designer.store';
@@ -25,6 +25,23 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
 vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
 
 afterEach(cleanup);
+
+// The colour swatch records recents through the unqualified global, which the
+// Vitest jsdom environment does not provide reliably (KAN-291, PR #738).
+beforeEach(() => {
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+    clear: () => {},
+    key: () => null,
+    length: 0,
+  } as unknown as Storage);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const withStyles = (styles: DesignerElement['styles']) => {
   const store = createDesignerStore();
@@ -185,6 +202,43 @@ describe('EffectsList gradient history', () => {
 
     store.getState().undo();
     expect(gradientStops(store)).toHaveLength(2);
+  });
+
+  it('records one entry when the gradient type changes, and Undo restores it', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('Radial'));
+
+    expect(current(store).styles?.[0].gradient?.type).toBe('radial');
+    expect(store.getState().history.length).toBe(before + 1);
+
+    store.getState().undo();
+    expect(current(store).styles?.[0].gradient?.type).toBe('linear');
+  });
+
+  it('records one entry when a gradient stop colour changes, and Undo restores it', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('#112233'));
+    const hex = screen.getByLabelText('Hex color');
+    fireEvent.change(hex, { target: { value: '#00FF00' } });
+    fireEvent.blur(hex);
+
+    expect(gradientStops(store)?.[0].color).toBe('#00FF00');
+    expect(store.getState().history.length).toBe(before + 1);
+
+    store.getState().undo();
+    expect(gradientStops(store)?.[0].color).toBe('#112233');
   });
 
   it('records one entry for a drag, not one per pointer move', () => {

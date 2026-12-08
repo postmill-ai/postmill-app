@@ -50,7 +50,7 @@ export const gradientCss = (g: DesignerGradient): string => {
 export const GradientEditor: FC<{
   value?: DesignerGradient;
   onChange: (next: DesignerGradient) => void;
-  /** Called once when a drag ends, for a single history entry. */
+  /** Called once when a change ends, for a single history entry. */
   onCommit?: () => void;
   brandColors?: string[];
   brandEnforcement?: boolean;
@@ -70,8 +70,14 @@ export const GradientEditor: FC<{
     [gradient, onChange]
   );
 
-  const setStop = (index: number, next: Partial<(typeof stops)[number]>) =>
+  const setStop = (
+    index: number,
+    next: Partial<(typeof stops)[number]>,
+    commit = false
+  ) => {
     patch({ stops: stops.map((s, i) => (i === index ? { ...s, ...next } : s)) });
+    if (commit) onCommit?.();
+  };
 
   const addStop = () => {
     // New stop in the widest gap, coloured by interpolating its neighbours —
@@ -156,7 +162,10 @@ export const GradientEditor: FC<{
             { value: 'linear', label: t('designer_linear', 'Linear') },
             { value: 'radial', label: t('designer_radial', 'Radial') },
           ]}
-          onChange={(v) => patch({ type: v as 'linear' | 'radial' })}
+          onChange={(v) => {
+            patch({ type: v as 'linear' | 'radial' });
+            onCommit?.();
+          }}
         />
         <button
           type="button"
@@ -174,7 +183,7 @@ export const GradientEditor: FC<{
               <ColorSwatch
                 label={t('designer_gradient_stop', 'Gradient stop {{n}}', { n: i + 1 })}
                 value={stop.color}
-                onChange={(hex) => setStop(i, { color: hex })}
+                onChange={(hex) => setStop(i, { color: hex }, true)}
                 brandColors={brandColors}
                 brandEnforcement={brandEnforcement}
               />
