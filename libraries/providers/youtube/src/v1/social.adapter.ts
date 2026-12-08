@@ -21,16 +21,18 @@ import {
 } from '@postmill-ai/provider-kernel';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
-import {
-  FetchImplementation,
-  GaxiosResponse,
-} from 'gaxios/build/src/common';
+import type { GaxiosOptions, GaxiosResponse } from 'gaxios';
 import Schema$Video = youtube_v3.Schema$Video;
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+
+// gaxios does not export `FetchImplementation` from its package root and the
+// deep `gaxios/build/src/common` path no longer exists in gaxios 7.x, so derive
+// the type from the publicly exported `GaxiosOptions`.
+type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 
 let _clientAndYoutube: {
   client: OAuth2Client;
