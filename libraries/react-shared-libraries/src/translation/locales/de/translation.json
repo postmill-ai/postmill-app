@@ -5437,6 +5437,7 @@
   "sell_mode_video": "Videodesign",
   "sell_status_unknown": "Unbekannter Status",
   "delete_everywhere": "Überall löschen",
+  "delete_from_platforms_menu": "Auch von Plattformen löschen",
   "delete_from_platforms_too": "Auch von Plattformen löschen?",
   "remove_from_postmill_only": "Nur aus Postmill entfernen",
   "remote_delete_success": "Beitrag von den Plattformen und Postmill gelöscht",

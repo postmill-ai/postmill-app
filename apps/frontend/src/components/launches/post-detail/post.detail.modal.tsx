@@ -787,7 +787,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     ...(onDeleteFromPlatforms
       ? [
           {
-            label: t('delete_from_platforms_too', 'Delete from platforms too'),
+            label: t('delete_from_platforms_menu', 'Delete from platforms too'),
             onClick: runAndClose(onDeleteFromPlatforms),
             danger: true,
           },

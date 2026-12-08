@@ -5437,6 +5437,7 @@
   "sell_mode_video": "Thiết kế video",
   "sell_status_unknown": "Trạng thái không xác định",
   "delete_everywhere": "Xóa ở mọi nơi",
+  "delete_from_platforms_menu": "Cũng xóa khỏi nền tảng",
   "delete_from_platforms_too": "Cũng xóa khỏi nền tảng?",
   "remove_from_postmill_only": "Chỉ xóa khỏi Postmill",
   "remote_delete_success": "Đã xóa bài đăng khỏi các nền tảng và Postmill",

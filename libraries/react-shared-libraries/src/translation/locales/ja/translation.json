@@ -5437,6 +5437,7 @@
   "sell_mode_video": "動画デザイン",
   "sell_status_unknown": "不明なステータス",
   "delete_everywhere": "すべてのプラットフォームから削除",
+  "delete_from_platforms_menu": "プラットフォームからも削除",
   "delete_from_platforms_too": "プラットフォームからも削除しますか？",
   "remove_from_postmill_only": "Postmillのみから削除",
   "remote_delete_success": "投稿をプラットフォームとPostmillから削除しました",

@@ -5436,6 +5436,7 @@
   "sell_mode_video": "Video design",
   "sell_status_unknown": "Unknown status",
   "delete_everywhere": "Delete everywhere",
+  "delete_from_platforms_menu": "Delete from platforms too",
   "delete_from_platforms_too": "Delete from platforms too?",
   "remove_from_postmill_only": "Remove from Postmill only",
   "remote_delete_success": "Post deleted from the platforms and Postmill",
@@ -5460,5 +5461,5 @@
   "supported_status": "Supported",
   "deleted": "Deleted",
   "unavailable": "Unavailable",
-  "post_delete_failed": "Post delete failed"
+  "post_delete_failed": "Failed to delete post"
 }

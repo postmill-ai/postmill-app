@@ -5437,6 +5437,7 @@
   "sell_mode_video": "Video tasarımı",
   "sell_status_unknown": "Bilinmeyen durum",
   "delete_everywhere": "Her yerden sil",
+  "delete_from_platforms_menu": "Platformlardan da sil",
   "delete_from_platforms_too": "Platformlardan da silinsin mi?",
   "remove_from_postmill_only": "Yalnızca Postmill'den kaldır",
   "remote_delete_success": "Gönderi platformlardan ve Postmill'den silindi",

@@ -141,7 +141,7 @@ export const CalendarItem: FC<{
   }
   if (deletePostFromPlatforms) {
     actionItems.push({
-      label: t('delete_from_platforms_too', 'Delete from platforms too'),
+      label: t('delete_from_platforms_menu', 'Delete from platforms too'),
       onClick: deletePostFromPlatforms,
       danger: true,
     });

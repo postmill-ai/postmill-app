@@ -5482,6 +5482,7 @@
   "sell_mode_video": "Projekt wideo",
   "sell_status_unknown": "Nieznany status",
   "delete_everywhere": "Usuń wszędzie",
+  "delete_from_platforms_menu": "Usuń również z platform",
   "delete_from_platforms_too": "Usunąć również z platform?",
   "remove_from_postmill_only": "Usuń tylko z Postmill",
   "remote_delete_success": "Post usunięty z platform i Postmill",

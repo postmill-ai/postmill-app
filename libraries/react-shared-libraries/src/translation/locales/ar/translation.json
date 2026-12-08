@@ -5445,6 +5445,7 @@
   "sell_mode_video": "تصميم فيديو",
   "sell_status_unknown": "حالة غير معروفة",
   "delete_everywhere": "حذف في كل مكان",
+  "delete_from_platforms_menu": "الحذف من المنصات أيضًا",
   "delete_from_platforms_too": "هل تريد الحذف من المنصات أيضًا؟",
   "remove_from_postmill_only": "إزالة من Postmill فقط",
   "remote_delete_success": "تم حذف المنشور من المنصات ومن Postmill",

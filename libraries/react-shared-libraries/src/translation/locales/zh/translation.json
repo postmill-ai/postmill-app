@@ -5437,6 +5437,7 @@
   "sell_mode_video": "视频设计",
   "sell_status_unknown": "未知状态",
   "delete_everywhere": "从所有平台删除",
+  "delete_from_platforms_menu": "同时从平台删除",
   "delete_from_platforms_too": "同时从平台删除？",
   "remove_from_postmill_only": "仅从 Postmill 移除",
   "remote_delete_success": "帖子已从平台和 Postmill 删除",

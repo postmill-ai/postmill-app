@@ -5436,6 +5436,7 @@
   "sell_mode_video": "Video-ontwerp",
   "sell_status_unknown": "Onbekende status",
   "delete_everywhere": "Overal verwijderen",
+  "delete_from_platforms_menu": "Ook van platforms verwijderen",
   "delete_from_platforms_too": "Ook van platforms verwijderen?",
   "remove_from_postmill_only": "Alleen uit Postmill verwijderen",
   "remote_delete_success": "Bericht verwijderd van de platforms en Postmill",

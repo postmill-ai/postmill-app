@@ -5441,6 +5441,7 @@
   "sell_mode_video": "Дизайн видео",
   "sell_status_unknown": "Неизвестный статус",
   "delete_everywhere": "Удалить везде",
+  "delete_from_platforms_menu": "Удалить и с платформ",
   "delete_from_platforms_too": "Удалить и с платформ?",
   "remove_from_postmill_only": "Удалить только из Postmill",
   "remote_delete_success": "Пост удалён с платформ и из Postmill",
