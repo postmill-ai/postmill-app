@@ -453,6 +453,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Combined text is capped at `MAX_TEXT_LEN` with a visible toaster warning; runs beyond `MAX_RICH_TEXT_RUNS`
   are coalesced into the final run with a formatting-simplification warning so text is not lost.
   Enter-to-edit prevents the key's default action so selection/focus cannot replace the text with a newline.
+- **Selection offsets live in serialized text space.** Offsets the Text panel measures inside the
+  contenteditable editor count every text node character plus one per `<br>` — the same `'\n'`
+  the commit serializer emits for a break — because `applyStyleToRuns` slices run text where the
+  break is a character. Measuring with `Range.toString()` instead skips the `<br>`s and styles the
+  wrong slice of multi-line text.
   Ordinary content-editable commits change only text/rich runs and retain the existing box's shrink-to-fit
   behavior. `measure-text.ts` owns growth for the explicit Inspector Size control: height grows for wrapping,
   width only for one unwrapped overflow word, growth never shrinks a manual box, and output bounds and

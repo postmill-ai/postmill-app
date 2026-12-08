@@ -163,4 +163,39 @@ describe('TextFormatPanel auto-fit controls', () => {
     expect(element(store).autoFitMinFontSize).toBe(16);
     expect((minimum as HTMLInputElement).value).toBe('16');
   });
+
+  it('styles the intended slice when the selection crosses a line break', async () => {
+    const { store } = await renderPanel({
+      text: 'ab\ncd',
+      richText: [{ text: 'ab\ncd' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // What runsToHtml emits for the run text 'ab\ncd'.
+    editor.innerHTML = 'ab<br>cd';
+    document.body.appendChild(editor);
+    editor.focus();
+    const cd = editor.childNodes[2] as Text;
+    const range = document.createRange();
+    range.setStart(cd, 0);
+    range.setEnd(cd, 2);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // 'cd' is offsets [3, 5) in run text: 'ab' plus the '\n' the <br> stands
+    // for. Measuring with Range.toString() skipped the break and styled '\nc'.
+    expect(element(store).richText).toEqual([
+      { text: 'ab\n' },
+      { text: 'cd', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
 });
