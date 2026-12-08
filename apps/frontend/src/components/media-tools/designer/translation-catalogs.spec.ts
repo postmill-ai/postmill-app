@@ -43,3 +43,19 @@ describe('Edit as Video translation catalogs', () => {
     }
   });
 });
+
+describe('Background removal translation catalogs', () => {
+  it('has designer_bg_result_sizing in every locale with a translation', () => {
+    const key = 'designer_bg_result_sizing';
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+        .toEqual(placeholders(english[key]));
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
