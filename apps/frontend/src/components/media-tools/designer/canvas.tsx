@@ -36,6 +36,7 @@ import { bakeElementTransform, buildResizePatch } from './transform-resize';
 import { useGeometryNonce } from './use-geometry-nonce';
 import { runGestureCommit } from './gesture-lifecycle';
 import { getTool, resolveToolShortcut } from './tools';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { rectFromDrag, rectFromTap, isMeaningfulDraw, buildShapeElement, buildShapeClip } from './tool-draw';
 import { addText } from './add-text';
 import { CropOverlay } from './crop-overlay';
@@ -1682,13 +1683,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
 
   // Refit the canvas when the viewport changes (window/browser resize, device
   // tilt/orientation) — rescales to fit and re-centers in the gray area, which
-  // reads better than a same-zoom recenter on big aspect changes. Only fires on
-  // a genuine stage-size change (side panels are absolute overlays, so toggling
-  // them doesn't trigger this). The first measurement is owned by the
-  // fit-on-doc-size effect above, so skip it here.
+  // reads better than a same-zoom recenter on big aspect changes. Compare the
+  // width the canvas would have WITHOUT the docked panel, so opening or
+  // closing the panel keeps the user's zoom and pan and only a genuine resize
+  // re-fits. The first measurement is owned by the fit-on-doc-size effect
+  // above, so skip it here. The docked state stays in a ref (synced on render,
+  // kept out of the deps) so this still fires only on measured-size changes.
+  const dockedWorkspaceOpenRef = useRef(dockedWorkspaceOpen);
+  dockedWorkspaceOpenRef.current = dockedWorkspaceOpen;
   const lastStageSize = useRef({ width: 0, height: 0 });
   useEffect(() => {
-    const width = stageSize.width;
+    const width = stageSize.width + (dockedWorkspaceOpenRef.current ? DOCKED_WORKSPACE_WIDTH : 0);
     const height = stageSize.height;
     const prev = lastStageSize.current;
     lastStageSize.current = { width, height };
@@ -2093,7 +2098,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       // Space-to-pan always wins over the tool's own cursor, so the transient
       // Hand reads correctly no matter which tool is selected.
       style={{
-        width: dockedWorkspaceOpen ? 'calc(100% - 320px)' : undefined,
+        width: dockedWorkspaceOpen ? `calc(100% - ${DOCKED_WORKSPACE_WIDTH}px)` : undefined,
         touchAction: 'none',
         cursor: isPanning
           ? 'grabbing'
