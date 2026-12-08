@@ -1,7 +1,16 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { VideoClip, VideoTrack } from './designer.store';
+
+let TrackRow: (typeof import('./video-timeline'))['TrackRow'];
+
+beforeAll(async () => {
+  // Heavy module: load it in the hook instead of inside the test body, where
+  // import/transform time counts against the test's 5s default timeout.
+  vi.stubGlobal('AudioContext', class {});
+  ({ TrackRow } = await import('./video-timeline'));
+}, 15_000);
 
 const clip = (id: string, startMs: number, endMs: number): VideoClip => ({
   id,
@@ -16,8 +25,6 @@ const clip = (id: string, startMs: number, endMs: number): VideoClip => ({
 
 describe('timeline transition handles', () => {
   it('keeps a cut junction visible and opens the existing transition popover state', async () => {
-    vi.stubGlobal('AudioContext', class {});
-    const { TrackRow } = await import('./video-timeline');
     const from = clip('from', 0, 2000);
     const to = clip('to', 2000, 4000);
     const track: VideoTrack = { id: 'text-track', type: 'text', clips: [from, to] };
@@ -70,5 +77,5 @@ describe('timeline transition handles', () => {
       x: 0,
       y: 0,
     });
-  }, 15000);
+  });
 });
