@@ -5488,4 +5488,7 @@
   "before_post_characters": "Caratteri",
   "before_post_show": "Mostra",
   "before_post_hide": "Nascondi"
+,
+  "unavailable_platform": "Piattaforma non disponibile",
+  "unnamed_channel": "Canale senza nome"
 }

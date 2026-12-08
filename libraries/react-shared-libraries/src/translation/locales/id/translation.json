@@ -5484,4 +5484,7 @@
   "before_post_characters": "Karakter",
   "before_post_show": "Tampilkan",
   "before_post_hide": "Sembunyikan"
+,
+  "unavailable_platform": "Platform tidak tersedia",
+  "unnamed_channel": "Saluran tanpa nama"
 }

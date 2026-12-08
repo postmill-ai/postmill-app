@@ -5485,4 +5485,7 @@
   "before_post_characters": "文字数",
   "before_post_show": "表示",
   "before_post_hide": "非表示"
+,
+  "unavailable_platform": "利用できないプラットフォーム",
+  "unnamed_channel": "名前のないチャンネル"
 }

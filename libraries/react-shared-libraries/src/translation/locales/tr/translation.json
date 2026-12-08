@@ -5485,4 +5485,7 @@
   "before_post_characters": "Karakterler",
   "before_post_show": "Göster",
   "before_post_hide": "Gizle"
+,
+  "unavailable_platform": "Platform kullanılamıyor",
+  "unnamed_channel": "Adsız kanal"
 }

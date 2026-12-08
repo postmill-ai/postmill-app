@@ -5485,4 +5485,7 @@
   "before_post_characters": "글자 수",
   "before_post_show": "표시",
   "before_post_hide": "숨기기"
+,
+  "unavailable_platform": "사용할 수 없는 플랫폼",
+  "unnamed_channel": "이름 없는 채널"
 }

@@ -5485,4 +5485,7 @@
   "before_post_characters": "Ký tự",
   "before_post_show": "Hiển thị",
   "before_post_hide": "Ẩn"
+,
+  "unavailable_platform": "Nền tảng không khả dụng",
+  "unnamed_channel": "Kênh chưa có tên"
 }

@@ -5513,4 +5513,7 @@
   "before_post_characters": "الأحرف",
   "before_post_show": "إظهار",
   "before_post_hide": "إخفاء"
+,
+  "unavailable_platform": "المنصة غير متاحة",
+  "unnamed_channel": "قناة بلا اسم"
 }

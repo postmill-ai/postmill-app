@@ -1,4 +1,6 @@
 import React from 'react';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import {
@@ -65,5 +67,52 @@ describe('formatChannelCompactLabel', () => {
     const channel = { providerName: 'Instagram', accountName: 'Postmill AI' };
     expect(formatChannelCompactLabel(channel)).toBe('Instagram · Postmill AI');
     expect(formatChannelCompactLabel(channel, false)).toBe('Instagram');
+  });
+});
+
+describe('ChannelIdentity translations', () => {
+  it('provides localized fallbacks in every catalog', () => {
+    const localeRoot = path.resolve(
+      __dirname,
+      '../../../../../libraries/react-shared-libraries/src/translation/locales'
+    );
+    const locales = [
+      'ar',
+      'de',
+      'en',
+      'es',
+      'fr',
+      'id',
+      'it',
+      'ja',
+      'ko',
+      'nl',
+      'pl',
+      'pt',
+      'ru',
+      'tr',
+      'vi',
+      'zh',
+    ];
+    const readCatalog = (locale: string) =>
+      JSON.parse(
+        fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8')
+      ) as Record<string, string>;
+    const english = readCatalog('en');
+    const keys = ['unavailable_platform', 'unnamed_channel'];
+
+    expect(fs.readdirSync(localeRoot).sort()).toEqual(locales);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of keys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(
+            english[key]
+          );
+        }
+      }
+    }
   });
 });

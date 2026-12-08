@@ -5484,4 +5484,7 @@
   "before_post_characters": "Characters",
   "before_post_show": "Show",
   "before_post_hide": "Hide"
+,
+  "unavailable_platform": "Unavailable platform",
+  "unnamed_channel": "Unnamed channel"
 }

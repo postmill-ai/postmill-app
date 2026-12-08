@@ -5499,4 +5499,7 @@
   "before_post_characters": "Символы",
   "before_post_show": "Показать",
   "before_post_hide": "Скрыть"
+,
+  "unavailable_platform": "Платформа недоступна",
+  "unnamed_channel": "Канал без названия"
 }

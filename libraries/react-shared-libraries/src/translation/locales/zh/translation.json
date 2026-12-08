@@ -5485,4 +5485,7 @@
   "before_post_characters": "字符数",
   "before_post_show": "显示",
   "before_post_hide": "隐藏"
+,
+  "unavailable_platform": "平台不可用",
+  "unnamed_channel": "未命名频道"
 }

@@ -5484,4 +5484,7 @@
   "before_post_characters": "Tekens",
   "before_post_show": "Tonen",
   "before_post_hide": "Verbergen"
+,
+  "unavailable_platform": "Platform niet beschikbaar",
+  "unnamed_channel": "Kanaal zonder naam"
 }

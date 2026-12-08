@@ -5540,4 +5540,7 @@
   "before_post_characters": "Znaki",
   "before_post_show": "Pokaż",
   "before_post_hide": "Ukryj"
+,
+  "unavailable_platform": "Platforma niedostępna",
+  "unnamed_channel": "Kanał bez nazwy"
 }
