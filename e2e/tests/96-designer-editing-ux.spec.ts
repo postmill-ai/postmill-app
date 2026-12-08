@@ -3225,10 +3225,10 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
   await expect(page.locator('.konva-stage').first()).toBeVisible();
   await page.getByRole('menuitem', { name: "Meer menu's", exact: true }).click();
   await page.getByRole('menuitem', { name: 'Lagen', exact: true }).click();
-  const layers = page.getByRole('dialog', { name: 'Lagen', exact: true });
+  const layers = page.getByRole('region', { name: 'Lagen', exact: true });
   await layers.locator('[data-element-id="body-copy"]').click();
   if (await layers.count()) {
-    await layers.getByRole('button', { name: 'Sluiten', exact: true }).click();
+    await layers.getByRole('button', { name: 'Paneel inklappen', exact: true }).click();
   }
   await page.getByRole('button', { name: 'Inspector', exact: true }).click();
   await expectSingleRow({

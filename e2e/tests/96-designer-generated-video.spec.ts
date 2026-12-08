@@ -3661,8 +3661,10 @@ test.describe('Designer mobile workspace', () => {
     await expect(designCanvas).toBeVisible();
     const halfCanvasHeight = (await designCanvas.boundingBox())!.height;
     const halfSheetHeight = await canvasSheet.evaluate((element) => element.getBoundingClientRect().height);
-    expect(halfCanvasHeight).toBeGreaterThan(100);
-    expect(halfCanvasHeight + halfSheetHeight).toBeLessThanOrEqual(viewportHeight);
+    // Overlay contract: the canvas keeps the viewport height and the half
+    // sheet overlays it, leaving a visible canvas strip above the sheet.
+    expect(halfCanvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - halfSheetHeight).toBeGreaterThanOrEqual(100);
 
     await canvasSheet.getByRole('button', { name: 'Expand', exact: true }).click();
     await expect(canvasSheet).toHaveClass(/h-\[65dvh\]/);
@@ -3671,8 +3673,8 @@ test.describe('Designer mobile workspace', () => {
     const expandedHeight = await canvasSheet.evaluate((element) => element.getBoundingClientRect().height);
     await expect(designCanvas).toBeVisible();
     const expandedCanvasHeight = (await designCanvas.boundingBox())!.height;
-    expect(expandedCanvasHeight).toBeGreaterThan(100);
-    expect(expandedCanvasHeight + expandedHeight).toBeLessThanOrEqual(viewportHeight);
+    expect(expandedCanvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - expandedHeight).toBeGreaterThanOrEqual(100);
 
     const resizeHandle = canvasSheet.getByRole('button', { name: 'Resize Canvas panel', exact: true });
     await resizeHandle.focus();
@@ -3721,7 +3723,8 @@ test.describe('Designer mobile workspace', () => {
     await expect.poll(() => brandSheet.evaluate((element) => element.getBoundingClientRect().height))
       .toBeCloseTo(viewportHeight * 0.65, 0);
     const brandExpandedHeight = await brandSheet.evaluate((element) => element.getBoundingClientRect().height);
-    expect((await designCanvas.boundingBox())!.height + brandExpandedHeight).toBeLessThanOrEqual(viewportHeight);
+    expect((await designCanvas.boundingBox())!.height).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - brandExpandedHeight).toBeGreaterThanOrEqual(100);
     await brandSheet.getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
     await page.getByRole('button', { name: 'Zoom to fit', exact: true }).click();
@@ -3752,8 +3755,8 @@ test.describe('Designer mobile workspace', () => {
     const inspectorHeight = await inspector.evaluate((element) => element.getBoundingClientRect().height);
     const canvasHeight = (await page.getByRole('application', { name: 'Design canvas', exact: true }).boundingBox())!.height;
     expect(inspectorHeight).toBeCloseTo(viewportHeight * 0.65, 0);
-    expect(canvasHeight).toBeGreaterThan(100);
-    expect(inspectorHeight + canvasHeight).toBeLessThanOrEqual(viewportHeight);
+    expect(canvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - inspectorHeight).toBeGreaterThanOrEqual(100);
 
     const inspectorContent = inspector.locator(':scope > div').last();
     expect(await inspectorContent.evaluate((element) => element.scrollHeight)).toBeGreaterThan(
@@ -3767,10 +3770,11 @@ test.describe('Designer mobile workspace', () => {
     await expect(inspector).toHaveClass(/h-\[65dvh\]/);
     await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-    const layers = page.getByRole('dialog', { name: 'Layers', exact: true });
+    const layers = page.getByRole('region', { name: 'Layers', exact: true });
     await expect(layers).toBeVisible();
-    await expect(inspector).toHaveClass(/h-\[65dvh\]/);
-    await layers.getByRole('button', { name: 'Close', exact: true }).click();
+    // Sheets are exclusive on mobile: opening Layers dismisses the Inspector.
+    await expect(inspector).toHaveCount(0);
+    await layers.getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
     await page.getByRole('button', { name: 'Tools', exact: true }).click();
     await page.getByRole('region', { name: 'Tools', exact: true })
