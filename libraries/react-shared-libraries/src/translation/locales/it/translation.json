@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "delay_hours_value_one": "{{count}} ora",
+  "delay_hours_value_other": "{{count}} ore",
+  "delay_minutes_value_one": "{{count}} minuto",
+  "delay_minutes_value_other": "{{count}} minuti",
+  "delay_after": "{{label}} dopo",
+  "right_after": "Subito dopo",
+  "custom_delay_option": "Personalizzato…",
+  "custom_delay_invalid": "Inserisci un numero intero maggiore di 0.",
+  "custom_delay_maximum": "Il ritardo massimo è di 24 ore (1440 minuti).",
+  "custom_delay_label": "Ritardo personalizzato",
+  "delay_unit": "Unità di ritardo",
+  "hours": "Ore",
+  "custom_delay_limit_hint": "Fino a 24 ore (1440 minuti).",
+  "set_delay": "Imposta ritardo",
+  "comment_estimated_post_time": "Pubblicato verso le {{time}}, {{delay}} dopo il post",
+  "comments_not_posted_to_platforms": "Non pubblicato su {{platforms}}: queste piattaforme non accettano commenti da Postmill"
 }

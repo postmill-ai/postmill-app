@@ -5434,5 +5434,21 @@
   "sell_job_error_unknown": "The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.",
   "sell_mode_image": "Image design",
   "sell_mode_video": "Video design",
-  "sell_status_unknown": "Unknown status"
+  "sell_status_unknown": "Unknown status",
+  "delay_hours_value_one": "{{count}} hr",
+  "delay_hours_value_other": "{{count}} hr",
+  "delay_minutes_value_one": "{{count}} min",
+  "delay_minutes_value_other": "{{count}} min",
+  "delay_after": "{{label}} after",
+  "right_after": "Right after",
+  "custom_delay_option": "Custom…",
+  "custom_delay_invalid": "Enter a whole number greater than 0.",
+  "custom_delay_maximum": "Maximum delay is 24 hours (1440 minutes).",
+  "custom_delay_label": "Custom delay",
+  "delay_unit": "Delay unit",
+  "hours": "Hours",
+  "custom_delay_limit_hint": "Up to 24 hours (1440 minutes).",
+  "set_delay": "Set delay",
+  "comment_estimated_post_time": "Posts at about {{time}}, {{delay}} after the post",
+  "comments_not_posted_to_platforms": "Not posted to {{platforms}}: these platforms do not accept comments from Postmill"
 }

@@ -5435,5 +5435,21 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "delay_hours_value_one": "{{count}} giờ",
+  "delay_hours_value_other": "{{count}} giờ",
+  "delay_minutes_value_one": "{{count}} phút",
+  "delay_minutes_value_other": "{{count}} phút",
+  "delay_after": "{{label}} sau",
+  "right_after": "Ngay sau",
+  "custom_delay_option": "Tùy chỉnh…",
+  "custom_delay_invalid": "Nhập một số nguyên lớn hơn 0.",
+  "custom_delay_maximum": "Độ trễ tối đa là 24 giờ (1440 phút).",
+  "custom_delay_label": "Độ trễ tùy chỉnh",
+  "delay_unit": "Đơn vị độ trễ",
+  "hours": "Giờ",
+  "custom_delay_limit_hint": "Tối đa 24 giờ (1440 phút).",
+  "set_delay": "Đặt độ trễ",
+  "comment_estimated_post_time": "Đăng khoảng {{time}}, {{delay}} sau bài viết",
+  "comments_not_posted_to_platforms": "Không đăng lên {{platforms}}: các nền tảng này không nhận bình luận từ Postmill"
 }
