@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import en from '@postmill-ai/react/translation/locales/en/translation.json';
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
@@ -800,6 +801,10 @@ describe('PostDetailModal', () => {
 });
 
 describe('imported post details', () => {
+  it('uses the lowercase channel-import label from the English catalog', () => {
+    expect(en.creation_method_import).toBe('channel import');
+  });
+
   it('shows the Imported marker and tag action without general edit actions', () => {
     const onEditTags = vi.fn();
     const data = basePostData({
