@@ -71,8 +71,9 @@ export interface DesignerActionCtx {
   aiActive: boolean;
   // Per-operation media-tool availability (the single status signal). Optimistic/fail-open:
   // returns true while loading or on a status outage, so a hiccup never greys every tool.
-  // Undefined ctx → treat as available. detect-subject deliberately stays on `aiActive`
-  // (it is AI-vision with a non-fatal center fallback, not a media-provider operation).
+  // Undefined ctx → treat as available. Operations that are pure AI-vision rather than
+  // media-provider calls (e.g. subject detection) are not gated here; they live in the
+  // Inspector AI Tools panel and gate on `aiActive` directly.
   mediaOperationAvailable?: (operation: string) => boolean;
   /**
    * Availability by TOOL category (text-to-video, text-to-music, …). A separate
