@@ -4736,7 +4736,7 @@
   "designer_format_limit": "已达到格式数量上限",
   "designer_needs_a_check": "需要检查",
   "designer_needs_a_check_hint": "需要检查。打开格式操作进行查看。",
-  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
+  "designer_format_profile_photo_safe_zone": "文字位于个人资料照片区域下方",
   "designer_format_text_issues": "{{count}} 个文本溢出或重叠问题",
   "designer_format_missing_elements": "{{count}} 个关联元素缺失",
   "designer_add_missing_elements": "添加缺失元素",

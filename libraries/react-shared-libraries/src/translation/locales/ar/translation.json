@@ -4740,7 +4740,7 @@
   "designer_format_limit": "تم بلوغ الحد الأقصى للتنسيقات",
   "designer_needs_a_check": "بحاجة إلى مراجعة",
   "designer_needs_a_check_hint": "يحتاج إلى مراجعة. افتح إجراءات التنسيق للمراجعة.",
-  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
+  "designer_format_profile_photo_safe_zone": "النص موجود تحت منطقة صورة الملف الشخصي",
   "designer_format_text_issues": "{{count}} مشكلة/مشاكل في تجاوز النص أو التداخل",
   "designer_format_missing_elements": "{{count}} عنصر/عناصر مرتبطة مفقودة",
   "designer_add_missing_elements": "إضافة العناصر المفقودة",

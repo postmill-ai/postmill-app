@@ -4779,7 +4779,7 @@
   "designer_format_limit": "Osiągnięto limit formatów",
   "designer_needs_a_check": "Wymaga sprawdzenia",
   "designer_needs_a_check_hint": "Wymaga sprawdzenia. Otwórz akcje formatu, aby sprawdzić.",
-  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
+  "designer_format_profile_photo_safe_zone": "Tekst znajduje się pod obszarem zdjęcia profilowego",
   "designer_format_text_issues": "{{count}} problem z przepełnieniem lub nakładaniem się tekstu",
   "designer_format_missing_elements": "{{count}} brakujący/ch elementów połączonych",
   "designer_add_missing_elements": "Dodaj brakujące elementy",

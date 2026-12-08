@@ -4736,7 +4736,7 @@
   "designer_format_limit": "Đã đạt giới hạn định dạng",
   "designer_needs_a_check": "Cần kiểm tra",
   "designer_needs_a_check_hint": "Cần kiểm tra. Mở Thao tác định dạng để xem xét.",
-  "designer_format_profile_photo_safe_zone": "Text is under the profile photo area",
+  "designer_format_profile_photo_safe_zone": "Văn bản nằm dưới vùng ảnh đại diện",
   "designer_format_text_issues": "{{count}} vấn đề tràn hoặc chồng chéo văn bản",
   "designer_format_missing_elements": "{{count}} phần tử được liên kết bị thiếu",
   "designer_add_missing_elements": "Thêm phần tử còn thiếu",
