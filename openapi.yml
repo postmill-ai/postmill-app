@@ -2965,6 +2965,7 @@ paths:
             application/json:
               schema:
                 type: object
+      summary: Check platform deletion support for every release in a post group
       tags:
         - Posts
   /posts/group/{group}:
@@ -3056,6 +3057,7 @@ paths:
             application/json:
               schema:
                 type: object
+      summary: Delete published releases from supported platforms and Postmill
       tags:
         - Posts
   /posts/{group}:
