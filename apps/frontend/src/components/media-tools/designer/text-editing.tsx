@@ -17,6 +17,7 @@ import { fittedFontSize } from './measure-text';
 import { boundedFontSize, fontSizeShortcutDelta } from './text-shortcuts';
 import {
   blockNeedsLeadingNewline,
+  isBlockTag,
   serializedNodeText,
   serializedOffsetBefore,
   serializedTextLength,
@@ -212,22 +213,34 @@ const serializeNode = (
     if (color && color.length <= MAX_COLOR_LEN) nextInherited.fill = color;
   }
 
-  return serializeChildren(el, nextInherited);
+  return serializeChildren(el, nextInherited, isBlockTag(tag));
 };
 
-/** Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
- * block from content that precedes it on the same line. Mirrors
- * `blockNeedsLeadingNewline` in text-serialization.ts. */
-function serializeChildren(parent: Node, inherited: Partial<TextRun>): TextRun[] {
+/**
+ * Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
+ * block from content that precedes it on the same line. A block always ends
+ * its line, so a sibling that follows one starts a new line even when the
+ * block was empty. Chrome keeps an empty line open with a placeholder `<br>`
+ * as the block's last child; that `<br>` is not an extra line.
+ */
+function serializeChildren(
+  parent: Node,
+  inherited: Partial<TextRun>,
+  inBlock = false
+): TextRun[] {
   const runs: TextRun[] = [];
+  let afterBlock = false;
   parent.childNodes.forEach((child) => {
     const tag =
       child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+    // A trailing <br> is Chrome's placeholder for an empty line in a block.
+    if (inBlock && tag === 'br' && child === parent.lastChild) return;
     const last = runs[runs.length - 1];
-    if (blockNeedsLeadingNewline(tag, last?.text ?? '')) {
+    if (afterBlock || blockNeedsLeadingNewline(tag, last?.text ?? '')) {
       runs.push({ text: '\n', ...inherited } as TextRun);
     }
     runs.push(...serializeNode(child, inherited));
+    afterBlock = isBlockTag(tag);
   });
   return runs;
 }
@@ -267,7 +280,11 @@ const offsetsToRange = (
   start: number,
   end: number
 ): Range | null => {
-  const positionAt = (node: Node, target: number): { node: Node; offset: number } | null => {
+  const positionAt = (
+    node: Node,
+    target: number,
+    inBlock = false
+  ): { node: Node; offset: number } | null => {
     if (target < 0) return null;
     if (node.nodeType === Node.TEXT_NODE) {
       const length = (node.textContent || '').length;
@@ -277,11 +294,15 @@ const offsetsToRange = (
     const children = Array.from((node as Element).childNodes);
     let before = 0;
     let precedingText = '';
+    let afterBlock = false;
     for (let index = 0; index < children.length; index++) {
       const child = children[index];
       const tag =
         child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
-      const separator = blockNeedsLeadingNewline(tag, precedingText) ? '\n' : '';
+      // Chrome's placeholder <br> is the empty line it keeps open, not width.
+      if (inBlock && tag === 'br' && child === (node as Element).lastChild) continue;
+      const separator =
+        afterBlock || blockNeedsLeadingNewline(tag, precedingText) ? '\n' : '';
       if (separator) {
         // A separator has no DOM node of its own; attach it to the block start.
         if (target <= before + separator.length) return { node, offset: index };
@@ -295,12 +316,13 @@ const offsetsToRange = (
         if (child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName === 'BR') {
           return { node, offset: within >= 1 ? index + 1 : index };
         }
-        const inner = positionAt(child, within);
+        const inner = positionAt(child, within, isBlockTag(tag));
         if (inner) return inner;
         return { node, offset: index + 1 };
       }
       before += length;
       precedingText += serializedNodeText(child);
+      afterBlock = isBlockTag(tag);
     }
     return { node, offset: children.length };
   };

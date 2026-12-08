@@ -315,3 +315,66 @@ describe('TextEditingOverlay font-size shortcuts', () => {
     }));
   });
 });
+
+describe('TextEditingOverlay block line breaks', () => {
+  const renderFlat = (text: string) => {
+    const flat = { ...el, text, richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    return { editor, onUpdate };
+  };
+
+  it('puts a block newline between it and the content before it', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    // Pressing Enter after 'ab' wraps the rest of the line in a div.
+    editor.innerHTML = 'ab<div>cd</div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd',
+      richText: undefined,
+    });
+  });
+
+  it('separates consecutive block lines without a trailing newline', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = 'ab<div>cd</div><div>ef</div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd\nef',
+      richText: undefined,
+    });
+  });
+
+  it('treats a trailing placeholder <br> as the empty line it shows', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    // Enter at the end of the line leaves an empty block with a placeholder.
+    editor.innerHTML = 'ab<div><br></div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\n',
+      richText: undefined,
+    });
+  });
+
+  it('counts one newline per line when an empty block follows text', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = 'ab<div>cd</div><div><br></div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd\n',
+      richText: undefined,
+    });
+  });
+});
