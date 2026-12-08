@@ -26,7 +26,7 @@ Tests: [`agents/testing.md`](./testing.md).
 | `(app)/(preview)/` | Public post preview `p/[id]/page.tsx` | — |
 | `(provider)/` | Provider embed surface (`provider/…`); own `layout.tsx`, `error.tsx`, `not-found.tsx` | yes |
 | `(extension)/` | Browser-extension modal (`layout.tsx`, `modal/`) | no error.tsx |
-| `share/` | Public share pages (`analytics/`, `campaign/`; own `layout.tsx`) | — |
+| `share/` | Public share pages (`analytics/`, `campaign/`, `calendar/`; own `layout.tsx`) | — |
 | app root | `global-error.tsx` only — there is **no** root `error.tsx`/`not-found.tsx` | partial |
 
 New authenticated pages go under `(app)/(site)/<feature>/page.tsx`.
