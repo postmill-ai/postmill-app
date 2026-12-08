@@ -5434,5 +5434,10 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "designer": "Desainer",
+  "new_design_aria": "Desain baru",
+  "channels_load_failed": "Gagal memuat data kanal",
+  "channels_no_data": "Tidak ada data kanal yang tersedia",
+  "view_channel": "Lihat {{name}}"
 }

@@ -5443,5 +5443,10 @@
   "sell_job_error_unknown": "أبلغت عملية التحقق من جاهزية الإرسال عن مشكلة. أعد المحاولة، وإذا تكرر ذلك فاطلب من أحد المشرفين مراجعة نظام المهام الخلفية.",
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
-  "sell_status_unknown": "حالة غير معروفة"
+  "sell_status_unknown": "حالة غير معروفة",
+  "designer": "مصمم",
+  "new_design_aria": "تصميم جديد",
+  "channels_load_failed": "فشل تحميل بيانات القناة",
+  "channels_no_data": "لا توجد بيانات قناة متاحة",
+  "view_channel": "عرض {{name}}"
 }

@@ -5435,5 +5435,10 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "designer": "Designer",
+  "new_design_aria": "新規デザイン",
+  "channels_load_failed": "チャンネルデータの読み込みに失敗しました",
+  "channels_no_data": "チャンネルデータがありません",
+  "view_channel": "{{name}}を表示"
 }

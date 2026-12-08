@@ -5435,5 +5435,10 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "designer": "Designer",
+  "new_design_aria": "Thiết kế mới",
+  "channels_load_failed": "Không tải được dữ liệu kênh",
+  "channels_no_data": "Không có dữ liệu kênh",
+  "view_channel": "Xem {{name}}"
 }

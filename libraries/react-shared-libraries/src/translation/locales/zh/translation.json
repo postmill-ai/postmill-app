@@ -5435,5 +5435,10 @@
   "sell_job_error_unknown": "提交就绪检查报告了问题。请重试；如果问题反复出现，请联系管理员检查后台任务系统。",
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
-  "sell_status_unknown": "未知状态"
+  "sell_status_unknown": "未知状态",
+  "designer": "设计器",
+  "new_design_aria": "新建设计",
+  "channels_load_failed": "加载频道数据失败",
+  "channels_no_data": "没有可用的频道数据",
+  "view_channel": "查看 {{name}}"
 }

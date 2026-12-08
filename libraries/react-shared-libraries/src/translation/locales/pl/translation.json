@@ -5480,5 +5480,10 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "designer": "Designer",
+  "new_design_aria": "Nowy projekt",
+  "channels_load_failed": "Nie udało się załadować danych kanału",
+  "channels_no_data": "Brak dostępnych danych kanału",
+  "view_channel": "Wyświetl {{name}}"
 }
