@@ -804,7 +804,7 @@ export class DesignTemplateController {
       previewOutputIndex(outputIndex),
     );
     res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Cache-Control', 'private, max-age=60');
     res.end(png);
   }
 

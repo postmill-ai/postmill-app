@@ -73,14 +73,14 @@ describe('TemplatePreviewModal', () => {
 
     expect(await screen.findByText('IG Post · 1080×1350')).toBeTruthy();
     expect(await screen.findByRole('img')).toHaveProperty('src', 'blob:preview-1');
-    expect(mocks.fetch).toHaveBeenCalledWith('/media/design-templates/t1/preview?outputIndex=0');
+    expect(mocks.fetch).toHaveBeenCalledWith('/media/design-templates/t1/preview?outputIndex=0', { cache: 'default' });
     expect(screen.getByRole('tabpanel').className).toContain('h-[70vh]');
 
     fireEvent.click(screen.getByRole('button', { name: 'Story' }));
 
     expect(await screen.findByText('Story · 1080×1920')).toBeTruthy();
     expect(await screen.findByRole('img')).toHaveProperty('src', 'blob:preview-2');
-    expect(mocks.fetch).toHaveBeenCalledWith('/media/design-templates/t1/preview?outputIndex=1');
+    expect(mocks.fetch).toHaveBeenCalledWith('/media/design-templates/t1/preview?outputIndex=1', { cache: 'default' });
     expect(mocks.revokeObjectURL).toHaveBeenCalledWith('blob:preview-1');
     unmount();
     expect(mocks.revokeObjectURL).toHaveBeenCalledWith('blob:preview-2');
@@ -129,6 +129,6 @@ describe('TemplatePreviewModal', () => {
     renderModal();
 
     expect(await screen.findByRole('img')).toHaveProperty('src', 'blob:preview-1');
-    expect(mocks.fetch).toHaveBeenCalledWith('/media/design-templates/t1/preview?outputIndex=0');
+    expect(mocks.fetch).toHaveBeenCalledWith('/media/design-templates/t1/preview?outputIndex=0', { cache: 'default' });
   });
 });

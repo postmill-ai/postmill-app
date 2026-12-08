@@ -947,7 +947,7 @@ describe('DesignController', () => {
   });
 
   describe('GET /media/design-templates/:id/preview', () => {
-    it('uses media-read gates and returns the selected output PNG without caching', async () => {
+    it('uses media-read gates and returns the selected output PNG with short-lived private caching', async () => {
       const png = Buffer.from('template-png');
       designService.renderTemplatePreview.mockResolvedValue(png);
       const res = { setHeader: vi.fn(), end: vi.fn() } as any;
@@ -956,7 +956,7 @@ describe('DesignController', () => {
 
       expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 1);
       expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
-      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, max-age=60');
       expect(res.end).toHaveBeenCalledWith(png);
       expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignTemplateController.prototype.preview)).toEqual([
         [AuthorizationActions.Read, Sections.MEDIA],

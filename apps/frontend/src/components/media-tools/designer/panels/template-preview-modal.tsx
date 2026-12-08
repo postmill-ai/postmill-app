@@ -66,6 +66,7 @@ export const TemplatePreviewModal: FC<{
       try {
         const response = await fetch(
           `/media/design-templates/${templateId}/preview?outputIndex=${selectedIndex}`,
+          { cache: 'default' },
         );
         if (!response.ok) throw new Error('Preview render failed');
         const blob = await response.blob();
