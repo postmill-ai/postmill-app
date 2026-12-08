@@ -5,7 +5,6 @@ export default defineConfig({
   resolve: {
     alias: {
       '@postmill-ai/extension': path.resolve(__dirname, 'src'),
-      '@postmill-ai/react': path.resolve(__dirname, '../../libraries/react-shared-libraries/src'),
     },
   },
   test: {

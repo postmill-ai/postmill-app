@@ -78,6 +78,7 @@ vi.mock(
 );
 
 import { NotificationService } from './notification.service';
+import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
 import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
@@ -416,6 +417,26 @@ describe('NotificationService', () => {
       expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain('gekündigt');
       expect(german?.title).toContain('gekündigt');
       expect(german?.message).toContain('15. Januar 2031');
+    });
+  });
+
+  describe('getTranslationCatalog', () => {
+    it('loads a non-empty catalog for every supported language', async () => {
+      await Promise.all(
+        SUPPORTED_LANGUAGES.map(async (language) => {
+          const catalog = await getTranslationCatalog(language);
+          expect(catalog.cancellation_email_subject.length).toBeGreaterThan(0);
+        })
+      );
+    });
+
+    it('keeps the cancellation email strings localized', async () => {
+      expect((await getTranslationCatalog('en')).cancellation_email_subject).toContain(
+        'cancelled'
+      );
+      expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain(
+        'gekündigt'
+      );
     });
   });
 
