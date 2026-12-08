@@ -23,6 +23,7 @@ import {
   buildSeries,
   buildSparkline,
   computePercentageChange,
+  computeStockGrowth,
   getMetricDef,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
@@ -214,6 +215,34 @@ export class AnalyticsService {
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsOverviewResponse> {
     return this.overviewService.getOverview(org, from, to, integrations, compare, opts);
+  }
+
+  async getFollowerGrowth(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    if (integrationIds.length === 0) return 0;
+    const [snapshots, baselineRows] = await Promise.all([
+      this.analyticsRepository.getSnapshotsByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+        to,
+      ),
+      this.analyticsRepository.getLatestSnapshotsBeforeByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+      ),
+    ]);
+    const baselines = new Map(
+      baselineRows.map((row) => [row.integrationId, row.value]),
+    );
+    return computeStockGrowth(snapshots, baselines, integrationIds);
   }
 
   async getChannel(
