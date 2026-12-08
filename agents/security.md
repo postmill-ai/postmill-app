@@ -342,11 +342,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   mask them to per-field booleans; connect codes are returned only from link
   create/regenerate responses. Never log tokens, secrets, codes, or raw webhook bodies.
 
-## Organization portability — owner-only, encrypted, private
+## Organization portability — owner/admin import, owner-only export, encrypted, private
 
-- `/org-portability/*` management routes require the actual `owner` role and are in
-  `authenticatedController` (session + CSRF). The separate `/org-portability/download/:token`
-  controller is public only for a CSPRNG, five-minute, one-time token issued by that owner.
+- `/org-portability/*` management routes are in `authenticatedController` (session + CSRF). Export
+  requires the actual `owner` role; setup import requires `organization:update` at the guard and
+  then the actual `owner` or `admin` organization role in `OrgImportService`. Platform super-admins
+  get no special portability access: without an owner/admin membership in the destination
+  organization, import rejects them and export stays actual-owner-only. The separate
+  `/org-portability/download/:token` controller is public only for a CSPRNG, five-minute,
+  one-time token issued by that owner.
 - New exports use `postmill.org-export.v1.1`; import accepts v1 and v1.1. They store NDJSON domain
   payloads and content-addressed file and custom-brand-font assets. Provider credentials are removed
   from domain payloads and encrypted with a CSPRNG archive key using AES-256-GCM. The passphrase
@@ -361,18 +365,21 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Signed URL query strings are stripped. Archive/asset limits are configurable positive byte
   counts. The streaming writer has no ZIP64 support, so the archive ceiling is 4 GiB minus 1 MiB
   (4,293,918,720 bytes) and 65,000 entries, including when a larger override is supplied.
-- Setup import is owner-only, CSRF-protected, and restricted to an empty organization whose setup is
-  incomplete. Uploads use sequential chunks into the same private spool. HTTP reads only the
-  central-directory manifest; full domain/asset authentication runs in Inngest. The passphrase is
-  used only to unwrap the key, which is stored as deployment-encrypted ciphertext and cleared on
+- Setup import is owner/admin-only, CSRF-protected, and restricted to an empty organization
+  whose setup is incomplete. Uploads use sequential chunks into the same private spool. HTTP reads
+  only the central-directory manifest; full domain/asset authentication runs in Inngest. The
+  passphrase is used only to unwrap the key, which is stored as deployment-encrypted ciphertext and cleared on
   completion, failure and expiry. A transient validation failure also clears the key but preserves
   the spool for a fresh validation event without another upload; invalid archives are deleted. The
   worker verifies the archive SHA-256 before staging. All database changes and job completion share
   one transaction; staged paths are recorded for retry cleanup. Imported integrations/providers/
   automation are disabled, missing File rows are skipped with their references nulled, missing font
   entries are removed, thumbnails regenerate, and source bucket paths are never retained. Existing
-  destination users are never auto-joined: active members receive the standard team invite flow,
-  disabled memberships are skipped, and historical authorship falls back to the importing owner.
+  destination users are never auto-joined: active members receive the standard team invite flow
+  issued as the importing owner/admin, disabled memberships are skipped, and historical authorship
+  falls back to the destination organization owner (not the importing admin). An archive role above
+  the importer's own assignment ceiling is not invited; it is listed as a skipped invitation in the
+  job result and audit metadata so the owner can send it.
 
 ## Checklist
 
