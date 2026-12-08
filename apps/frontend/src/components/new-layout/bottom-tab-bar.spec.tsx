@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let mockIsGeneral = true;
 let mockBillingEnabled = false;
@@ -12,6 +12,25 @@ const mockFetch = vi.fn();
 const mockOpenModal = vi.fn();
 const mockCloseAll = vi.fn();
 const mockOpenChannel = vi.fn();
+
+// The bar gates its unread-count fetch on the `mobile:` breakpoint. Report a
+// narrow window by default so the badge tests exercise the request; individual
+// tests override this with a wide viewport.
+const setNarrowViewport = (matches: boolean) => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+  );
+};
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
@@ -119,6 +138,7 @@ describe('BottomTabBar', () => {
     mockOpenModal.mockClear();
     mockCloseAll.mockClear();
     mockOpenChannel.mockClear();
+    setNarrowViewport(true);
     mockPermissions = {
       isLoaded: true,
       isResolved: true,
@@ -129,6 +149,10 @@ describe('BottomTabBar', () => {
       hasPermission: () => true,
       refresh: vi.fn(),
     };
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('shows Home, Posts, Create, Inbox and More with equal label styles', () => {
@@ -239,6 +263,15 @@ describe('BottomTabBar', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
     await act(async () => {});
     expect(screen.queryByRole('link', { name: /Inbox,/ })).toBeNull();
+  });
+
+  it('skips the unread fetch on a wide viewport where the bar is hidden', async () => {
+    setNarrowViewport(false);
+    renderBar();
+
+    await act(async () => {});
+    expect(mockFetch).not.toHaveBeenCalledWith('/posts/inbox/unread-count');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('fills a denied Inbox slot with Analytics and skips the unread fetch', () => {

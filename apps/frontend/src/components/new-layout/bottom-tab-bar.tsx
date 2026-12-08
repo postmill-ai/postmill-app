@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import clsx from 'clsx';
 import useSWR from 'swr';
+import { useMediaQuery } from '@mantine/hooks';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useMenuItem } from '@postmill-ai/frontend/components/layout/top.menu';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -73,6 +74,10 @@ export const BottomTabBar: FC = () => {
   const [sheet, setSheet] = useState<'more' | 'create' | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const { isFullscreen } = useFullscreen();
+  // Must stay in lockstep with the `mobile:` Tailwind variant (tailwind.css) that
+  // shows this bar. On desktop the bar is only hidden with CSS, so without this
+  // gate every desktop page view would fetch a badge it never displays.
+  const isNarrow = useMediaQuery('(max-width: 1025px)');
 
   const visible = (item: { hide?: boolean; requireBilling?: boolean }) =>
     !item.hide && !(item.requireBilling && !billingEnabled);
@@ -80,7 +85,8 @@ export const BottomTabBar: FC = () => {
     (item) => item.path === '/replies' && visible(item)
   );
   const { data: unread } = useInboxUnreadCount(
-    inboxVisible &&
+    isNarrow &&
+      inboxVisible &&
       permissions.isResolved &&
       permissions.hasPermission('comments', 'read') &&
       !hasOpenModals &&
