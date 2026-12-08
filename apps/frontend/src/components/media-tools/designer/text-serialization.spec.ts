@@ -73,4 +73,28 @@ describe('serialized text offsets', () => {
 
     expect(serializedNodeText(editor.firstChild as Node)).toBe('ab');
   });
+
+  it('treats a block placeholder <br> as the empty line it shows', () => {
+    // Enter at the end of a line leaves an empty block holding a placeholder.
+    expect(serialized(editorWith('ab<div><br></div>'))).toBe('ab\n');
+    expect(serialized(editorWith('ab<div><br></div><div><br></div>'))).toBe('ab\n\n');
+    expect(serialized(editorWith('<div><br></div>'))).toBe('');
+    expect(serialized(editorWith('<div><br></div><div><br></div>'))).toBe('\n');
+  });
+
+  it('ends a block line before a following sibling', () => {
+    expect(serialized(editorWith('ab<div>cd</div><div><br></div>'))).toBe('ab\ncd\n');
+    expect(serialized(editorWith('<div>ab</div>cd'))).toBe('ab\ncd');
+    expect(serialized(editorWith('<div>ab<br></div><div>cd</div>'))).toBe('ab\ncd');
+    expect(serialized(editorWith('ab<div>cd<br><br></div>'))).toBe('ab\ncd\n');
+    expect(serialized(editorWith('ab<br><div>cd</div>'))).toBe('ab\ncd');
+  });
+
+  it('maps a position in an empty block to the end of its line', () => {
+    const editor = editorWith('ab<div><br></div>');
+    const placeholder = editor.querySelector('div > br') as HTMLBRElement;
+
+    expect(serializedOffsetBefore(editor, editor, editor.childNodes.length)).toBe(3);
+    expect(serializedOffsetBefore(editor, placeholder, 0)).toBe(3);
+  });
 });

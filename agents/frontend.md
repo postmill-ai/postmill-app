@@ -466,8 +466,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Selection offsets live in serialized text space.** Offsets the Text panel measures inside the
   contenteditable editor count every text node character, one per `<br>`, and one `'\n'` before a
   `div`/`p` block's content when something precedes it on the same line — exactly the text
-  `serializeNode` commits, because `applyStyleToRuns` slices run text in that space. The counting
-  rule is shared in `text-serialization.ts` so offsets and the commit serializer cannot drift.
+  `serializeNode` commits, because `applyStyleToRuns` slices run text in that space. A block always
+  ends its line, so a sibling after one starts on a new line even when the block is empty; Chrome's
+  trailing placeholder `<br>` is that empty line, not an extra break. The counting rule is shared in
+  `text-serialization.ts` so offsets and the commit serializer cannot drift.
   Measuring with `Range.toString()` instead skips `<br>`s and block newlines and styles the wrong
   slice of multi-line text. While an edit is in progress the editor text can also diverge from the
   store run text (typing commits on blur); offsets are mapped across that divergence
