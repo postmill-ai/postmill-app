@@ -193,4 +193,27 @@ describe('TextEditingOverlay block line breaks', () => {
       richText: undefined,
     });
   });
+
+  it('treats a trailing placeholder <br> as the empty line it shows', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    // Enter at the end of the line leaves an empty block with a placeholder.
+    editor.innerHTML = 'ab<div><br></div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\n',
+      richText: undefined,
+    });
+  });
+
+  it('counts one newline per line when an empty block follows text', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = 'ab<div>cd</div><div><br></div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd\n',
+      richText: undefined,
+    });
+  });
 });

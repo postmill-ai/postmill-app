@@ -209,21 +209,34 @@ const serializeNode = (
     if (color && color.length <= MAX_COLOR_LEN) nextInherited.fill = color;
   }
 
-  return serializeChildren(el, nextInherited);
+  return serializeChildren(el, nextInherited, isBlockTag(tag));
 };
 
-/** Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
- * block from content that precedes it on the same line. */
-function serializeChildren(parent: Node, inherited: Partial<TextRun>): TextRun[] {
+/**
+ * Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
+ * block from content that precedes it on the same line. A block always ends
+ * its line, so a sibling that follows one starts a new line even when the
+ * block was empty. Chrome keeps an empty line open with a placeholder `<br>`
+ * as the block's last child; that `<br>` is not an extra line.
+ */
+function serializeChildren(
+  parent: Node,
+  inherited: Partial<TextRun>,
+  inBlock = false
+): TextRun[] {
   const runs: TextRun[] = [];
+  let afterBlock = false;
   parent.childNodes.forEach((child) => {
     const tag =
       child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+    // A trailing <br> is Chrome's placeholder for an empty line in a block.
+    if (inBlock && tag === 'br' && child === parent.lastChild) return;
     const last = runs[runs.length - 1];
-    if (blockNeedsLeadingNewline(tag, last?.text ?? '')) {
+    if (afterBlock || blockNeedsLeadingNewline(tag, last?.text ?? '')) {
       runs.push({ text: '\n', ...inherited } as TextRun);
     }
     runs.push(...serializeNode(child, inherited));
+    afterBlock = isBlockTag(tag);
   });
   return runs;
 }
