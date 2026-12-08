@@ -377,4 +377,19 @@ describe('TextEditingOverlay block line breaks', () => {
       richText: undefined,
     });
   });
+
+  it.each([
+    ['ab<br><div>cd</div>', 'ab\ncd'],
+    ['<div>ab<br></div><div>cd</div>', 'ab\ncd'],
+    ['ab<div>cd<br><br></div>', 'ab\ncd\n'],
+    ['ab<br>', 'ab\n'],
+    ['<div><br></div>', ''],
+    ['<div><br></div><div><br></div>', '\n'],
+  ])('commits %j as %j', (html, text) => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = html;
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', { text, richText: undefined });
+  });
 });
