@@ -142,7 +142,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
             }
             const it = item as Exclude<KebabMenuItem, { divider: true } | { header: ReactNode }>;
             const cls = clsx(itemCls, it.danger ? 'text-red-700 dark:text-red-400 hover:bg-red-500/10' : 'text-textColor');
-            const itemKey = it.href || (typeof it.label === 'string' ? it.label : `item-${i}`);
+            const itemKey = `item-${i}`;
             if (it.href) {
               return (
                 <a
