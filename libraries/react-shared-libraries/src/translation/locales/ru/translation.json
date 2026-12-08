@@ -5471,7 +5471,7 @@
   "n_posts_in_thread_few": "{{count}} поста в этой цепочке",
   "n_posts_in_thread_many": "{{count}} постов в этой цепочке",
   "n_posts_in_thread_other": "{{count}} постов в этой цепочке",
-  "repeats_every_n_days_one": "Повторяется каждый день",
+  "repeats_every_n_days_one": "Повторяется каждый {{count}} день",
   "repeats_every_n_days_few": "Повторяется каждые {{count}} дня",
   "repeats_every_n_days_many": "Повторяется каждые {{count}} дней",
   "repeats_every_n_days_other": "Повторяется каждые {{count}} дней"

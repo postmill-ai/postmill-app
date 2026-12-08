@@ -63,8 +63,9 @@ const pluralizedKeys = [
   'repeats_every_n_days',
 ] as const;
 
-// i18next v4 plural suffixes required per locale. Empty arrays mean the
-// language has no grammatical plural distinction and the base key is enough.
+// i18next v4 plural suffixes required per locale. The i18n guard enforces
+// full key parity with `en`, so even single-form languages need `_one` and
+// `_other`; they repeat the same value in both.
 const pluralSuffixes: Record<string, string[]> = {
   en: ['_one', '_other'],
   es: ['_one', '_other'],
@@ -76,12 +77,12 @@ const pluralSuffixes: Record<string, string[]> = {
   ru: ['_one', '_few', '_many', '_other'],
   pl: ['_one', '_few', '_many', '_other'],
   ar: ['_zero', '_one', '_two', '_few', '_many', '_other'],
-  ja: [],
-  zh: [],
-  ko: [],
-  vi: [],
-  id: [],
-  tr: [],
+  ja: ['_one', '_other'],
+  zh: ['_one', '_other'],
+  ko: ['_one', '_other'],
+  vi: ['_one', '_other'],
+  id: ['_one', '_other'],
+  tr: ['_one', '_other'],
 };
 
 // Some natural singular/zero/dual forms omit the numeric placeholder.
@@ -100,7 +101,6 @@ const placeholderOmitted = new Set([
   'nl:repeats_every_n_days_one',
   'pl:repeats_every_n_days_one',
   'pt:repeats_every_n_days_one',
-  'ru:repeats_every_n_days_one',
 ]);
 
 describe('post-detail translation catalog gaps', () => {
@@ -195,6 +195,13 @@ describe('post-detail translation catalog gaps', () => {
     expect(await resolve('ru', 'repeats_every_n_days', 5)).toBe(
       'Повторяется каждые 5 дней',
     );
+    expect(await resolve('ru', 'repeats_every_n_days', 1)).toBe(
+      'Повторяется каждый 1 день',
+    );
+    // Russian uses the `one` form for 21, 31, 41… so it must keep the number.
+    expect(await resolve('ru', 'repeats_every_n_days', 21)).toBe(
+      'Повторяется каждый 21 день',
+    );
 
     // Polish
     expect(await resolve('pl', 'n_channels', 2)).toBe('2 kanały');
@@ -261,8 +268,11 @@ describe('post-detail translation catalog gaps', () => {
       'Repete todos os dias',
     );
 
-    // A single-form language should use the base key for all counts.
+    // Languages without a plural distinction repeat the same value in both
+    // suffixes; i18next still resolves them rather than falling back to `en`.
     expect(await resolve('ja', 'n_channels', 1)).toBe('1 チャンネル');
     expect(await resolve('ja', 'n_channels', 5)).toBe('5 チャンネル');
+    expect(await resolve('tr', 'n_channels', 1)).toBe('1 kanal');
+    expect(await resolve('tr', 'n_channels', 5)).toBe('5 kanal');
   });
 });
