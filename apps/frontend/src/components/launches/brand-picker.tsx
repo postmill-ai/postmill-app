@@ -28,7 +28,15 @@ const useBrands = () => {
   const user = useUser();
   const load = useCallback(async () => {
     const res = await fetch('/brands');
-    if (!res.ok) throw createFetchError('failed_to_load_brands', 'Failed to load brands');
+    if (!res.ok) {
+      // Keep the status so the render site can tell "no access" (403) apart
+      // from a genuine load failure.
+      throw createFetchError(
+        'failed_to_load_brands',
+        'Failed to load brands',
+        res.status
+      );
+    }
     return res.json();
   }, [fetch]);
   return useSWR<Brand[]>(user?.orgId ? `brands-list-${user.orgId}` : null, load, {
@@ -71,6 +79,12 @@ export const BrandPicker = ({
   );
 
   if (isLoading) return null;
+
+  // A 403 means this member's role cannot read brands at all (GET /brands is
+  // behind brands:read). That is not a load failure to retry — hide the picker
+  // as before, matching someone with no access. Every other failure stays
+  // visible and retryable.
+  if (fetchError?.status === 403) return null;
 
   // A failed load must not look like an empty brand inventory: show the pill in
   // a failure state and retry on click, instead of disappearing silently.

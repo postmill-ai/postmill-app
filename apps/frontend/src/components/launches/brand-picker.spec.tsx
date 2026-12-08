@@ -29,14 +29,25 @@ const brand = (id: string, name: string) => ({
   createdAt: '2026-01-01T00:00:00Z',
 });
 
-const response = (body: unknown, ok = true) => ({ ok, json: async () => body });
+const response = (body: unknown, ok = true, status = ok ? 200 : 500) => ({
+  ok,
+  status,
+  json: async () => body,
+});
 
-const renderPicker = () =>
-  render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+const renderPicker = (onError?: (error: unknown) => void) => {
+  const value = {
+    provider: () => new Map(),
+    dedupingInterval: 0,
+    shouldRetryOnError: false,
+    ...(onError ? { onError } : {}),
+  };
+  return render(
+    <SWRConfig value={value}>
       <BrandPicker />
     </SWRConfig>
   );
+};
 
 describe('BrandPicker', () => {
   beforeEach(() => {
@@ -56,6 +67,19 @@ describe('BrandPicker', () => {
 
     await waitFor(() => expect(screen.getByText('Brand')).toBeTruthy());
     expect(screen.queryByText('Failed to load brands')).toBeNull();
+  });
+
+  it('renders nothing when the role cannot read brands (403)', async () => {
+    fetchMock.mockResolvedValue(response({ error: 'Forbidden' }, false, 403));
+    let failure: unknown;
+
+    const { container } = renderPicker((error) => {
+      failure = error;
+    });
+
+    await waitFor(() => expect(failure).toBeDefined());
+    expect(screen.queryByText('Failed to load brands')).toBeNull();
+    expect(container.firstChild).toBeNull();
   });
 
   it('renders nothing for a genuine empty response', async () => {
