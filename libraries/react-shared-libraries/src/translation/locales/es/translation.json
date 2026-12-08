@@ -5463,6 +5463,6 @@
   "n_channels_other": "{{count}} canales",
   "n_posts_in_thread_one": "{{count}} publicación en este hilo",
   "n_posts_in_thread_other": "{{count}} publicaciones en este hilo",
-  "repeats_every_n_days_one": "Se repite cada {{count}} día",
+  "repeats_every_n_days_one": "Se repite cada día",
   "repeats_every_n_days_other": "Se repite cada {{count}} días"
 }

@@ -86,8 +86,6 @@ const pluralSuffixes: Record<string, string[]> = {
 
 // Some natural singular/zero/dual forms omit the numeric placeholder.
 const placeholderOmitted = new Set([
-  'de:repeats_every_n_days_one',
-  'ru:repeats_every_n_days_one',
   'ar:n_channels_zero',
   'ar:n_channels_two',
   'ar:n_posts_in_thread_zero',
@@ -95,6 +93,14 @@ const placeholderOmitted = new Set([
   'ar:repeats_every_n_days_zero',
   'ar:repeats_every_n_days_one',
   'ar:repeats_every_n_days_two',
+  'de:repeats_every_n_days_one',
+  'es:repeats_every_n_days_one',
+  'fr:repeats_every_n_days_one',
+  'it:repeats_every_n_days_one',
+  'nl:repeats_every_n_days_one',
+  'pl:repeats_every_n_days_one',
+  'pt:repeats_every_n_days_one',
+  'ru:repeats_every_n_days_one',
 ]);
 
 describe('post-detail translation catalog gaps', () => {
@@ -233,6 +239,26 @@ describe('post-detail translation catalog gaps', () => {
     );
     expect(await resolve('ar', 'repeats_every_n_days', 11)).toBe(
       'يتكرر كل 11 يومًا',
+    );
+
+    // Singular interval forms read naturally without the numeral.
+    expect(await resolve('es', 'repeats_every_n_days', 1)).toBe(
+      'Se repite cada día',
+    );
+    expect(await resolve('fr', 'repeats_every_n_days', 1)).toBe(
+      'Se répète tous les jours',
+    );
+    expect(await resolve('it', 'repeats_every_n_days', 1)).toBe(
+      'Si ripete ogni giorno',
+    );
+    expect(await resolve('nl', 'repeats_every_n_days', 1)).toBe(
+      'Herhaalt elke dag',
+    );
+    expect(await resolve('pl', 'repeats_every_n_days', 1)).toBe(
+      'Powtarza się co dzień',
+    );
+    expect(await resolve('pt', 'repeats_every_n_days', 1)).toBe(
+      'Repete todos os dias',
     );
 
     // A single-form language should use the base key for all counts.

@@ -5462,6 +5462,6 @@
   "n_channels_other": "{{count}} kanalen",
   "n_posts_in_thread_one": "{{count}} post in deze thread",
   "n_posts_in_thread_other": "{{count}} posts in deze thread",
-  "repeats_every_n_days_one": "Herhaalt elke {{count}} dag",
+  "repeats_every_n_days_one": "Herhaalt elke dag",
   "repeats_every_n_days_other": "Herhaalt elke {{count}} dagen"
 }

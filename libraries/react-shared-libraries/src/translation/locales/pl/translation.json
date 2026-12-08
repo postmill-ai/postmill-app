@@ -5512,7 +5512,7 @@
   "n_posts_in_thread_few": "{{count}} posty w tym wątku",
   "n_posts_in_thread_many": "{{count}} postów w tym wątku",
   "n_posts_in_thread_other": "{{count}} postu w tym wątku",
-  "repeats_every_n_days_one": "Powtarza się co {{count}} dzień",
+  "repeats_every_n_days_one": "Powtarza się co dzień",
   "repeats_every_n_days_few": "Powtarza się co {{count}} dni",
   "repeats_every_n_days_many": "Powtarza się co {{count}} dni",
   "repeats_every_n_days_other": "Powtarza się co {{count}} dnia"
