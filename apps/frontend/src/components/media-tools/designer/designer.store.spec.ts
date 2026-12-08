@@ -188,6 +188,56 @@ describe('createDesignerStore', () => {
     expect(result.current.doc.outputs[0].children[0].text).toBe('Before');
   });
 
+  it('replaceElements swaps a target for replacements in one history entry', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'text', type: 'text', text: 'Hi', x: 0, y: 0, width: 80, height: 30,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    const baseHistory = store.getState().history.length;
+
+    store.getState().replaceElements(
+      ['text'],
+      [
+        { id: 'outline-1', type: 'shape', shape: 'rect', x: 0, y: 0, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'outline-2', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Convert to outlines'
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['outline-1', 'outline-2']);
+    expect(store.getState().history).toHaveLength(baseHistory + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['text']);
+  });
+
+  it('replaceElements batches a pure add (empty targets) in one history entry', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'inst', type: 'symbol', symbolId: 'def', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    const baseHistory = store.getState().history.length;
+
+    store.getState().replaceElements(
+      [],
+      [
+        { id: 'child-1', type: 'shape', shape: 'rect', x: 1, y: 1, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'child-2', type: 'shape', shape: 'rect', x: 2, y: 2, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Edit symbol definition'
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['inst', 'child-1', 'child-2']);
+    expect(store.getState().history).toHaveLength(baseHistory + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['inst']);
+  });
+
   it('caps history at 50 snapshots by dropping the oldest', () => {
     const store = createDesignerStore();
     const { result } = renderHook(() => store());

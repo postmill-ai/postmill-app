@@ -328,6 +328,8 @@ export interface DesignerActions {
   commitVideoOutput: (outputIndex: number, output: VideoOutput, label: string) => boolean;
   removeElement: (id: string) => void;
   removeElements: (ids: string[]) => void;
+  /** Atomically swap target elements for replacements and commit one history entry (replace-in-place actions). */
+  replaceElements: (targetIds: string[], replacements: DesignerElement[], label?: string) => void;
   applyMagicGrab: (id: string, background: DesignerElement, subject: DesignerElement) => boolean;
   applyMagicGrabClip: (
     target: { outputIndex: number; trackId: string; clipId: string },
@@ -1068,6 +1070,60 @@ export const createDesignerStore = (
         });
         get().pushHistory();
         ids.forEach(disposeElementBuffers);
+      },
+
+      replaceElements: (targetIds, replacements, label) => {
+        if (isVideoMode() || isOutputFrozen(activeImage())) return;
+        if (!targetIds.length && !replacements.length) return;
+        get().clearElementPreview();
+        const { doc, currentOutput, currentPage, editFormatOnly, selectedIds } = get();
+        const remove = new Set(targetIds);
+        const baseEls = replacements.map((element) => {
+          const originId = element.originId || genId();
+          return { ...element, id: element.id || genId(), originId };
+        });
+        const nextSelection = baseEls.length
+          ? baseEls.map((el) => el.id)
+          : selectedIds.filter((s) => !remove.has(s));
+        const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
+        const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const kept = sourceChildren.filter((el) => !remove.has(el.id));
+        sourceChildren.filter((el) => remove.has(el.id)).forEach((el) => disposeElementBuffers(el.id));
+        // Cross-format seeding is a PAGE-1 behavior (same rule as addElement).
+        if (currentPage > 0 || editFormatOnly) {
+          mutate({
+            doc: { ...doc, outputs: withActiveChildren([...kept, ...baseEls]) },
+            isDirty: true,
+            selectedIds: nextSelection,
+          });
+          get().pushHistory(label);
+          baseEls.forEach((el) => {
+            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentPage);
+          });
+          return;
+        }
+        const copyIdsByEl = new Map<string, Map<number, string>>();
+        const outs = doc.outputs.map((out, i) => {
+          if (i === currentOutput) {
+            return { ...out, children: [...kept, ...baseEls] };
+          }
+          const target = out as DesignerOutput;
+          if (!baseEls.length || !outputsLinkedForInsertion(sourceOutput, target) || isOutputFrozen(out)) return out;
+          let children = target.children;
+          baseEls.forEach((baseEl) => {
+            const copy = seedCopy(baseEl, sourceOutput, target, baseEl.originId || genId());
+            const copyIds = copyIdsByEl.get(baseEl.id) || new Map<number, string>();
+            copyIds.set(i, copy.id);
+            copyIdsByEl.set(baseEl.id, copyIds);
+            children = [...children, copy];
+          });
+          return { ...out, children };
+        });
+        mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: nextSelection });
+        get().pushHistory(label);
+        baseEls.forEach((el) => {
+          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, 0, copyIdsByEl.get(el.id));
+        });
       },
 
       applyMagicGrab: (id, background, subject) => {
