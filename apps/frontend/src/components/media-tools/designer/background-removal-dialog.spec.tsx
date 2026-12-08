@@ -3,15 +3,17 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BackgroundRemovalDialog } from './background-removal-dialog';
 import { DEFAULT_STICKER_SETTINGS } from './sticker-preset';
+import { probeImageNaturalSize } from './elements';
 
 const brandKit = vi.hoisted(() => ({
   activeBrand: null as any,
   refreshBrands: vi.fn(async () => []),
 }));
 const access = vi.hoisted(() => ({ canManage: true }));
+const tMock = vi.hoisted(() => vi.fn((_key: string, fallback: string) => fallback));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => tMock,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => access.canManage }),
@@ -140,5 +142,22 @@ describe('BackgroundRemovalDialog', () => {
     expect(screen.getByRole('button', { name: 'Save as sticker' })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: 'Add to design' }));
     expect(onApply).toHaveBeenCalled();
+  });
+
+  it('uses the sticker-specific preview unavailable key', async () => {
+    tMock.mockClear();
+    vi.mocked(probeImageNaturalSize).mockResolvedValueOnce(null);
+    render(
+      <BackgroundRemovalDialog
+        originalUrl="/before.png"
+        asset={{ url: '/cutout.png' }}
+        onApply={vi.fn()}
+        onSaveSticker={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Turn into sticker' }));
+
+    await waitFor(() => expect(tMock).toHaveBeenCalledWith('designer_sticker_preview_unavailable', 'Preview unavailable'));
   });
 });

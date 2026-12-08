@@ -150,28 +150,31 @@ export const BrandList = () => {
                   </div>
                 )}
               </div>
-              {brand.palette?.length || brand.assets?.length ? (
-                <div className="flex items-center gap-[10px] mt-[6px]">
-                  {!!brand.palette?.length && (
-                    <div className="flex items-center space-x-[-4px]">
-                      {brand.palette.slice(0, 6).map((c, i) => (
-                        <div
-                          key={`${c}-${i}`}
-                          className="w-[14px] h-[14px] rounded-full border border-newTableBorder"
-                          style={{ backgroundColor: c }}
-                          title={c}
-                        />
-                      ))}
-                    </div>
-                  )}
-                  {!!brand.assets?.length && (
-                    <span className="text-[11px] text-newTableText">
-                      {brand.assets.length}{' '}
-                      {brand.assets.length === 1 ? t('asset', 'asset') : t('assets_lower', 'assets')}
-                    </span>
-                  )}
-                </div>
-              ) : null}
+              {(() => {
+                const referenceAssets = brand.assets?.filter((asset) => asset.kind !== 'sticker') || [];
+                return brand.palette?.length || referenceAssets.length ? (
+                  <div className="flex items-center gap-[10px] mt-[6px]">
+                    {!!brand.palette?.length && (
+                      <div className="flex items-center space-x-[-4px]">
+                        {brand.palette.slice(0, 6).map((c, i) => (
+                          <div
+                            key={`${c}-${i}`}
+                            className="w-[14px] h-[14px] rounded-full border border-newTableBorder"
+                            style={{ backgroundColor: c }}
+                            title={c}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {!!referenceAssets.length && (
+                      <span className="text-[11px] text-newTableText">
+                        {referenceAssets.length}{' '}
+                        {referenceAssets.length === 1 ? t('asset', 'asset') : t('assets_lower', 'assets')}
+                      </span>
+                    )}
+                  </div>
+                ) : null;
+              })()}
             </div>
             <div className="flex items-center gap-[8px]">
               {canEdit && !brand.isDefault && (

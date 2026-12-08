@@ -109,7 +109,7 @@ export const BackgroundRemovalDialog: FC<{
             <StickerPreview asset={resolvedAsset} settings={settings} />
           ) : (
             <div className="min-h-[280px] rounded-md border border-studioBorder bg-designerCanvas flex items-center justify-center text-[12px] text-newTextColor/60">
-              {preparing ? t('designer_preparing_preview', 'Preparing preview…') : t('designer_preview_unavailable', 'Preview unavailable')}
+              {preparing ? t('designer_preparing_preview', 'Preparing preview…') : t('designer_sticker_preview_unavailable', 'Preview unavailable')}
             </div>
           )}
           <div className="flex flex-col gap-4">
