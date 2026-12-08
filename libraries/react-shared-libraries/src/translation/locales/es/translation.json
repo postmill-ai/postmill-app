@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "clipped": "Recortado",
+  "expand": "Expandir",
+  "collapse": "Contraer",
+  "hide_layer": "Ocultar capa",
+  "show_layer": "Mostrar capa",
+  "unlock_layer": "Desbloquear capa",
+  "lock_layer": "Bloquear capa",
+  "layer_effects": "Efectos",
+  "linked": "Vinculado",
+  "layers_panel_empty": "Sin capas en esta salida",
+  "designer_mask_disabled": "Máscara desactivada — Mayús+clic para activarla",
+  "designer_paint_mask": "Pintar la máscara — Mayús+clic para desactivarla",
+  "designer_move_panel": "Mover el panel {{title}}",
+  "designer_resize_panel": "Cambiar el tamaño del panel {{title}}"
 }

@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "clipped": "Clippé",
+  "expand": "Développer",
+  "collapse": "Réduire",
+  "hide_layer": "Masquer le calque",
+  "show_layer": "Afficher le calque",
+  "unlock_layer": "Déverrouiller le calque",
+  "lock_layer": "Verrouiller le calque",
+  "layer_effects": "Effets",
+  "linked": "Lié",
+  "layers_panel_empty": "Aucun calque sur cette sortie",
+  "designer_mask_disabled": "Masque désactivé — Maj+clic pour l'activer",
+  "designer_paint_mask": "Peindre le masque — Maj+clic pour le désactiver",
+  "designer_move_panel": "Déplacer le panneau {{title}}",
+  "designer_resize_panel": "Redimensionner le panneau {{title}}"
 }

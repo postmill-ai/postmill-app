@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "提交就绪检查报告了问题。请重试；如果问题反复出现，请联系管理员检查后台任务系统。",
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
-  "sell_status_unknown": "未知状态"
+  "sell_status_unknown": "未知状态",
+  "clipped": "已剪贴",
+  "expand": "展开",
+  "collapse": "折叠",
+  "hide_layer": "隐藏图层",
+  "show_layer": "显示图层",
+  "unlock_layer": "解锁图层",
+  "lock_layer": "锁定图层",
+  "layer_effects": "效果",
+  "linked": "已关联",
+  "layers_panel_empty": "此输出上没有图层",
+  "designer_mask_disabled": "蒙版已禁用 — Shift+单击以启用",
+  "designer_paint_mask": "涂抹蒙版 — Shift+单击以禁用",
+  "designer_move_panel": "移动 {{title}} 面板",
+  "designer_resize_panel": "调整 {{title}} 面板大小"
 }

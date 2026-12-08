@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "clipped": "Recortado",
+  "expand": "Expandir",
+  "collapse": "Recolher",
+  "hide_layer": "Ocultar camada",
+  "show_layer": "Mostrar camada",
+  "unlock_layer": "Desbloquear camada",
+  "lock_layer": "Bloquear camada",
+  "layer_effects": "Efeitos",
+  "linked": "Vinculado",
+  "layers_panel_empty": "Sem camadas nesta saída",
+  "designer_mask_disabled": "Máscara desativada — Shift+clique para ativar",
+  "designer_paint_mask": "Pintar a máscara — Shift+clique para desativar",
+  "designer_move_panel": "Mover o painel {{title}}",
+  "designer_resize_panel": "Redimensionar o painel {{title}}"
 }

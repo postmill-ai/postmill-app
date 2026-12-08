@@ -5443,5 +5443,19 @@
   "sell_job_error_unknown": "أبلغت عملية التحقق من جاهزية الإرسال عن مشكلة. أعد المحاولة، وإذا تكرر ذلك فاطلب من أحد المشرفين مراجعة نظام المهام الخلفية.",
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
-  "sell_status_unknown": "حالة غير معروفة"
+  "sell_status_unknown": "حالة غير معروفة",
+  "clipped": "مقصوص",
+  "expand": "توسيع",
+  "collapse": "طيّ",
+  "hide_layer": "إخفاء الطبقة",
+  "show_layer": "إظهار الطبقة",
+  "unlock_layer": "فتح قفل الطبقة",
+  "lock_layer": "قفل الطبقة",
+  "layer_effects": "التأثيرات",
+  "linked": "مرتبط",
+  "layers_panel_empty": "لا توجد طبقات على هذا الإخراج",
+  "designer_mask_disabled": "القناع معطل — اضغط مع Shift للتفعيل",
+  "designer_paint_mask": "ارسم القناع — اضغط مع Shift للتعطيل",
+  "designer_move_panel": "نقل لوحة {{title}}",
+  "designer_resize_panel": "تغيير حجم لوحة {{title}}"
 }

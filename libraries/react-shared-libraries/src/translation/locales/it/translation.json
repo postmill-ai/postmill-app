@@ -5435,5 +5435,19 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "clipped": "Ritagliato",
+  "expand": "Espandi",
+  "collapse": "Comprimi",
+  "hide_layer": "Nascondi livello",
+  "show_layer": "Mostra livello",
+  "unlock_layer": "Sblocca livello",
+  "lock_layer": "Blocca livello",
+  "layer_effects": "Effetti",
+  "linked": "Collegato",
+  "layers_panel_empty": "Nessun livello su questo output",
+  "designer_mask_disabled": "Maschera disabilitata — Maiusc+clic per abilitarla",
+  "designer_paint_mask": "Dipingi la maschera — Maiusc+clic per disabilitarla",
+  "designer_move_panel": "Sposta il pannello {{title}}",
+  "designer_resize_panel": "Ridimensiona il pannello {{title}}"
 }
