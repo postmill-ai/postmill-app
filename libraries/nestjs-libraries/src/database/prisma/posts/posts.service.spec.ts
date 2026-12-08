@@ -1413,6 +1413,39 @@ describe('imported post mutation guards', () => {
     } as any, 'WEB' as any)).rejects.toThrow('Imported posts are read-only');
   });
 
+  it.each([
+    { type: 'schedule', label: 'scheduling' },
+    { type: 'now', label: 'posting now' },
+    { type: 'draft', label: 'saving as draft' },
+  ] as const)('rejects $label an imported post', async ({ type }) => {
+    const { service } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          creationMethod: 'IMPORT',
+        }),
+      },
+      integrationService: {
+        getIntegrationById: vi.fn().mockResolvedValue({
+          id: 'channel-1',
+          providerIdentifier: 'x',
+        }),
+      },
+    });
+
+    await expect(service.validateAndCreatePost('org-1', {
+      type,
+      date: '2030-01-01T00:00:00.000Z',
+      shortLink: false,
+      tags: [],
+      posts: [{
+        integration: { id: 'channel-1' },
+        settings: { __type: 'x' },
+        value: [{ id: 'post-1', content: 'changed', image: [] }],
+      }],
+    } as any, 'WEB' as any)).rejects.toThrow('Imported posts are read-only');
+  });
+
   it('allows the narrow tag-only update for an imported post', async () => {
     const { service, postRepository } = makePostsService({
       postRepository: {

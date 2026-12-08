@@ -5439,5 +5439,15 @@
   "sell_job_error_unknown": "Проверка готовности отправки выявила проблему. Повторите попытку, а если проблема повторится, попросите администратора проверить систему фоновых заданий.",
   "sell_mode_image": "Дизайн изображения",
   "sell_mode_video": "Дизайн видео",
-  "sell_status_unknown": "Неизвестный статус"
+  "sell_status_unknown": "Неизвестный статус",
+  "imported": "Импортировано",
+  "imported_from_connected_channel": "Импортировано из подключенного канала",
+  "creation_method_import": "Импорт",
+  "created_via_method": "Создано через {{method}}",
+  "auto_posted_by_system": "Автоматически опубликовано системой",
+  "change_color": "Изменить цвет",
+  "edit_tags": "Редактировать теги",
+  "save_tags": "Сохранить теги",
+  "tags_updated": "Теги обновлены",
+  "tags_update_failed": "Не удалось обновить теги"
 }

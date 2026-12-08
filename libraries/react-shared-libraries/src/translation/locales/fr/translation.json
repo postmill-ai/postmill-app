@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "imported": "Importé",
+  "imported_from_connected_channel": "Importé depuis la chaîne connectée",
+  "creation_method_import": "Importation",
+  "created_via_method": "Créé via {{method}}",
+  "auto_posted_by_system": "Publié automatiquement par le système",
+  "change_color": "Changer de couleur",
+  "edit_tags": "Modifier les tags",
+  "save_tags": "Enregistrer les tags",
+  "tags_updated": "Tags mis à jour",
+  "tags_update_failed": "Échec de la mise à jour des tags"
 }

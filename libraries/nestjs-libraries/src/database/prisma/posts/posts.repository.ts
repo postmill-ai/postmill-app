@@ -1,5 +1,5 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Post as PostBody } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import {
   CreationMethod,
@@ -600,17 +600,29 @@ export class PostsRepository {
     });
   }
 
-  updateReleaseId(id: string, orgId: string, releaseId: string) {
-    return this._post.model.post.update({
-      where: {
-        id,
-        organizationId: orgId,
-        releaseId: 'missing',
-      },
-      data: {
-        releaseId: String(releaseId),
-      },
-    });
+  async updateReleaseId(id: string, orgId: string, releaseId: string) {
+    try {
+      return await this._post.model.post.update({
+        where: {
+          id,
+          organizationId: orgId,
+          releaseId: 'missing',
+        },
+        data: {
+          releaseId: String(releaseId),
+        },
+      });
+    } catch (err: any) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        throw new BadRequestException(
+          'This platform post is already linked to another post'
+        );
+      }
+      throw err;
+    }
   }
 
   // 0.7: atomic publish state-claim. Flips exactly one QUEUE post to PUBLISHING and

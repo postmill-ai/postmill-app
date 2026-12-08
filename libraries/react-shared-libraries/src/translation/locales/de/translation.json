@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "Die Prüfung der Einreichungsbereitschaft hat ein Problem gemeldet. Versuchen Sie es erneut und bitten Sie einen Administrator, das Hintergrund-Jobsystem zu prüfen, wenn sich das wiederholt.",
   "sell_mode_image": "Bilddesign",
   "sell_mode_video": "Videodesign",
-  "sell_status_unknown": "Unbekannter Status"
+  "sell_status_unknown": "Unbekannter Status",
+  "imported": "Importiert",
+  "imported_from_connected_channel": "Aus dem verbundenen Kanal importiert",
+  "creation_method_import": "Import",
+  "created_via_method": "Erstellt über {{method}}",
+  "auto_posted_by_system": "Vom System automatisch gepostet",
+  "change_color": "Farbe ändern",
+  "edit_tags": "Tags bearbeiten",
+  "save_tags": "Tags speichern",
+  "tags_updated": "Tags aktualisiert",
+  "tags_update_failed": "Tags konnten nicht aktualisiert werden"
 }

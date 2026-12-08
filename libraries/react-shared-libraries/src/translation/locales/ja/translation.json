@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "imported": "インポート済み",
+  "imported_from_connected_channel": "接続済みチャンネルからインポート",
+  "creation_method_import": "インポート",
+  "created_via_method": "{{method}}で作成",
+  "auto_posted_by_system": "システムによる自動投稿",
+  "change_color": "色を変更",
+  "edit_tags": "タグを編集",
+  "save_tags": "タグを保存",
+  "tags_updated": "タグを更新しました",
+  "tags_update_failed": "タグの更新に失敗しました"
 }

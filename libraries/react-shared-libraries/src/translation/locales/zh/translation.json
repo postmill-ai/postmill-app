@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "提交就绪检查报告了问题。请重试；如果问题反复出现，请联系管理员检查后台任务系统。",
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
-  "sell_status_unknown": "未知状态"
+  "sell_status_unknown": "未知状态",
+  "imported": "已导入",
+  "imported_from_connected_channel": "从已连接频道导入",
+  "creation_method_import": "导入",
+  "created_via_method": "通过 {{method}} 创建",
+  "auto_posted_by_system": "系统自动发布",
+  "change_color": "更改颜色",
+  "edit_tags": "编辑标签",
+  "save_tags": "保存标签",
+  "tags_updated": "标签已更新",
+  "tags_update_failed": "标签更新失败"
 }

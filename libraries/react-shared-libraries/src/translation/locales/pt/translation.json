@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "imported": "Importado",
+  "imported_from_connected_channel": "Importado do canal conectado",
+  "creation_method_import": "Importação",
+  "created_via_method": "Criado via {{method}}",
+  "auto_posted_by_system": "Publicado automaticamente pelo sistema",
+  "change_color": "Alterar cor",
+  "edit_tags": "Editar tags",
+  "save_tags": "Salvar tags",
+  "tags_updated": "Tags atualizadas",
+  "tags_update_failed": "Falha ao atualizar tags"
 }

@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "imported": "İçe Aktarıldı",
+  "imported_from_connected_channel": "Bağlı kanaldan içe aktarıldı",
+  "creation_method_import": "İçe Aktar",
+  "created_via_method": "{{method}} ile oluşturuldu",
+  "auto_posted_by_system": "Sistem tarafından otomatik paylaşıldı",
+  "change_color": "Rengi Değiştir",
+  "edit_tags": "Etiketleri Düzenle",
+  "save_tags": "Etiketleri Kaydet",
+  "tags_updated": "Etiketler güncellendi",
+  "tags_update_failed": "Etiketler güncellenemedi"
 }

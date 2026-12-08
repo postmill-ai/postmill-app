@@ -1264,17 +1264,15 @@ export class PostsService {
       (body as any).type = rawBody.type;
     }
 
-    if (body.type === 'update') {
-      for (const post of body.posts) {
-        if (post.group) {
-          await this._assertGroupNotImported(orgId, post.group);
-        }
-        for (const value of post.value) {
-          if (value.id) {
-            this._assertNotImported(
-              await this._postRepository.getPostById(value.id, orgId)
-            );
-          }
+    for (const post of body.posts) {
+      if (post.group) {
+        await this._assertGroupNotImported(orgId, post.group);
+      }
+      for (const value of post.value) {
+        if (value.id) {
+          this._assertNotImported(
+            await this._postRepository.getPostById(value.id, orgId)
+          );
         }
       }
     }

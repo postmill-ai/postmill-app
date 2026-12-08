@@ -5443,5 +5443,15 @@
   "sell_job_error_unknown": "أبلغت عملية التحقق من جاهزية الإرسال عن مشكلة. أعد المحاولة، وإذا تكرر ذلك فاطلب من أحد المشرفين مراجعة نظام المهام الخلفية.",
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
-  "sell_status_unknown": "حالة غير معروفة"
+  "sell_status_unknown": "حالة غير معروفة",
+  "imported": "مستورد",
+  "imported_from_connected_channel": "مستورد من القناة المتصلة",
+  "creation_method_import": "استيراد",
+  "created_via_method": "تم الإنشاء عبر {{method}}",
+  "auto_posted_by_system": "نشر تلقائيًا بواسطة النظام",
+  "change_color": "تغيير اللون",
+  "edit_tags": "تحرير الوسوم",
+  "save_tags": "حفظ الوسوم",
+  "tags_updated": "تم تحديث الوسوم",
+  "tags_update_failed": "فشل تحديث الوسوم"
 }

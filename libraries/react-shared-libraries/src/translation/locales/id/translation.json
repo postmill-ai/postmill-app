@@ -5434,5 +5434,15 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "imported": "Diimpor",
+  "imported_from_connected_channel": "Diimpor dari kanal yang terhubung",
+  "creation_method_import": "Impor",
+  "created_via_method": "Dibuat melalui {{method}}",
+  "auto_posted_by_system": "Diposting otomatis oleh sistem",
+  "change_color": "Ubah warna",
+  "edit_tags": "Edit tag",
+  "save_tags": "Simpan tag",
+  "tags_updated": "Tag diperbarui",
+  "tags_update_failed": "Gagal memperbarui tag"
 }

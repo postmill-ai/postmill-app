@@ -5435,5 +5435,15 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "imported": "Importado",
+  "imported_from_connected_channel": "Importado del canal conectado",
+  "creation_method_import": "Importación",
+  "created_via_method": "Creado mediante {{method}}",
+  "auto_posted_by_system": "Publicado automáticamente por el sistema",
+  "change_color": "Cambiar color",
+  "edit_tags": "Editar etiquetas",
+  "save_tags": "Guardar etiquetas",
+  "tags_updated": "Etiquetas actualizadas",
+  "tags_update_failed": "No se pudieron actualizar las etiquetas"
 }
