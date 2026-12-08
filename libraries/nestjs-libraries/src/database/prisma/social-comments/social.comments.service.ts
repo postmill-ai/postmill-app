@@ -77,12 +77,11 @@ export class SocialCommentsService {
     private _webhooksService: WebhooksService,
     private _orgProviderConfigManager: OrgProviderConfigManager,
     private _guardrails: GuardrailService,
+    private _brands: BrandsService,
     @Optional()
     private _defaultsResolution?: DefaultsResolutionService,
     @Optional()
     private _aiModelProvider?: AIModelProvider,
-    @Optional()
-    private _brands?: BrandsService,
   ) {}
 
   // The org's output guardrail is ALWAYS enforced on outward replies — enforcement
@@ -974,7 +973,6 @@ Return valid JSON matching the requested schema.`,
   }
 
   private async _assertBrandInOrg(orgId: string, brandId: string) {
-    if (!this._brands) return;
     const brand = await this._brands.getBrand(orgId, brandId);
     if (!brand) throw new BadRequestException('Brand not found');
   }

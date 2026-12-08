@@ -14,7 +14,12 @@ export interface SavedReply {
   usageCount?: number;
 }
 
-export const useSavedReplies = (brandId?: string | null) => {
+/**
+ * Saved replies for the composer. Fetching is lazy: pass `enabled` false while
+ * the picker is closed so the composer mounted elsewhere (e.g. the post-detail
+ * thread) does not issue an inbox request until the menu is actually opened.
+ */
+export const useSavedReplies = (brandId?: string | null, enabled = true) => {
   const fetch = useFetch();
   const load = useCallback(async () => {
     const query = brandId ? `?brandId=${encodeURIComponent(brandId)}` : '';
@@ -23,13 +28,13 @@ export const useSavedReplies = (brandId?: string | null) => {
     return (await res.json()) as SavedReply[];
   }, [fetch, brandId]);
 
-  return useSWR<SavedReply[]>(
-    brandId
+  const key = enabled
+    ? brandId
       ? `saved-replies-${brandId}`
-      : 'saved-replies-all',
-    load,
-    { revalidateOnFocus: false }
-  );
+      : 'saved-replies-all'
+    : null;
+
+  return useSWR<SavedReply[]>(key, load, { revalidateOnFocus: false });
 };
 
 interface SavedReplyEditorProps {
@@ -168,8 +173,8 @@ export const SavedRepliesMenu: FC<SavedRepliesMenuProps> = ({
   const t = useT();
   const fetch = useFetch();
   const modal = useModals();
-  const { data, mutate } = useSavedReplies(brandId);
   const [open, setOpen] = useState(false);
+  const { data, mutate } = useSavedReplies(brandId, open);
 
   const openEditor = useCallback(
     (reply?: SavedReply) => {

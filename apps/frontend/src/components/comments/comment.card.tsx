@@ -61,6 +61,8 @@ interface CommentCardProps {
   highlighted?: boolean;
   /** Hide "Draft with AI" for orgs with no active AI provider. Defaults on. */
   enableAiSuggestions?: boolean;
+  /** Show the saved-replies picker in the reply composer (Inbox only). */
+  enableSavedReplies?: boolean;
   /** Brand voice for AI drafts (falls back to the org default brand). */
   brandId?: string | null;
 }
@@ -103,6 +105,7 @@ export const CommentCard: FC<CommentCardProps> = ({
   teamMembers,
   highlighted,
   enableAiSuggestions = true,
+  enableSavedReplies = false,
   brandId,
 }) => {
   const t = useT();
@@ -386,6 +389,7 @@ export const CommentCard: FC<CommentCardProps> = ({
             parentCommentText={comment.content}
             brandId={brandId ?? comment.post?.brandId}
             enableAiSuggestions={enableAiSuggestions}
+            enableSavedReplies={enableSavedReplies}
             onClose={() => setReplying(false)}
             onSubmitted={() => {
               setReplying(false);

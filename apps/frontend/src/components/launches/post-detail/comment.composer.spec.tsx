@@ -8,6 +8,12 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
 }));
 
+// The saved-replies picker fetches on open; stub it so the composer's fetch mock
+// is only consumed by the requests under test (send / AI draft).
+vi.mock('@postmill-ai/frontend/components/comments/saved-replies', () => ({
+  SavedRepliesMenu: () => <div data-testid="saved-replies-menu" />,
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string) => fallback || key,
@@ -36,6 +42,16 @@ describe('CommentComposer', () => {
   it('shows "Replying as {integrationName}" text', () => {
     render(<CommentComposer {...defaultProps} integrationName="Twitter" />);
     expect(screen.getByText('Replying as Twitter')).toBeTruthy();
+  });
+
+  it('does not offer saved replies by default (post-detail thread)', () => {
+    render(<CommentComposer {...defaultProps} />);
+    expect(screen.queryByTestId('saved-replies-menu')).toBeNull();
+  });
+
+  it('offers saved replies when the Inbox enables them', () => {
+    render(<CommentComposer {...defaultProps} enableSavedReplies />);
+    expect(screen.getByTestId('saved-replies-menu')).toBeTruthy();
   });
 
   it('shows different integration name', () => {

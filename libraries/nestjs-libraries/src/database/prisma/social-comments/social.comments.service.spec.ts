@@ -35,6 +35,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     repository = {
       getInbox: vi.fn().mockResolvedValue({ comments: [], nextCursor: undefined }),
+      createSavedReply: vi.fn(),
+      updateSavedReply: vi.fn(),
     };
 
     postsService = {};
@@ -48,7 +50,10 @@ describe('SocialCommentsService — controller-moved logic', () => {
       {},
       {},
       {},
-      guardrails as any
+      guardrails as any,
+      { getBrand: vi.fn() } as any,
+      undefined,
+      undefined
     );
   });
 
@@ -134,7 +139,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         guardrails as any,
+        { getBrand: vi.fn() } as any,
         resolution as any,
+        undefined,
       );
 
       const result = await withAi.getInbox('org-1', 'user-1', {} as any);
@@ -155,7 +162,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         guardrails as any,
+        { getBrand: vi.fn() } as any,
         resolution as any,
+        undefined,
       );
 
       const result = await withAi.getInbox('org-1', 'user-1', {} as any);
@@ -186,9 +195,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         guardrails as any,
-        undefined,
-        undefined,
         brands as any,
+        undefined,
+        undefined,
       );
 
       await expect(
@@ -198,6 +207,34 @@ describe('SocialCommentsService — controller-moved logic', () => {
           brandId: 'clbrandnotinorg000000000',
         } as any)
       ).rejects.toThrow(BadRequestException);
+      expect(repository.createSavedReply).not.toHaveBeenCalled();
+    });
+
+    it('rejects a cross-org brand when updating a saved reply', async () => {
+      repository.getSavedReply = vi
+        .fn()
+        .mockResolvedValue({ id: 'sr-1', organizationId: 'org-1' });
+      const brands = { getBrand: vi.fn().mockResolvedValue(null) };
+      const withBrands = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        brands as any,
+        undefined,
+        undefined,
+      );
+
+      await expect(
+        withBrands.updateSavedReply('org-1', 'sr-1', {
+          brandId: 'clbrandnotinorg000000000',
+        } as any)
+      ).rejects.toThrow(BadRequestException);
+      expect(repository.updateSavedReply).not.toHaveBeenCalled();
     });
 
     it('does not create a saved reply for a missing record on update', async () => {
@@ -358,6 +395,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         guardrails as any,
+        { getBrand: vi.fn() } as any,
         defaultsResolution,
         aiModelProvider,
       );
@@ -507,6 +545,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
         {},
         guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
       );
     });
 

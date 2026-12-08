@@ -27,9 +27,6 @@ CREATE INDEX "InboxSavedReply_organizationId_brandId_idx" ON "InboxSavedReply"("
 -- CreateIndex
 CREATE INDEX "InboxSavedReply_deletedAt_idx" ON "InboxSavedReply"("deletedAt");
 
--- CreateIndex
-CREATE INDEX "SocialComment_handledById_idx" ON "SocialComment"("handledById");
-
 -- AddForeignKey
 ALTER TABLE "SocialComment" ADD CONSTRAINT "SocialComment_handledById_fkey" FOREIGN KEY ("handledById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 

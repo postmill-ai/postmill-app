@@ -20,6 +20,11 @@ interface CommentComposerProps {
    * Defaults on so the post-detail composer keeps its existing behaviour.
    */
   enableAiSuggestions?: boolean;
+  /**
+   * Saved replies are an Inbox affordance; the post-detail thread keeps its
+   * existing composer. Defaults off so only the Inbox opts in.
+   */
+  enableSavedReplies?: boolean;
 }
 
 const humanizeAiError = (
@@ -82,6 +87,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   parentCommentText,
   brandId,
   enableAiSuggestions = true,
+  enableSavedReplies = false,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -190,10 +196,12 @@ export const CommentComposer: FC<CommentComposerProps> = ({
                 : t('ai_draft', '✨ Draft with AI')}
             </button>
           )}
-          <SavedRepliesMenu
-            brandId={brandId}
-            onInsert={(content) => setMessage(content)}
-          />
+          {enableSavedReplies && (
+            <SavedRepliesMenu
+              brandId={brandId}
+              onInsert={(content) => setMessage(content)}
+            />
+          )}
           {enableAiSuggestions && (
           <button
             type="button"

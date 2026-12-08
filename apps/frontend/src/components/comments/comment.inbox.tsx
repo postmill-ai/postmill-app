@@ -449,6 +449,7 @@ export const CommentInbox: FC = () => {
                 teamMembers={teamMembers}
                 highlighted={comment.id === highlightCommentId}
                 enableAiSuggestions={data?.aiSuggestionsEnabled !== false}
+                enableSavedReplies
                 brandId={group.post?.brandId}
               />
             ))}
