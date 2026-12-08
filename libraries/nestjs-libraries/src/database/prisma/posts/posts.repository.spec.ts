@@ -123,7 +123,7 @@ describe('PostsRepository', () => {
   });
 
   describe('changeDate', () => {
-    it('atomically refuses to schedule a published row', async () => {
+    it('atomically refuses to schedule a published or publishing row', async () => {
       const update = vi.fn().mockResolvedValue({});
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
       (repository as any)._post = { model: { post: { update } } };
@@ -134,7 +134,7 @@ describe('PostsRepository', () => {
         where: {
           organizationId: 'org-1',
           id: 'post-1',
-          state: { not: 'PUBLISHED' },
+          state: { notIn: ['PUBLISHED', 'PUBLISHING'] },
         },
         data: {
           publishDate: dayjs('2030-01-01').toDate(),
@@ -189,7 +189,7 @@ describe('PostsRepository', () => {
         where: {
           organizationId: 'org-1',
           id: 'post-1',
-          state: { not: 'PUBLISHED' },
+          state: { notIn: ['PUBLISHED', 'PUBLISHING'] },
         },
         data: {
           publishDate: dayjs('2030-01-01').toDate(),

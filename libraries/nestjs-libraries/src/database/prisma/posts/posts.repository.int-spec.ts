@@ -126,4 +126,79 @@ describe('PostsRepository changeDate (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('refuses to schedule a publishing row and keeps its state', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    const orgId = 'posts-change-date-publishing-org';
+    const originalDate = new Date('2030-03-01T09:00:00.000Z');
+    const updatedDate = new Date('2030-03-02T10:00:00.000Z');
+
+    try {
+      await prisma.organization.create({
+        data: { id: orgId, name: 'Posts publishing change date test' },
+      });
+      await prisma.integration.create({
+        data: {
+          id: 'posts-change-date-publishing-integration',
+          internalId: 'posts-change-date-publishing-integration',
+          organizationId: orgId,
+          name: 'Test channel',
+          providerIdentifier: 'x',
+          type: 'social',
+          token: 'not-a-real-token',
+        },
+      });
+      await prisma.post.create({
+        data: {
+          id: 'posts-change-date-publishing-post',
+          organizationId: orgId,
+          integrationId: 'posts-change-date-publishing-integration',
+          group: 'posts-change-date-publishing-group',
+          content: 'Publishing content',
+          publishDate: originalDate,
+          state: 'PUBLISHING',
+          releaseId: 'release-1',
+          releaseURL: 'https://example.com/publishing-post',
+        },
+      });
+
+      await expect(
+        repository.changeDate(
+          orgId,
+          'posts-change-date-publishing-post',
+          updatedDate.toISOString(),
+          false,
+          'schedule',
+          false
+        )
+      ).rejects.toMatchObject({ code: 'P2025' });
+
+      expect(
+        await prisma.post.findUniqueOrThrow({
+          where: { id: 'posts-change-date-publishing-post' },
+        })
+      ).toMatchObject({
+        publishDate: originalDate,
+        state: 'PUBLISHING',
+        releaseId: 'release-1',
+        releaseURL: 'https://example.com/publishing-post',
+      });
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId: orgId } });
+      await prisma.integration.deleteMany({ where: { organizationId: orgId } });
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
 });
