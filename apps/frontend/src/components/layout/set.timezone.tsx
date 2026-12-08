@@ -12,6 +12,67 @@ const { utc: originalUtc } = dayjs;
 
 const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
 
+const TIME_UNIT_MS: Record<string, number> = {
+  millisecond: 1,
+  second: 1000,
+  minute: 60000,
+  hour: 3600000,
+};
+
+const unitToMs = (unit?: string | number) => {
+  if (unit === undefined) {
+    return TIME_UNIT_MS.millisecond;
+  }
+
+  // Only the units that mean elapsed time are rebuilt here; days, weeks, months
+  // and years keep dayjs's own calendar arithmetic. Single letters stay
+  // case-sensitive because dayjs uses `M` for month and `m` for minute.
+  const raw = String(unit);
+  const aliases: Record<string, string> = {
+    h: 'hour',
+    m: 'minute',
+    s: 'second',
+    ms: 'millisecond',
+  };
+  return TIME_UNIT_MS[aliases[raw] ?? raw.toLowerCase().replace(/s$/, '')];
+};
+
+// Objects rebuilt from calendar parts carry this marker. It lets the shared
+// `add` patch below tell them apart from ordinary dayjs (and dayjs.tz) values.
+const markZoned = (d: dayjs.Dayjs, timezoneName: string) => {
+  (d as any).$x = {
+    ...((d as any).$x ?? {}),
+    $timezone: timezoneName,
+    $calendarZone: timezoneName,
+  };
+  return d;
+};
+
+let addPatched = false;
+
+// Adding time to a zoned value advances dayjs's internal wall-clock date but keeps
+// the starting `$offset`, so crossing a DST change in the calendar zone leaves the
+// value an hour off. Advance the real instant and rebuild it from calendar parts.
+const patchZonedAdd = () => {
+  if (addPatched) {
+    return;
+  }
+  addPatched = true;
+
+  const proto = (dayjs as any).prototype;
+  const originalAdd = proto.add;
+  proto.add = function (this: dayjs.Dayjs, value: number, unit?: string) {
+    const timezoneName = (this as any).$x?.$calendarZone;
+    const ms = unitToMs(unit);
+    if (!timezoneName || ms === undefined || !Number.isFinite(Number(value))) {
+      return originalAdd.call(this, value, unit);
+    }
+
+    const target = new Date(this.valueOf() + Number(value) * ms);
+    return markZoned(zonedFromInstant(dayjs(target), timezoneName), timezoneName);
+  };
+};
+
 const getZonedFormatter = (timezoneName: string) => {
   let formatter = zonedFormatters.get(timezoneName);
   if (!formatter) {
@@ -72,9 +133,7 @@ const zonedFromInstant = (plain: dayjs.Dayjs, timezoneName: string) => {
   // utcOffset(0) or by shifting `$d` fails because dayjs treats a zero cached
   // offset as "use the runtime offset".
   if (parts.offset === 0) {
-    const u = dayjs.utc(instant);
-    (u as any).$x = { ...((u as any).$x ?? {}), $timezone: timezoneName };
-    return u;
+    return markZoned(dayjs.utc(instant), timezoneName);
   }
 
   const millisecond = plain.millisecond();
@@ -102,8 +161,7 @@ const zonedFromInstant = (plain: dayjs.Dayjs, timezoneName: string) => {
 
   if (wallMatches) {
     const d = dayjs(wall).utcOffset(parts.offset, true);
-    (d as any).$x = { ...((d as any).$x ?? {}), $timezone: timezoneName };
-    return d;
+    return markZoned(d, timezoneName);
   }
 
   // The runtime zone can skip the calendar wall time during its own spring-forward
@@ -116,8 +174,8 @@ const zonedFromInstant = (plain: dayjs.Dayjs, timezoneName: string) => {
   (d as any).$u = false;
   (d as any).$offset = parts.offset;
   (d as any).$d = new Date(instantMs);
-  (d as any).$x = { ...((d as any).$x ?? {}), $timezone: timezoneName, $localOffset: -parts.offset };
-  return d;
+  (d as any).$x = { ...((d as any).$x ?? {}), $localOffset: -parts.offset };
+  return markZoned(d, timezoneName);
 };
 
 export const getTimezone = () => {
@@ -128,13 +186,14 @@ export const getTimezone = () => {
 };
 
 export const newDayjs = (config?: ConfigType) => {
+  patchZonedAdd();
   const timezoneName = getTimezone();
 
   // A bare date-only string (YYYY-MM-DD) denotes a calendar date, so parse it as
   // midnight in the user's timezone — not the runtime's local time, which would
   // shift the day (and every hour column) when the two timezones differ.
   if (typeof config === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(config)) {
-    const calendarDate = dayjs.tz(config, timezoneName);
+    const calendarDate = markZoned(dayjs.tz(config, timezoneName), timezoneName);
     (calendarDate as any).local = () => calendarDate;
     return calendarDate;
   }
