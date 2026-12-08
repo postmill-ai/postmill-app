@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-test.beforeEach(({ project }) => {
-  test.skip(project.name !== 'admin', 'Requires the admin create menu');
+test.beforeEach(({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'admin', 'Requires the admin create menu');
 });
 
 const openDashboard = async (page: Page) => {
@@ -31,6 +31,45 @@ test('Tailwind font utilities override the Mantine reset on buttons', async ({
   });
 
   expect(computed).toEqual({ fontSize: '14px', fontWeight: '600' });
+});
+
+test('Mantine Popover dropdown keeps its intrinsic padding and border', async ({
+  page,
+}) => {
+  await openDashboard(page);
+
+  // .m_38a85659 is the Mantine v9 Popover dropdown class. Its layer-order
+  // position must be above Tailwind's preflight so these base styles win.
+  const computed = await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.className = 'm_38a85659';
+    // Mantine's dropdown border color is scoped to its color-scheme attribute;
+    // set it so the border-width declaration is valid at computed-value time.
+    probe.setAttribute('data-mantine-color-scheme', 'light');
+    document.body.appendChild(probe);
+    const style = getComputedStyle(probe);
+    const result = {
+      paddingTop: style.paddingTop,
+      paddingBottom: style.paddingBottom,
+      paddingLeft: style.paddingLeft,
+      paddingRight: style.paddingRight,
+      borderTopWidth: style.borderTopWidth,
+      borderBottomWidth: style.borderBottomWidth,
+      borderLeftWidth: style.borderLeftWidth,
+      borderRightWidth: style.borderRightWidth,
+    };
+    probe.remove();
+    return result;
+  });
+
+  expect(computed.borderTopWidth).toBe('1px');
+  expect(computed.borderBottomWidth).toBe('1px');
+  expect(computed.borderLeftWidth).toBe('1px');
+  expect(computed.borderRightWidth).toBe('1px');
+  expect(Number.parseFloat(computed.paddingTop)).toBeGreaterThan(0);
+  expect(Number.parseFloat(computed.paddingBottom)).toBeGreaterThan(0);
+  expect(Number.parseFloat(computed.paddingLeft)).toBeGreaterThan(0);
+  expect(Number.parseFloat(computed.paddingRight)).toBeGreaterThan(0);
 });
 
 test('create menu labels have the same computed size for links and buttons', async ({
