@@ -313,6 +313,42 @@ describe('UsageWidget', () => {
     expect(screen.queryByTestId('empty-state')).toBeNull();
   });
 
+  it('keeps the plan usage visible while the initial AI request is still loading', () => {
+    mockedUseUsage.mockReturnValue({
+      data: {
+        billingEnabled: true,
+        limits: {
+          postsPerMonth: 100,
+          channels: 10,
+          teamMembers: 20,
+          competitors: 5,
+          webhooks: 10,
+          brandKits: 2,
+        },
+        usage: {
+          postsThisCycle: 75,
+          channels: 3,
+          teamMembers: 5,
+          competitors: 2,
+          webhooks: 4,
+          brandKits: 1,
+        },
+      },
+      isLoading: false,
+      error: undefined,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.queryByTestId('tab-skeleton')).toBeNull();
+    expect(screen.getByText('75 / 100')).toBeTruthy();
+  });
+
   it('shows the AI loading pulse while AI usage is still loading but already has data', () => {
     mockedUseUsage.mockReturnValue({
       data: { billingEnabled: false },

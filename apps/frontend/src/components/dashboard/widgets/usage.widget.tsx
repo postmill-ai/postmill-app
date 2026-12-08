@@ -19,9 +19,11 @@ export const UsageWidget: FC = () => {
   const { data: usage, isLoading: usageLoading } = useUsage();
   const { data: aiUsage, error: aiError, isLoading: aiLoading } = useAiUsage();
 
-  if (usageLoading || (aiLoading && !aiUsage)) return <TabSkeleton variant="list" />;
+  if (usageLoading) return <TabSkeleton variant="list" />;
 
   const hasPlan = hasPlanUsage(usage);
+  if (!hasPlan && aiLoading && !aiUsage) return <TabSkeleton variant="list" />;
+
   const hasAi = !aiError && aiUsage;
 
   if (!hasPlan && !hasAi) {
