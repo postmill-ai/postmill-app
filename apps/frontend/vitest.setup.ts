@@ -37,31 +37,92 @@ if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
 // for environments where it is equally unavailable.
 const memoryStorage = (): Storage => {
   const values = new Map<string, string>();
-  return {
+
+  // Route calls through `Storage.prototype` so specs that spy on it (e.g. to
+  // simulate a full store) observe them, exactly as they do for jsdom's own
+  // Storage on Node 24. jsdom's methods reject receivers that are not real
+  // Storage instances, so fall back to the map; any other error (e.g. the
+  // QuotaExceededError a spy throws) belongs to the caller.
+  const viaPrototype = <Args extends unknown[], Result>(
+    name: 'clear' | 'getItem' | 'key' | 'removeItem' | 'setItem',
+    fallback: (...args: Args) => Result,
+  ): ((...args: Args) => Result) => {
+    return (...args: Args) => {
+      if (typeof Storage !== 'undefined') {
+        try {
+          return (Storage.prototype[name] as unknown as (...args: Args) => Result).call(
+            storage,
+            ...args,
+          );
+        } catch (error) {
+          if ((error as Error | undefined)?.name !== 'TypeError') throw error;
+        }
+      }
+      return fallback(...args);
+    };
+  };
+
+  const storage: Storage = {
     get length() {
       return values.size;
     },
-    clear: () => values.clear(),
-    getItem: (key: string) => values.get(key) ?? null,
-    key: (index: number) => Array.from(values.keys())[index] ?? null,
-    removeItem: (key: string) => {
+    clear: viaPrototype('clear', () => {
+      values.clear();
+    }),
+    getItem: viaPrototype('getItem', (key: string) => values.get(key) ?? null),
+    key: viaPrototype('key', (index: number) => Array.from(values.keys())[index] ?? null),
+    removeItem: viaPrototype('removeItem', (key: string) => {
       values.delete(key);
-    },
-    setItem: (key: string, value: string) => {
-      values.set(key, value);
-    },
+    }),
+    setItem: viaPrototype('setItem', (key: string, value: string) => {
+      values.set(key, String(value));
+    }),
   } as Storage;
+
+  return storage;
 };
 
-if (typeof globalThis.localStorage?.getItem !== 'function') {
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: memoryStorage(),
-  });
-}
-if (typeof globalThis.sessionStorage?.getItem !== 'function') {
-  Object.defineProperty(globalThis, 'sessionStorage', {
-    configurable: true,
-    value: memoryStorage(),
-  });
-}
+const globalStorage = (name: 'localStorage' | 'sessionStorage'): Storage | undefined => {
+  try {
+    return (globalThis as unknown as Record<string, Storage | undefined>)[name];
+  } catch {
+    // Node's experimental accessor throws when it is not configured.
+    return undefined;
+  }
+};
+
+// Keep KAN-242's trigger — missing or unusable storage — and also replace a
+// storage whose methods are not the global `Storage.prototype` methods:
+// Node >= 26 ships its own `sessionStorage`, so a spec that spies on
+// `Storage.prototype.setItem` would otherwise never see the calls.
+const needsShim = (current: Storage | undefined): boolean =>
+  typeof current?.getItem !== 'function' ||
+  (typeof Storage !== 'undefined' && current.setItem !== Storage.prototype.setItem);
+
+const installMemoryStorage = (name: 'localStorage' | 'sessionStorage'): void => {
+  if (!needsShim(globalStorage(name))) return;
+  try {
+    const mock = memoryStorage();
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      writable: true,
+      value: mock,
+    });
+    if (typeof window !== 'undefined' && window !== globalThis) {
+      Object.defineProperty(window, name, {
+        configurable: true,
+        writable: true,
+        value: mock,
+      });
+    }
+  } catch {
+    // Ignore environments where the global cannot be redefined.
+  }
+};
+
+installMemoryStorage('localStorage');
+installMemoryStorage('sessionStorage');
+
+// Exported for `src/test/web-storage.spec.ts`, which forces the shim on
+// environments (Node 24) where jsdom provides working storage.
+export { installMemoryStorage, memoryStorage };
