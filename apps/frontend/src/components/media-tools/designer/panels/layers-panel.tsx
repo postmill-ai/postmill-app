@@ -434,9 +434,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                   </span>
                   {isGroup && (
                     <span className="text-[9px] text-textColor/50">
-                      {groupItemCount === 1
-                        ? t('designer_group_item', '1 item')
-                        : t('designer_group_items', '{{count}} items', { count: groupItemCount })}
+                      {t('designer_group_items', '{{count}} items', { count: groupItemCount })}
                     </span>
                   )}
                 </span>

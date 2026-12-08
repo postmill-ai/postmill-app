@@ -24,8 +24,6 @@ const keys = [
   'designer_effects_hint',
   'designer_effects_short',
   'designer_group_hint',
-  'designer_group_item',
-  'designer_group_items',
   'designer_group_short',
   'designer_layer_actions',
   'designer_layers_frozen_hint',
@@ -50,14 +48,22 @@ const keys = [
 const interpolated = [
   'designer_delete_named_layer',
   'designer_named_layer_mask',
-  'designer_group_items',
 ];
+// Count-bearing string, so it needs the plural categories of each language.
+const pluralForms: Record<string, string[]> = {
+  ar: ['zero', 'one', 'two', 'few', 'many', 'other'],
+  pl: ['one', 'few', 'many', 'other'],
+  ru: ['one', 'few', 'many', 'other'],
+};
+const defaultPluralForms = ['one', 'other'];
+const pluralKeys = (locale: string) =>
+  (pluralForms[locale] || defaultPluralForms).map((form) => `designer_group_items_${form}`);
 // Values that legitimately match English in these locales (loanwords or
 // cognates that the locale's own designer terminology already uses).
 const identicalOK: Record<string, string[]> = {
   designer_clip_short: ['de', 'fr', 'vi', 'id', 'nl'],
-  designer_group_item: ['id', 'nl', 'pt'],
-  designer_group_items: ['nl'],
+  designer_group_items_one: ['id', 'nl', 'pt'],
+  designer_group_items_other: ['nl'],
 };
 const english = readCatalog('en');
 
@@ -75,6 +81,21 @@ describe('layers translation catalogs', () => {
       if (locale !== 'en') {
         for (const key of keys) {
           if (identicalOK[key]?.includes(locale)) continue;
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+
+  it('uses one plural key family instead of a count-of-one override', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog.designer_group_item, `${locale} obsolete singular`).toBeUndefined();
+      expect(catalog.designer_group_items, `${locale} obsolete flat plural`).toBeUndefined();
+      for (const key of pluralKeys(locale)) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`).toEqual(['count']);
+        if (locale !== 'en' && !identicalOK[key]?.includes(locale)) {
           expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
         }
       }
