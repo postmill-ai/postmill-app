@@ -156,6 +156,15 @@ describe('StepImport', () => {
     ).toBeDefined();
   });
 
+  it('keeps controls disabled for a super admin while permissions resolve', () => {
+    permissionsMock = { isResolved: false, isOwner: false, isSuperAdmin: true };
+    render(<StepImport />);
+    expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(true);
+    expect(
+      screen.queryByText('Only an organization owner can import an organization. Ask the owner to complete this step.'),
+    ).toBeNull();
+  });
+
   it('enables controls for a resolved super admin who is not the owner', () => {
     permissionsMock = { isResolved: true, isOwner: false, isSuperAdmin: true };
     render(<StepImport />);
