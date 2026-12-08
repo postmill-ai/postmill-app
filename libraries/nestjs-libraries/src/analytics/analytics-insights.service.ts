@@ -179,10 +179,7 @@ export class AnalyticsInsightsService {
           day: slot.day,
           hour: slot.hour,
           tz: bestTime.tz || timeZone,
-          sampleSize: bestTime.heatmap.reduce(
-            (total, candidate) => total + (candidate.postCount || 0),
-            0
-          ),
+          sampleSize: slot.postCount || 0,
         },
       });
     }

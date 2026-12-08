@@ -1613,6 +1613,28 @@ describe('AnalyticsService', () => {
       });
     });
 
+    it('uses the slot count as sampleSize so single-post slots stay thin', async () => {
+      seedCurrent(500);
+      const spreadPosts = Array.from({ length: 6 }, (_, hour) => ({
+        id: `spread-${hour}`,
+        publishDate: new Date(Date.UTC(2024, 0, 1, hour)),
+        integrationId: 'i1',
+        lastViews: 10 + hour,
+        lastLikes: 0,
+        lastComments: 0,
+      }));
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue(spreadPosts);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'UTC',
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.title).toBe('Best time to post');
+      expect(recommendation.bestTime.sampleSize).toBe(1);
+    });
+
     it('names a well-sampled slot when single-post slots have a higher average', async () => {
       seedCurrent(500);
       const oneOffPosts = Array.from({ length: 10 }, (_, hour) => ({
@@ -1647,7 +1669,7 @@ describe('AnalyticsService', () => {
         day: 3,
         hour: 12,
         tz: 'UTC',
-        sampleSize: 22,
+        sampleSize: 12,
       });
     });
   });
