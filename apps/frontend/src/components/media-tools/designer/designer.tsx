@@ -1652,16 +1652,21 @@ const DesignerContent: FC<
     <div className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
       <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
         <div className="flex items-center gap-2 shrink-0">
-          {!(setMedia || closeModal) && (
+          {setMedia || closeModal ? (
+            <Logo size={26} className="" />
+          ) : (
             <button
+              type="button"
               onClick={() => void returnToDesigns()}
               disabled={returningToDesigns}
-              className="px-2 py-1 rounded-md text-[12px] text-btnPrimaryAccent hover:bg-designerAccent/10 whitespace-nowrap disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+              aria-label={translate('designer_back_to_designs', '← Back to designs')}
+              data-tooltip-id="tooltip"
+              data-tooltip-content={translate('designer_back_to_designs', '← Back to designs')}
+              className="w-[26px] h-[26px] p-0 shrink-0 rounded-md hover:bg-designerAccent/10 disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             >
-              {translate('designer_back_to_designs', '← Back to designs')}
+              <Logo size={26} className="" />
             </button>
           )}
-          <Logo size={26} className="" />
           {currentBatchId && (
             <a
               href={`/media/designer?batchId=${encodeURIComponent(currentBatchId)}`}
