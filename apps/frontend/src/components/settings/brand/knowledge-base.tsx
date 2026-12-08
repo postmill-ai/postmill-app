@@ -313,7 +313,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   }, [addContent, addSourceType, brandId, canEdit, knowledgeEnabled, fetch, toaster, t, mutateStatus, mutateItems]);
 
   const handleDelete = useCallback(async (sourceType: string, sourceId: string) => {
-    if (!canEdit || !knowledgeEnabled) return;
+    if (!canEdit) return;
     try {
       const res = await fetch(`/rag/items/${encodeURIComponent(sourceType)}/${encodeURIComponent(sourceId)}?${scopeQuery(brandId, legacy)}`, {
         method: 'DELETE',
@@ -327,7 +327,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
     } catch {
       toaster.show(t('failed_to_delete_item', 'Failed to delete item'), 'warning');
     }
-  }, [brandId, legacy, canEdit, knowledgeEnabled, fetch, toaster, t, mutateStatus, mutateItems]);
+  }, [brandId, legacy, canEdit, fetch, toaster, t, mutateStatus, mutateItems]);
 
   const handleSearch = useCallback(async () => {
     if (!searchQuery.trim() || !knowledgeEnabled) return;
@@ -998,7 +998,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             { key: 'indexedDate', header: t('learned_on', 'Learned on'), render: (item: RagItem) => (
               <span className="text-newTableText"><UtcToLocalDateRender date={item.indexedDate} format="L" /></span>
             )},
-            { key: 'actions', header: t('actions', 'Actions'), align: 'right', render: (item: RagItem) => canEdit && knowledgeEnabled ? (
+            { key: 'actions', header: t('actions', 'Actions'), align: 'right', render: (item: RagItem) => canEdit ? (
               <button className="text-[12px] text-dangerText hover:underline" onClick={() => handleDelete(item.sourceType, item.sourceId)}>
                 {t('delete', 'Delete')}
               </button>

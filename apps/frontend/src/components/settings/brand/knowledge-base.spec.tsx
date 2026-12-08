@@ -163,7 +163,7 @@ describe('KnowledgeBase', () => {
     fireEvent.change(input, { target: { value: 'launch' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expectButtonDisabled('Search');
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
 
     expect(fetchMock.mock.calls.filter(([, options]) => options?.method && options.method !== 'GET')).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalledWith('/rag/settings');
@@ -193,7 +193,11 @@ describe('KnowledgeBase', () => {
     expectButtonDisabled('+ Add Content');
     expectButtonDisabled('Learn from my posts');
     expect((screen.getByPlaceholderText('Search what the AI knows…') as HTMLInputElement).disabled).toBe(true);
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/rag/items/text/item-1?brandId=brand-1', expect.objectContaining({ method: 'DELETE' }));
+    });
     unmount();
 
     permissionSet = new Set();

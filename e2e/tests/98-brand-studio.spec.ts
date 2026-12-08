@@ -502,7 +502,6 @@ test('legacy Knowledge remains visible and deletable without exposing brand cont
   await expect(page.getByText('Unassigned Knowledge', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('legacy-note', { exact: true })).toBeVisible();
   await expect(page.getByText('brand-note', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Enable Knowledge', exact: true }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByText('legacy-note', { exact: true })).toHaveCount(0);
   expect(state.knowledge).toEqual([
