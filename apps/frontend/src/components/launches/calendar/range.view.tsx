@@ -29,20 +29,27 @@ export const RangeView = () => {
     const currentLanguage = resolvedLanguage || 'en';
     dayjs.locale(currentLanguage);
 
-    // Step through calendar dates in UTC (no DST there), then turn each date
-    // into midnight in the user's timezone. Adding days to a zoned dayjs keeps
-    // the old UTC offset, so across a DST change a day repeats or goes missing.
-    const start = dayjs.utc(startDate);
-    const end = dayjs.utc(endDate);
-    const count = Math.max(1, Math.min(92, end.diff(start, 'day') + 1));
+    // Calendar dates are pure dates, so step them in UTC (no DST there). Adding
+    // days to a zoned dayjs keeps the original UTC offset, and dayjs resolves
+    // its date/offset fields in the runtime zone, so both the span and the
+    // labels go wrong across a DST change whenever the calendar zone differs
+    // from the runtime zone. The UTC date also keys each column.
+    const utcStart = dayjs.utc(startDate);
+    const utcEnd = dayjs.utc(endDate);
+    const count = Math.max(1, Math.min(92, utcEnd.diff(utcStart, 'day') + 1));
+
+    // Hour rows still read from a zoned dayjs so they carry the calendar-zone
+    // instants; hour-level DST handling is tracked separately.
+    const zonedStart = newDayjs(startDate).startOf('day');
 
     const days = [];
     for (let i = 0; i < count; i++) {
-      const day = newDayjs(start.add(i, 'day').format('YYYY-MM-DD'));
+      const label = utcStart.add(i, 'day');
       days.push({
-        name: day.format('dddd'),
-        day: day.format('L'),
-        date: day,
+        name: label.format('dddd'),
+        day: label.format('L'),
+        key: label.format('YYYY-MM-DD'),
+        date: zonedStart.add(i, 'day'),
       });
     }
     return days;
@@ -86,7 +93,7 @@ export const RangeView = () => {
               </div>
               {localizedDays.map((day) => (
                 <div
-                  key={`${day.date.format('YYYY-MM-DD')}-${hour}`}
+                  key={`${day.key}-${hour}`}
                   className="relative"
                 >
                   <CalendarColumn getDate={day.date.startOf('day').add(hour, 'hour')} />
