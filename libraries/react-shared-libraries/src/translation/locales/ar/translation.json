@@ -5443,5 +5443,11 @@
   "sell_job_error_unknown": "أبلغت عملية التحقق من جاهزية الإرسال عن مشكلة. أعد المحاولة، وإذا تكرر ذلك فاطلب من أحد المشرفين مراجعة نظام المهام الخلفية.",
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
-  "sell_status_unknown": "حالة غير معروفة"
+  "sell_status_unknown": "حالة غير معروفة",
+  "calendar_filters": "فلاتر التقويم",
+  "calendar_legend": "مفتاح التقويم",
+  "campaign": "الحملة",
+  "channel_count": "{{count}} قنوات",
+  "in_review": "قيد المراجعة",
+  "no_campaign": "بدون حملة"
 }

@@ -5480,5 +5480,11 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "calendar_filters": "Filtry kalendarza",
+  "calendar_legend": "Legenda kalendarza",
+  "campaign": "Kampania",
+  "channel_count": "{{count}} kanałów",
+  "in_review": "W recenzji",
+  "no_campaign": "Brak kampanii"
 }

@@ -5434,5 +5434,11 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "calendar_filters": "Filter kalender",
+  "calendar_legend": "Legenda kalender",
+  "campaign": "Kampanye",
+  "channel_count": "{{count}} kanal",
+  "in_review": "Dalam tinjauan",
+  "no_campaign": "Tanpa kampanye"
 }
