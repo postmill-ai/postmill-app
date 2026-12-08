@@ -1677,9 +1677,11 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
     .getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);
 });
