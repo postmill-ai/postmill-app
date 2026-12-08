@@ -146,7 +146,21 @@ describe('SetupWizard', () => {
 
     fireEvent.keyDown(dialogInput, { key: 'Escape' });
 
-    expect(screen.queryByRole('complementary')).toBeDefined();
+    // `queryByRole` returns null when nothing matches, so assert the panel is
+    // still there explicitly — `toBeDefined()` would pass for null too.
+    expect(screen.queryByRole('complementary')).not.toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('closes the guide with Escape when no dialog is open', () => {
+    renderWizard();
+    const trigger = screen.getByRole('button', { name: 'Setup guide' });
+    fireEvent.click(trigger);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('shows API-key and cost guidance on the AI step', () => {
@@ -278,13 +292,13 @@ describe('SetupWizard', () => {
 
   it('shows Import to a resolved super admin who is not the owner', () => {
     permissionsData = { role: 'admin', permissions: [], isSuperAdmin: true };
-    render(<SetupWizard />);
+    renderWizard();
     expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
   });
 
   it('hides Import while permissions are still resolving', () => {
     permissionsData = undefined;
-    render(<SetupWizard />);
+    renderWizard();
     expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
   });
 
