@@ -80,8 +80,37 @@ const zonedFromInstant = (plain: dayjs.Dayjs, timezoneName: string) => {
   // offset. dayjs formats from the cached local parts, and the offset keeps
   // valueOf()/toISOString() on the original instant. Shifting `plain` with
   // utcOffset() instead would show the runtime wall clock, not the calendar's.
-  const d = dayjs(wall).utcOffset(parts.offset, true);
-  (d as any).$x = { ...((d as any).$x ?? {}), $timezone: timezoneName };
+  const wallMatches =
+    wall.getFullYear() === parts.year &&
+    wall.getMonth() === parts.month - 1 &&
+    wall.getDate() === parts.day &&
+    wall.getHours() === parts.hour &&
+    wall.getMinutes() === parts.minute &&
+    wall.getSeconds() === parts.second;
+
+  if (wallMatches) {
+    const d = dayjs(wall).utcOffset(parts.offset, true);
+    (d as any).$x = { ...((d as any).$x ?? {}), $timezone: timezoneName };
+    return d;
+  }
+
+  // The runtime zone can skip the calendar wall time during its own spring-forward
+  // transition, in which case `new Date` normalises it. Build the display value
+  // from the calendar parts directly so formatting still shows the wall clock.
+  const d = dayjs.utc(
+    Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, millisecond)
+  );
+  const instantMs = instant.getTime();
+  (d as any).$u = false;
+  (d as any).$offset = parts.offset;
+  (d as any).$d = new Date(instantMs);
+  (d as any).$x = { ...((d as any).$x ?? {}), $timezone: timezoneName, $localOffset: -parts.offset };
+  if (parts.offset === 0) {
+    // The utc plugin reads `$localOffset || getTimezoneOffset()`, so a zero
+    // local offset is falsy. Shift the internal date by a minute instead.
+    (d as any).$d = new Date(instantMs + 60000);
+    (d as any).$x.$localOffset = 1;
+  }
   return d;
 };
 
@@ -110,14 +139,12 @@ export const newDayjs = (config?: ConfigType) => {
     return plain;
   }
 
-  const zoned = plain.tz(timezoneName);
-
   // dayjs's tz() re-derives the offset by formatting a locale string and parsing
-  // it back in the runtime zone. For an instant inside the repeated wall hour of
-  // a fall-back day, that parse can pick the other offset: the result is shifted
-  // an hour, reports an impossible offset such as -09:00, or shows the runtime
-  // zone's wall clock instead of the calendar zone's. Rebuild it from Intl parts.
-  const d = zoned.valueOf() === plain.valueOf() ? zoned : zonedFromInstant(plain, timezoneName);
+  // it back in the runtime zone. When the runtime zone changes clocks, that parse
+  // can pick the runtime offset instead of the calendar offset even though the
+  // instant is preserved, so the displayed wall clock and offset are wrong. Build
+  // every value from the calendar parts instead of trusting tz().
+  const d = zonedFromInstant(plain, timezoneName);
   (d as any).local = () => d;
   return d;
 };

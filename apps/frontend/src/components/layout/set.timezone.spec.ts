@@ -71,6 +71,39 @@ describe('newDayjs', () => {
     expect(date.format('HH:mm')).toBe('17:30');
   });
 
+  it('shows the calendar offset while the runtime zone springs forward', () => {
+    useZones('America/Los_Angeles', 'Europe/Berlin');
+
+    const iso = '2026-03-08T09:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-03-08T10:30');
+    expect(date.format('Z')).toBe('+01:00');
+  });
+
+  it('does not use the runtime offset when both zones change clocks', () => {
+    useZones('Europe/Berlin', 'Europe/London');
+
+    const iso = '2026-03-29T01:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-03-29T02:30');
+    expect(date.format('Z')).toBe('+01:00');
+  });
+
+  it('shows the calendar wall clock when the runtime wall time is skipped', () => {
+    useZones('Europe/London', 'Europe/Berlin');
+
+    const iso = '2026-03-29T00:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-03-29T01:30');
+    expect(date.format('Z')).toBe('+01:00');
+  });
+
   it('still parses a date-only string as calendar midnight', () => {
     useZones('UTC', 'America/Los_Angeles');
 
