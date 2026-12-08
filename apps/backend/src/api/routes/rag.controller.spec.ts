@@ -80,4 +80,39 @@ describe('RagController Brand Kit contract', () => {
     await controller.setEnabled(org, { enabled: false });
     expect(ragService.setOrgRagEnabled).toHaveBeenCalledWith('org-1', false);
   });
+
+  it('clears a stored vector-store secret when an empty string is supplied', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: { qdrantApiKey: 'old-key', pgUrl: 'old-url', pineconeApiKey: 'old-key' },
+    });
+
+    await controller.saveSettings(superAdmin, {
+      enabled: true,
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
+
+  it('leaves secrets unchanged when they are omitted', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: { qdrantApiKey: 'old-key', pgUrl: 'old-url', pineconeApiKey: 'old-key' },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toMatchObject({
+      qdrantApiKey: 'old-key',
+      pgUrl: 'old-url',
+      pineconeApiKey: 'old-key',
+    });
+  });
 });
