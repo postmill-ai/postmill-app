@@ -13,12 +13,12 @@ const readCatalog = (locale: string) => JSON.parse(
 const expectedEnglish = {
   content_packs_permission_title: 'Permission required',
   content_packs_permission_body: 'You do not have permission to manage content packs. Ask an organization admin to configure this, or skip this step.',
-  add_color: 'Add colour',
-  no_colors_yet: 'No colours yet',
+  add_color: 'Add color',
+  no_colors_yet: 'No colors yet',
   replace: 'Replace',
   saving: 'Saving...',
-  create_failed: 'Failed to create brand',
-  name_required: 'Name is required',
+  brand_create_failed: 'Failed to create brand',
+  brand_name_required: 'Name is required',
 };
 
 describe('shared setup and brand translation catalogs', () => {
