@@ -249,6 +249,7 @@ model FileUsageEvent {
   @@unique([organizationId, actionId])
   @@index([organizationId, fileId])
   @@index([fileId])
+  @@index([usedAt])
 }
 
 
