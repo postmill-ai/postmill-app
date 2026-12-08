@@ -4706,7 +4706,7 @@
   "replace": "Zamień",
   "saving": "Zapisywanie...",
   "brand_create_failed": "Nie udało się utworzyć marki",
-  "brand_name_required": "Nazwa jest wymagana",
+  "brand_name_missing": "Nazwa jest wymagana",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

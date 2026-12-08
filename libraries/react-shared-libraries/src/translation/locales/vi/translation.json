@@ -4663,7 +4663,7 @@
   "replace": "Thay thế",
   "saving": "Đang lưu...",
   "brand_create_failed": "Không thể tạo thương hiệu",
-  "brand_name_required": "Tên là bắt buộc",
+  "brand_name_missing": "Tên là bắt buộc",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

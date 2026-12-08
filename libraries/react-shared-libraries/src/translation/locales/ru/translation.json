@@ -4665,7 +4665,7 @@
   "replace": "Заменить",
   "saving": "Сохранение...",
   "brand_create_failed": "Не удалось создать бренд",
-  "brand_name_required": "Имя обязательно",
+  "brand_name_missing": "Имя обязательно",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

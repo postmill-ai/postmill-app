@@ -4663,7 +4663,7 @@
   "replace": "Değiştir",
   "saving": "Kaydediliyor...",
   "brand_create_failed": "Marka oluşturulamadı",
-  "brand_name_required": "Ad gerekli",
+  "brand_name_missing": "Ad gerekli",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

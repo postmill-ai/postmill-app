@@ -4663,7 +4663,7 @@
   "replace": "替换",
   "saving": "正在保存...",
   "brand_create_failed": "创建品牌失败",
-  "brand_name_required": "名称为必填项",
+  "brand_name_missing": "名称为必填项",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

@@ -4662,7 +4662,7 @@
   "replace": "Vervangen",
   "saving": "Opslaan...",
   "brand_create_failed": "Merk maken mislukt",
-  "brand_name_required": "Naam is verplicht",
+  "brand_name_missing": "Naam is verplicht",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

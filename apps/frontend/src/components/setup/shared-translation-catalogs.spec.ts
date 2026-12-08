@@ -18,7 +18,7 @@ const expectedEnglish = {
   replace: 'Replace',
   saving: 'Saving...',
   brand_create_failed: 'Failed to create brand',
-  brand_name_required: 'Name is required',
+  brand_name_missing: 'Name is required',
 };
 
 describe('shared setup and brand translation catalogs', () => {

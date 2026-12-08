@@ -4663,7 +4663,7 @@
   "replace": "바꾸기",
   "saving": "저장 중...",
   "brand_create_failed": "브랜드를 만들지 못했습니다",
-  "brand_name_required": "이름은 필수입니다",
+  "brand_name_missing": "이름은 필수입니다",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",

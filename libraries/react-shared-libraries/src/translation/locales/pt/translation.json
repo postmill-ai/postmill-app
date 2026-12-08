@@ -4663,7 +4663,7 @@
   "replace": "Substituir",
   "saving": "Salvando...",
   "brand_create_failed": "Falha ao criar a marca",
-  "brand_name_required": "O nome é obrigatório",
+  "brand_name_missing": "O nome é obrigatório",
   "setup_complete_failed": "Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.",
   "finish_setup": "Finish setup",
   "finishing": "Finishing...",
