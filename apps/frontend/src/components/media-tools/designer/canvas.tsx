@@ -2860,6 +2860,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           locked: false,
           hidden: false,
           text: clip.text || '',
+          textOrientation: clip.textOrientation,
           fontFamily: clip.fontFamily,
           fontSize: clip.fontSize,
           fontWeight: clip.fontWeight,
