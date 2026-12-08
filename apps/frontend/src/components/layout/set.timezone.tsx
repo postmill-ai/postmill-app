@@ -10,11 +10,24 @@ dayjs.extend(relativeTime);
 
 const { utc: originalUtc } = dayjs;
 
+// Browsers with storage disabled (Chrome "block all cookies", Safari private
+// mode, some embeds) throw on storage access. Storage is a nicety here — fall
+// back to the runtime timezone instead of crashing. getTimezone runs at module
+// scope via the composer store import chain, so an unguarded read would keep
+// the whole composer chunk from loading.
+const storageGet = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
 export const getTimezone = () => {
   if (typeof window === 'undefined') {
     return dayjs.tz.guess();
   }
-  return localStorage.getItem('timezone') || dayjs.tz.guess();
+  return storageGet('timezone') || dayjs.tz.guess();
 };
 
 export const newDayjs = (config?: ConfigType) => {
@@ -53,7 +66,7 @@ const SetTimezone: FC = () => {
 
       return result;
     };
-    if (localStorage.getItem('timezone')) {
+    if (storageGet('timezone')) {
       dayjs.tz.setDefault(getTimezone());
     }
   }, []);
