@@ -65,6 +65,18 @@ const getZonedParts = (instant: Date, timezoneName: string) => {
 const zonedFromInstant = (plain: dayjs.Dayjs, timezoneName: string) => {
   const instant = plain.toDate();
   const parts = getZonedParts(instant, timezoneName);
+
+  // A zero-offset calendar zone (UTC, or London in winter) has the UTC wall clock,
+  // so a plain UTC value already shows the correct wall time and offset while
+  // keeping clone()/add() reading the same instant. Building such a value from
+  // utcOffset(0) or by shifting `$d` fails because dayjs treats a zero cached
+  // offset as "use the runtime offset".
+  if (parts.offset === 0) {
+    const u = dayjs.utc(instant);
+    (u as any).$x = { ...((u as any).$x ?? {}), $timezone: timezoneName };
+    return u;
+  }
+
   const millisecond = plain.millisecond();
   const wall = new Date(
     parts.year,
@@ -105,12 +117,6 @@ const zonedFromInstant = (plain: dayjs.Dayjs, timezoneName: string) => {
   (d as any).$offset = parts.offset;
   (d as any).$d = new Date(instantMs);
   (d as any).$x = { ...((d as any).$x ?? {}), $timezone: timezoneName, $localOffset: -parts.offset };
-  if (parts.offset === 0) {
-    // The utc plugin reads `$localOffset || getTimezoneOffset()`, so a zero
-    // local offset is falsy. Shift the internal date by a minute instead.
-    (d as any).$d = new Date(instantMs + 60000);
-    (d as any).$x.$localOffset = 1;
-  }
   return d;
 };
 

@@ -104,6 +104,21 @@ describe('newDayjs', () => {
     expect(date.format('Z')).toBe('+01:00');
   });
 
+  it('keeps the zero-offset calendar wall clock through clone and add', () => {
+    // The host skips 02:00–02:59 on 8 March, while the UTC calendar still has that
+    // wall hour. Building it by shifting the internal date left clone()/add() reading
+    // a minute off in the host zone.
+    useZones('America/Los_Angeles', 'UTC');
+
+    const iso = '2026-03-08T02:30:00.000Z';
+    const date = newDayjs(iso);
+
+    expect(date.toISOString()).toBe(iso);
+    expect(date.format('YYYY-MM-DDTHH:mm Z')).toBe('2026-03-08T02:30 +00:00');
+    expect(date.clone().format('YYYY-MM-DD HH:mm')).toBe('2026-03-08 02:30');
+    expect(date.add(1, 'hour').format('YYYY-MM-DD HH:mm')).toBe('2026-03-08 03:30');
+  });
+
   it('still parses a date-only string as calendar midnight', () => {
     useZones('UTC', 'America/Los_Angeles');
 
