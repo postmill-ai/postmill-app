@@ -5104,6 +5104,7 @@
   "designer_bulk_source": "Bron: {{name}}",
   "designer_bulk_open_batch": "Batch openen",
   "designer_back_to_batch": "← Terug naar batch",
+  "designer_back_to_designs": "Terug naar ontwerpen",
   "my_designs_panel_all_designs": "← Alle ontwerpen",
   "my_designs_panel_batch_failed": "Batch laden mislukt",
   "my_designs_panel_variation_count_one": "{{count}} variant",

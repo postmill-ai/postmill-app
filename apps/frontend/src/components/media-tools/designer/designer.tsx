@@ -1659,9 +1659,9 @@ const DesignerContent: FC<
               type="button"
               onClick={() => void returnToDesigns()}
               disabled={returningToDesigns}
-              aria-label={translate('designer_back_to_designs', '← Back to designs')}
+              aria-label={translate('designer_back_to_designs', 'Back to designs')}
               data-tooltip-id="tooltip"
-              data-tooltip-content={translate('designer_back_to_designs', '← Back to designs')}
+              data-tooltip-content={translate('designer_back_to_designs', 'Back to designs')}
               className="w-[26px] h-[26px] p-0 shrink-0 rounded-md hover:bg-designerAccent/10 disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             >
               <Logo size={26} className="" />

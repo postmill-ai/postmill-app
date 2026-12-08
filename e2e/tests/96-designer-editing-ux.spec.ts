@@ -2788,7 +2788,7 @@ async function openDesignerStartSource(page: Page, source: DesignerStartSource) 
 
 async function returnToDesignerStart(page: Page, control: DesignerReturnControl, expectedRecentName: string) {
   if (control === 'top bar') {
-    await page.getByRole('button', { name: '← Back to designs', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   } else {
     await page.getByRole('link', { name: 'Designer', exact: true }).first().click();
   }
@@ -2819,7 +2819,7 @@ test('Designer start navigation returns from Recent Design via mobile Designer n
   await page.setViewportSize({ width: 390, height: 844 });
   await installMocks(page);
   const recentName = await openDesignerStartSource(page, 'Recent Design');
-  await expect(page.getByRole('button', { name: '← Back to designs', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back to designs', exact: true })).toBeVisible();
   await returnToDesignerStart(page, 'Designer nav', recentName);
 });
 
@@ -2843,7 +2843,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await nameInput.fill('Unsaved return attempt');
   state.designSaveFailures = 10;
 
-  await page.getByRole('button', { name: '← Back to designs', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   let decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
   await decision.getByRole('button', { name: 'No', exact: true }).click();
@@ -2852,7 +2852,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await expect(page).toHaveURL(new RegExp(`designId=${DESIGN_ID}`));
   await expect(page.getByText('Start a design', { exact: true })).toHaveCount(0);
 
-  await page.getByRole('button', { name: '← Back to designs', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
   await decision.getByRole('button', { name: 'Yes', exact: true }).click();
