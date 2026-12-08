@@ -25,6 +25,12 @@ export default defineConfig({
     server: {
       deps: {
         fallbackCJS: true,
+        // MUI v5 ships ESM files whose internal imports point at directories
+        // (e.g. `@mui/utils/composeClasses`). Node's native ESM loader rejects
+        // those with ERR_UNSUPPORTED_DIR_IMPORT, which breaks any spec that
+        // loads CopilotKit's textarea (it depends on @mui/material). Inline the
+        // affected packages so Vite's resolver handles them instead of Node.
+        inline: [/@mui\//, /@copilotkit\/react-textarea/],
       },
     },
     include: [
