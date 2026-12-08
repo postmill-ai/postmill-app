@@ -47,9 +47,13 @@ const res = (ok: boolean, status: number, body: any) => ({
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback || _key,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', async () => {
+  const { default: i18next } = await import(
+    '@postmill-ai/react/translation/i18next'
+  );
+  await i18next.changeLanguage('en');
+  return { useT: () => i18next.t.bind(i18next) };
+});
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => (...args: any[]) => h.fetchImpl(...args),
@@ -497,6 +501,38 @@ describe('ManageModal', () => {
     await waitFor(() => expect(postCalls()).toBe(1));
     // Preflight ran once (the initial run), not again on Proceed.
     expect(h.runPreflightImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not HTML-escape apostrophes in account names in validation toasts', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            id: 'int1',
+            identifier: 'instagram',
+            name: "Rick's page",
+            valid: true,
+            errors: true,
+            emptyContent: false,
+            tooLong: true,
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        "Rick's page (instagram) post is too long, please fix it",
+        'warning'
+      )
+    );
+    expect(h.toasterShow.mock.calls.flat().join(' ')).not.toContain('&#39;');
   });
 
   // B4 — Assistant button must guide instead of silently no-op'ing when the
