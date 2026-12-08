@@ -474,6 +474,7 @@ export const MultiFileComponent: FC<{
 
                     <RemoveBadge
                       label={t('remove_media', 'Remove media')}
+                      data-composer-media-remove
                       onClick={clearMedia(index)}
                       className="absolute inset-e-[-4px] top-[-4px] z-20"
                     />

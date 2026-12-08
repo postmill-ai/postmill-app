@@ -1,13 +1,20 @@
-import { FC, MouseEventHandler } from 'react';
+import {
+  ButtonHTMLAttributes,
+  FC,
+  MouseEventHandler,
+} from 'react';
 import clsx from 'clsx';
 import { CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 
-export const RemoveBadge: FC<{
-  label: string;
-  onClick: MouseEventHandler<HTMLButtonElement>;
-  className?: string;
-}> = ({ label, onClick, className }) => (
+export const RemoveBadge: FC<
+  Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick' | 'type'> & {
+    label: string;
+    onClick: MouseEventHandler<HTMLButtonElement>;
+    className?: string;
+  }
+> = ({ label, onClick, className, ...rest }) => (
   <button
+    {...rest}
     type="button"
     aria-label={label}
     data-tooltip-id="tooltip"

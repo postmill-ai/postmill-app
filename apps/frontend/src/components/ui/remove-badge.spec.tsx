@@ -20,6 +20,22 @@ describe('RemoveBadge', () => {
     expect(icon?.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
   });
 
+  it('forwards native button attributes', () => {
+    render(
+      <RemoveBadge
+        label="Remove media"
+        onClick={vi.fn()}
+        data-composer-media-remove=""
+      />
+    );
+
+    expect(
+      screen
+        .getByRole('button', { name: 'Remove media' })
+        .hasAttribute('data-composer-media-remove')
+    ).toBe(true);
+  });
+
   it('invokes the supplied removal action', () => {
     const onClick = vi.fn();
     render(<RemoveBadge label="Remove from this post" onClick={onClick} />);

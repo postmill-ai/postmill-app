@@ -81,6 +81,7 @@ describe('MultiFileComponent media removal', () => {
     expect(badges).toHaveLength(2);
     expect(badges[0].getAttribute('data-tooltip-id')).toBe('tooltip');
     expect(badges[0].getAttribute('data-tooltip-content')).toBe('Remove media');
+    expect(badges[0].hasAttribute('data-composer-media-remove')).toBe(true);
 
     fireEvent.click(badges[0]);
 
