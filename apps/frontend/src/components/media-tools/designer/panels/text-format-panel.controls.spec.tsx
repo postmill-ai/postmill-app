@@ -198,4 +198,40 @@ describe('TextFormatPanel auto-fit controls', () => {
     ]);
     editor.remove();
   });
+
+  it('counts the newline a div block adds when Chrome splits lines', async () => {
+    const { store } = await renderPanel({
+      text: 'ab\ncd\nef',
+      richText: [{ text: 'ab\ncd\nef' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // What Enter inside the contenteditable produces in Chrome: one div per
+    // line, and the commit serializer appends a '\n' after each div.
+    editor.innerHTML = '<div>ab</div><div>cd</div><div>ef</div>';
+    document.body.appendChild(editor);
+    editor.focus();
+    const ef = editor.querySelectorAll('div')[2].firstChild as Text;
+    const range = document.createRange();
+    range.setStart(ef, 0);
+    range.setEnd(ef, 2);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // 'ef' starts at offset 6 of the serialized 'ab\ncd\nef'. Ignoring the
+    // blocks' newlines measured [4, 6) and styled 'd\n' instead.
+    expect(element(store).richText).toEqual([
+      { text: 'ab\ncd\n' },
+      { text: 'ef', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
 });

@@ -15,6 +15,7 @@ import {
   Stepper,
 } from '../controls';
 import { fittedFontSize, growBoxFor } from '../measure-text';
+import { serializedOffsetBefore } from '../text-serialization';
 import { useBrandColors } from './use-brand-colors';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import type { MeasureText } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
@@ -172,71 +173,13 @@ const detectPathMode = (el: DesignerElement | null): PathMode => {
   return 'custom';
 };
 
-/**
- * Serialized-text length of a DOM node: every text node counts its length and
- * every <br> counts one character, matching the '\n' the commit serializer
- * emits for the same break (see serializeNode in text-editing.tsx). Run text
- * lives in that serialized space, so measuring a selection with
- * Range.toString() — which skips <br>s — styled the wrong slice of multi-line
- * text.
- */
-const serializedLength = (node: Node): number => {
-  if (node.nodeType === Node.TEXT_NODE) return (node.textContent || '').length;
-  if ((node as HTMLElement).tagName === 'BR') return 1;
-  let total = 0;
-  node.childNodes.forEach((child) => {
-    total += serializedLength(child);
-  });
-  return total;
-};
-
-/**
- * Serialized-text offset of a DOM position (container, offset) inside the
- * editor — see serializedLength for the text space. Handles element
- * containers (offset = child index) as well as text nodes.
- */
-const serializedOffsetBefore = (
-  editor: HTMLElement,
-  container: Node,
-  offset: number
-): number => {
-  if (container === editor) {
-    let total = 0;
-    Array.from(editor.childNodes)
-      .slice(0, offset)
-      .forEach((child) => {
-        total += serializedLength(child);
-      });
-    return total;
-  }
-  let total = 0;
-  const walker = document.createTreeWalker(
-    editor,
-    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
-  );
-  let node = walker.nextNode();
-  while (node) {
-    if (node === container) {
-      if (node.nodeType === Node.TEXT_NODE) return total + offset;
-      Array.from(node.childNodes)
-        .slice(0, offset)
-        .forEach((child) => {
-          total += serializedLength(child);
-        });
-      return total;
-    }
-    if (node.nodeType === Node.TEXT_NODE) total += (node.textContent || '').length;
-    else if ((node as HTMLElement).tagName === 'BR') total += 1;
-    node = walker.nextNode();
-  }
-  return total;
-};
-
 const getSelectionOffsets = (elementId: string): { start: number; end: number } | null => {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+  const editor = document.querySelector<HTMLElement>(
+    `[data-text-editor-id="${elementId}"]`
+  );
   if (!editor || !editor.contains(range.commonAncestorContainer)) return null;
 
   const start = serializedOffsetBefore(editor, range.startContainer, range.startOffset);
