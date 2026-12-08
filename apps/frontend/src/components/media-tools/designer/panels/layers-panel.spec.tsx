@@ -5,8 +5,20 @@ import { LayersPanel } from './layers-panel';
 import { createDesignerStore, type DesignerElement } from '../designer.store';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-    vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
+  useT: () => (
+    _key: string,
+    fallback: string,
+    vars?: Record<string, unknown> & { interpolation?: { escapeValue?: boolean } },
+  ) => {
+    if (!vars) return fallback;
+    const escapeValue = vars.interpolation?.escapeValue !== false;
+    return fallback.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => {
+      const value = String(vars[key]);
+      return escapeValue
+        ? value.replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+        : value;
+    });
+  },
 }));
 vi.mock('./layer-thumbnail', () => ({ layerThumbnail: () => null }));
 
@@ -149,6 +161,19 @@ describe('LayersPanel', () => {
     expect(store.getState().doc.outputs[0].children.map((child) => child.id))
       .toEqual(['two', 'three', 'one']);
     expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('keeps apostrophes literal in interpolated layer names', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element('logo', {
+      type: 'image', shape: undefined, src: '/uploads/logo.png', name: "Rick's logo", maskSrc: '/mask.png',
+    }));
+    render(<LayersPanel store={store} />);
+
+    const deleteButton = screen.getByRole('button', { name: "Delete Rick's logo" });
+    expect(deleteButton.getAttribute('data-tooltip-content')).toBe("Delete Rick's logo");
+    expect(deleteButton.getAttribute('data-tooltip-content')).not.toContain('&#39;');
+    expect(screen.getByRole('button', { name: "Rick's logo mask" })).toBeTruthy();
   });
 
   it('disables every row mutation while the output is frozen', () => {

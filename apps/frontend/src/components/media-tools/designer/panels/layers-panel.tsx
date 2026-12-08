@@ -364,7 +364,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                 <button
                   type="button"
                   data-row-action
-                  aria-label={t('designer_named_layer_mask', '{{name}} mask', { name: label })}
+                  aria-label={t('designer_named_layer_mask', '{{name}} mask', { name: label, interpolation: { escapeValue: false } })}
                   aria-pressed={maskTargetId === el.id}
                   aria-disabled={!canEdit}
                   data-tooltip-id="tooltip"
@@ -506,10 +506,10 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
               <button
                 type="button"
                 data-row-action
-                aria-label={t('designer_delete_named_layer', 'Delete {{name}}', { name: label })}
+                aria-label={t('designer_delete_named_layer', 'Delete {{name}}', { name: label, interpolation: { escapeValue: false } })}
                 aria-disabled={!!deleteReason}
                 data-tooltip-id="tooltip"
-                data-tooltip-content={deleteReason || t('designer_delete_named_layer', 'Delete {{name}}', { name: label })}
+                data-tooltip-content={deleteReason || t('designer_delete_named_layer', 'Delete {{name}}', { name: label, interpolation: { escapeValue: false } })}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (!deleteReason) store.getState().removeElement(el.id);
