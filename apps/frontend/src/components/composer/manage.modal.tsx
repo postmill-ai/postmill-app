@@ -47,14 +47,16 @@ import { useHasScroll } from '@postmill-ai/frontend/components/ui/is.scroll.hook
 import { useShortlinkPreference } from '@postmill-ai/frontend/components/settings/shortlink-preference.component';
 import { BrandPicker } from '@postmill-ai/frontend/components/launches/brand-picker';
 import { ShortlinkPicker } from '@postmill-ai/frontend/components/composer/shortlink-picker';
-import { usePreflight, PreflightResponse } from '@postmill-ai/frontend/components/composer/content-qa/usePreflight';
+import { usePreflight, PreflightFinding } from '@postmill-ai/frontend/components/composer/content-qa/usePreflight';
 import { PreflightPanel } from '@postmill-ai/frontend/components/composer/content-qa/preflight.panel';
+import { useDebouncedCallback } from 'use-debounce';
 import dayjs from 'dayjs';
 import { Button } from '@postmill-ai/react/form/button';
 import { useRouter } from 'next/navigation';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
+import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -70,6 +72,8 @@ const ColorPick: FC<{
   );
 };
 
+type SubmitType = 'draft' | 'now' | 'schedule' | 'update';
+
 export const ManageModal: FC<AddEditModalProps> = (props) => {
   const t = useT();
   const aiActive = useAiActive();
@@ -84,14 +88,17 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const socialContentRef = useRef<HTMLDivElement>(null);
   const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [showPreflight, setShowPreflight] = useState(false);
-  const [pendingScheduleType, setPendingScheduleType] = useState<'draft' | 'now' | 'schedule' | 'update' | null>(null);
-  const [preflightData, setPreflightData] = useState<PreflightResponse | null>(null);
+  const [preflightExpanded, setPreflightExpanded] = useState(true);
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
-  const { runPreflight, loading: preflightLoading, reset: resetPreflight } = usePreflight();
+  const {
+    runPreflight,
+    data: preflightData,
+    reset: resetPreflight,
+  } = usePreflight();
+  const inlinePreflightController = useRef<AbortController | null>(null);
 
   // Per-post heading colour (stored in each post's `settings`). null = default
   // primary blue. A ref keeps the submit callbacks reading the latest value.
@@ -113,12 +120,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const colorUserToggled = useRef(readInitialColor() !== null);
   const groupColorRef = useRef<string | null>(groupColor);
   groupColorRef.current = groupColor;
-  const colorize = (settings: any) => {
+  const colorize = useCallback((settings: any) => {
     const next = { ...(settings || {}) };
     if (groupColorRef.current) next.color = groupColorRef.current;
     else delete next.color;
     return next;
-  };
+  }, []);
 
   const { addEditSets, mutate, customClose, dummy } = props;
 
@@ -139,12 +146,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     locked,
     current,
     setCurrent,
+    settingsRevision,
     activateExitButton,
     brandId,
     campaignId,
     global,
     internal,
     providerValidation,
+    setGlobalValueMedia,
+    setInternalValueMedia,
   } = useLaunchStore(
     useShallow((state) => ({
       date: state.date,
@@ -157,12 +167,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       locked: state.locked,
       current: state.current,
       setCurrent: state.setCurrent,
+      settingsRevision: state.settingsRevision,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
       global: state.global,
       internal: state.internal,
       providerValidation: state.providerValidation,
+      setGlobalValueMedia: state.setGlobalValueMedia,
+      setInternalValueMedia: state.setInternalValueMedia,
     }))
   );
 
@@ -181,6 +194,44 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     setChannelPickerOpen(open);
   }, []);
 
+  const buildPosts = useCallback(
+    async (type: SubmitType) => {
+      if (!ref.current?.getAllValues) {
+        return [];
+      }
+      const allValues = await ref.current.getAllValues();
+      const group = existingData.group || makeId(10);
+      return allValues.map((post: any) => ({
+        integration: { id: post.id },
+        group,
+        // Per-post `type` mirrors the submit mode. Required for drafts: create.post.dto skips
+        // per-provider settings validation only when the POST's own `type === 'draft'`
+        // (@ValidateIf on Post.settings) — without it, a draft with X/provider settings is
+        // rejected by forbidNonWhitelisted and silently fails to save (data loss).
+        ...(type === 'draft' ? { type: 'draft' } : {}),
+        // `__type` discriminates the per-provider settings on the server;
+        // getAllValues returns `identifier` per post.
+        settings: { ...colorize(post.settings), __type: post.identifier },
+        value: post.values.map((value: any) => ({
+          ...(value.id ? { id: value.id } : {}),
+          content: value.content,
+          delay: value.delay || 0,
+          image:
+            (value?.media || []).map(
+              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
+                id,
+                path,
+                alt,
+                thumbnail,
+                thumbnailTimestamp,
+              })
+            ) || [],
+        })),
+      }));
+    },
+    [colorize, existingData.group]
+  );
+
   useEffect(() => {
     if (!channelPickerOpen && socialContentRef.current) {
       socialContentRef.current.scrollTop = channelPickerScrollTop.current;
@@ -197,6 +248,51 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         ...internal.flatMap((i) => i.integrationValue),
       ].some((v) => hasLinks(v?.content)),
     [global, internal]
+  );
+
+  const runInlinePreflight = useDebouncedCallback(async () => {
+    const posts = await buildPosts('schedule');
+    if (!posts.length) {
+      return;
+    }
+    inlinePreflightController.current?.abort();
+    const controller = new AbortController();
+    inlinePreflightController.current = controller;
+    await runPreflight(
+      {
+        type: 'schedule',
+        posts,
+        date: date.utc().format('YYYY-MM-DDTHH:mm:ss'),
+      },
+      { background: true, signal: controller.signal }
+    );
+  }, 2000);
+
+  useEffect(() => {
+    runInlinePreflight.cancel();
+    inlinePreflightController.current?.abort();
+    if (dummy || addEditSets || selectedIntegrations.length === 0) {
+      resetPreflight();
+      return;
+    }
+    runInlinePreflight();
+  }, [
+    global,
+    internal,
+    selectedIntegrations,
+    settingsRevision,
+    dummy,
+    addEditSets,
+    runInlinePreflight,
+    resetPreflight,
+  ]);
+
+  useEffect(
+    () => () => {
+      runInlinePreflight.cancel();
+      inlinePreflightController.current?.abort();
+    },
+    [runInlinePreflight]
   );
 
   // Default the short-link picker from the org's saved preference (YES = on)
@@ -399,13 +495,151 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         </div>
       ),
     });
-  }, [fetch, modal, toaster, t]);
+  }, [fetch, modal, toaster, t, colorize]);
+
+  const fixPreflightFinding = useCallback(
+    (finding: PreflightFinding) => {
+      const selected = selectedIntegrations.find(
+        (item) => item.integration.id === finding.integrationId
+      );
+      if (!selected) {
+        return;
+      }
+
+      if (
+        finding.code === 'invalid_settings' ||
+        finding.code === 'first_comment_unsupported'
+      ) {
+        selected.ref?.current?.fix(finding.field);
+        return;
+      }
+
+      const hasOverride = internal.some(
+        (item) => item.integration.id === finding.integrationId
+      );
+      const target = hasOverride ? finding.integrationId : 'global';
+      const values = hasOverride
+        ? internal.find((item) => item.integration.id === finding.integrationId)
+            ?.integrationValue || []
+        : global;
+      setCurrent(target);
+
+      const openMediaSettings = (
+        valueIndex: number,
+        mediaIndex: number,
+        focusAltText: boolean
+      ) => {
+        const media = values[valueIndex]?.media?.[mediaIndex];
+        if (!media) return;
+        modal.openModal({
+          title: t('media_settings', 'Media Settings'),
+          children: (close) => (
+            <MediaComponentInner
+              media={media as any}
+              focusAltText={focusAltText}
+              onClose={close}
+              onSelect={(selectedValue) => {
+                const latest = useLaunchStore.getState();
+                const latestValues = hasOverride
+                  ? latest.internal.find(
+                      (item) => item.integration.id === finding.integrationId
+                    )?.integrationValue || []
+                  : latest.global;
+                const nextMedia = (latestValues[valueIndex]?.media || []).map(
+                  (item, index) =>
+                    index === mediaIndex ? { ...item, ...selectedValue } : item
+                );
+                if (hasOverride) {
+                  setInternalValueMedia(
+                    finding.integrationId,
+                    valueIndex,
+                    nextMedia
+                  );
+                } else {
+                  setGlobalValueMedia(valueIndex, nextMedia);
+                }
+              }}
+            />
+          ),
+        });
+      };
+
+      if (finding.code === 'media_invalid') {
+        const mediaLocations = values.flatMap((value, valueIndex) =>
+          (value.media || []).map((_, mediaIndex) => ({ valueIndex, mediaIndex }))
+        );
+        if (mediaLocations.length === 1) {
+          openMediaSettings(
+            mediaLocations[0].valueIndex,
+            mediaLocations[0].mediaIndex,
+            false
+          );
+        } else {
+          const listIndex = mediaLocations[0]?.valueIndex ?? 0;
+          setTimeout(() => {
+            document
+              .querySelector('#social-content')
+              ?.querySelectorAll<HTMLElement>('[data-composer-media-list]')
+              [listIndex]?.focus();
+          }, 0);
+        }
+        return;
+      }
+      if (finding.field === 'alt') {
+        const valueIndex = values.findIndex((item) =>
+          item.media?.some((media: any) => !media.alt)
+        );
+        const mediaIndex =
+          valueIndex < 0
+            ? -1
+            : values[valueIndex].media?.findIndex((media: any) => !media.alt) ??
+              -1;
+        if (valueIndex >= 0 && mediaIndex >= 0) {
+          openMediaSettings(valueIndex, mediaIndex, true);
+        }
+        return;
+      }
+
+      setTimeout(() => {
+        const root = document.querySelector('#social-content');
+        if (finding.code === 'media_required') {
+          root
+            ?.querySelector<HTMLButtonElement>('[data-composer-media-picker]')
+            ?.click();
+          return;
+        }
+        if (finding.code === 'too_many_media') {
+          root
+            ?.querySelector<HTMLElement>('[data-composer-media-remove]')
+            ?.focus();
+          return;
+        }
+        root
+          ?.querySelector<HTMLElement>(
+            '[data-composer-content] [contenteditable="true"]'
+          )
+          ?.focus();
+      }, 0);
+    },
+    [
+      global,
+      internal,
+      selectedIntegrations,
+      setCurrent,
+      setGlobalValueMedia,
+      setInternalValueMedia,
+      modal,
+      t,
+    ]
+  );
 
   const schedule = useCallback(
-    (type: 'draft' | 'now' | 'schedule' | 'update', skipPreflight = false) => async () => {
+    (type: SubmitType) => async () => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+      runInlinePreflight.cancel();
+      inlinePreflightController.current?.abort();
       if (
         (type === 'now' || type === 'schedule') &&
         (existingData?.posts?.[0]?.state === 'PUBLISHED' ||
@@ -468,83 +702,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         setDate(effectiveDate);
       }
 
-      // 2J: Run preflight check for schedule/now (skip for draft, and when the
-      // user already reviewed the panel and clicked Proceed → skipPreflight).
-      if ((type === 'schedule' || type === 'now') && !skipPreflight) {
-        const allValues = await ref.current.getAllValues();
-        const group = existingData.group || makeId(10);
-        const posts = allValues.map((post: any) => ({
-          integration: { id: post.id },
-          group,
-          // `__type` discriminates the per-provider settings on the server;
-          // getAllValues returns `identifier` per post.
-          settings: { ...colorize(post.settings), __type: post.identifier },
-          value: post.values.map((value: any) => ({
-            ...(value.id ? { id: value.id } : {}),
-            content: value.content,
-            delay: value.delay || 0,
-            image: (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id, path, alt, thumbnail, thumbnailTimestamp,
-              })
-            ) || [],
-          })),
-        }));
-
-        const preflightResult = await runPreflight({ type, posts, date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss') });
-
-        if (
-          preflightResult &&
-          (preflightResult.blocking.length > 0 ||
-            preflightResult.results.some((r) => r.warnings?.length))
-        ) {
-          setShowPreflight(true);
-          setPendingScheduleType(type);
-          setPreflightData(preflightResult);
+      // Pull the local values to build the payload, but rely on the server
+      // (`/posts/valid`) for the actual validation — checkValidity now lives
+      // server-side so it can't be bypassed.
+      const posts = await buildPosts(type);
+      if (type === 'schedule' || type === 'now') {
+        const preflightResult = await runPreflight({
+          type,
+          posts,
+          date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
+        });
+        if (preflightResult?.blocking.length) {
+          setPreflightExpanded(true);
           setLoading(false);
           return;
         }
       }
 
-      // Pull the local values to build the payload, but rely on the server
-      // (`/posts/valid`) for the actual validation — checkValidity now lives
-      // server-side so it can't be bypassed.
-      const allValues = await ref.current.getAllValues();
-
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
-
-      const group = existingData.group || makeId(10);
-
-      const posts = allValues.map((post: any) => ({
-        integration: {
-          id: post.id,
-        },
-        group,
-        // Per-post `type` mirrors the submit mode. Required for drafts: create.post.dto skips
-        // per-provider settings validation only when the POST's own `type === 'draft'`
-        // (@ValidateIf on Post.settings) — without it, a draft with X/provider settings is
-        // rejected by forbidNonWhitelisted and silently fails to save (data loss).
-        ...(type === 'draft' ? { type: 'draft' } : {}),
-        // `__type` discriminates the per-provider settings on the server;
-        // getAllValues returns `identifier` per post.
-        settings: { ...colorize(post.settings), __type: post.identifier },
-        value: post.values.map((value: any) => ({
-          ...(value.id ? { id: value.id } : {}),
-          content: value.content,
-          delay: value.delay || 0,
-          image:
-            (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id,
-                path,
-                alt,
-                thumbnail,
-                thumbnailTimestamp,
-              })
-            ) || [],
-        })),
-      }));
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -707,7 +883,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       }
     },
     [
-      ref,
       repeater,
       tags,
       date,
@@ -722,6 +897,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       fetch,
       modal,
       mutate,
+      buildPosts,
+      runInlinePreflight,
       runPreflight,
       selectedIntegrations,
       t,
@@ -886,6 +1063,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <div className="flex-1 flex min-h-[220px] lg:min-h-0">
                       <EditorWrapper totalPosts={1} value="" />
                     </div>
+                    {preflightData && (
+                      <PreflightPanel
+                        data={preflightData}
+                        expanded={preflightExpanded}
+                        onToggle={() => setPreflightExpanded((value) => !value)}
+                        onFix={fixPreflightFinding}
+                      />
+                    )}
                     {current === 'global' && invalidIntegrations.length > 0 && (
                       <section
                         aria-label={t(
@@ -936,6 +1121,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       id="social-settings"
                       className="flex flex-col gap-[12px] text-[14px] text-textColor"
                     />
+                    <div id="social-empty" className="pb-[16px]" />
                   </div>
                 </div>
               </div>
@@ -1164,29 +1350,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
         </div>
       </div>
-      {showPreflight && preflightData && (
-        <PreflightPanel
-          results={preflightData.results}
-          blocking={preflightData.blocking}
-          passed={preflightData.passed}
-          onClose={() => {
-            setShowPreflight(false);
-            setPreflightData(null);
-            setLoading(false);
-          }}
-          onProceed={() => {
-            setShowPreflight(false);
-            setPreflightData(null);
-            const pending = pendingScheduleType;
-            setPendingScheduleType(null);
-            // 3.13: skipPreflight=true so we don't re-run preflight and re-open
-            // the panel (which would loop) — proceed straight to submit.
-            if (pending) {
-              schedule(pending, true)();
-            }
-          }}
-        />
-      )}
       {aiActive &&
         assistantOpen &&
         createPortal(

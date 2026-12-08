@@ -3,6 +3,7 @@
 import { ReactNode, useCallback } from 'react';
 import { SWRConfig } from 'swr';
 import { FetchWrapperComponent } from '@postmill-ai/helpers/utils/custom.fetch';
+import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
@@ -129,6 +130,9 @@ function LayoutContextInner(params: { children: ReactNode }) {
       }
 
       if (response.status === 402) {
+        if ((options as FetchRequestInit).suppressPaymentDialog) {
+          return true;
+        }
         const paymentMessage = (await response.json()).message;
         if (
           await deleteDialog(
@@ -149,6 +153,9 @@ function LayoutContextInner(params: { children: ReactNode }) {
       // silently render an error/empty state — and never navigate: a 429 on a
       // background poll is not a reason to move someone off the page they're on.
       if (response.status === 429) {
+        if ((options as FetchRequestInit).suppressRateLimitToast) {
+          return true;
+        }
         const now = Date.now();
         if (now - lastRateLimitToastAt > RATE_LIMIT_TOAST_WINDOW_MS) {
           lastRateLimitToastAt = now;
