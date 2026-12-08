@@ -315,6 +315,8 @@
   "post_not_found": "Publication introuvable",
   "publication_date": "Date de publication :",
   "analytics": "Analyses",
+  "analytics_insights_tabs": "Sections d’analyse",
+  "more_insights_tabs": "Autres onglets d’analyse",
   "launches": "Lancements",
   "plugs": "Plugs",
   "billing": "Facturation",

@@ -315,6 +315,8 @@
   "post_not_found": "게시물을 찾을 수 없습니다.",
   "publication_date": "게시일:",
   "analytics": "분석",
+  "analytics_insights_tabs": "분석 섹션",
+  "more_insights_tabs": "기타 분석 탭",
   "launches": "출시",
   "plugs": "홍보",
   "billing": "결제",
