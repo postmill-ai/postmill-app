@@ -5443,5 +5443,11 @@
   "sell_job_error_unknown": "أبلغت عملية التحقق من جاهزية الإرسال عن مشكلة. أعد المحاولة، وإذا تكرر ذلك فاطلب من أحد المشرفين مراجعة نظام المهام الخلفية.",
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
-  "sell_status_unknown": "حالة غير معروفة"
+  "sell_status_unknown": "حالة غير معروفة",
+  "last_n_days_zero": "لا توجد أيام",
+  "last_n_days_one": "آخر يوم",
+  "last_n_days_two": "آخر يومين",
+  "last_n_days_few": "آخر {{count}} أيام",
+  "last_n_days_many": "آخر {{count}} يومًا",
+  "last_n_days_other": "آخر {{count}} يومًا"
 }
