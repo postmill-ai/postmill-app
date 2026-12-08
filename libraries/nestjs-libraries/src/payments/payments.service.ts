@@ -1001,6 +1001,17 @@ export class PaymentsService {
             .map((s) => `${s.id} (org ${s.organizationId}, cancelAt ${s.cancelAt?.toISOString()})`)
             .join('; ')}`
         );
+        // Stamp the sampled rows so the capped observability sample rotates
+        // instead of always showing the same oldest stale rows.
+        for (const row of stale.sample) {
+          try {
+            await this._subscriptionService.markStaleStripeChecked(row.organizationId, now);
+          } catch (stampErr) {
+            this._logger.warn(
+              `Failed to stamp stale-Stripe check for subscription ${row.id}: ${(stampErr as Error)?.message ?? stampErr}`
+            );
+          }
+        }
       }
     } catch (err) {
       this._logger.warn(

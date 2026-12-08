@@ -265,6 +265,7 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  staleStripeCheckedAt DateTime? // last stale-Stripe sample touch; see findStaleStripeCancellations
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
@@ -273,6 +274,7 @@ model Subscription {
 
   @@index([organizationId])
   @@index([deletedAt])
+  @@index([staleStripeCheckedAt])
 }
 
 // Webhook idempotency ledger for every payment provider. Mapped onto the

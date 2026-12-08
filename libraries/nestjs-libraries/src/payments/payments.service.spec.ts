@@ -64,6 +64,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     setCancelAt: vi.fn().mockResolvedValue(undefined),
     findExpiredCancellations: vi.fn().mockResolvedValue([]),
     findStaleStripeCancellations: vi.fn().mockResolvedValue({ count: 0, sample: [] }),
+    markStaleStripeChecked: vi.fn().mockResolvedValue(undefined),
     getCode: vi.fn().mockResolvedValue(null),
   };
   const organizationService = {
@@ -632,6 +633,8 @@ describe('cancel + expiry', () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 0, tornDown: 0, failed: 0, staleStripe: 2 });
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/2 Stripe subscription[\s\S]*s7[\s\S]*s8/));
+    expect(subscriptionService.markStaleStripeChecked).toHaveBeenCalledWith('org-7', expect.any(Date));
+    expect(subscriptionService.markStaleStripeChecked).toHaveBeenCalledWith('org-8', expect.any(Date));
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -640,6 +643,24 @@ describe('cancel + expiry', () => {
     const { service, subscriptionService } = build();
     subscriptionService.findStaleStripeCancellations.mockRejectedValue(new Error('db hiccup'));
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 0, tornDown: 0, failed: 0, staleStripe: 0 });
+  });
+
+  it('a failed stale-Stripe stamp is non-fatal and still stamps the rest of the sample', async () => {
+    const { service, subscriptionService } = build();
+    const past = new Date('2020-01-01');
+    subscriptionService.findStaleStripeCancellations.mockResolvedValue({
+      count: 2,
+      sample: [
+        { id: 's7', organizationId: 'org-7', cancelAt: past },
+        { id: 's8', organizationId: 'org-8', cancelAt: past },
+      ],
+    });
+    subscriptionService.markStaleStripeChecked.mockRejectedValueOnce(new Error('stamp failed'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 0, tornDown: 0, failed: 0, staleStripe: 2 });
+    expect(subscriptionService.markStaleStripeChecked).toHaveBeenCalledWith('org-8', expect.any(Date));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/Failed to stamp stale-Stripe check for subscription s7/));
+    warn.mockRestore();
   });
 
   it('expireCanceledSubscriptions survives one bad row and still tears down the rest', async () => {
