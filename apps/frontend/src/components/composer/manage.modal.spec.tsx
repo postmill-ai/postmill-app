@@ -142,13 +142,20 @@ vi.mock(
 
 // Lightweight stubs for the remaining heavy children.
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: ({ onOpenChange }: any) => (
+    <button
+      data-testid="close-channel-picker"
+      onClick={() => onOpenChange?.(false)}
+    />
+  ),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
   EditorWrapper: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
-  SelectCurrent: () => null,
+  SelectCurrent: ({ onEditChannels }: any) => (
+    <button data-testid="open-channel-picker" onClick={onEditChannels} />
+  ),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
   DatePicker: () => null,
@@ -518,5 +525,17 @@ describe('ManageModal', () => {
     expect(h.toasterShow).not.toHaveBeenCalled();
     // The assistant dialog header renders (portal to document.body).
     expect(await screen.findByText('Your Assistant')).toBeTruthy();
+  });
+
+  it('restores the composer scroll position when the channel picker closes', () => {
+    renderModal();
+    const content = document.querySelector<HTMLDivElement>('#social-content')!;
+    content.scrollTop = 40;
+    fireEvent.click(screen.getByTestId('open-channel-picker'));
+
+    content.scrollTop = 120;
+    fireEvent.click(screen.getByTestId('close-channel-picker'));
+
+    expect(content.scrollTop).toBe(40);
   });
 });
