@@ -107,14 +107,18 @@ describe('calendar now line', () => {
     expect(screen.getAllByTestId('calendar-cell')).toHaveLength(1);
     let line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('50%');
-    expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe('11');
+    expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
+      String(dayjs('2026-11-16T16:00:00.000Z').hour())
+    );
     expect(screen.getByTestId('calendar-cell').getAttribute('data-minute')).toBe('0');
 
     act(() => vi.advanceTimersByTime(30 * 60_000));
 
     line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('0%');
-    expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe('12');
+    expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
+      String(dayjs('2026-11-16T17:00:00.000Z').hour())
+    );
   });
 
   it('does not render on a different visible week', () => {

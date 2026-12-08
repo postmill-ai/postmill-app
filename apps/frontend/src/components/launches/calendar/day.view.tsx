@@ -14,8 +14,13 @@ export const DayView = () => {
   const calendar = useCalendar();
   const { integrations, posts, startDate } = calendar;
   const now = useCurrentMinute();
-  const isToday = newDayjs(startDate).isSame(now, 'day');
-  const currentHourStart = now.startOf('hour').diff(now.startOf('day'), 'minute');
+  // Day-view slots are minutes from UTC midnight (see `time` below), so the
+  // now line must use the same reference to land in the right row.
+  const nowUtc = now.utc();
+  const isToday = dayjs.utc(startDate).isSame(nowUtc, 'day');
+  const currentHourStart = nowUtc
+    .startOf('hour')
+    .diff(nowUtc.startOf('day'), 'minute');
 
   const currentLanguage = i18next.resolvedLanguage || 'en';
   dayjs.locale(currentLanguage);
