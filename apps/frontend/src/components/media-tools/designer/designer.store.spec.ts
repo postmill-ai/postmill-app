@@ -260,6 +260,41 @@ describe('createDesignerStore', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('lets internal replace-in-place calls bypass lock protection', () => {
+    const store = createDesignerStore();
+    for (const element of [
+      { id: 'text', type: 'text', text: 'Locked', locked: true, x: 0, y: 0, width: 80, height: 30 },
+      { id: 'outline', type: 'shape', shape: 'rect', locked: false, x: 10, y: 10, width: 40, height: 40 },
+    ]) {
+      store.getState().addElement({
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        hidden: false,
+        ...element,
+      } as never);
+    }
+
+    // User deletes still respect the lock.
+    store.getState().removeElements(['text']);
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['text', 'outline']);
+
+    // Convert Text to Outlines replaces a locked original in place.
+    store.getState().removeElements(['text'], { includeLocked: true });
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['outline']);
+
+    // Detach from Symbol routes through removeElement with the same bypass.
+    store.getState().addElement({
+      id: 'locked-again', type: 'shape', shape: 'rect', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    } as never);
+    store.getState().removeElement('locked-again', { includeLocked: true });
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['outline']);
+  });
+
   it('caps history at 50 snapshots by dropping the oldest', () => {
     const store = createDesignerStore();
     const { result } = renderHook(() => store());

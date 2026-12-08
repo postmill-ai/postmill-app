@@ -326,8 +326,8 @@ export interface DesignerActions {
   commitActivePage: (children: DesignerElement[], selectedIds: string[], label: string) => boolean;
   /** Atomically replace a video output through the freeze guard and commit one history entry. */
   commitVideoOutput: (outputIndex: number, output: VideoOutput, label: string) => boolean;
-  removeElement: (id: string) => void;
-  removeElements: (ids: string[]) => void;
+  removeElement: (id: string, options?: { includeLocked?: boolean }) => void;
+  removeElements: (ids: string[], options?: { includeLocked?: boolean }) => void;
   applyMagicGrab: (id: string, background: DesignerElement, subject: DesignerElement) => boolean;
   applyMagicGrabClip: (
     target: { outputIndex: number; trackId: string; clipId: string },
@@ -1046,9 +1046,9 @@ export const createDesignerStore = (
         if (mutate({ doc: nextDoc, isDirty: true, linkedUpdateFlash })) get().pushHistory(label);
       },
 
-      removeElement: (id) => get().removeElements([id]),
+      removeElement: (id, options) => get().removeElements([id], options),
 
-      removeElements: (ids) => {
+      removeElements: (ids, options) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         if (!ids.length) return;
         const children = activePageChildren();
@@ -1056,17 +1056,19 @@ export const createDesignerStore = (
         if (!requested.length) return;
         const protectedIds = new Set<string>();
 
-        for (const el of requested) {
-          if (el.type === 'group') {
-            const subtree = [el.id, ...descendantIds(children, el.id)];
-            if (subtree.some((id) => {
-              const member = children.find((candidate) => candidate.id === id);
-              return member && isEffectivelyLocked(children, member);
-            })) {
-              subtree.forEach((id) => protectedIds.add(id));
+        if (!options?.includeLocked) {
+          for (const el of requested) {
+            if (el.type === 'group') {
+              const subtree = [el.id, ...descendantIds(children, el.id)];
+              if (subtree.some((id) => {
+                const member = children.find((candidate) => candidate.id === id);
+                return member && isEffectivelyLocked(children, member);
+              })) {
+                subtree.forEach((id) => protectedIds.add(id));
+              }
+            } else if (isEffectivelyLocked(children, el)) {
+              protectedIds.add(el.id);
             }
-          } else if (isEffectivelyLocked(children, el)) {
-            protectedIds.add(el.id);
           }
         }
 

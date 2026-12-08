@@ -1168,7 +1168,7 @@ const DesignerContent: FC<
     for (const outline of data.elements) {
       store.getState().addElement({ id: '', ...outline } as DesignerElement);
     }
-    store.getState().removeElements([el.id]);
+    store.getState().removeElements([el.id], { includeLocked: true });
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
