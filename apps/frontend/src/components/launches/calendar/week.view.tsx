@@ -79,7 +79,10 @@ export const WeekView = () => {
                 >
                   <div className="relative">
                     <CalendarColumn
-                      getDate={day.date.startOf('day').add(hour, 'hour')}
+                      getDate={newDayjs(day.date.format('YYYY-MM-DD')).add(
+                        hour,
+                        'hour'
+                      )}
                     />
                   </div>
                 </Fragment>
