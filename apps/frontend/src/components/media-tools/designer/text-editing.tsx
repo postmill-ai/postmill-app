@@ -15,6 +15,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { resolveTextEditTarget } from './symbol-edit';
 import { fittedFontSize } from './measure-text';
 import { boundedFontSize, fontSizeShortcutDelta } from './text-shortcuts';
+import { blockAddsTrailingNewline } from './text-serialization';
 
 interface TextEditingProps {
   element: DesignerElement;
@@ -210,7 +211,8 @@ const serializeNode = (
     runs.push(...serializeNode(child, nextInherited));
   });
 
-  if ((tag === 'div' || tag === 'p') && runs.length && !runs[runs.length - 1].text.endsWith('\n')) {
+  const content = runs.map((run) => run.text).join('');
+  if (blockAddsTrailingNewline(tag, content)) {
     runs.push({ text: '\n', ...inherited } as TextRun);
   }
 

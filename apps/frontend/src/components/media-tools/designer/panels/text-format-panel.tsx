@@ -15,6 +15,7 @@ import {
   Stepper,
 } from '../controls';
 import { fittedFontSize, growBoxFor } from '../measure-text';
+import { serializedOffsetBefore } from '../text-serialization';
 import { useBrandColors } from './use-brand-colors';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import type { MeasureText } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
@@ -187,14 +188,13 @@ const getSelectionOffsets = (elementId: string): { start: number; end: number } 
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+  const editor = document.querySelector<HTMLElement>(
+    `[data-text-editor-id="${elementId}"]`
+  );
   if (!editor || !editor.contains(range.commonAncestorContainer)) return null;
 
-  const pre = document.createRange();
-  pre.selectNodeContents(editor);
-  pre.setEnd(range.startContainer, range.startOffset);
-  const start = pre.toString().length;
-  const end = start + range.toString().length;
+  const start = serializedOffsetBefore(editor, range.startContainer, range.startOffset);
+  const end = serializedOffsetBefore(editor, range.endContainer, range.endOffset);
   if (start === end) return null;
   return { start, end };
 };
