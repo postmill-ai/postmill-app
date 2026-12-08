@@ -39,27 +39,27 @@ export const MonthView = () => {
     const currentMonth = monthStart.month();
     const currentYear = monthStart.year();
 
-    const startOfMonth = newDayjs(
+    // Step through calendar dates in UTC (no DST there), then turn each date
+    // into midnight in the user's timezone. Adding days to a zoned dayjs keeps
+    // the old UTC offset, so across a DST change a day repeats or goes missing.
+    const startOfMonth = dayjs.utc(
       `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-01`
     );
-
-    const startDayOfWeek = startOfMonth.isoWeekday();
-    const daysBeforeMonth = startDayOfWeek - 1;
-
-    const calendarStartDate = startOfMonth.subtract(daysBeforeMonth, 'day');
+    const calendarStartDate = startOfMonth.subtract(
+      startOfMonth.isoWeekday() - 1,
+      'day'
+    );
 
     const calendarDays = [];
-    let currentDay = calendarStartDate;
     for (let i = 0; i < 42; i++) {
+      const date = calendarStartDate.add(i, 'day');
       let label = 'current-month';
-      if (currentDay.month() < currentMonth) label = 'previous-month';
-      if (currentDay.month() > currentMonth) label = 'next-month';
+      if (date.month() < currentMonth) label = 'previous-month';
+      if (date.month() > currentMonth) label = 'next-month';
       calendarDays.push({
-        day: currentDay,
+        day: newDayjs(date.format('YYYY-MM-DD')),
         label,
       });
-
-      currentDay = currentDay.add(1, 'day');
     }
     return calendarDays;
   }, [startDate]);
