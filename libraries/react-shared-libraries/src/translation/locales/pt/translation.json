@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "next_days": "Próximos dias",
+  "previous_days": "Dias anteriores",
+  "schedule_timeline_region": "Agendamento próximo"
 }

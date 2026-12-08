@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "next_days": "Ngày sau",
+  "previous_days": "Ngày trước",
+  "schedule_timeline_region": "Lịch trình sắp tới"
 }
