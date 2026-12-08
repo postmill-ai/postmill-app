@@ -4748,7 +4748,7 @@
   "designer_element_editing_scope": "Element editing scope",
   "designer_this_format_only": "This format only",
   "designer_all_formats": "All formats",
-  "designer_all_formats_hint": "Add, edit, or delete matching elements in every linked format. Frozen formats stay unchanged.",
+  "designer_all_formats_hint": "Add or edit matching elements in every linked format. Delete affects this format only. Frozen formats stay unchanged.",
   "designer_element_added_this_format": "Added to this format only",
   "designer_element_removed_this_format": "Removed from this format only",
   "designer_element_added_linked_formats": "Added to {{count}} linked formats",

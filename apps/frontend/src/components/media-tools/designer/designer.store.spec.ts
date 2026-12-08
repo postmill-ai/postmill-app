@@ -4208,13 +4208,35 @@ describe('scoped element deletion and restoration', () => {
   it('deletes linked origins with one Undo and preserves independent outputs', () => {
     const store = linkedStore();
     const historyLength = store.getState().history.length;
-    const result = store.getState().removeElement('source');
+    const result = store.getState().removeElement('source', { scope: 'all' });
     expect(result.affectedOutputs).toEqual([0, 1]);
     expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 0, 1]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'remove', affectedOutputs: [0, 1] });
     store.getState().undo();
     expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+  });
+
+  it('deletes only the current format by default in linked editing', () => {
+    const store = linkedStore();
+    const historyLength = store.getState().history.length;
+    const result = store.getState().removeElement('source');
+    expect(result).toEqual({ affectedOutputs: [0], skippedFrozenOutputs: [] });
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
+    expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'remove', affectedOutputs: [0] });
+    store.getState().undo();
+    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('keeps current-scoped replacements out of linked formats', () => {
+    const store = linkedStore();
+    store.getState().addElement(makeElement('outline'), undefined, { notify: false, scope: 'current' });
+    store.getState().removeElements(['source'], { notify: false, scope: 'current' });
+    const outputs = store.getState().doc.outputs as DesignerOutput[];
+    expect(outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+    expect(outputs[0].children.map((element) => element.id)).toEqual(['outline']);
+    expect(outputs[1].children.map((element) => element.text)).toEqual(['Original']);
   });
 
   it('keeps local, later-page, frozen, and independent deletion protected', () => {
@@ -4225,7 +4247,7 @@ describe('scoped element deletion and restoration', () => {
 
     const frozen = linkedStore();
     frozen.getState().setOutputFrozen(1, true);
-    expect(frozen.getState().removeElement('source')).toEqual({
+    expect(frozen.getState().removeElement('source', { scope: 'all' })).toEqual({
       affectedOutputs: [0], skippedFrozenOutputs: [1],
     });
     expect(frozen.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
@@ -4243,7 +4265,7 @@ describe('scoped element deletion and restoration', () => {
     store.getState().addElement(makeElement('second'));
     const historyLength = store.getState().history.length;
     const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id);
-    store.getState().removeElements(ids);
+    store.getState().removeElements(ids, { scope: 'all' });
     expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 0, 1]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     store.getState().undo();

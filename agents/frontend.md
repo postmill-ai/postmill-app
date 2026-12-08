@@ -324,11 +324,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   The card's actions menu holds Resize, Rename, and Link/Unlink. Link/Unlink selects that card and
   toggles the store-wide `editFormatOnly` flag, which applies to whichever output is active. Whenever
   multiple static formats are linked, a persistent **This format only / All formats** control exposes
-  that state beside Add Format. Page-1 insertion and deletion follow the selected scope: All formats
-  inserts or removes matching origins across eligible linked outputs, reports the actual affected and
-  frozen-skipped formats, and commits one Undo for a multi-selection. Independent and frozen outputs
-  stay unchanged, and later-page edits remain local. The toggle never rewrites existing element/clip
-  links. Custom formats default to
+  that state beside Add Format. Page-1 insertion follows the selected scope: All formats inserts
+  matching origins across eligible linked outputs and reports the actual affected and frozen-skipped
+  formats. Ordinary deletion stays in the current format regardless of this toggle; only an explicit
+  store call with `scope: 'all'` removes matching origins across eligible linked outputs. Linked
+  deletion reports affected and frozen-skipped formats and commits one Undo for a multi-selection.
+  Independent and frozen outputs stay unchanged, and later-page edits remain local. The toggle never
+  rewrites existing element/clip links. Custom formats default to
   **Custom size** with dimensions shown separately and can be renamed from the same menu. Add, resize,
   and rename suffix colliding output names, and export filenames disambiguate legacy duplicates by
   dimensions and occurrence. Static page-1 insertion

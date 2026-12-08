@@ -882,7 +882,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
             aria-pressed={!editFormatOnly}
             onClick={() => store.getState().setEditFormatOnly(false)}
             data-tooltip-id="tooltip"
-            data-tooltip-content={t('designer_all_formats_hint', 'Add, edit, or delete matching elements in every linked format. Frozen formats stay unchanged.')}
+            data-tooltip-content={t('designer_all_formats_hint', 'Add or edit matching elements in every linked format. Delete affects this format only. Frozen formats stay unchanged.')}
             className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
               !editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
             }`}

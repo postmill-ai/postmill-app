@@ -1095,7 +1095,7 @@ export const createDesignerStore = (
       removeElements: (ids, options) => {
         const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
         if (isVideoMode() || isOutputFrozen(activeImage()) || !ids.length) return result;
-        const { doc, currentOutput, currentPage, editFormatOnly, selectedIds } = get();
+        const { doc, currentOutput, currentPage, selectedIds } = get();
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
         const remove = new Set(ids);
@@ -1107,8 +1107,7 @@ export const createDesignerStore = (
         const removedIds: string[] = [];
         let nextOutputs: (DesignerOutput | VideoOutput)[];
 
-        if (currentPage > 0 || options?.scope === 'current' ||
-            (options?.scope !== 'all' && editFormatOnly)) {
+        if (currentPage > 0 || options?.scope !== 'all') {
           nextOutputs = [...doc.outputs];
           const children = sourceChildren.filter((element) => {
             const keep = !remove.has(element.id);
