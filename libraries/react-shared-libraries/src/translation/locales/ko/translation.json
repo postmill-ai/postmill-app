@@ -4045,6 +4045,7 @@
   "inspector_panel_label": "인스펙터",
   "canvas_panel_label": "캔버스",
   "collapse_panel": "패널 접기",
+  "hide_panel": "패널 숨기기",
   "designer_workspace_tabs": "작업 공간 패널",
   "designer_submenu_workspace": "작업 공간",
   "designer_increase_font_size": "글꼴 크기 늘리기",

@@ -4045,6 +4045,7 @@
   "inspector_panel_label": "Inspetor",
   "canvas_panel_label": "Tela",
   "collapse_panel": "Recolher painel",
+  "hide_panel": "Ocultar painel",
   "designer_workspace_tabs": "Painéis do espaço de trabalho",
   "designer_submenu_workspace": "Espaço de trabalho",
   "designer_increase_font_size": "Aumentar tamanho da fonte",

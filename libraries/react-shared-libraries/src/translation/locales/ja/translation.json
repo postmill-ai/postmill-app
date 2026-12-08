@@ -4045,6 +4045,7 @@
   "inspector_panel_label": "インスペクター",
   "canvas_panel_label": "キャンバス",
   "collapse_panel": "パネルを折りたたむ",
+  "hide_panel": "パネルを非表示",
   "designer_workspace_tabs": "ワークスペースパネル",
   "designer_submenu_workspace": "ワークスペース",
   "designer_increase_font_size": "フォントサイズを大きく",
