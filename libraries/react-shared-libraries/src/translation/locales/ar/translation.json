@@ -5443,5 +5443,22 @@
   "sell_job_error_unknown": "أبلغت عملية التحقق من جاهزية الإرسال عن مشكلة. أعد المحاولة، وإذا تكرر ذلك فاطلب من أحد المشرفين مراجعة نظام المهام الخلفية.",
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
-  "sell_status_unknown": "حالة غير معروفة"
+  "sell_status_unknown": "حالة غير معروفة",
+  "report_a_problem": "الإبلاغ عن مشكلة",
+  "help_and_report_a_problem": "المساعدة والإبلاغ عن مشكلة",
+  "what_happened": "ماذا حدث؟",
+  "what_happened_and_what_did_you_expect": "ماذا حدث؟ ماذا كنت تتوقع؟",
+  "feedback_required": "(مطلوب)",
+  "send_report": "إرسال التقرير",
+  "feedback_confirm": "تأكيد",
+  "thank_you_for_your_report": "شكرًا لك على تقريرك!",
+  "add_a_screenshot": "إضافة لقطة شاشة",
+  "remove_screenshot": "إزالة لقطة الشاشة",
+  "feedback_highlight": "تظليل",
+  "feedback_hide": "إخفاء",
+  "feedback_empty_message": "صِف ما حدث قبل إرسال تقريرك.",
+  "feedback_no_client": "لم يتم تهيئة التقارير في هذا النشر.",
+  "feedback_timeout": "تعذّر التأكد من إرسال تقريرك. يُرجى المحاولة مرة أخرى.",
+  "feedback_forbidden": "هذا النشر غير مسموح له بإرسال التقارير.",
+  "feedback_generic_error": "تعذّر إرسال تقريرك. تحقق من اتصالك أو مانع الإعلانات وحاول مرة أخرى."
 }

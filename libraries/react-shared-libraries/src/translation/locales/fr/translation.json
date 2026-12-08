@@ -5435,5 +5435,22 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "report_a_problem": "Signaler un problème",
+  "help_and_report_a_problem": "Aide et signalement d'un problème",
+  "what_happened": "Que s'est-il passé ?",
+  "what_happened_and_what_did_you_expect": "Que s'est-il passé ? Qu'attendiez-vous ?",
+  "feedback_required": "(obligatoire)",
+  "send_report": "Envoyer le rapport",
+  "feedback_confirm": "Confirmer",
+  "thank_you_for_your_report": "Merci pour votre rapport !",
+  "add_a_screenshot": "Ajouter une capture d'écran",
+  "remove_screenshot": "Supprimer la capture d'écran",
+  "feedback_highlight": "Surligner",
+  "feedback_hide": "Masquer",
+  "feedback_empty_message": "Décrivez ce qui s'est passé avant d'envoyer votre rapport.",
+  "feedback_no_client": "Les rapports ne sont pas configurés sur ce déploiement.",
+  "feedback_timeout": "Nous n'avons pas pu confirmer l'envoi de votre rapport. Veuillez réessayer.",
+  "feedback_forbidden": "Ce déploiement n'est pas autorisé à envoyer des rapports.",
+  "feedback_generic_error": "Votre rapport n'a pas pu être envoyé. Vérifiez votre connexion ou votre bloqueur de publicités et réessayez."
 }
