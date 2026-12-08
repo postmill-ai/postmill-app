@@ -238,7 +238,7 @@ export const DashboardComponent = () => {
             viewAllHref="/replies"
             permission={['comments', 'read']}
           >
-            <InboxWidget />
+            <InboxWidget unreadCount={summary?.commentUnreadCount} />
           </SectionCard>
         </div>
 
