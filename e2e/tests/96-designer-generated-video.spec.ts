@@ -2886,6 +2886,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
 
     await page.getByRole('button', { name: 'Image to Image', exact: true }).click();
     const prompt = page.getByRole('textbox', { name: 'Image to Image', exact: true });
@@ -2901,7 +2902,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.src).toBe(REPLACEMENT_IMAGE_URL);
 
     await page.getByRole('button', { name: 'Upscale', exact: true }).click();
-    await page.getByLabel('Upscale', { exact: true }).selectOption('4');
+    await page.getByRole('combobox', { name: 'Upscale', exact: true }).selectOption('4');
     await page.getByRole('button', { name: 'Generate', exact: true }).click();
     await expect.poll(() => mocks.directImagePosts.length).toBe(2);
     expect(mocks.directImagePosts[1]).toEqual({
