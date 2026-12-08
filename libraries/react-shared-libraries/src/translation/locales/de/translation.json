@@ -5435,5 +5435,13 @@
   "sell_job_error_unknown": "Die Prüfung der Einreichungsbereitschaft hat ein Problem gemeldet. Versuchen Sie es erneut und bitten Sie einen Administrator, das Hintergrund-Jobsystem zu prüfen, wenn sich das wiederholt.",
   "sell_mode_image": "Bilddesign",
   "sell_mode_video": "Videodesign",
-  "sell_status_unknown": "Unbekannter Status"
+  "sell_status_unknown": "Unbekannter Status",
+  "designer_preflight_safe_zone": "Text überlappt {{zone}} auf {{target}}",
+  "designer_preflight_low_contrast": "Geringer Kontrast ({{ratio}}:1) auf {{target}}",
+  "designer_preflight_missing_media": "Medienquelle fehlt auf {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Kontrast muss über einem Bild auf {{target}} visuell geprüft werden",
+  "designer_preflight_unassessed_contrast_gradient": "Kontrast muss über einem Verlauf auf {{target}} visuell geprüft werden",
+  "designer_preflight_unassessed_contrast_rich_text": "Kontrast muss für Rich Text auf {{target}} visuell geprüft werden",
+  "designer_preflight_unassessed_text_measurement": "Textanpassung konnte auf {{target}} nicht gemessen werden",
+  "designer_preflight_unassessed_geometry": "Sicherheitsbereich-Geometrie konnte auf {{target}} nicht bewertet werden"
 }

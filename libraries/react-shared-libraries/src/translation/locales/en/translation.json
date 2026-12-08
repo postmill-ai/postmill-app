@@ -5434,5 +5434,13 @@
   "sell_job_error_unknown": "The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.",
   "sell_mode_image": "Image design",
   "sell_mode_video": "Video design",
-  "sell_status_unknown": "Unknown status"
+  "sell_status_unknown": "Unknown status",
+  "designer_preflight_safe_zone": "Text overlaps {{zone}} on {{target}}",
+  "designer_preflight_low_contrast": "Low contrast ({{ratio}}:1) on {{target}}",
+  "designer_preflight_missing_media": "Media source is missing on {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Contrast needs visual review over an image on {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Contrast needs visual review over a gradient on {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Contrast needs visual review for rich text on {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Text fit could not be measured on {{target}}",
+  "designer_preflight_unassessed_geometry": "Safe-zone geometry could not be assessed on {{target}}"
 }

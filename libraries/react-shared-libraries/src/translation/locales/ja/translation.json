@@ -5435,5 +5435,13 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "designer_preflight_safe_zone": "テキストが{{target}}の{{zone}}と重なっています",
+  "designer_preflight_low_contrast": "{{target}}のコントラストが低すぎます（{{ratio}}:1）",
+  "designer_preflight_missing_media": "{{target}}のメディアソースが見つかりません",
+  "designer_preflight_unassessed_contrast_image": "{{target}}の画像上のコントラストは目視で確認してください",
+  "designer_preflight_unassessed_contrast_gradient": "{{target}}のグラデーション上のコントラストは目視で確認してください",
+  "designer_preflight_unassessed_contrast_rich_text": "{{target}}のリッチテキストのコントラストは目視で確認してください",
+  "designer_preflight_unassessed_text_measurement": "{{target}}のテキストの収まりを測定できませんでした",
+  "designer_preflight_unassessed_geometry": "{{target}}のセーフゾーンの形状を評価できませんでした"
 }

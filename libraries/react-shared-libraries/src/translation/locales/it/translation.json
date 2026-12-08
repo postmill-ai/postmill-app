@@ -5435,5 +5435,13 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "designer_preflight_safe_zone": "Il testo si sovrappone a {{zone}} su {{target}}",
+  "designer_preflight_low_contrast": "Contrasto basso ({{ratio}}:1) su {{target}}",
+  "designer_preflight_missing_media": "L'origine del contenuto multimediale manca su {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Il contrasto richiede una revisione visiva su un'immagine su {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Il contrasto richiede una revisione visiva su una sfumatura su {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Il contrasto richiede una revisione visiva per il testo formattato su {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Non è stato possibile misurare l'adattamento del testo su {{target}}",
+  "designer_preflight_unassessed_geometry": "Non è stato possibile valutare la geometria della zona sicura su {{target}}"
 }
