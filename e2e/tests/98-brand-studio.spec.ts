@@ -557,14 +557,14 @@ test('preferred formats survive legacy save and drive Start a design in priority
   await page.getByRole('tab', { name: 'Video (1)', exact: true }).click();
   await expect(page.locator('input[data-format-id="tiktok-video"]')).toBeChecked();
   await expect(legacy).toBeChecked();
-  await page.getByRole('tab', { name: 'Image (5)', exact: true }).click();
+  await page.getByRole('tab', { name: 'Image (4)', exact: true }).click();
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('All changes saved');
   expect(state.brands.find((candidate) => candidate.id === 'brand-a')!.preferredFormats).toEqual([...initialPreferences, 'x-post']);
 
   await page.reload();
-  await expect(page.getByRole('tab', { name: 'Image (5)', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Image (4)', exact: true })).toBeVisible();
   await expect(page.locator('input[data-format-id="x-post"]')).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Saved legacy format legacy-format', exact: true })).toBeChecked();
   await page.setViewportSize({ width: 390, height: 844 });

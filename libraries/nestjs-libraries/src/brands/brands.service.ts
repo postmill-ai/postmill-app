@@ -5,6 +5,7 @@ import {
   BrandProfileInput,
   normalizeBrandProfile,
   normalizeBrandProfilePatch,
+  normalizePreferredFormats,
 } from './brand-kit';
 
 @Injectable()
@@ -62,7 +63,7 @@ export class BrandsService {
     const brand = await this._repository.updateBrand(
       orgId,
       brandId,
-      normalizeBrandProfilePatch(data, existing?.preferredFormats),
+      normalizeBrandProfilePatch(data, normalizePreferredFormats(existing?.preferredFormats)),
     );
     return brand ? normalizeBrandProfile(brand) : null;
   }

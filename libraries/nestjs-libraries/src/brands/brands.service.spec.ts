@@ -161,6 +161,26 @@ describe('BrandsService', () => {
         .rejects.toThrow('Unknown brand format: made-up');
     });
 
+    it('treats a malformed object-shaped saved value as an empty legacy list', async () => {
+      repository.getBrand.mockResolvedValue({ id: 'b1', preferredFormats: { legacy: true } });
+      repository.updateBrand.mockResolvedValue({ id: 'b1', preferredFormats: ['ig-post'] });
+
+      const result = await service.updateBrand('org-1', 'b1', { preferredFormats: ['ig-post'] });
+
+      expect(repository.updateBrand).toHaveBeenCalledWith('org-1', 'b1', {
+        preferredFormats: ['ig-post'],
+      });
+      expect(result).toMatchObject({ preferredFormats: ['ig-post'] });
+    });
+
+    it('treats a malformed bare-string saved value as empty and rejects an unknown id with a 400', async () => {
+      repository.getBrand.mockResolvedValue({ id: 'b1', preferredFormats: 'legacy-format' });
+
+      await expect(service.updateBrand('org-1', 'b1', { preferredFormats: ['made-up'] }))
+        .rejects.toThrow('Unknown brand format: made-up');
+      expect(repository.updateBrand).not.toHaveBeenCalled();
+    });
+
     it('returns null for a brand outside the org (repository contract)', async () => {
       repository.updateBrand.mockResolvedValue(null);
       expect(
