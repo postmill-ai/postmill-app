@@ -1061,6 +1061,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Je kanalen",
   "connected_status": "Verbonden",
+  "disabled": "Gedeactiveerd",
   "setup_incomplete": "Configuratie onvolledig",
   "no_channels_connected_title": "Geen kanalen verbonden",
   "no_channels_connected_description": "Verbind een sociaal kanaal om berichten te plannen en te publiceren.",

@@ -4142,6 +4142,7 @@
   "chart_date_format": "D. MMM",
   "your_channels": "Deine Kanäle",
   "connected_status": "Verbunden",
+  "disabled": "Deaktiviert",
   "setup_incomplete": "Einrichtung unvollständig",
   "no_channels_connected_title": "Keine Kanäle verbunden",
   "no_channels_connected_description": "Verbinde einen Social-Media-Kanal, um Beiträge zu planen und zu veröffentlichen.",

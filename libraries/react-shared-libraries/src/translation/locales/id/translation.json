@@ -1061,6 +1061,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Saluran Anda",
   "connected_status": "Terhubung",
+  "disabled": "Nonaktif",
   "setup_incomplete": "Penyiapan belum selesai",
   "no_channels_connected_title": "Belum ada saluran yang terhubung",
   "no_channels_connected_description": "Hubungkan saluran sosial untuk mulai menjadwalkan dan memublikasikan postingan.",

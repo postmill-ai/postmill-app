@@ -4142,6 +4142,7 @@
   "chart_date_format": "MMM D",
   "your_channels": "チャンネル",
   "connected_status": "接続済み",
+  "disabled": "無効",
   "setup_incomplete": "設定が未完了",
   "no_channels_connected_title": "接続されているチャンネルはありません",
   "no_channels_connected_description": "ソーシャルチャンネルを接続して、投稿の予約と公開を始めましょう。",

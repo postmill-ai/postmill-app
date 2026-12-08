@@ -4142,6 +4142,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Kênh của bạn",
   "connected_status": "Đã kết nối",
+  "disabled": "Đã tắt",
   "setup_incomplete": "Chưa hoàn tất thiết lập",
   "no_channels_connected_title": "Chưa có kênh nào được kết nối",
   "no_channels_connected_description": "Kết nối một kênh xã hội để bắt đầu lên lịch và đăng bài.",

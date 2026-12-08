@@ -4146,6 +4146,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "قنواتك",
   "connected_status": "متصل",
+  "disabled": "معطّل",
   "setup_incomplete": "الإعداد غير مكتمل",
   "no_channels_connected_title": "لا توجد قنوات متصلة",
   "no_channels_connected_description": "اربط قناة اجتماعية لبدء جدولة المنشورات ونشرها.",

@@ -1061,6 +1061,7 @@
   "chart_date_format": "MMM D",
   "your_channels": "Your channels",
   "connected_status": "Connected",
+  "disabled": "Disabled",
   "setup_incomplete": "Setup incomplete",
   "no_channels_connected_title": "No channels connected",
   "no_channels_connected_description": "Connect a social channel to start scheduling and publishing posts.",

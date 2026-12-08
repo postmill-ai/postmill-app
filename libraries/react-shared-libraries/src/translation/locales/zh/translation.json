@@ -4142,6 +4142,7 @@
   "chart_date_format": "MMM D",
   "your_channels": "你的频道",
   "connected_status": "已连接",
+  "disabled": "已停用",
   "setup_incomplete": "设置未完成",
   "no_channels_connected_title": "尚未连接频道",
   "no_channels_connected_description": "连接社交频道，开始安排和发布帖子。",

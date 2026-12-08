@@ -4142,6 +4142,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Vos chaînes",
   "connected_status": "Connecté",
+  "disabled": "Désactivé",
   "setup_incomplete": "Configuration incomplète",
   "no_channels_connected_title": "Aucune chaîne connectée",
   "no_channels_connected_description": "Connectez une chaîne sociale pour commencer à planifier et publier des posts.",

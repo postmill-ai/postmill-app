@@ -4142,6 +4142,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Kanallarınız",
   "connected_status": "Bağlı",
+  "disabled": "Devre dışı",
   "setup_incomplete": "Kurulum tamamlanmadı",
   "no_channels_connected_title": "Bağlı kanal yok",
   "no_channels_connected_description": "Gönderileri planlamaya ve yayınlamaya başlamak için bir sosyal kanal bağlayın.",

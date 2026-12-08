@@ -4142,6 +4142,7 @@
   "chart_date_format": "MMM D",
   "your_channels": "내 채널",
   "connected_status": "연결됨",
+  "disabled": "비활성화됨",
   "setup_incomplete": "설정 미완료",
   "no_channels_connected_title": "연결된 채널이 없습니다",
   "no_channels_connected_description": "소셜 채널을 연결하여 게시물 예약과 게시를 시작하세요.",

@@ -1063,6 +1063,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Twoje kanały",
   "connected_status": "Połączono",
+  "disabled": "Wyłączony",
   "setup_incomplete": "Konfiguracja niekompletna",
   "no_channels_connected_title": "Brak połączonych kanałów",
   "no_channels_connected_description": "Połącz kanał społecznościowy, aby rozpocząć planowanie i publikowanie postów.",

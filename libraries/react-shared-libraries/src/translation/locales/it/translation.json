@@ -4142,6 +4142,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "I tuoi canali",
   "connected_status": "Connesso",
+  "disabled": "Disattivato",
   "setup_incomplete": "Configurazione incompleta",
   "no_channels_connected_title": "Nessun canale connesso",
   "no_channels_connected_description": "Collega un canale social per iniziare a programmare e pubblicare post.",

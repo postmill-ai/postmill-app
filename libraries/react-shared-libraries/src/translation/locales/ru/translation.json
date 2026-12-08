@@ -4144,6 +4144,7 @@
   "chart_date_format": "D MMM",
   "your_channels": "Ваши каналы",
   "connected_status": "Подключено",
+  "disabled": "Отключено",
   "setup_incomplete": "Настройка не завершена",
   "no_channels_connected_title": "Нет подключенных каналов",
   "no_channels_connected_description": "Подключите социальный канал, чтобы начать планировать и публиковать посты.",
