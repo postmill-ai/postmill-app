@@ -234,6 +234,28 @@ describe('CommentComposer', () => {
     });
   });
 
+  it('disables Summarize without comment context and makes no request', async () => {
+    render(<CommentComposer {...defaultProps} replyToCommentId="c1" />);
+    const summarize = screen.getByText('📋 Summarize') as HTMLButtonElement;
+    expect(summarize.disabled).toBe(true);
+    fireEvent.click(summarize);
+    await act(async () => {});
+    expect(mockFetchFn).not.toHaveBeenCalled();
+  });
+
+  it('disables Summarize when the comment context is only whitespace', () => {
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="   "
+      />
+    );
+    expect(
+      (screen.getByText('📋 Summarize') as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
   it('sends the summary action with the DTO-required comment context', async () => {
     mockFetchFn.mockResolvedValueOnce({
       ok: true,

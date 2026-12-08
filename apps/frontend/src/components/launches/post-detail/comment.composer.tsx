@@ -79,6 +79,10 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
   const [aiLoading, setAiLoading] = useState(false);
+  // Summarize prompts the model with the selected comment only. With no
+  // context it would invent a summary and put it one click away from being
+  // posted, so the action stays unavailable until the comment text is known.
+  const canSummarize = Boolean(parentCommentText?.trim());
 
   const handleSend = async () => {
     if (!message.trim() || sending) return;
@@ -173,6 +177,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
           <button
             type="button"
             onClick={async () => {
+              if (!canSummarize) return;
               setAiLoading(true);
               setError('');
               try {
@@ -198,7 +203,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
                 setAiLoading(false);
               }
             }}
-            disabled={aiLoading || sending}
+            disabled={aiLoading || sending || !canSummarize}
             className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
           >
             {aiLoading
