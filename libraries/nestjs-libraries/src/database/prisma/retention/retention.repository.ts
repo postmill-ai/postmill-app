@@ -128,7 +128,8 @@ export class RetentionRepository {
   /**
    * Soft-delete saved BLANK canvases (the autosave gate can still write one
    * when a save races the gate) whose doc is content-free (isBlankDoc), whose
-   * name is still the generated or legacy default (isUserNamed: false), and
+   * name is still the generated or legacy default (`isUserNamed: false`, or the
+   * legacy `Untitled Design` literal from rows created before the flag), and
    * that have been untouched for the window. Their preview files are soft-deleted
    * too — the design row is the only referrer, same orphan-cleanup rule as the
    * save path's _cleanupReplacedFile. Soft (not hard) delete keeps the sweep
@@ -145,8 +146,8 @@ export class RetentionRepository {
       const rows = await this._prisma.design.findMany({
         where: {
           deletedAt: null,
-          isUserNamed: false,
           updatedAt: { lt: cutoff },
+          OR: [{ isUserNamed: false }, { name: 'Untitled Design' }],
         },
         select: { id: true, doc: true, previewFileId: true },
         orderBy: { updatedAt: 'asc' },

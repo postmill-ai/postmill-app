@@ -190,13 +190,15 @@ describe('RetentionRepository — blank design purge', () => {
     const purged = await repo.purgeBlankDesigns(cutoff);
 
     expect(purged).toBe(2);
-    // Candidate filter uses the user-named flag so renamed/generated defaults do not escape retention.
+    // Candidate filter uses the database-side user-named marker (plus the
+    // legacy literal for rows that predate it) so renamed/generated defaults
+    // do not escape retention.
     expect(prisma.design.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           deletedAt: null,
-          isUserNamed: false,
           updatedAt: { lt: cutoff },
+          OR: [{ isUserNamed: false }, { name: 'Untitled Design' }],
         },
       })
     );
@@ -236,13 +238,35 @@ describe('RetentionRepository — blank design purge', () => {
   it('does not sweep a blank design that the user has named', async () => {
     const prisma = makeBlankPrisma();
     prisma.design.findMany.mockImplementation((args: any) => {
-      expect(args.where.isUserNamed).toBe(false);
+      expect(args.where.OR).toEqual([
+        { isUserNamed: false },
+        { name: 'Untitled Design' },
+      ]);
       return Promise.resolve([]);
     });
     const repo = new RetentionRepository(prisma as any);
 
     expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
     expect(prisma.design.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('still sweeps legacy rows whose name is the old default literal', async () => {
+    const prisma = makeBlankPrisma();
+    prisma.design.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'legacy-blank',
+          doc: { mode: 'image', outputs: [{ children: [] }] },
+          previewFileId: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(await repo.purgeBlankDesigns(new Date())).toBe(1);
+    expect(prisma.design.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: ['legacy-blank'] }, deletedAt: null } })
+    );
   });
 
   it('does not sweep a background-only design', async () => {

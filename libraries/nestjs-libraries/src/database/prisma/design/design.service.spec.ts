@@ -310,6 +310,26 @@ describe('DesignService', () => {
       );
     });
 
+    it('treats an API-created design with a name as user-named', async () => {
+      await service.createDesign('org-1', 'user-1', { name: 'Q1 launch', doc: makeDoc() });
+
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Q1 launch', isUserNamed: true }),
+      );
+    });
+
+    it('keeps the Designer generated-name marker when it is explicit', async () => {
+      await service.createDesign('org-1', 'user-1', {
+        name: 'Instagram Post · Dec 8',
+        doc: makeDoc(),
+        isUserNamed: false,
+      });
+
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ isUserNamed: false }),
+      );
+    });
+
     it('rejects an invalid doc with BadRequestException', async () => {
       await expect(
         service.createDesign('org-1', 'user-1', {
@@ -424,6 +444,22 @@ describe('DesignService', () => {
         'org-1',
         expect.objectContaining({ name: 'Renamed', isUserNamed: true }),
       );
+    });
+
+    it('treats an API rename with no marker as user-named', async () => {
+      await service.updateDesign('org-1', 'd1', { name: 'Q1 launch' });
+
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        expect.objectContaining({ name: 'Q1 launch', isUserNamed: true }),
+      );
+    });
+
+    it('does not reset the user-named marker on a doc-only save', async () => {
+      await service.updateDesign('org-1', 'd1', { doc: makeDoc() });
+
+      expect(repository.update.mock.calls[0][2]).not.toHaveProperty('isUserNamed');
     });
 
     it('preserves the previous preview when the server fallback cannot render', async () => {

@@ -160,7 +160,11 @@ export class DesignService {
     batchId?: string;
     isUserNamed?: boolean;
   }) {
-    const { sourceTemplateId, ...designData } = data;
+    // A caller that supplies a real name without the marker (the API, the AI
+    // Designer saver, imports) means it was named by a user — only the
+    // Designer's generated default names send an explicit `false`.
+    const isUserNamed = data.isUserNamed ?? data.name !== undefined;
+    const { sourceTemplateId, ...designData } = { ...data, isUserNamed };
     if (sourceTemplateId) {
       const template = await this._designRepository.findTemplateForOrg(sourceTemplateId, orgId);
       if (!template) throw new NotFoundException('Template not found');
@@ -251,6 +255,13 @@ export class DesignService {
     isUserNamed?: boolean;
   }) {
     if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
+    // A rename through the API carries a name but not the marker; only the
+    // Designer's own autosave sends one. Leave the flag untouched on a
+    // doc-only save so an existing user-named design is never reset.
+    const payload: typeof data & { doc?: any } = { ...data };
+    if (payload.isUserNamed === undefined && data.name !== undefined) {
+      payload.isUserNamed = true;
+    }
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
       orgId,
       data.doc,
@@ -258,7 +269,7 @@ export class DesignService {
       this._storageService
     );
     try {
-      return await this.updateDesignPersisted(orgId, id, { ...data, doc });
+      return await this.updateDesignPersisted(orgId, id, { ...payload, doc });
     } catch (error) {
       await cleanupDesignerInlineFiles(orgId, createdFileIds, this._fileService);
       throw error;

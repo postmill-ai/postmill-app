@@ -108,7 +108,7 @@ export const DesignerTitle: FC<{
                 text: lastSaved
                   ? t('designer_saved_relative', 'Saved · {{time}}', {
                       time: dayjs().diff(dayjs(lastSaved), 'second') < 45
-                        ? t('just_now', 'just now')
+                        ? t('designer_saved_just_now', 'just now')
                         : dayjs(lastSaved).fromNow(),
                     })
                   : t('saved_status', 'Saved'),

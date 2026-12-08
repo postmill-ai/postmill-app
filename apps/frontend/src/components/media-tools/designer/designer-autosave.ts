@@ -529,6 +529,7 @@ export const createDesignAutosave = ({
       session: state.designSession,
       sentDoc: state.doc,
       sentName: state.designName,
+      isUserNamed: state.isUserNamed,
       immediate: true,
       networkStarted: false,
     });
