@@ -170,7 +170,7 @@ export const AiSpendByScope: FC<{ usage: AiUsageResponse }> = ({ usage }) => {
           {t('spend_by_scope', 'Spend by Scope')}
         </h5>
         <div className="text-[11px] text-newTableText">
-          {t('month_to_date', 'Month to date')}
+          {t('month_to_date', 'Month to date (UTC)')}
         </div>
       </div>
       {rows.length === 0 ? (

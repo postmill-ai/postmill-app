@@ -115,7 +115,7 @@ export const UsageTab: FC = () => {
           {!!aiUsage!.byProvider?.length && (
             <Panel
               title={t('spend_by_provider', 'Spend by Provider')}
-              description={t('month_to_date_and_today', 'Month to date and today')}
+              description={t('month_to_date_and_today', 'Month to date and today (UTC)')}
             >
               <AiSpendByProvider usage={aiUsage!} />
             </Panel>

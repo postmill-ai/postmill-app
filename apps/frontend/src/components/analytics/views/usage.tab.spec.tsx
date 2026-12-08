@@ -159,8 +159,8 @@ describe('UsageTab', () => {
 
     render(<UsageTab />);
 
-    expect(screen.getByText('Month to date')).toBeTruthy();
-    expect(screen.getByText('Month to date and today')).toBeTruthy();
+    expect(screen.getByText('Month to date (UTC)')).toBeTruthy();
+    expect(screen.getByText('Month to date and today (UTC)')).toBeTruthy();
     expect(screen.getByText('Other / removed providers')).toBeTruthy();
 
     const scope = screen.getByText('Spend by Scope').parentElement
