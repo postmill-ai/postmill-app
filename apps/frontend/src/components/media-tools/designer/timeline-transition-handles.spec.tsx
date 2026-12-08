@@ -1,7 +1,14 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { VideoClip, VideoTrack } from './designer.store';
+
+let TrackRow: (typeof import('./video-timeline'))['TrackRow'];
+
+beforeAll(async () => {
+  vi.stubGlobal('AudioContext', class {});
+  ({ TrackRow } = await import('./video-timeline'));
+});
 
 const clip = (id: string, startMs: number, endMs: number): VideoClip => ({
   id,
@@ -15,9 +22,7 @@ const clip = (id: string, startMs: number, endMs: number): VideoClip => ({
 });
 
 describe('timeline transition handles', () => {
-  it('keeps a cut junction visible and opens the existing transition popover state', async () => {
-    vi.stubGlobal('AudioContext', class {});
-    const { TrackRow } = await import('./video-timeline');
+  it('keeps a cut junction visible and opens the existing transition popover state', () => {
     const from = clip('from', 0, 2000);
     const to = clip('to', 2000, 4000);
     const track: VideoTrack = { id: 'text-track', type: 'text', clips: [from, to] };
