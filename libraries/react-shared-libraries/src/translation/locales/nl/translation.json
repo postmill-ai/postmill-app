@@ -5443,7 +5443,6 @@
   "recurring": "Terugkerend",
   "release": "Publicatie",
   "via": "via",
-  "post_id": "Post-ID",
   "click_to_copy": "Klik om te kopiëren",
   "change_color": "Kleur wijzigen",
   "more_channels": "Meer kanalen",
@@ -5458,5 +5457,11 @@
   "creation_method_autopost": "auto-post",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "agent (MCP)",
-  "creation_method_web": "composer (web)"
+  "creation_method_web": "composer (web)",
+  "n_channels_one": "{{count}} kanaal",
+  "n_channels_other": "{{count}} kanalen",
+  "n_posts_in_thread_one": "{{count}} post in deze thread",
+  "n_posts_in_thread_other": "{{count}} posts in deze thread",
+  "repeats_every_n_days_one": "Herhaalt elke {{count}} dag",
+  "repeats_every_n_days_other": "Herhaalt elke {{count}} dagen"
 }

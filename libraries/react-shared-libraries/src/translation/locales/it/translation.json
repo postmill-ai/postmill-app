@@ -5444,7 +5444,6 @@
   "recurring": "Ricorrente",
   "release": "Pubblicazione",
   "via": "via",
-  "post_id": "ID del post",
   "click_to_copy": "Clicca per copiare",
   "change_color": "Cambia colore",
   "more_channels": "Altri canali",
@@ -5459,5 +5458,11 @@
   "creation_method_autopost": "auto-post",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "agente (MCP)",
-  "creation_method_web": "composer (web)"
+  "creation_method_web": "composer (web)",
+  "n_channels_one": "{{count}} canale",
+  "n_channels_other": "{{count}} canali",
+  "n_posts_in_thread_one": "{{count}} post in questo thread",
+  "n_posts_in_thread_other": "{{count}} post in questo thread",
+  "repeats_every_n_days_one": "Si ripete ogni {{count}} giorno",
+  "repeats_every_n_days_other": "Si ripete ogni {{count}} giorni"
 }

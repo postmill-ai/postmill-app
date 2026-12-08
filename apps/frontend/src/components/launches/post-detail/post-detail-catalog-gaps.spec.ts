@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import i18next from 'i18next';
 
 const localeRoot = path.resolve(
   __dirname,
@@ -16,6 +17,7 @@ const placeholders = (value: string) =>
 // Post-detail strings that were already rendered through t() on main without
 // catalog entries (tracked in KAN-241) — the fallback English reached every
 // non-English user. Placeholder keys must keep the {{...}} shape of English.
+// post_id is intentionally omitted here because KAN-239 / PR #691 adds it.
 const keys = [
   'approval',
   'approved',
@@ -25,7 +27,6 @@ const keys = [
   'recurring',
   'release',
   'via',
-  'post_id',
   'click_to_copy',
   'change_color',
   'more_channels',
@@ -55,6 +56,47 @@ const translatedKeys = keys.filter((key) => !untranslatedTokens.includes(key));
 // Exact matches that are still correct translations.
 const sameAsEnglishAllowed = ['fr:impressions'];
 
+// Count strings that must expose i18next plural forms.
+const pluralizedKeys = [
+  'n_channels',
+  'n_posts_in_thread',
+  'repeats_every_n_days',
+] as const;
+
+// i18next v4 plural suffixes required per locale. Empty arrays mean the
+// language has no grammatical plural distinction and the base key is enough.
+const pluralSuffixes: Record<string, string[]> = {
+  en: ['_one', '_other'],
+  es: ['_one', '_other'],
+  fr: ['_one', '_other'],
+  de: ['_one', '_other'],
+  it: ['_one', '_other'],
+  pt: ['_one', '_other'],
+  nl: ['_one', '_other'],
+  ru: ['_one', '_few', '_many', '_other'],
+  pl: ['_one', '_few', '_many', '_other'],
+  ar: ['_zero', '_one', '_two', '_few', '_many', '_other'],
+  ja: [],
+  zh: [],
+  ko: [],
+  vi: [],
+  id: [],
+  tr: [],
+};
+
+// Some natural singular/zero/dual forms omit the numeric placeholder.
+const placeholderOmitted = new Set([
+  'de:repeats_every_n_days_one',
+  'ru:repeats_every_n_days_one',
+  'ar:n_channels_zero',
+  'ar:n_channels_two',
+  'ar:n_posts_in_thread_zero',
+  'ar:n_posts_in_thread_two',
+  'ar:repeats_every_n_days_zero',
+  'ar:repeats_every_n_days_one',
+  'ar:repeats_every_n_days_two',
+]);
+
 describe('post-detail translation catalog gaps', () => {
   it('provides the previously missing strings in every locale', () => {
     const locales = fs.readdirSync(localeRoot);
@@ -77,5 +119,124 @@ describe('post-detail translation catalog gaps', () => {
         }
       }
     }
+  });
+
+  it('provides plural forms for count strings in every locale', () => {
+    const locales = fs.readdirSync(localeRoot);
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      const suffixes = pluralSuffixes[locale] ?? [];
+      for (const key of pluralizedKeys) {
+        for (const suffix of suffixes) {
+          const fullKey = `${key}${suffix}`;
+          expect(catalog[fullKey], `${locale} ${fullKey}`).toBeTruthy();
+
+          const expected = english[fullKey] ?? english[key];
+          if (!placeholderOmitted.has(`${locale}:${fullKey}`)) {
+            expect(
+              placeholders(catalog[fullKey]),
+              `${locale} ${fullKey} placeholders`,
+            ).toEqual(placeholders(expected));
+          }
+        }
+      }
+    }
+  });
+
+  it('resolves plural count strings through i18next', async () => {
+    const resolver = i18next.createInstance();
+    await resolver.init({
+      lng: 'en',
+      fallbackLng: false,
+      supportedLngs: fs.readdirSync(localeRoot),
+      interpolation: { escapeValue: false },
+      resources: Object.fromEntries(
+        fs.readdirSync(localeRoot).map((locale) => [
+          locale,
+          { translation: readCatalog(locale) },
+        ]),
+      ),
+    });
+
+    const resolve = (lng: string, key: string, count: number) =>
+      resolver.changeLanguage(lng).then(() => resolver.t(key, { count }));
+
+    // English
+    expect(await resolve('en', 'n_channels', 1)).toBe('1 channel');
+    expect(await resolve('en', 'n_channels', 5)).toBe('5 channels');
+    expect(await resolve('en', 'n_posts_in_thread', 1)).toBe(
+      '1 post in this thread',
+    );
+    expect(await resolve('en', 'repeats_every_n_days', 1)).toBe(
+      'Repeats every 1 day',
+    );
+    expect(await resolve('en', 'repeats_every_n_days', 5)).toBe(
+      'Repeats every 5 days',
+    );
+
+    // Russian
+    expect(await resolve('ru', 'n_channels', 2)).toBe('2 канала');
+    expect(await resolve('ru', 'n_channels', 5)).toBe('5 каналов');
+    expect(await resolve('ru', 'n_posts_in_thread', 2)).toBe(
+      '2 поста в этой цепочке',
+    );
+    expect(await resolve('ru', 'n_posts_in_thread', 5)).toBe(
+      '5 постов в этой цепочке',
+    );
+    expect(await resolve('ru', 'repeats_every_n_days', 2)).toBe(
+      'Повторяется каждые 2 дня',
+    );
+    expect(await resolve('ru', 'repeats_every_n_days', 5)).toBe(
+      'Повторяется каждые 5 дней',
+    );
+
+    // Polish
+    expect(await resolve('pl', 'n_channels', 2)).toBe('2 kanały');
+    expect(await resolve('pl', 'n_channels', 5)).toBe('5 kanałów');
+    expect(await resolve('pl', 'n_posts_in_thread', 2)).toBe(
+      '2 posty w tym wątku',
+    );
+    expect(await resolve('pl', 'n_posts_in_thread', 5)).toBe(
+      '5 postów w tym wątku',
+    );
+    expect(await resolve('pl', 'repeats_every_n_days', 2)).toBe(
+      'Powtarza się co 2 dni',
+    );
+    expect(await resolve('pl', 'repeats_every_n_days', 5)).toBe(
+      'Powtarza się co 5 dni',
+    );
+
+    // Arabic
+    expect(await resolve('ar', 'n_channels', 0)).toBe('لا توجد قنوات');
+    expect(await resolve('ar', 'n_channels', 1)).toBe('1 قناة');
+    expect(await resolve('ar', 'n_channels', 2)).toBe('قناتان');
+    expect(await resolve('ar', 'n_channels', 5)).toBe('5 قنوات');
+    expect(await resolve('ar', 'n_channels', 11)).toBe('11 قناة');
+    expect(await resolve('ar', 'n_posts_in_thread', 0)).toBe(
+      'لا توجد منشورات في هذا الموضوع',
+    );
+    expect(await resolve('ar', 'n_posts_in_thread', 1)).toBe(
+      '1 منشور في هذا الموضوع',
+    );
+    expect(await resolve('ar', 'n_posts_in_thread', 2)).toBe(
+      'منشوران في هذا الموضوع',
+    );
+    expect(await resolve('ar', 'repeats_every_n_days', 0)).toBe('لا يتكرر');
+    expect(await resolve('ar', 'repeats_every_n_days', 1)).toBe(
+      'يتكرر كل يوم',
+    );
+    expect(await resolve('ar', 'repeats_every_n_days', 2)).toBe(
+      'يتكرر كل يومين',
+    );
+    expect(await resolve('ar', 'repeats_every_n_days', 5)).toBe(
+      'يتكرر كل 5 أيام',
+    );
+    expect(await resolve('ar', 'repeats_every_n_days', 11)).toBe(
+      'يتكرر كل 11 يومًا',
+    );
+
+    // A single-form language should use the base key for all counts.
+    expect(await resolve('ja', 'n_channels', 1)).toBe('1 チャンネル');
+    expect(await resolve('ja', 'n_channels', 5)).toBe('5 チャンネル');
   });
 });
