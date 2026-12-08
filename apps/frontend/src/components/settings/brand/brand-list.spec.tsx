@@ -2,6 +2,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import type { ReactNode } from 'react';
+import i18next from '@postmill-ai/react/translation/i18next';
 import { BrandList } from './brand-list';
 import { NewBrandDialog } from './new-brand-dialog';
 import type { Brand } from './use-brands';
@@ -58,6 +59,9 @@ vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => (
 }));
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: (...args: unknown[]) => deleteDialogMock(...args),
+}));
+vi.mock('@postmill-ai/react/translation/i18next', () => ({
+  default: { resolvedLanguage: 'en' },
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: routerPush }) }));
 vi.mock('next/link', () => ({
@@ -145,6 +149,7 @@ describe('BrandList', () => {
 
   afterEach(() => {
     cleanup();
+    i18next.resolvedLanguage = 'en';
     vi.restoreAllMocks();
   });
 
@@ -163,7 +168,26 @@ describe('BrandList', () => {
     expect(within(cardB).getByText('Disabled')).toBeTruthy();
     expect(within(cardB).getByText('No colours yet')).toBeTruthy();
     expect(within(cardB).getByText('No font selected')).toBeTruthy();
-    expect(within(cardB).getByRole('link', { name: 'Add logo, colors, font to complete the basics' })).toBeTruthy();
+    expect(within(cardB).getByRole('link', { name: 'Add logo, colors, and font to complete the basics' })).toBeTruthy();
+  });
+
+  it('joins the missing basics with the language list separator', async () => {
+    brandsState = {
+      data: [brand({ id: 'brand-d', name: 'Brand D', logoFileIds: [], logoRoles: [], palette: [] })],
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    await screen.findByText('Brand D');
+    expect(screen.getByRole('link', { name: 'Add logo and colors to complete the basics' })).toBeTruthy();
+
+    // The list connector follows the resolved language, not an English comma.
+    i18next.resolvedLanguage = 'fr';
+    cleanup();
+    renderList();
+    await screen.findByText('Brand D');
+    expect(screen.getByRole('link', { name: 'Add logo et colors to complete the basics' })).toBeTruthy();
   });
 
   it('batches more than 100 displayed logos without per-brand requests', async () => {

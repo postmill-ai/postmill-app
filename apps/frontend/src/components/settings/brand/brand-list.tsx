@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import i18next from '@postmill-ai/react/translation/i18next';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
@@ -203,6 +204,12 @@ export const BrandList = () => {
                 ...(!brand.palette?.length ? [t('colors_lower', 'colors')] : []),
                 ...(!primaryFont ? [t('font_lower', 'font')] : []),
               ];
+              const missingItems = missing.length
+                ? new Intl.ListFormat(i18next.resolvedLanguage || 'en', {
+                  style: 'long',
+                  type: 'conjunction',
+                }).format(missing)
+                : '';
               const menuItems: KebabMenuItem[] = [
                 {
                   label: canUpdate ? t('edit', 'Edit') : t('view', 'View'),
@@ -298,7 +305,7 @@ export const BrandList = () => {
                     </div>
                     {missing.length ? (
                       <Link href={`/brands/${brand.id}/kit`} className="mt-auto line-clamp-2 rounded-[2px] text-[12px] leading-[1.45] text-btnPrimaryAccent outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/40">
-                        {t('complete_brand_basics', 'Add {{items}} to complete the basics', { items: missing.join(', ') })}
+                        {t('complete_brand_basics', 'Add {{items}} to complete the basics', { items: missingItems, interpolation: { escapeValue: false } })}
                       </Link>
                     ) : null}
                   </div>
