@@ -22,6 +22,8 @@ export const UsageWidget: FC = () => {
   if (usageLoading) return <TabSkeleton variant="list" />;
 
   const hasPlan = hasPlanUsage(usage);
+  if (!hasPlan && aiLoading && !aiUsage) return <TabSkeleton variant="list" />;
+
   const hasAi = !aiError && aiUsage;
 
   if (!hasPlan && !hasAi) {
