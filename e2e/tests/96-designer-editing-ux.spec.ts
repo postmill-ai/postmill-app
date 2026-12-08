@@ -3019,6 +3019,17 @@ test('floating selection Delete remains clickable beside the docked workspace', 
   await page.locator('[data-element-id="drop-target"]').click();
   const deleteAction = page.getByRole('button', { name: 'Delete', exact: true }).first();
   await expect(deleteAction).toBeVisible();
+  const firstPanelTab = page.getByRole('tab').first();
+  await expect(firstPanelTab).toBeVisible();
+
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await page.evaluate(() => { document.dir = 'rtl'; });
+  await expect(deleteAction).toBeVisible();
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
   await deleteAction.click();
 
   await expect(page.locator('[data-element-id="drop-target"]')).toHaveCount(0);
