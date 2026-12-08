@@ -9,11 +9,14 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Button } from '@postmill-ai/react/form/button';
 import Link from 'next/link';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+
+dayjs.extend(utc);
 
 interface DashboardHeaderProps {
   campaign: Campaign & {
@@ -190,9 +193,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
           <div className="flex flex-wrap items-center gap-[12px] text-[12px] text-newTableText">
             {(campaign.startDate || campaign.endDate) && (
               <span>
-                {campaign.startDate ? formatDisplayDate(dayjs(campaign.startDate)) : t('no_start_date', 'No start date')}
+                {campaign.startDate ? formatDisplayDate(dayjs.utc(campaign.startDate)) : t('no_start_date', 'No start date')}
                 {' — '}
-                {campaign.endDate ? formatDisplayDate(dayjs(campaign.endDate)) : t('ongoing', 'Ongoing')}
+                {campaign.endDate ? formatDisplayDate(dayjs.utc(campaign.endDate)) : t('ongoing', 'Ongoing')}
               </span>
             )}
             {campaign.brand && (

@@ -5,10 +5,13 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import useSWR from 'swr';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import Link from 'next/link';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+
+dayjs.extend(utc);
 
 interface CampaignEngagement {
   totalViews: number;
@@ -94,7 +97,7 @@ export const CampaignCard: FC<CampaignCardProps> = ({
         <div className="flex gap-[16px] text-[12px] text-newTableText flex-wrap">
           <span>{campaign._count.posts} {t('posts', 'Posts')}</span>
           {campaign.startDate && (
-            <span>{formatDisplayDate(dayjs(campaign.startDate))} - {campaign.endDate ? formatDisplayDate(dayjs(campaign.endDate)) : t('ongoing', 'Ongoing')}</span>
+            <span>{formatDisplayDate(dayjs.utc(campaign.startDate))} - {campaign.endDate ? formatDisplayDate(dayjs.utc(campaign.endDate)) : t('ongoing', 'Ongoing')}</span>
           )}
           {campaign.brand && (
             <span>{t('brand', 'Brand')}: {campaign.brand.name}</span>

@@ -1,6 +1,9 @@
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import type { Campaign } from './campaign-types';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
+
+dayjs.extend(utc);
 
 export const CAMPAIGN_GOAL_METRICS = [
   'impressions',
@@ -80,8 +83,9 @@ export const campaignGoalWindowLabel = (
   campaign: Pick<Campaign, 'startDate' | 'endDate'>,
   t: Translate,
 ): string => {
-  const start = campaign.startDate ? formatDisplayDate(dayjs(campaign.startDate)) : '';
-  const end = campaign.endDate ? formatDisplayDate(dayjs(campaign.endDate)) : '';
+  // Campaign dates are UTC calendar dates, so the window renders in UTC days.
+  const start = campaign.startDate ? formatDisplayDate(dayjs.utc(campaign.startDate)) : '';
+  const end = campaign.endDate ? formatDisplayDate(dayjs.utc(campaign.endDate)) : '';
   if (start && end) {
     return t('goal_window_between', 'From {{start}} through {{end}}.', { start, end });
   }
