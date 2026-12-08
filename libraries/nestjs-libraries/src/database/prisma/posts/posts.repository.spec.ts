@@ -122,6 +122,43 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('changeDate', () => {
+    it('atomically refuses to schedule a published row', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2030-01-01', false, 'schedule');
+
+      expect(update).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          id: 'post-1',
+          state: { not: 'PUBLISHED' },
+        },
+        data: {
+          publishDate: dayjs('2030-01-01').toDate(),
+          state: 'QUEUE',
+          releaseId: null,
+          releaseURL: null,
+        },
+      });
+    });
+
+    it('changes only the date for a date-only update', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2030-01-01', false, 'update');
+
+      expect(update).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', id: 'post-1' },
+        data: { publishDate: dayjs('2030-01-01').toDate() },
+      });
+    });
+  });
+
   describe('searchForMissingThreeHoursPosts (2.1)', () => {
     it('only recovers posts overdue by more than 3 hours', () => {
       const findMany = vi.fn().mockResolvedValue([]);
@@ -131,6 +168,7 @@ describe('PostsRepository', () => {
       repository.searchForMissingThreeHoursPosts();
 
       const where = findMany.mock.calls[0][0].where;
+      expect(where.state).toBe('QUEUE');
       const upper = dayjs.utc(where.publishDate.lt);
       const lower = dayjs.utc(where.publishDate.gte);
 

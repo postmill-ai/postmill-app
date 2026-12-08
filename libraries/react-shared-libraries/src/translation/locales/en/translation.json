@@ -330,6 +330,7 @@
   "can_t_change_date_remove_post_from_publication": "Can't change date, remove post from publication",
   "predicted_github_trending_change": "Predicted GitHub Trending Change",
   "duplicate_post": "Duplicate Post",
+  "duplicate_as_new_post": "Duplicate as new post",
   "preview_post": "Preview Post",
   "post_statistics": "Post Statistics",
   "draft": "Draft",

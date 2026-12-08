@@ -29,6 +29,7 @@ import {
   Integration,
   Post,
   CreationMethod,
+  Prisma,
   State,
 } from '@prisma/client';
 import { GetPostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.posts.dto';
@@ -1617,19 +1618,30 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
+    if (action === 'schedule' && getPostById.state === 'PUBLISHED') {
+      throw new BadRequestException(
+        'Published posts cannot be rescheduled; duplicate the post instead'
+      );
+    }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
-    const newDate = await this._postRepository.changeDate(
-      orgId,
-      id,
-      date,
-      getPostById.state === 'DRAFT',
-      action
-    );
+    const newDate = await this._postRepository
+      .changeDate(orgId, id, date, getPostById.state === 'DRAFT', action)
+      .catch((err: unknown) => {
+        if (
+          action === 'schedule' &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2025'
+        ) {
+          throw new BadRequestException(
+            'Published posts cannot be rescheduled; duplicate the post instead'
+          );
+        }
+        throw err;
+      });
 
-    // Don't re-queue an already-published post when rescheduling.
-    if (action === 'schedule' && getPostById.state !== 'PUBLISHED') {
+    if (action === 'schedule') {
       try {
         await this.startWorkflow(
           getPostById.integration.providerIdentifier,
