@@ -4734,6 +4734,7 @@
   "designer_duplicate_independent": "個別に複製",
   "designer_frozen_label": "固定済み",
   "designer_format_limit": "フォーマット数の上限に達しました",
+  "designer_needs_a_check": "要確認",
   "designer_pages_hint": "このフォーマットのページを管理",
   "designer_carousel_hint": "スライドを並べ替え、任意の位置に挿入または削除",
   "designer_general_mode_no_rules": "一般モード — ブランドルールなし",

@@ -12,6 +12,7 @@ import {
 import { pageChildren, pageCount } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { FormatThumbnail } from './format-thumbnail';
+import { analyzeDesignerPreflight } from './design-preflight';
 
 interface OutputTabsProps {
   store: any;
@@ -199,6 +200,52 @@ const PortalPopover: React.FC<PortalPopoverProps> = ({
   );
 };
 
+const FORMAT_CHECK_DEBOUNCE_MS = 300;
+
+const useFormatsNeedingCheck = (doc: any) => {
+  const [formats, setFormats] = useState<Set<number>>(() => new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    let idleId: number | undefined;
+    let fallbackId: ReturnType<typeof setTimeout> | undefined;
+    const analyze = () => {
+      if (cancelled) return;
+      const result = analyzeDesignerPreflight(doc, doc.outputs.map((output: any, outputIndex: number) => ({
+        outputIndex,
+        pages: Array.isArray(output.children)
+          ? Array.from({ length: pageCount(output) }, (_, pageNumber) => pageNumber)
+          : [0],
+      })));
+      if (cancelled) return;
+      const next = new Set<number>(result.findings
+        .filter((finding) => ['text-overlap', 'text-overflow'].includes(finding.rule))
+        .map((finding) => finding.outputIndex));
+      setFormats((current) =>
+        current.size === next.size && [...current].every((index) => next.has(index))
+          ? current
+          : next
+      );
+    };
+    const timeoutId = setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(analyze, { timeout: 1000 });
+      } else {
+        fallbackId = setTimeout(analyze, 0);
+      }
+    }, FORMAT_CHECK_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timeoutId);
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (fallbackId !== undefined) clearTimeout(fallbackId);
+    };
+  }, [doc]);
+
+  return formats;
+};
+
 export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContentAdded }: OutputTabsProps) {
   const t = useT();
   const toaster = useToaster();
@@ -212,6 +259,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const editFormatOnly = store((s: any) => s.editFormatOnly);
   const outputs: any[] = doc.outputs;
   const mode: 'image' | 'video' = doc.mode || 'image';
+  const formatsNeedingCheck = useFormatsNeedingCheck(doc);
 
   const activeOriginIds = new Set(
     (pageChildren(outputs[currentOutput], currentPage) || []).filter((c: any) => c?.originId).map((c: any) => c.originId)
@@ -379,7 +427,8 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
       toaster.show(t('designer_format_limit', 'Format limit reached'), 'warning');
       return;
     }
-    const source = s.doc.outputs[s.currentOutput] as any;
+    const sourceIndex = s.currentOutput;
+    const source = s.doc.outputs[sourceIndex] as any;
     const sourceItems = source?.children ?? source?.tracks?.flatMap((track: any) => track.clips) ?? [];
     if (linkContent && source?.frozen && sourceItems.some((item: any) => !item.originId)) {
       toaster.show(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'), 'warning');
@@ -393,13 +442,13 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
         name: preset.name,
         width: preset.width,
         height: preset.height,
-      }, { linkContent })) {
+      }, { linkContent, sourceIndex })) {
         setPendingFormats((current) => {
           const next = new Set(current);
           applied.forEach((addedId) => next.delete(addedId));
           return next;
         });
-        const sourceFrozen = !!s.doc.outputs[s.currentOutput]?.frozen;
+        const sourceFrozen = !!s.doc.outputs[sourceIndex]?.frozen;
         toaster.show(
           sourceFrozen
             ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
@@ -481,6 +530,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const formatActionsOutput = formatActionsIndex === null
     ? null
     : outputs[formatActionsIndex];
+  const needsCheckText = t('designer_needs_a_check', 'Needs a check');
 
   return (
     <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 border-t border-studioBorder bg-newBgColorInner">
@@ -567,6 +617,15 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                   >
                     {pageCount(output)}p
                   </span>
+                )}
+                {formatsNeedingCheck.has(i) && (
+                  <span
+                    role="img"
+                    aria-label={needsCheckText}
+                    data-tooltip-id="tooltip"
+                    data-tooltip-content={needsCheckText}
+                    className="h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
+                  />
                 )}
               </div>
             </button>
@@ -685,6 +744,15 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                         <span className="ms-1 rounded-sm bg-studioBorder/20 px-1 py-0.5 text-[9px] text-textColor/60">
                           {t('designer_frozen_label', 'Frozen')}
                         </span>
+                      )}
+                      {formatsNeedingCheck.has(i) && (
+                        <span
+                          role="img"
+                          aria-label={needsCheckText}
+                          data-tooltip-id="tooltip"
+                          data-tooltip-content={needsCheckText}
+                          className="ms-1 inline-block h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
+                        />
                       )}
                     </button>
                     <button

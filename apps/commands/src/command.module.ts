@@ -19,6 +19,7 @@ import { ProvidersBootstrap } from '@postmill-ai/backend/providers.bootstrap';
 import { OwnerAnnouncement } from './tasks/owner-announcement';
 import { OwnerEmailCampaignService } from '@postmill-ai/nestjs-libraries/services/owner-email-campaign.service';
 import { StorageMigration } from './tasks/storage-migration';
+import { ReseedTemplateFormats } from './tasks/reseed-template-formats';
 
 @Module({
   // UploadModule/AiModule/ProvidersModule/FeatureFlagsModule/VpnModule and
@@ -56,6 +57,7 @@ import { StorageMigration } from './tasks/storage-migration';
     OwnerAnnouncement,
     OwnerEmailCampaignService,
     StorageMigration,
+    ReseedTemplateFormats,
   ],
   get exports() {
     return [...this.imports, ...this.providers];
