@@ -4139,7 +4139,7 @@
   "dashboard_date_format": "dddd, D [de] MMMM",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",
-  "chart_date_format": "D MMM",
+  "chart_date_format": "D/M",
   "your_channels": "Tus canales",
   "connected_status": "Conectado",
   "disabled": "Desactivado",

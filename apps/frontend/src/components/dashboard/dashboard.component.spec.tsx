@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
+import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
 
 const translation = vi.hoisted(() => ({
   t: ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -19,16 +20,26 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => translation.t,
 }));
 
-beforeAll(async () => {
-  const instance = i18next.createInstance();
-  await instance.init({
-    lng: 'en',
-    fallbackLng: 'en',
-    defaultNS: 'translation',
-    resources: { en: { translation: en } },
-  });
+const catalogs = { en, ru } as const;
+const instances = {
+  en: i18next.createInstance(),
+  ru: i18next.createInstance(),
+};
+
+function useCatalog(lng: keyof typeof catalogs) {
   translation.t = (key, fallback, vars) =>
-    instance.t(key, { defaultValue: fallback, ...vars }) as string;
+    instances[lng].t(key, { defaultValue: fallback, ...vars }) as string;
+}
+
+beforeAll(async () => {
+  for (const [lng, catalog] of Object.entries(catalogs)) {
+    await instances[lng as keyof typeof catalogs].init({
+      lng,
+      fallbackLng: 'en',
+      defaultNS: 'translation',
+      resources: { [lng]: { translation: catalog } },
+    });
+  }
 });
 
 vi.mock('next/navigation', () => ({
@@ -136,6 +147,7 @@ import { DashboardComponent } from './dashboard.component';
 
 describe('DashboardComponent shell', () => {
   beforeEach(() => {
+    useCatalog('en');
     localStorage.clear();
     mockPermissions.isResolved = true;
     mockPermissions.hasPermission.mockReturnValue(true);
@@ -207,5 +219,19 @@ describe('DashboardComponent shell', () => {
     render(<DashboardComponent />);
 
     expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('Nov 17');
+  });
+
+  it('formats Home chart dates through the real Russian catalog without dayjs month names', () => {
+    mockOverview = {
+      data: {
+        kpis: [{ metric: 'views', format: 'number' }],
+        series: { views: [{ date: '2026-11-17', value: 1 }] },
+      },
+      isLoading: false,
+    };
+    useCatalog('ru');
+    render(<DashboardComponent />);
+
+    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('17.11');
   });
 });

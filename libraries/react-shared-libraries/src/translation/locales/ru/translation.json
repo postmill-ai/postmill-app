@@ -4141,7 +4141,7 @@
   "dashboard_date_format": "D MMMM, dddd",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",
-  "chart_date_format": "D MMM",
+  "chart_date_format": "D.M",
   "your_channels": "Ваши каналы",
   "connected_status": "Подключено",
   "disabled": "Отключено",
