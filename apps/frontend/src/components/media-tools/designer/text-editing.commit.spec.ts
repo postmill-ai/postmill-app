@@ -139,6 +139,53 @@ describe('TextEditingOverlay Inspector edits', () => {
       ],
     });
   });
+
+  it('rebases the Inspector style delta when typing has diverged the DOM', () => {
+    const flat = {
+      ...el,
+      text: 'abcd',
+      richText: undefined,
+    } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    // Uncommitted typing: the DOM reads 'abXcd', the store still 'abcd'.
+    editor.textContent = 'abXcd';
+    fireEvent.input(editor);
+    const styled = {
+      ...flat,
+      richText: [{ text: 'ab' }, { text: 'cd', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    // The typed character survives and only the visually selected 'cd' —
+    // not the typed 'X' — picks up the weight.
+    expect(editor.textContent).toBe('abXcd');
+    expect(editor.innerHTML).toContain('font-weight:700');
+
+    fireEvent.blur(editor);
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'abXcd',
+      richText: [
+        { text: 'abX' },
+        { text: 'cd', fontWeight: 700 },
+      ],
+    });
+  });
 });
 
 describe('TextEditingOverlay font-size shortcuts', () => {

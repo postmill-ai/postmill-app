@@ -38,6 +38,19 @@ export const serializedNodeText = (node: Node): string => {
 export const serializedTextLength = (node: Node): number => serializedNodeText(node).length;
 
 /**
+ * Serialized text of a node's children — an editor's content without treating
+ * the editor root as a block that contributes its own trailing newline.
+ * `serializedOffsetBefore` measures positions the same way.
+ */
+export const serializedContentText = (node: Node): string => {
+  let text = '';
+  node.childNodes.forEach((child) => {
+    text += serializedNodeText(child);
+  });
+  return text;
+};
+
+/**
  * Serialized-text offset of a DOM position (container, offset) inside the
  * editor. Handles element containers (offset = child index) as well as text
  * nodes. A position inside a block is measured before that block's synthetic

@@ -312,4 +312,39 @@ describe('TextFormatPanel auto-fit controls', () => {
     ]);
     editor.remove();
   });
+
+  it('maps a selection on a typed div line back to uncommitted run text', async () => {
+    const { store } = await renderPanel({
+      text: 'abcd',
+      richText: [{ text: 'abcd' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // Chrome split the line on Enter; the serializer appends a '\n' after
+    // each div, so the editor reads 'ab\ncd\n' while the store is 'abcd'.
+    editor.innerHTML = '<div>ab</div><div>cd</div>';
+    document.body.appendChild(editor);
+    editor.focus();
+    const cd = editor.querySelectorAll('div')[1].firstChild as Text;
+    const range = document.createRange();
+    range.setStart(cd, 0);
+    range.setEnd(cd, 2);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // 'cd' is [3, 5) in the serialized editor text and [2, 4) in the store.
+    expect(element(store).richText).toEqual([
+      { text: 'ab' },
+      { text: 'cd', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
 });
