@@ -536,7 +536,9 @@ describe('buildTextAnimationUpdate', () => {
         }
       }
     }
-  });
+    // Exhaustive combination sweep: intentionally CPU-heavy, so do not let the
+    // 5s default timeout turn it into a flake under full-suite parallel load.
+  }, 30_000);
 
   it('re-anchors only the exit when a combined clip duration changes', () => {
     const store = createDesignerStore();
