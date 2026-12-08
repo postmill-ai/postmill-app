@@ -180,8 +180,13 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
         return 'past_due';
       case 'SUBSCRIPTION_STATE_PENDING':
         return 'incomplete';
-      default:
+      case 'SUBSCRIPTION_STATE_EXPIRED':
+      case 'SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED':
         return 'canceled';
+      default:
+        // UNSPECIFIED or a state added after this adapter shipped: never tear
+        // down a live entitlement on a guess (same policy as the Apple adapter).
+        return 'incomplete';
     }
   }
 
