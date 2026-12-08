@@ -7,6 +7,7 @@ import dayjs from 'dayjs';
 import clsx from 'clsx';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { convertTimeFormatBasedOnLocality, hours } from './helpers';
+import { hourDate } from './hour-date';
 import i18next from 'i18next';
 
 // Renders an arbitrary custom date range (start..end inclusive) as a week-style
@@ -86,7 +87,10 @@ export const RangeView = () => {
                   key={`${day.date.format('YYYY-MM-DD')}-${hour}`}
                   className="relative"
                 >
-                  <CalendarColumn getDate={day.date.startOf('day').add(hour, 'hour')} />
+                  <CalendarColumn
+                    getDate={hourDate(day.date, hour)}
+                    getEndDate={hourDate(day.date, hour + 1)}
+                  />
                 </div>
               ))}
             </Fragment>
