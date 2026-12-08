@@ -1,6 +1,6 @@
 'use client';
 
-import React, { ReactNode, useCallback, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useState } from 'react';
 import { StepFrame } from '@postmill-ai/frontend/components/setup/step-frame';
 import { MediaProvidersTab } from '@postmill-ai/frontend/components/settings/media-providers/media-providers.tab';
 import { ContentPacksTab } from '@postmill-ai/frontend/components/settings/content-packs/content-packs.tab';
@@ -40,7 +40,12 @@ const loadOpenSections = (): Set<ExtraSection> => {
 
 const saveOpenSections = (sections: Set<ExtraSection>) => {
   if (typeof window === 'undefined') return;
-  window.sessionStorage.setItem(OPEN_SECTIONS_KEY, JSON.stringify([...sections]));
+  try {
+    window.sessionStorage.setItem(OPEN_SECTIONS_KEY, JSON.stringify([...sections]));
+  } catch {
+    // Storage unavailable (cookies blocked, some private modes): sections just
+    // won't survive a reload. Never let this take the step down.
+  }
 };
 
 function CollapsibleSection({
@@ -114,10 +119,15 @@ export function StepExtras() {
       const next = new Set(current);
       if (next.has(section)) next.delete(section);
       else next.add(section);
-      saveOpenSections(next);
       return next;
     });
   }, []);
+
+  // Persist outside the state updater: React runs updaters during render, so a
+  // throwing setItem there would crash the step instead of just losing the state.
+  useEffect(() => {
+    saveOpenSections(openSections);
+  }, [openSections]);
 
   const isOpen = (section: ExtraSection) => openSections.has(section);
 

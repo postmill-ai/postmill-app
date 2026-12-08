@@ -210,7 +210,9 @@ export function SetupWizard() {
   const ActiveStepComponent = STEP_COMPONENTS[currentStepId];
   // Wait for the roles/me resolution: gating on `!isResolved` used to flash the
   // link to non-owner admins while permissions loaded, then snatch it away.
-  const canImport = permissions.isResolved && permissions.isOwner;
+  // Super admins get the same treatment as owners — both here and in StepImport.
+  const canImport =
+    permissions.isResolved && (permissions.isOwner || permissions.isSuperAdmin);
 
   return (
     <div className="flex flex-col h-full">

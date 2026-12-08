@@ -84,4 +84,21 @@ describe('StepExtras', () => {
     fireEvent.click(mediaToggle);
     expect(screen.queryByTestId('media-providers')).toBeNull();
   });
+
+  it('still expands a section when storage writes are blocked', () => {
+    const setItem = vi
+      .spyOn(window.sessionStorage, 'setItem')
+      .mockImplementation(() => {
+        throw new DOMException('blocked', 'SecurityError');
+      });
+    try {
+      render(<StepExtras />);
+      const mediaToggle = screen.getByRole('button', { name: /AI images & video/ });
+      fireEvent.click(mediaToggle);
+      expect(mediaToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByTestId('media-providers')).toBeDefined();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
 });
