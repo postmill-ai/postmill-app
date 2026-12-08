@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "Okunmamış yorum yok",
   "home_recommendations_empty_title": "Henüz öneri yok",
   "home_recommendations_empty_description": "Burada kişiselleştirilmiş sonraki adımları almak için kanallar bağla ve gönderiler yayınla.",
-  "home_schedule_empty_title": "Yaklaşan gönderi yok"
+  "home_schedule_empty_title": "Yaklaşan gönderi yok",
+  "clear_filters": "Filtreleri temizle"
 }

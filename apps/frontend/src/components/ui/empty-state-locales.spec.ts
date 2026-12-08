@@ -12,6 +12,7 @@ const requiredKeys = [
   'create_a_post',
   'posts_empty_title',
   'empty_state_clear_filters_description',
+  'clear_filters',
   'posts_empty_description',
   'posts_no_channels_description',
   'no_brands_yet_title',
@@ -60,6 +61,7 @@ describe('onboarding empty-state locale catalogs', () => {
     expect(catalog.empty_state_clear_filters_description).toBe(
       'Clear the filters to see your content again.'
     );
+    expect(catalog.clear_filters).toBe('Clear filters');
     expect(catalog.shortlinks_empty_description).toBe(
       'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.'
     );

@@ -5484,5 +5484,6 @@
   "home_inbox_empty_title": "Tidak ada komentar belum dibaca",
   "home_recommendations_empty_title": "Belum ada rekomendasi",
   "home_recommendations_empty_description": "Hubungkan kanal dan publikasikan postingan untuk mendapatkan langkah berikutnya yang disesuaikan di sini.",
-  "home_schedule_empty_title": "Tidak ada postingan mendatang"
+  "home_schedule_empty_title": "Tidak ada postingan mendatang",
+  "clear_filters": "Hapus filter"
 }

@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "Không có bình luận chưa đọc",
   "home_recommendations_empty_title": "Chưa có đề xuất",
   "home_recommendations_empty_description": "Kết nối các kênh và đăng bài để nhận các bước tiếp theo phù hợp tại đây.",
-  "home_schedule_empty_title": "Không có bài đăng sắp tới"
+  "home_schedule_empty_title": "Không có bài đăng sắp tới",
+  "clear_filters": "Xóa bộ lọc"
 }

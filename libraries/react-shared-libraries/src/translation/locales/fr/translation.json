@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "Aucun commentaire non lu",
   "home_recommendations_empty_title": "Aucune recommandation pour le moment",
   "home_recommendations_empty_description": "Connectez des chaînes et publiez du contenu pour obtenir ici des prochaines étapes personnalisées.",
-  "home_schedule_empty_title": "Aucune publication à venir"
+  "home_schedule_empty_title": "Aucune publication à venir",
+  "clear_filters": "Effacer les filtres"
 }

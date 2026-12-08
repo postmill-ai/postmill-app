@@ -5493,5 +5493,6 @@
   "home_inbox_empty_title": "لا توجد تعليقات غير مقروءة",
   "home_recommendations_empty_title": "لا توجد توصيات بعد",
   "home_recommendations_empty_description": "اربط القنوات وانشر المنشورات للحصول على الخطوات التالية المخصصة هنا.",
-  "home_schedule_empty_title": "لا توجد منشورات قادمة"
+  "home_schedule_empty_title": "لا توجد منشورات قادمة",
+  "clear_filters": "مسح عوامل التصفية"
 }

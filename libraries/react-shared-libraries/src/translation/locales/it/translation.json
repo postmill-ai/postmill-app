@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "Nessun commento non letto",
   "home_recommendations_empty_title": "Ancora nessun consiglio",
   "home_recommendations_empty_description": "Collega i canali e pubblica i post per ricevere qui i prossimi passi personalizzati.",
-  "home_schedule_empty_title": "Nessun post in arrivo"
+  "home_schedule_empty_title": "Nessun post in arrivo",
+  "clear_filters": "Cancella filtri"
 }

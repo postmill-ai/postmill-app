@@ -5484,5 +5484,6 @@
   "home_inbox_empty_title": "No unread comments",
   "home_recommendations_empty_title": "No recommendations yet",
   "home_recommendations_empty_description": "Connect channels and publish posts to get tailored next steps here.",
-  "home_schedule_empty_title": "No upcoming posts"
+  "home_schedule_empty_title": "No upcoming posts",
+  "clear_filters": "Clear filters"
 }

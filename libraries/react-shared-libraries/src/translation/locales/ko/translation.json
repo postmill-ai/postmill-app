@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "읽지 않은 댓글이 없습니다",
   "home_recommendations_empty_title": "아직 추천이 없습니다",
   "home_recommendations_empty_description": "채널을 연결하고 게시물을 게시하여 맞춤형 다음 단계를 확인하세요.",
-  "home_schedule_empty_title": "예정된 게시물이 없습니다"
+  "home_schedule_empty_title": "예정된 게시물이 없습니다",
+  "clear_filters": "필터 지우기"
 }

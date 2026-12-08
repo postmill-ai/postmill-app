@@ -5530,5 +5530,6 @@
   "home_inbox_empty_title": "Brak nieprzeczytanych komentarzy",
   "home_recommendations_empty_title": "Brak rekomendacji",
   "home_recommendations_empty_description": "Połącz kanały i publikuj posty, aby otrzymywać tutaj spersonalizowane kolejne kroki.",
-  "home_schedule_empty_title": "Brak nadchodzących postów"
+  "home_schedule_empty_title": "Brak nadchodzących postów",
+  "clear_filters": "Wyczyść filtry"
 }

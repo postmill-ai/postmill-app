@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "没有未读评论",
   "home_recommendations_empty_title": "暂无推荐",
   "home_recommendations_empty_description": "连接频道并发布帖子，在这里获得量身定制的下一步建议。",
-  "home_schedule_empty_title": "没有即将发布的帖子"
+  "home_schedule_empty_title": "没有即将发布的帖子",
+  "clear_filters": "清除筛选条件"
 }

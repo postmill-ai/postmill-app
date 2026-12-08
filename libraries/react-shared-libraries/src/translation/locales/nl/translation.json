@@ -5484,5 +5484,6 @@
   "home_inbox_empty_title": "Geen ongelezen reacties",
   "home_recommendations_empty_title": "Nog geen aanbevelingen",
   "home_recommendations_empty_description": "Koppel kanalen en publiceer berichten om hier persoonlijke volgende stappen te krijgen.",
-  "home_schedule_empty_title": "Geen aankomende berichten"
+  "home_schedule_empty_title": "Geen aankomende berichten",
+  "clear_filters": "Filters wissen"
 }

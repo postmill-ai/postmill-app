@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "Keine ungelesenen Kommentare",
   "home_recommendations_empty_title": "Noch keine Empfehlungen",
   "home_recommendations_empty_description": "Verbinde Kanäle und veröffentliche Beiträge, um hier maßgeschneiderte nächste Schritte zu erhalten.",
-  "home_schedule_empty_title": "Keine bevorstehenden Beiträge"
+  "home_schedule_empty_title": "Keine bevorstehenden Beiträge",
+  "clear_filters": "Filter zurücksetzen"
 }

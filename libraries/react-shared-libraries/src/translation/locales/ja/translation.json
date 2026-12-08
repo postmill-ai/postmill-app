@@ -5485,5 +5485,6 @@
   "home_inbox_empty_title": "未読コメントはありません",
   "home_recommendations_empty_title": "おすすめはまだありません",
   "home_recommendations_empty_description": "チャンネルを接続して投稿を公開すると、ここに最適な次のステップが表示されます。",
-  "home_schedule_empty_title": "今後の投稿はありません"
+  "home_schedule_empty_title": "今後の投稿はありません",
+  "clear_filters": "フィルターをクリア"
 }

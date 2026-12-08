@@ -5489,5 +5489,6 @@
   "home_inbox_empty_title": "Нет непрочитанных комментариев",
   "home_recommendations_empty_title": "Пока нет рекомендаций",
   "home_recommendations_empty_description": "Подключайте каналы и публикуйте посты, чтобы получать персональные следующие шаги здесь.",
-  "home_schedule_empty_title": "Нет предстоящих постов"
+  "home_schedule_empty_title": "Нет предстоящих постов",
+  "clear_filters": "Очистить фильтры"
 }
