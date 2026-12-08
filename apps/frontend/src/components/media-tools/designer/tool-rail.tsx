@@ -202,7 +202,10 @@ export const ToolRail = React.memo(function ToolRail({
                       disabled={tool.pending}
                       data-tooltip-id={tool.pending ? 'tooltip' : undefined}
                       data-tooltip-content={tool.pending
-                        ? t('tool_pending_hint', '{{tool}} is not available yet', { tool: t(tool.labelKey, tool.label) })
+                        ? t('tool_pending_hint', '{{tool}} is not available yet', {
+                            tool: t(tool.labelKey, tool.label),
+                            interpolation: { escapeValue: false },
+                          })
                         : undefined}
                       className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-start transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                         tool.id === activeTool

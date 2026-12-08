@@ -4635,6 +4635,7 @@
   "designer_style_strikethrough": "Strikethrough",
   "designer_label_decoration": "Decoration",
   "tool_opt_ratio_free": "Free",
+  "tool_pending_hint": "{{tool}} ainda não está disponível",
   "designer_video_split_clip": "Split clip at playhead",
   "designer_video_freeze_frame": "Freeze frame at playhead",
   "split_clip_hint": "Split the clip at the playhead (S)",
