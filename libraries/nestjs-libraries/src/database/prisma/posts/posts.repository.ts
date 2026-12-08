@@ -717,19 +717,29 @@ export class PostsRepository {
     id: string,
     date: string,
     isDraft: boolean,
-    action: 'schedule' | 'update' = 'schedule'
+    action: 'schedule' | 'update' = 'schedule',
+    isPublished = false
   ) {
+    // Defense-in-depth behind PostsService's published-post guard: never move a
+    // PUBLISHED row back to QUEUE or clear its release metadata. A published
+    // post may only have its date changed, even when reached with
+    // action='schedule' (e.g. by a caller that bypasses the service).
+    const reschedule = action === 'schedule' && !isPublished;
+
     return this._post.model.post.update({
       where: {
         organizationId: orgId,
         id,
-        ...(action === 'schedule' ? { state: { not: 'PUBLISHED' } } : {}),
+        // Keep the atomic not-published predicate for the schedule path so a
+        // post that becomes published between the service read and this write
+        // is refused instead of re-queued.
+        ...(reschedule ? { state: { not: 'PUBLISHED' } } : {}),
       },
       data: {
         publishDate: dayjs(date).toDate(),
         // schedule: set state to QUEUE (or DRAFT if it was a draft)
         // update: don't change the state
-        ...(action === 'schedule'
+        ...(reschedule
           ? {
               state: isDraft ? 'DRAFT' : 'QUEUE',
               releaseId: null,

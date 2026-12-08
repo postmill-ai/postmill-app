@@ -1139,7 +1139,8 @@ describe('4.1b — changeDate guards', () => {
       'p1',
       '2030-01-01',
       false,
-      'update'
+      'update',
+      true
     );
     expect(startSpy).not.toHaveBeenCalled();
   });
