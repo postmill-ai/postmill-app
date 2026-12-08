@@ -69,13 +69,28 @@ describe('UsageWidget', () => {
     expect(screen.getByTestId('tab-skeleton').getAttribute('data-variant')).toBe('list');
   });
 
-  it('renders the empty state when there is no plan data and no AI data', () => {
+  it('explains a permission failure rather than claiming there is no data', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error('403'),
+    });
     mockedUseAiUsage.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error('ai unavailable'),
     });
 
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
+    expect(screen.getByTestId('empty-title').textContent).toBe('Usage data unavailable');
+    expect(screen.getByTestId('empty-desc').textContent).toBe(
+      'Plan usage and AI spend need billing access. Ask an admin for it.'
+    );
+  });
+
+  it('renders the empty state when there is genuinely no plan data and no AI data', () => {
     render(<UsageWidget />);
 
     expect(screen.getByTestId('empty-state')).toBeTruthy();
