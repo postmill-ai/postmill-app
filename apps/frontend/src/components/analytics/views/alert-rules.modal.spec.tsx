@@ -4,8 +4,23 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const { mockT } = vi.hoisted(() => ({ mockT: vi.fn() }));
 // Default: return the English fallback (with {{var}} interpolation).
-const defaultT = (_k: string, d: string, vars?: Record<string, unknown>) =>
-  vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d;
+// Mimic i18next's HTML-escape behavior unless the caller opts out.
+const defaultT = (_k: string, d: string, vars?: Record<string, unknown>) => {
+  if (!vars) return d;
+  const escape =
+    (vars as any).interpolation?.escapeValue === false
+      ? (s: string) => s
+      : (s: string) =>
+          s
+            .replace(/&/g, '&amp;')
+            .replace(/'/g, '&#39;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+  return d.replace(/\{\{(\w+)\}\}/g, (_m, k) =>
+    escape(String(vars[k] ?? ''))
+  );
+};
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
 }));
@@ -21,6 +36,11 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({}));
+
+const mockCloseCurrent = vi.fn();
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({ closeCurrent: mockCloseCurrent }),
+}));
 
 const mockCreate = vi.fn();
 const mockUpdate = vi.fn();
@@ -115,6 +135,27 @@ describe('AlertRulesModal', () => {
     );
   });
 
+  it('closes the modal when the notification settings link is clicked', () => {
+    stub({ data: [] });
+    render(<AlertRulesModal />);
+    fireEvent.click(screen.getByRole('link', { name: 'notification settings' }));
+    expect(mockCloseCurrent).toHaveBeenCalled();
+  });
+
+  it('does not HTML-escape channel names in the saved-rule sentence', () => {
+    mockUseIntegrationList.mockReturnValue({
+      data: [{ id: 'i3', name: "Rick's Café & Bar", identifier: 'instagram', picture: null }],
+    });
+    stub({
+      data: [{ ...RULE, integrationId: 'i3' }],
+    });
+    render(<AlertRulesModal />);
+    expect(screen.getByText(/on Rick's Café & Bar is at or above/)).toBeTruthy();
+    expect(
+      screen.queryByText(/Rick&#39;s Café &amp; Bar/)
+    ).toBeNull();
+  });
+
   it.each([
     ['gte', 'gte', 'up'],
     ['lte', 'lte', 'up'],
@@ -135,7 +176,7 @@ describe('AlertRulesModal', () => {
     stub({ data: [RULE] });
     render(<AlertRulesModal />);
     expect(
-      screen.getByText('Tell me when Followers on Insta goes above 1,000')
+      screen.getByText('Tell me when Followers on Insta is at or above 1,000')
     ).toBeTruthy();
     expect(screen.queryByText(/increase/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Enabled' })).toBeTruthy();

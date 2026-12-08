@@ -271,13 +271,13 @@ describe('NotificationService', () => {
       comparator: 'gte',
       direction: 'up',
       anomalyDirection: 'spike' as const,
-      expected: 'Your alert rule fired: Followers on Instagram goes above 1,000. Actual value: 1,200.',
+      expected: 'Your alert rule fired: Followers on Instagram is at or above 1,000. Actual value: 1,200.',
     },
     {
       comparator: 'lte',
       direction: 'down',
       anomalyDirection: 'drop' as const,
-      expected: 'Your alert rule fired: Followers on Instagram goes below 1,000. Actual value: 800.',
+      expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 800.',
     },
   ])('describes a fired $comparator rule with its threshold and actual value', async (fixture) => {
     const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
@@ -302,8 +302,49 @@ describe('NotificationService', () => {
     });
 
     const payload = notifySpy.mock.calls[0][0];
+    expect(payload.title).toBe('Alert rule: Followers on Instagram');
     expect(payload.message).toBe(fixture.expected);
     expect(payload.message).not.toContain('28-day average');
+  });
+
+  it.each([
+    {
+      comparator: 'gte',
+      anomalyDirection: 'spike' as const,
+      value: 1000,
+      expected: 'Your alert rule fired: Followers on Instagram is at or above 1,000. Actual value: 1,000.',
+    },
+    {
+      comparator: 'lte',
+      anomalyDirection: 'drop' as const,
+      value: 1000,
+      expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 1,000.',
+    },
+  ])('describes a fired $comparator rule when the value equals the threshold', async (fixture) => {
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    await service.notifyAnalyticsAnomaly({
+      orgId: 'org-1',
+      integrationName: 'Instagram',
+      metric: 'Followers',
+      metricKey: 'followers',
+      direction: fixture.anomalyDirection,
+      value: 0,
+      baseline: 0,
+      deviation: 0,
+      integrationId: 'int-1',
+      rule: {
+        comparator: fixture.comparator,
+        threshold: 1000,
+        direction: 'up',
+        value: fixture.value,
+        baseline: 1000,
+        deviation: 0,
+      },
+    });
+
+    const payload = notifySpy.mock.calls[0][0];
+    expect(payload.title).toBe('Alert rule: Followers on Instagram');
+    expect(payload.message).toBe(fixture.expected);
   });
 
   it.each([

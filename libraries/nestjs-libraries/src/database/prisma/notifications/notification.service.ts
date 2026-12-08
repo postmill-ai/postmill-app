@@ -532,14 +532,16 @@ export class NotificationService {
       rule,
     } = params;
 
-    const verb = direction === 'spike' ? 'Spike' : 'Drop';
-    const title = `${verb} in ${integrationName} ${metric}`;
+    const title = rule
+      ? `Alert rule: ${metric} on ${integrationName}`
+      : `${direction === 'spike' ? 'Spike' : 'Drop'} in ${integrationName} ${metric}`;
 
     let message = `${metric} ${
       direction === 'spike' ? 'jumped to' : 'fell to'
     } ${value.toLocaleString()} vs a 28-day average of ${baseline.toLocaleString()}.`;
     if (rule?.comparator === 'gte' || rule?.comparator === 'lte') {
-      const condition = rule.comparator === 'gte' ? 'goes above' : 'goes below';
+      const condition =
+        rule.comparator === 'gte' ? 'is at or above' : 'is at or below';
       message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}. Actual value: ${rule.value.toLocaleString()}.`;
     } else if (rule?.comparator === 'change_pct') {
       const condition = rule.direction === 'down' ? 'goes down by' : 'goes up by';

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import {
@@ -21,8 +22,8 @@ const SELECT_CLS =
 type AlertCondition = 'gte' | 'lte' | 'change_up' | 'change_down';
 
 const CONDITIONS: { value: AlertCondition; labelKey: string; fallback: string }[] = [
-  { value: 'gte', labelKey: 'alert_cmp_gte', fallback: 'goes above' },
-  { value: 'lte', labelKey: 'alert_cmp_lte', fallback: 'goes below' },
+  { value: 'gte', labelKey: 'alert_cmp_gte', fallback: 'is at or above' },
+  { value: 'lte', labelKey: 'alert_cmp_lte', fallback: 'is at or below' },
   { value: 'change_up', labelKey: 'alert_cmp_up', fallback: 'goes up by' },
   { value: 'change_down', labelKey: 'alert_cmp_down', fallback: 'goes down by' },
 ];
@@ -30,11 +31,11 @@ const CONDITIONS: { value: AlertCondition; labelKey: string; fallback: string }[
 const RULE_SENTENCES: Record<AlertCondition, { key: string; fallback: string }> = {
   gte: {
     key: 'alert_rule_sentence_gte',
-    fallback: 'Tell me when {{metric}} on {{channel}} goes above {{threshold}}',
+    fallback: 'Tell me when {{metric}} on {{channel}} is at or above {{threshold}}',
   },
   lte: {
     key: 'alert_rule_sentence_lte',
-    fallback: 'Tell me when {{metric}} on {{channel}} goes below {{threshold}}',
+    fallback: 'Tell me when {{metric}} on {{channel}} is at or below {{threshold}}',
   },
   change_up: {
     key: 'alert_rule_sentence_change_up',
@@ -88,12 +89,16 @@ export const AlertRulesModal: FC = () => {
     const found = CANONICAL_METRICS.find((m) => m.key === metric);
     return found ? t(found.labelKey, found.label) : metric;
   };
+  const modal = useModals();
+
   const ruleSentence = (rule: AlertRule) => {
     const sentence = RULE_SENTENCES[conditionFor(rule)];
     return t(sentence.key, sentence.fallback, {
       metric: metricLabel(rule.metric),
       channel: channelName(rule.integrationId),
       threshold: rule.threshold.toLocaleString(),
+      // Channel names are user text; i18next would HTML-escape ' and &.
+      interpolation: { escapeValue: false },
     });
   };
   const setCondition = (condition: AlertCondition) => {
@@ -303,6 +308,7 @@ export const AlertRulesModal: FC = () => {
           {t('alert_rule_change_settings', 'Change this in')}{' '}
           <Link
             href="/user/me/notifications"
+            onClick={modal.closeCurrent}
             className="text-btnPrimaryAccent hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[2px]"
           >
             {t('notification_settings', 'notification settings')}
