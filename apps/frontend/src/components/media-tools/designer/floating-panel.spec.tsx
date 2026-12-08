@@ -61,6 +61,17 @@ describe('FloatingPanel mobile viewport', () => {
     expect(onPositionChange).toHaveBeenCalledWith({ x: 122, y: 236, height: 600 });
   });
 
+  it('uses the fallback header inset before the Designer has measured it', () => {
+    const onPositionChange = vi.fn();
+    render(
+      <FloatingPanel {...props} mobile onPositionChange={onPositionChange}>
+        <div>Layer rows</div>
+      </FloatingPanel>
+    );
+
+    expect(onPositionChange).toHaveBeenCalledWith({ x: 72, y: 176, height: 360 });
+  });
+
   it('honors the measured header inset instead of a hard-coded header height', () => {
     const onPositionChange = vi.fn();
     render(
@@ -70,6 +81,23 @@ describe('FloatingPanel mobile viewport', () => {
     );
 
     expect(onPositionChange).toHaveBeenCalledWith({ x: 72, y: 40, height: 360 });
+  });
+
+  it('treats a measured header bottom of zero as real, not as missing', () => {
+    const onPositionChange = vi.fn();
+    render(
+      <FloatingPanel
+        {...props}
+        mobile
+        topInset={0}
+        position={{ x: 72, y: 0, height: 360 }}
+        onPositionChange={onPositionChange}
+      >
+        <div>Layer rows</div>
+      </FloatingPanel>
+    );
+
+    expect(onPositionChange).toHaveBeenCalledWith({ x: 72, y: 8, height: 360 });
   });
 
   it('portals into the provided container instead of the body', () => {

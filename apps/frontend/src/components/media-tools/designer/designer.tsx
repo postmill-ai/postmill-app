@@ -1602,7 +1602,7 @@ const DesignerContent: FC<
   // bottom edge — a fixed inset would drift whenever the header height changes.
   const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
   const [headerEl, setHeaderEl] = useState<HTMLDivElement | null>(null);
-  const [headerBottom, setHeaderBottom] = useState(0);
+  const [headerBottom, setHeaderBottom] = useState<number>();
   useLayoutEffect(() => {
     if (!headerEl) return undefined;
     const update = () => setHeaderBottom(Math.round(headerEl.getBoundingClientRect().bottom));
