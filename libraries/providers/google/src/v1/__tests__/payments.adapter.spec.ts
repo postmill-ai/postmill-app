@@ -239,4 +239,38 @@ describe('hooks', () => {
     expect(await adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://play.google.com/store/account/subscriptions?package=ai.postmill.app');
   });
+
+  it('reports trialing when the line item is in the freeTrial offer phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            offerPhase: { freeTrial: {} },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.isTrialing).toBe(true);
+  });
+
+  it('does not report trialing when the line item has moved to the basePrice phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            offerPhase: { basePrice: {} },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.isTrialing).toBe(false);
+  });
 });
