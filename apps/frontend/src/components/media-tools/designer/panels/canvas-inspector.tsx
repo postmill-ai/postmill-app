@@ -459,7 +459,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
                       texture: { ...(bg.texture as DesignerTexture), intensity: n / 100 },
                     })
                   }
-                  onCommit={() => store.getState().pushHistory('Background texture')}
+                  onCommit={() => store.getState().pushHistory('background_texture')}
                 />
                 <Slider
                   label={t('designer_texture_scale', 'Scale')}
@@ -473,7 +473,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
                       texture: { ...(bg.texture as DesignerTexture), scale: n },
                     })
                   }
-                  onCommit={() => store.getState().pushHistory('Background texture')}
+                  onCommit={() => store.getState().pushHistory('background_texture')}
                 />
               </div>
             )}

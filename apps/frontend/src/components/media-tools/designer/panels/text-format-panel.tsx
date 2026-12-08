@@ -297,7 +297,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
             }
       );
     }
-    store.getState().pushHistory('Change text auto-fit');
+    store.getState().pushHistory('change_text_auto_fit');
   }, [store, textElements, element?.autoFit]);
 
   const currentFont = element?.fontFamily || 'Arial';
@@ -686,7 +686,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
             max={90}
             value={element.curve ?? 0}
             onChange={(n) => update({ curve: n }, false)}
-            onCommit={() => store.getState().pushHistory('Format text')}
+            onCommit={() => store.getState().pushHistory('format_text')}
           />
         )}
       </div>
@@ -732,7 +732,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
               max={40}
               value={shadow.blur}
               onChange={(n) => update({ textShadow: { ...shadow, blur: n } }, false)}
-              onCommit={() => store.getState().pushHistory('Edit text effects')}
+              onCommit={() => store.getState().pushHistory('edit_text_effects')}
             />
             <Slider
               label={t('designer_label_offset_x', 'Offset X')}
@@ -740,7 +740,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
               max={40}
               value={shadow.offsetX}
               onChange={(n) => update({ textShadow: { ...shadow, offsetX: n } }, false)}
-              onCommit={() => store.getState().pushHistory('Edit text effects')}
+              onCommit={() => store.getState().pushHistory('edit_text_effects')}
             />
             <Slider
               label={t('designer_label_offset_y', 'Offset Y')}
@@ -748,7 +748,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
               max={40}
               value={shadow.offsetY}
               onChange={(n) => update({ textShadow: { ...shadow, offsetY: n } }, false)}
-              onCommit={() => store.getState().pushHistory('Edit text effects')}
+              onCommit={() => store.getState().pushHistory('edit_text_effects')}
             />
           </div>
         )}

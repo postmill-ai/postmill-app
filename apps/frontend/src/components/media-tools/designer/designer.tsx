@@ -971,7 +971,7 @@ const DesignerContent: FC<
           }
         }
       }
-      store.getState().pushHistory('Add captions');
+      store.getState().pushHistory('add_captions');
     };
 
     // Build once, from whichever fires first: metadata (real duration), error (10s

@@ -476,7 +476,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   );
 
   const commitClip = useCallback(() => {
-    store.getState().pushHistory(pendingClipHistoryLabel.current || 'Edit clip');
+    store.getState().pushHistory(pendingClipHistoryLabel.current || 'edit_clip');
     pendingClipHistoryLabel.current = null;
   }, [store]);
 

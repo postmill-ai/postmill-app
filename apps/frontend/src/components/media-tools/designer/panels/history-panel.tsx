@@ -2,6 +2,7 @@
 
 import React, { FC, useEffect, useRef } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { historyLabelDefault } from '../history-labels';
 
 /**
  * Photoshop's History panel.
@@ -55,7 +56,7 @@ export const HistoryPanel: FC<HistoryPanelProps> = ({ store }) => {
           }`}
         >
           <span className="w-4 shrink-0 text-[10px] text-textColor/35">{i + 1}</span>
-          <span className="flex-1 truncate">{t(`designer_history_${label}`, label)}</span>
+          <span className="flex-1 truncate">{t(`designer_history_${label}`, historyLabelDefault(label))}</span>
           {i === index && (
             <span className="shrink-0 text-[9px] font-medium text-btnPrimaryAccent">
               {t('designer_history_current', 'Current')}

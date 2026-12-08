@@ -432,7 +432,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           patch as never
         )
       : store.getState().updateElement(cropTarget.id, patch);
-    if (accepted) store.getState().pushHistory('Crop image');
+    if (accepted) store.getState().pushHistory('crop_image');
     store.getState().setActiveTool('move');
   };
   /** The selected path, for the anchor-editing pens and Direct Selection. */
@@ -1095,7 +1095,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               ],
             },
           });
-          pushHistory('Change fill color');
+          pushHistory('change_fill_color');
         }
       }
       return;
@@ -1518,7 +1518,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             maskEnabled: true,
           });
         });
-        pushHistory('Edit mask');
+        pushHistory('edit_mask');
         // Same commit-time cache rebuild as dragEnd (see useGeometryNonce).
         bumpGeometryNow();
       }, noteGestureEnd);
@@ -1831,7 +1831,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               moved = true;
             }
           }
-          if (moved) st.pushHistory('Nudge clips');
+          if (moved) st.pushHistory('nudge_clips');
           return;
         }
         if (selectedIds.length === 0) return;
@@ -1841,7 +1841,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           if (!el || el.locked || el.hidden) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
-        if (moved) pushHistory('Nudge layers');
+        if (moved) pushHistory('nudge_layers');
       } else if (e.key === 'Enter') {
         if (selectedIds.length === 1) {
           if (resolveTextEditTarget(pageOutput as DesignerOutput | undefined, doc.symbols, selectedIds[0])) {
@@ -2524,7 +2524,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         : {}),
                     };
                     updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory('Edit path');
+                    pushHistory('edit_path');
                   }}
                 />
               ))}

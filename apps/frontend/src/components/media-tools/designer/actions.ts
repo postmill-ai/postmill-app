@@ -369,7 +369,7 @@ export const useDesignerActions = (
         .map((e) => ({ id: e.id, x: e.x, y: e.y, width: e.width, height: e.height }));
       const moves = distribute(boxes, mode);
       for (const [id, patch] of Object.entries(moves)) st.updateElement(id, patch);
-      st.pushHistory('Distribute');
+      st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [

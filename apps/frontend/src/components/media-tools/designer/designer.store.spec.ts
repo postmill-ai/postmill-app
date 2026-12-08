@@ -1433,7 +1433,7 @@ describe('character references', () => {
     store.getState().setCharacterReferences([]);
     expect(store.getState().doc.characterReferences).toBeUndefined();
     expect(store.getState().history).toHaveLength(depth + 3);
-    expect(store.getState().historyLabels.at(-1)).toBe('Edit character references');
+    expect(store.getState().historyLabels.at(-1)).toBe('edit_character_references');
 
     store.getState().undo();
     expect(store.getState().doc.characterReferences).toEqual([references[1], references[0]]);
@@ -3287,13 +3287,13 @@ describe('freeze review regressions', () => {
       tracks: [...output.tracks, { id: 'caption-track', type: 'caption' as const, clips: [] }],
     };
 
-    expect(store.getState().commitVideoOutput(0, updated, 'Add captions')).toBe(false);
+    expect(store.getState().commitVideoOutput(0, updated, 'add_captions')).toBe(false);
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyLength);
 
     store.getState().setOutputFrozen(0, false);
     const unfrozenHistoryLength = store.getState().history.length;
-    expect(store.getState().commitVideoOutput(0, updated, 'Add captions')).toBe(true);
+    expect(store.getState().commitVideoOutput(0, updated, 'add_captions')).toBe(true);
     expect(store.getState().history).toHaveLength(unfrozenHistoryLength + 1);
     store.getState().undo();
     expect((store.getState().doc.outputs[0] as import('./designer.store').VideoOutput).tracks).toHaveLength(1);
@@ -4076,7 +4076,7 @@ describe('format rename and removal history', () => {
     expect(store.getState().doc).not.toBe(before);
     expect(store.getState().doc.outputs[0].name).toBe('Campaign');
     expect(before.outputs[0].name).toBe('Instagram Post');
-    expect(store.getState().historyLabels.at(-1)).toBe('Rename format');
+    expect(store.getState().historyLabels.at(-1)).toBe('rename_format');
 
     store.getState().undo();
     expect(store.getState().doc.outputs[0].name).toBe('Instagram Post');
@@ -4115,7 +4115,7 @@ describe('format rename and removal history', () => {
 
     store.getState().removeOutput(1);
 
-    expect(store.getState().historyLabels.at(-1)).toBe('Remove format');
+    expect(store.getState().historyLabels.at(-1)).toBe('remove_format');
     expect(store.getState().doc.outputs).toHaveLength(1);
     store.getState().undo();
     expect(store.getState().doc).toBe(before);

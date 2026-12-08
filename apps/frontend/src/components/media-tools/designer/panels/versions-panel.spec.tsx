@@ -104,7 +104,7 @@ describe('VersionsPanel', () => {
     expect(store.getState().isDirty).toBe(true);
     store.getState().redo();
     expect(store.getState().isDirty).toBe(false);
-    expect(store.getState().historyLabels.at(-1)).toBe('Restore version');
+    expect(store.getState().historyLabels.at(-1)).toBe('restore_version');
   });
 
   it('restores a differing document over a frozen output with one history entry', async () => {
@@ -126,7 +126,7 @@ describe('VersionsPanel', () => {
 
     await waitFor(() => expect(store.getState().doc.outputs[0].name).toBe('Server restored output'));
     expect(store.getState().historyIndex).toBe(before + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Restore version');
+    expect(store.getState().historyLabels.at(-1)).toBe('restore_version');
     expect(toasterShow).toHaveBeenCalledWith('Version restored', 'success');
   });
 

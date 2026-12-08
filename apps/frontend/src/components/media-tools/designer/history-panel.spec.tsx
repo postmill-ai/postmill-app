@@ -33,12 +33,12 @@ const shape = (name: string): DesignerElement =>
 describe('history labels', () => {
   it('starts with the document being opened', () => {
     const store = createDesignerStore();
-    expect(store.getState().historyLabels).toEqual(['Open']);
+    expect(store.getState().historyLabels).toEqual(['open']);
   });
 
   it('stays exactly as long as the snapshot list', () => {
     const store = createDesignerStore();
-    store.getState().pushHistory('Add shape');
+    store.getState().pushHistory('add_shape');
     store.getState().pushHistory('Move');
     expect(store.getState().historyLabels).toHaveLength(store.getState().history.length);
   });
@@ -46,7 +46,7 @@ describe('history labels', () => {
   it('falls back to a generic label — no caller is forced to name its edit', () => {
     const store = createDesignerStore();
     store.getState().pushHistory();
-    expect(store.getState().historyLabels[1]).toBe('Edit');
+    expect(store.getState().historyLabels[1]).toBe('edit');
   });
 
   it('truncates the redo tail with the snapshots, not separately', () => {
@@ -56,7 +56,7 @@ describe('history labels', () => {
     store.getState().undo();
     store.getState().pushHistory('Three');
 
-    expect(store.getState().historyLabels).toEqual(['Open', 'One', 'Three']);
+    expect(store.getState().historyLabels).toEqual(['open', 'One', 'Three']);
     expect(store.getState().history).toHaveLength(3);
   });
 
@@ -64,7 +64,7 @@ describe('history labels', () => {
     const store = createDesignerStore();
     store.getState().pushHistory('One');
     store.getState().reset();
-    expect(store.getState().historyLabels).toEqual(['New']);
+    expect(store.getState().historyLabels).toEqual(['new']);
   });
 });
 
@@ -113,7 +113,7 @@ describe('jumpToHistory', () => {
 describe('HistoryPanel', () => {
   const withHistory = () => {
     const store = createDesignerStore();
-    store.getState().pushHistory('Add shape');
+    store.getState().pushHistory('add_shape');
     store.getState().pushHistory('Move');
     return store;
   };

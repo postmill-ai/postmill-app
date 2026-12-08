@@ -1366,7 +1366,7 @@ describe('createAutosaveSubscription', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetchMock).not.toHaveBeenCalled();
 
-    store.getState().pushHistory('Edit clip');
+    store.getState().pushHistory('edit_clip');
     store.getState().endGesture();
     await vi.advanceTimersByTimeAsync(2000);
     expect(callsTo(fetchMock, 'PUT', '/media/designs/design-video-gesture')).toHaveLength(1);

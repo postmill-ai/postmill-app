@@ -81,7 +81,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         // reset would wipe the undo stack and bypass the collab Yjs sync,
         // which watches store doc changes.
         store.getState().replaceDocTrusted(updated.doc);
-        store.getState().pushHistory('Restore version');
+        store.getState().pushHistory('restore_version');
         store.getState().markSaved();
         toaster.show(t('designer_version_restored', 'Version restored'), 'success');
         mutate();
