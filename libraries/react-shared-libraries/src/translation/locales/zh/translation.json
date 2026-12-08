@@ -197,6 +197,8 @@
   "connect_telegram": "连接Telegram",
   "please_add_the_following_command_in_your_chat": "请在您的聊天中添加以下命令：",
   "copy": "复制",
+  "add_to_post": "添加到帖子",
+  "replace_post_text": "替换帖子文本",
   "settings": "设置",
   "integrations": "集成",
   "add_integration": "添加集成",

@@ -197,6 +197,8 @@
   "connect_telegram": "Подключить Telegram",
   "please_add_the_following_command_in_your_chat": "Пожалуйста, добавьте следующую команду в ваш чат:",
   "copy": "Копировать",
+  "add_to_post": "Добавить в пост",
+  "replace_post_text": "Заменить текст поста",
   "settings": "Настройки",
   "integrations": "Интеграции",
   "add_integration": "Добавить интеграцию",
