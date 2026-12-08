@@ -2674,7 +2674,23 @@ async function renderedFrameRgba(
   }, { x: Math.round(x * renderScale), y: Math.round(y * renderScale) });
 }
 
+// Playwright transpiles this spec's TS imports but resolves them with Node's
+// algorithm, and @postmill-ai/nestjs-libraries has no exports map — its
+// internal `@postmill-ai/nestjs-libraries/*` imports only exist through the
+// monorepo tsconfig paths (which map them to src/...), so Node never sees
+// them. A plain `import { DesignRenderService }` dies with
+// "Cannot find module '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch'".
+// Compiling the source by hand lets us redirect those specifiers to src/ for
+// the duration of the compile, with decorator settings matching the backend
+// build.
+let designRenderServiceClass:
+  | (new (fontLoader: unknown) => {
+      renderPage(doc: unknown, outputIndex?: number, opts?: unknown): Promise<Buffer>;
+    })
+  | undefined;
+
 function loadDesignRenderService() {
+  if (designRenderServiceClass) return designRenderServiceClass;
   const filename = path.join(__dirname, '../../libraries/nestjs-libraries/src/media/design-render/design-render.service.ts');
   const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: {
@@ -2700,7 +2716,8 @@ function loadDesignRenderService() {
   } finally {
     Module._resolveFilename = originalResolve;
   }
-  return rendererModule.exports.DesignRenderService;
+  designRenderServiceClass = rendererModule.exports.DesignRenderService;
+  return designRenderServiceClass;
 }
 
 async function renderStaticExportMock(body: {
