@@ -153,7 +153,9 @@ export function StepImport() {
 
   const busy = ['uploading', 'validating', 'starting', 'processing', 'completed'].includes(phase);
   const retryValidation = Boolean(file && job?.status === 'uploading' && job.progress?.uploadedBytes === file.size);
-  const isOwner = !permissions.isResolved || permissions.isOwner || permissions.isSuperAdmin;
+  // Gate on resolved permissions: `!isResolved` used to treat "still loading" as
+  // "owner", flashing enabled controls to non-owners before they got disabled.
+  const isOwner = permissions.isResolved && permissions.isOwner;
 
   return (
     <StepFrame
@@ -164,7 +166,7 @@ export function StepImport() {
       )}
     >
       <div className="max-w-[680px] flex flex-col gap-[18px] bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]">
-        {!isOwner && (
+        {permissions.isResolved && !isOwner && (
           <p className="text-[13px] text-newTableText">
             {t('setup_import_owner_only', 'Only an organization owner can import an organization. Ask the owner to complete this step.')}
           </p>
