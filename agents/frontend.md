@@ -7,7 +7,7 @@ Tests: [`agents/testing.md`](./testing.md).
 
 ## Stack & layout
 
-- Next.js App Router + React, dev port **4200**, Tailwind 3, Sentry-instrumented.
+- Next.js App Router + React, dev port **4200**, Tailwind 4, Sentry-instrumented.
 - Path aliases (`tsconfig.base.json`): `@postmill-ai/frontend/*` → `apps/frontend/src/*`,
   `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*`,
   `@postmill-ai/helpers/*` → `libraries/helpers/src/*`,
