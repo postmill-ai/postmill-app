@@ -31,6 +31,10 @@ export const ChunkErrorRecovery: FC = () => {
       if (!isChunkError(event)) return;
       if (storageGet('session', RELOAD_FLAG)) return;
       storageSet('session', RELOAD_FLAG, '1');
+      // If the guard could not be persisted (storage blocked or quota full) a
+      // reload would repeat on every load of the same failing chunk. Leave the
+      // page to its error boundary instead of looping.
+      if (!storageGet('session', RELOAD_FLAG)) return;
       window.location.reload();
     };
     window.addEventListener('error', handler);

@@ -18,6 +18,10 @@ import React, {
 } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import {
+  storageGet,
+  storageSet,
+} from '@postmill-ai/frontend/lib/safe-storage';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const ACCENT = '#2B5CD3';
@@ -29,7 +33,7 @@ const recentsKey = (orgId?: string | null) =>
 
 const getRecents = (orgId?: string | null): string[] => {
   try {
-    return JSON.parse(localStorage.getItem(recentsKey(orgId)) || '[]');
+    return JSON.parse(storageGet('local', recentsKey(orgId)) || '[]');
   } catch {
     return [];
   }
@@ -42,7 +46,7 @@ const addRecent = (color: string, orgId?: string | null) => {
     normalized,
     ...getRecents(orgId).filter((c) => c !== normalized),
   ].slice(0, MAX_RECENTS);
-  localStorage.setItem(recentsKey(orgId), JSON.stringify(recents));
+  storageSet('local', recentsKey(orgId), JSON.stringify(recents));
 };
 
 /** Default preset swatches offered in the ColorSwatch popover. */
