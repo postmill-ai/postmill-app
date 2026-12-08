@@ -446,7 +446,7 @@
   "tags": "Tags",
   "imported": "Imported",
   "imported_from_connected_channel": "Imported from the connected channel",
-  "creation_method_import": "Import",
+  "creation_method_import": "channel import",
   "created_via_method": "Created via {{method}}",
   "auto_posted_by_system": "Auto-posted by system",
   "change_color": "Change color",
