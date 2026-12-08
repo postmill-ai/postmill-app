@@ -132,6 +132,23 @@ describe('SetupWizard', () => {
     expect(screen.getByTestId('step-channels')).toBeDefined();
   });
 
+  it('does not close the guide with Escape while a modal dialog is open', () => {
+    renderWizard();
+    const trigger = screen.getByRole('button', { name: 'Setup guide' });
+    fireEvent.click(trigger);
+
+    render(
+      <div role="dialog" aria-modal="true">
+        <input aria-label="API key" />
+      </div>,
+    );
+    const dialogInput = screen.getByLabelText('API key');
+
+    fireEvent.keyDown(dialogInput, { key: 'Escape' });
+
+    expect(screen.queryByRole('complementary')).toBeDefined();
+  });
+
   it('shows API-key and cost guidance on the AI step', () => {
     window.sessionStorage.setItem('setup:step', 'llm');
     renderWizard();

@@ -45,6 +45,9 @@ export function SetupGuideProvider({ children }: { children: ReactNode }) {
     document.getElementById(CLOSE_ID)?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // A modal on top (provider settings, channel config) owns this Escape;
+      // closing the guide too would act twice on one key press.
+      if (document.querySelector('[role="dialog"]')) return;
       event.preventDefault();
       closeGuide();
     };
@@ -112,7 +115,7 @@ const guideContent = {
     ],
     steps: [
       ['setup_guide_brand_step_1', 'Enter the name people know your brand by.'],
-      ['setup_guide_brand_step_2', 'Choose a main logo and add the colours you use most.'],
+      ['setup_guide_brand_step_2', 'Choose a main logo and add the colors you use most.'],
       ['setup_guide_brand_step_3', 'Continue to save your Brand Kit, or skip and do this later in Brand Studio.'],
     ],
   },
