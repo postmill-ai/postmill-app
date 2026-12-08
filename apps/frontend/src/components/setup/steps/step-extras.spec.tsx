@@ -27,7 +27,10 @@ vi.mock('@postmill-ai/frontend/components/settings/vpn/vpn.tab', () => ({
 import { StepExtras } from './step-extras';
 
 describe('StepExtras', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+  });
 
   it('lazy-mounts optional panels only while expanded', () => {
     render(<StepExtras />);
@@ -65,5 +68,20 @@ describe('StepExtras', () => {
     expect(screen.queryByTestId('storage')).toBeNull();
     expect(screen.queryByTestId('shortlinks')).toBeNull();
     expect(screen.queryByTestId('vpn')).toBeNull();
+  });
+
+  it('restores expanded sections after a remount (OAuth connect round-trip)', () => {
+    const first = render(<StepExtras />);
+    fireEvent.click(screen.getByRole('button', { name: /AI images & video/ }));
+    expect(screen.getByTestId('media-providers')).toBeDefined();
+    first.unmount();
+
+    render(<StepExtras />);
+    const mediaToggle = screen.getByRole('button', { name: /AI images & video/ });
+    expect(mediaToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('media-providers')).toBeDefined();
+
+    fireEvent.click(mediaToggle);
+    expect(screen.queryByTestId('media-providers')).toBeNull();
   });
 });

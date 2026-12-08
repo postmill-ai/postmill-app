@@ -181,6 +181,7 @@ export function SetupWizard() {
       );
       if (typeof window !== 'undefined') {
         window.sessionStorage.removeItem('setup:step');
+        window.sessionStorage.removeItem('setup:extras:open');
       }
       router.replace('/dashboard');
     } catch (err) {
@@ -207,7 +208,9 @@ export function SetupWizard() {
   }, [openModal, t]);
 
   const ActiveStepComponent = STEP_COMPONENTS[currentStepId];
-  const canImport = !permissions.isResolved || permissions.isOwner || permissions.isSuperAdmin;
+  // Wait for the roles/me resolution: gating on `!isResolved` used to flash the
+  // link to non-owner admins while permissions loaded, then snatch it away.
+  const canImport = permissions.isResolved && permissions.isOwner;
 
   return (
     <div className="flex flex-col h-full">

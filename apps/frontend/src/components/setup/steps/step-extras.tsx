@@ -13,6 +13,36 @@ import { Button } from '@postmill-ai/react/form/button';
 
 type ExtraSection = 'ai-media' | 'content-packs' | 'advanced' | 'storage' | 'shortlinks' | 'vpn';
 
+const EXTRA_SECTION_IDS: ExtraSection[] = [
+  'ai-media',
+  'content-packs',
+  'advanced',
+  'storage',
+  'shortlinks',
+  'vpn',
+];
+// Survives the OAuth connect round-trip (the page unloads and remounts this
+// step), so a returning user still sees the section they just expanded.
+const OPEN_SECTIONS_KEY = 'setup:extras:open';
+
+const loadOpenSections = (): Set<ExtraSection> => {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.sessionStorage.getItem(OPEN_SECTIONS_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((s): s is ExtraSection => EXTRA_SECTION_IDS.includes(s as ExtraSection)));
+  } catch {
+    return new Set();
+  }
+};
+
+const saveOpenSections = (sections: Set<ExtraSection>) => {
+  if (typeof window === 'undefined') return;
+  window.sessionStorage.setItem(OPEN_SECTIONS_KEY, JSON.stringify([...sections]));
+};
+
 function CollapsibleSection({
   id,
   title,
@@ -76,7 +106,7 @@ function CollapsibleSection({
 export function StepExtras() {
   const t = useT();
   const permissions = usePermissions();
-  const [openSections, setOpenSections] = useState<Set<ExtraSection>>(new Set());
+  const [openSections, setOpenSections] = useState<Set<ExtraSection>>(loadOpenSections);
   const allowed = permissions.hasPermission('media-config', 'manage');
 
   const toggle = useCallback((section: ExtraSection) => {
@@ -84,6 +114,7 @@ export function StepExtras() {
       const next = new Set(current);
       if (next.has(section)) next.delete(section);
       else next.add(section);
+      saveOpenSections(next);
       return next;
     });
   }, []);

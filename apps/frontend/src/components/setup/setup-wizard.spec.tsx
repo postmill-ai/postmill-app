@@ -148,6 +148,7 @@ describe('SetupWizard', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' }));
     expect(mockMutate).toHaveBeenCalledWith('/user/self', expect.any(Function), { revalidate: true });
     expect(window.sessionStorage.getItem('setup:step')).toBeNull();
+    expect(window.sessionStorage.getItem('setup:extras:open')).toBeNull();
     expect(mockReplace).toHaveBeenCalledWith('/dashboard');
   });
 
@@ -182,6 +183,12 @@ describe('SetupWizard', () => {
 
   it('hides Import from an admin who is not the owner', () => {
     permissionsData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    render(<SetupWizard />);
+    expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
+  });
+
+  it('hides Import while permissions are still resolving', () => {
+    permissionsData = undefined;
     render(<SetupWizard />);
     expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
   });
