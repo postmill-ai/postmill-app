@@ -100,7 +100,7 @@ jobs:
               sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' \
                 /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
             fi
-            sudo add-apt-repository -y universe 2>/dev/null || \
+            sudo add-apt-repository -n -y universe 2>/dev/null || \
               sudo sed -i 's/^Components: .*$/& universe/' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
             if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
               && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y \
