@@ -113,7 +113,7 @@ describe('CreatePostPage', () => {
     expect(screen.getByTestId('composer')).toBeTruthy();
     expect(screen.getByText('No channels connected')).toBeTruthy();
     expect(
-      screen.getByText('Connect a channel to start composing and scheduling posts.')
+      screen.getByText('Connect a channel to schedule or publish. You can still save this as a draft.')
     ).toBeTruthy();
     fireEvent.click(screen.getByText('Add Channel'));
     expect(mockAddChannel).toHaveBeenCalled();
@@ -126,7 +126,7 @@ describe('CreatePostPage', () => {
 
     expect(screen.getByTestId('composer')).toBeTruthy();
     expect(
-      screen.getByText('Ask an admin to connect a channel before composing posts.')
+      screen.getByText('Ask an admin to connect a channel to schedule or publish. You can still save this as a draft.')
     ).toBeTruthy();
     expect(screen.queryByText('Add Channel')).toBeNull();
   });

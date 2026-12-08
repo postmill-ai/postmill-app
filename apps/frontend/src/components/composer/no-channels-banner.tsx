@@ -24,12 +24,12 @@ export const ComposerNoChannelsBanner: React.FC<{ onAdded: () => void }> = ({
         description={
           canCreateChannels
             ? t(
-                'composer_no_channels_desc',
-                'Connect a channel to start composing and scheduling posts.'
+                'composer_no_channels_desc_drafts',
+                'Connect a channel to schedule or publish. You can still save this as a draft.'
               )
             : t(
-                'composer_no_channels_desc_no_permission',
-                'Ask an admin to connect a channel before composing posts.'
+                'composer_no_channels_desc_drafts_no_permission',
+                'Ask an admin to connect a channel to schedule or publish. You can still save this as a draft.'
               )
         }
         action={
