@@ -315,6 +315,8 @@
   "post_not_found": "Пост не найден",
   "publication_date": "Дата публикации:",
   "analytics": "Аналитика",
+  "analytics_insights_tabs": "Разделы аналитики",
+  "more_insights_tabs": "Другие вкладки аналитики",
   "launches": "Запуски",
   "plugs": "Плагины",
   "billing": "Оплата",
