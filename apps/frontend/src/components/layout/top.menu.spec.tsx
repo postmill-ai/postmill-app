@@ -1,15 +1,20 @@
 import { render, screen, renderHook } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let mockIsGeneral = true;
 let mockBillingEnabled = false;
 let mockPathname = '/dashboard';
+let mockIsLifetime = false;
+// The Billing label is translated per locale; non-English names differ from 'Billing'.
+let mockBillingLabel = 'Billing';
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({ isGeneral: mockIsGeneral, billingEnabled: mockBillingEnabled }),
 }));
 
-const mockT = vi.fn((_key: string, fallback?: string) => fallback ?? _key);
+const mockT = vi.fn((_key: string, fallback?: string) =>
+  _key === 'billing' ? mockBillingLabel : fallback ?? _key
+);
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
@@ -21,6 +26,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
     orgId: 'test-org',
     role: 'USER',
     tier: 'PRO',
+    isLifetime: mockIsLifetime,
   }),
   ContextWrapper: ({ children }: any) => children,
 }));
@@ -147,6 +153,27 @@ describe('TopMenu', () => {
       render(<TopMenu />);
       const homeLink = screen.getByTitle('Home');
       expect(homeLink.className).toContain('bg-boxFocused');
+    });
+  });
+
+  describe('Billing lifetime link', () => {
+    afterEach(() => {
+      mockIsLifetime = false;
+      mockBillingLabel = 'Billing';
+    });
+
+    it('links a localized Billing row to the lifetime page for lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = true;
+      mockBillingLabel = 'Abrechnung';
+      render(<TopMenu />);
+
+      // The label swap still uses the translated lifetime name; the href must not
+      // depend on the localized Billing label.
+      expect(screen.getByTitle('Lifetime').getAttribute('href')).toBe(
+        '/billing/lifetime'
+      );
+      expect(screen.queryByTitle('Abrechnung')).toBeNull();
     });
   });
 });

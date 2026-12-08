@@ -291,12 +291,14 @@ export const TopMenu: FC = () => {
                 return true;
               })
               .map((item, index) => {
+                // Match the stable path, not the translated label: in non-English
+                // locales the Billing name is localized and the name check missed.
                 const path =
-                  item.name === 'Billing' && user?.isLifetime
+                  item.path === '/billing' && user?.isLifetime
                     ? '/billing/lifetime'
                     : item.path;
                 const label =
-                  item.name === 'Billing' && user?.isLifetime
+                  item.path === '/billing' && user?.isLifetime
                     ? t('lifetime', 'Lifetime')
                     : item.name;
                 return (
@@ -325,11 +327,11 @@ export const TopMenu: FC = () => {
           })
           .map((item, index) => {
             const path =
-              item.name === 'Billing' && user?.isLifetime
+              item.path === '/billing' && user?.isLifetime
                 ? '/billing/lifetime'
                 : item.path;
             const label =
-              item.name === 'Billing' && user?.isLifetime
+              item.path === '/billing' && user?.isLifetime
                 ? t('lifetime', 'Lifetime')
                 : item.name;
             return (
