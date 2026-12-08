@@ -2674,15 +2674,18 @@ async function renderedFrameRgba(
   }, { x: Math.round(x * renderScale), y: Math.round(y * renderScale) });
 }
 
-// Playwright transpiles this spec's TS imports but resolves them with Node's
-// algorithm, and @postmill-ai/nestjs-libraries has no exports map — its
-// internal `@postmill-ai/nestjs-libraries/*` imports only exist through the
-// monorepo tsconfig paths (which map them to src/...), so Node never sees
-// them. A plain `import { DesignRenderService }` dies with
-// "Cannot find module '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch'".
-// Compiling the source by hand lets us redirect those specifiers to src/ for
-// the duration of the compile, with decorator settings matching the backend
-// build.
+// Loaded by hand instead of a plain `import { DesignRenderService }` for two measured
+// reasons (a probe spec confirms both):
+// 1. The service decorates constructor parameters with legacy Nest decorators
+//    (`@Optional()` on _fileService/_storageService). Playwright's TypeScript transpile
+//    runs in standard-decorator mode, so importing this file normally throws
+//    "Decorators cannot be used to decorate parameters" before any module resolution.
+//    The transpileModule call below compiles with experimentalDecorators +
+//    emitDecoratorMetadata, which NestJS DI metadata requires.
+// 2. Its `@postmill-ai/nestjs-libraries/*` imports only exist through the monorepo
+//    tsconfig paths (the package has no exports map and the e2e job never builds the
+//    backend library), so Node's resolver cannot see them either. The _resolveFilename
+//    patch maps them to src/ for the duration of _compile.
 let designRenderServiceClass:
   | (new (fontLoader: unknown) => {
       renderPage(doc: unknown, outputIndex?: number, opts?: unknown): Promise<Buffer>;
