@@ -2,6 +2,7 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ChannelSetupDescriptor,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentAuthor,
@@ -31,6 +32,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import sharp from 'sharp';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { timer } from '@postmill-ai/helpers/utils/timer';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
@@ -511,6 +513,16 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     }
 
     return { embed, images };
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const agent = await this.getAgent(integration);
+    return runSocialDelete(() => agent.deletePost(postDetails.releaseId));
   }
 
   async post(

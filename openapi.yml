@@ -3173,6 +3173,25 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/group/{group}/deletion-capabilities:
+    get:
+      operationId: PostsController_getDeletionCapabilities
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: Check platform deletion support for every release in a post group
+      tags:
+        - Posts
   /posts/group/{group}:
     get:
       operationId: PostsController_getPostsByGroup
@@ -3291,6 +3310,25 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/{group}/remote:
+    delete:
+      operationId: PostsController_deletePostFromPlatforms
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: Delete published releases from supported platforms and Postmill
+      tags:
+        - Posts
   /posts/{group}:
     delete:
       operationId: PostsController_deletePost
@@ -3320,6 +3358,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/SetPostColorDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+  /posts/group/{group}/date:
+    put:
+      operationId: PostsController_changeGroupDate
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePostDateDto"
       responses:
         "200":
           description: ""
@@ -12439,6 +12497,18 @@ components:
           pattern: ^#?([0-9A-F]{3}|[0-9A-F]{4}|[0-9A-F]{6}|[0-9A-F]{8})$
       required:
         - color
+    ChangePostDateDto:
+      type: object
+      properties:
+        date:
+          type: string
+        action:
+          enum:
+            - update
+            - schedule
+          type: string
+      required:
+        - date
     PostMetadataTagDto:
       type: object
       properties:
@@ -12464,18 +12534,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PostMetadataTagDto"
-    ChangePostDateDto:
-      type: object
-      properties:
-        date:
-          type: string
-        action:
-          type: string
-          enum:
-            - update
-            - schedule
-      required:
-        - date
     BulkCreatePostRowDto:
       type: object
       properties:

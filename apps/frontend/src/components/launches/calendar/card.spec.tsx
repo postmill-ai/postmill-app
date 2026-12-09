@@ -23,10 +23,9 @@ vi.mock('react-dnd', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string, params?: Record<string, string>) =>
-    Object.entries(params || {}).reduce(
-      (text, [param, value]) => text.replace(`{{${param}}}`, value),
-      fallback || key
+  useT: () => (key: string, fallback?: string, params?: Record<string, unknown>) =>
+    (fallback || key).replace(/\{\{(\w+)\}\}/g, (_match, name) =>
+      String(params?.[name] ?? '')
     ),
 }));
 
@@ -81,6 +80,7 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
 }));
 
 import { CalendarItem } from './card';
+import { createCalendarCard } from './model';
 
 type CalendarItemProps = React.ComponentProps<typeof CalendarItem>;
 type CalendarItemPost = CalendarItemProps['post'];
@@ -353,7 +353,7 @@ describe('CalendarItem card layout (C2)', () => {
         />
       );
 
-      expect(screen.getByText('No channel')).toBeTruthy();
+      expect(screen.getAllByText('No channel').length).toBeGreaterThan(0);
       expect(container.querySelector('img[src*="undefined"]')).toBeNull();
     });
 
@@ -538,6 +538,98 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  describe('clear card identity and status', () => {
+    it.each([
+      ['PUBLISHED', undefined, 'Published'],
+      ['QUEUE', undefined, 'Scheduled'],
+      ['PUBLISHING', undefined, 'Publishing'],
+      ['ERROR', undefined, 'Failed'],
+      ['DRAFT', undefined, 'Draft'],
+      ['DRAFT', 'pending', 'In review'],
+    ] as const)('shows the %s status without hovering', (state, approvalStatus, label) => {
+      const post = basePost({ state, approvalStatus });
+      render(
+        <CalendarItem
+          {...baseProps({ state })}
+          post={post}
+          card={createCalendarCard(post)}
+        />
+      );
+
+      expect(screen.getByText(label)).toBeTruthy();
+    });
+
+    it('uses a dashed border for drafts', () => {
+      const post = basePost({ state: 'DRAFT' });
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'DRAFT' })}
+          post={post}
+          card={createCalendarCard(post)}
+        />
+      );
+
+      expect(container.firstElementChild!.className).toContain('border-dashed');
+    });
+
+    it('renders stacked platform icons, names, channel count, and per-channel tooltips', () => {
+      const first = basePost({
+        id: 'one',
+        integration: { id: 'one', providerIdentifier: 'instagram', name: 'Instagram account' },
+      });
+      const second = basePost({
+        id: 'two',
+        integration: { id: 'two', providerIdentifier: 'facebook', name: 'Facebook account' },
+      });
+      const third = basePost({
+        id: 'three',
+        integration: { id: 'three', providerIdentifier: 'tiktok', name: 'TikTok account' },
+      });
+      const card = createCalendarCard(first, [first, second, third]);
+      const { container } = render(
+        <CalendarItem
+          {...baseProps()}
+          post={first}
+          card={card}
+          platformNames={{
+            instagram: 'Instagram',
+            facebook: 'Facebook',
+            tiktok: 'TikTok',
+          }}
+        />
+      );
+
+      expect(screen.getByText('Instagram, Facebook, TikTok')).toBeTruthy();
+      expect(screen.getByText('3 channels')).toBeTruthy();
+      expect(
+        container.querySelector('[data-tooltip-content="Instagram: Published"]')
+      ).toBeTruthy();
+      expect(
+        container.querySelector('[data-tooltip-content="Facebook: Published"]')
+      ).toBeTruthy();
+      expect(
+        container.querySelector('[data-tooltip-content="TikTok: Published"]')
+      ).toBeTruthy();
+    });
+
+    it('renders the campaign bar and campaign name separately from the heading colour', () => {
+      const post = basePost({ campaignColor: '#0091ff' });
+      const { container } = render(
+        <CalendarItem
+          {...baseProps()}
+          post={post}
+          campaignName="Weekend cookie drop"
+        />
+      );
+
+      expect(screen.getByText('Weekend cookie drop')).toBeTruthy();
+      const bar = container.querySelector(
+        '[aria-label="Weekend cookie drop"]'
+      ) as HTMLElement;
+      expect(bar.style.backgroundColor).toBe('rgb(0, 145, 255)');
+    });
+  });
+
   describe('paused state', () => {
     it('labels a queued card as paused without changing published cards', () => {
       calendarState.pauseStatus = { paused: true };
@@ -580,11 +672,8 @@ describe('CalendarItem card layout (C2)', () => {
       const { container } = render(
         <CalendarItem {...baseProps()} post={post} />
       );
-      // Published posts show a "Published" pill (#585) rather than a status dot.
-      const status = Array.from(container.querySelectorAll('span')).find(
-        (el) => el.textContent === 'Published'
-      );
-      return (status!.parentElement!.parentElement as HTMLElement).style
+      const status = container.querySelector('[data-tooltip-content="Published"]');
+      return (status!.closest('.bg-btnPrimary') as HTMLElement).style
         .backgroundColor;
     };
 
@@ -611,5 +700,31 @@ describe('CalendarItem card layout (C2)', () => {
         'rgb(48, 164, 108)'
       );
     });
+  });
+});
+
+
+describe('CalendarItem deletion actions', () => {
+  it('keeps remote and Postmill-only actions distinct', () => {
+    const deletePost = vi.fn();
+    const deletePostFromPlatforms = vi.fn();
+    render(<CalendarItem {...baseProps({ deletePost, deletePostFromPlatforms })} />);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Delete from platforms too'));
+    expect(deletePostFromPlatforms).toHaveBeenCalledTimes(1);
+    expect(deletePost).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Remove from Postmill only'));
+    expect(deletePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides deletion actions when permission callbacks are unavailable', () => {
+    render(<CalendarItem {...baseProps({ deletePost: undefined, deletePostFromPlatforms: undefined })} />);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    expect(screen.queryByText('Delete from platforms too')).toBeNull();
+    expect(screen.queryByText('Remove from Postmill only')).toBeNull();
   });
 });

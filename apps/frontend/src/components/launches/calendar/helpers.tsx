@@ -23,6 +23,8 @@ import { TagsComponent } from '@postmill-ai/frontend/components/launches/tags.co
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import copy from 'copy-to-clipboard';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { DeletePostModal } from '@postmill-ai/frontend/components/launches/delete-post.modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
 
@@ -199,7 +201,7 @@ export const DeletePost = () => {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       data-tooltip-id="tooltip"
-      data-tooltip-content={t('delete_post', 'Delete Post')}
+      data-tooltip-content={t('remove_from_postmill_only', 'Remove from Postmill only')}
     >
       <path
         d="M15 10V18H9V10H15ZM14 4H9.9L8.9 5H6V7H18V5H15L14 4ZM17 8H7V18C7 19.1 7.9 20 9 20H15C16.1 20 17 19.1 17 18V8Z"
@@ -248,6 +250,8 @@ export const usePostActions = (onMutate?: () => void) => {
   const modal = useModals();
   const toaster = useToaster();
   const router = useRouter();
+  const permissions = usePermissions();
+  const canDeletePosts = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
   const { integrations, posts, reloadCalendarView, timezone, activeBrandId } = useCalendar();
   const [statsPostId, setStatsPostId] = useState<string | null>(null);
 
@@ -348,52 +352,55 @@ export const usePostActions = (onMutate?: () => void) => {
   );
 
   const deletePost = useCallback(
-    (post: any) => async () => {
-      // Deleting one card removes the whole group (`/posts/:group`) — every
-      // channel it publishes to. Disclose that scope when the group spans more
-      // than one integration.
-      const groupPosts = (posts || []).filter((p: any) => p.group === post.group);
-      const distinctIntegrations = new Set(
-        groupPosts.map((p: any) => p.integration?.id)
-      );
-      const hasPublished = post.state === 'PUBLISHED' || groupPosts.some((p: any) => p.state === 'PUBLISHED');
-      const platform = getPostPlatformName(post.integration?.providerIdentifier);
-      const confirmMessage = hasPublished
-        ? distinctIntegrations.size > 1
-          ? t(
-              'remove_published_group_scope',
-              'Remove this post from Postmill only? It stays live on every platform, and this removes all of its channels from Postmill.'
-            )
-          : t(
-              'remove_published_post_only',
-              'Remove this post from Postmill only? It stays live on {{platform}}.',
-              { platform }
-            )
-        : distinctIntegrations.size > 1
-          ? t(
-              'delete_post_group_scope',
-              'This post is scheduled to multiple channels — deleting it removes it from all of them. Are you sure?'
-            )
-          : t(
-              'are_you_sure_you_want_to_delete_post',
-              'Are you sure you want to delete this post?'
-            );
-      if (!(await deleteDialog(confirmMessage))) {
-        return;
-      }
-
-      const res = await fetch(`/posts/${post.group}`, {
-        method: 'DELETE',
-      });
-
-      if (!res.ok) {
-        toaster.show(
-          t('post_delete_failed', 'Failed to delete post'),
-          'warning'
+    (post: any) => {
+      if (!canDeletePosts) return undefined;
+      return async () => {
+        // Deleting one card removes the whole group (`/posts/:group`) — every
+        // channel it publishes to. Disclose that scope when the group spans more
+        // than one integration.
+        const groupPosts = (posts || []).filter((p: any) => p.group === post.group);
+        const distinctIntegrations = new Set(
+          groupPosts.map((p: any) => p.integration?.id)
         );
-        return;
-      }
+        const hasPublished =
+          post.state === 'PUBLISHED' ||
+          groupPosts.some((p: any) => p.state === 'PUBLISHED');
+        const platform = getPostPlatformName(post.integration?.providerIdentifier);
+        const confirmMessage = hasPublished
+          ? distinctIntegrations.size > 1
+            ? t(
+                'remove_published_group_scope',
+                'Remove this post from Postmill only? It stays live on every platform, and this removes all of its channels from Postmill.'
+              )
+            : t(
+                'remove_published_post_only',
+                'Remove this post from Postmill only? It stays live on {{platform}}.',
+                { platform }
+              )
+          : distinctIntegrations.size > 1
+            ? t(
+                'delete_post_group_scope',
+                'This post is scheduled to multiple channels — deleting it removes it from all of them. Are you sure?'
+              )
+            : t(
+                'are_you_sure_you_want_to_delete_post',
+                'Are you sure you want to delete this post?'
+              );
+        if (!(await deleteDialog(confirmMessage))) {
+          return;
+        }
 
+        const res = await fetch(`/posts/${post.group}`, {
+          method: 'DELETE',
+        });
+
+        if (!res.ok) {
+          toaster.show(
+            t('post_delete_failed', 'Failed to delete post'),
+            'warning'
+          );
+          return;
+        }
       toaster.show(
         hasPublished
           ? t('removed_from_postmill', 'Removed from Postmill')
@@ -402,8 +409,44 @@ export const usePostActions = (onMutate?: () => void) => {
       );
 
       mutate();
+    };
+  },
+  [canDeletePosts, toaster, t, fetch, mutate, posts]
+);
+
+  const deletePostFromPlatforms = useCallback(
+    (post: any) => {
+      const hasPublishedRelease = (posts || []).some(
+        (candidate: any) =>
+          candidate.group === post.group &&
+          candidate.releaseId &&
+          candidate.releaseId !== 'missing'
+      );
+      if (!canDeletePosts || !hasPublishedRelease) return undefined;
+
+      return () => {
+        modal.openModal({
+          title: t('delete_from_platforms_too', 'Delete from platforms too?'),
+          size: 600,
+          closeOnClickOutside: false,
+          children: (close) => (
+            <DeletePostModal
+              group={post.group}
+              close={close}
+              onDeleted={() => {
+                mutate();
+                close();
+              }}
+              onRemoveLocal={() => {
+                close();
+                void deletePost(post)();
+              }}
+            />
+          ),
+        });
+      };
     },
-    [toaster, t, fetch, mutate, posts]
+    [canDeletePosts, deletePost, modal, mutate, posts, t]
   );
 
   const openStatistics = useCallback(
@@ -509,6 +552,7 @@ export const usePostActions = (onMutate?: () => void) => {
   const openPostDetail = useCallback(
     (post: any) => (e: React.MouseEvent) => {
       e.stopPropagation();
+      const isImported = post.creationMethod === 'IMPORT';
       modal.openModal({
         title: '',
         closeOnClickOutside: true,
@@ -524,17 +568,26 @@ export const usePostActions = (onMutate?: () => void) => {
         children: (
           <PostDetailModal
             postId={post.id}
-            onEdit={post.creationMethod === 'IMPORT' ? undefined : editPost(post, false)}
-            onEditTags={post.creationMethod === 'IMPORT' ? editTags(post) : undefined}
+            onEdit={isImported ? undefined : editPost(post, false)}
+            onEditTags={isImported ? editTags(post) : undefined}
             onDuplicate={editPost(post, true)}
-            onDelete={post.creationMethod === 'IMPORT' ? undefined : deletePost(post)}
-            onChangeColor={post.creationMethod === 'IMPORT' ? undefined : changeColor(post)}
+            onDelete={
+              isImported
+                ? undefined
+                : canDeletePosts
+                  ? deletePost(post)
+                  : undefined
+            }
+            onDeleteFromPlatforms={
+              isImported ? undefined : deletePostFromPlatforms(post)
+            }
+            onChangeColor={isImported ? undefined : changeColor(post)}
           />
         ),
         size: '80%',
       });
     },
-    [modal, editPost, editTags, deletePost, changeColor]
+    [modal, editPost, editTags, deletePost, deletePostFromPlatforms, changeColor, canDeletePosts]
   );
 
   const postAnalyticsDrawer = (
@@ -549,6 +602,7 @@ export const usePostActions = (onMutate?: () => void) => {
     editPost,
     editTags,
     deletePost,
+    deletePostFromPlatforms,
     copyDebugJson,
     openStatistics,
     openMissingRelease,

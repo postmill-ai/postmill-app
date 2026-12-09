@@ -11,7 +11,6 @@ const h = vi.hoisted(() => ({
   loginArgs: [] as any[],
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
-  getAuthorFeedMock: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -75,13 +74,6 @@ vi.mock('@atproto/api', () => ({
     async uploadBlob() {
       return { data: { blob: { $link: 'blob-ref' } } };
     }
-    app = {
-      bsky: {
-        feed: {
-          getAuthorFeed: h.getAuthorFeedMock,
-        },
-      },
-    };
     com = {
       atproto: {
         server: {
@@ -143,7 +135,6 @@ beforeEach(() => {
   h.agentOpts.length = 0;
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
-  h.getAuthorFeedMock.mockReset();
 
   installPorts();
 });
@@ -544,6 +535,41 @@ describe('BlueskyProvider remediation', () => {
 
     const text = `${(err as Error)?.message} ${(err as TestBadBody)?.reason}`;
     expect(text).toContain('unconfirmed_email');
+  });
+});
+
+
+describe('BlueskyProvider.deletePost', () => {
+  it('deletes the stored AT URI through the authenticated agent', async () => {
+    const deletePost = vi.fn().mockResolvedValue(undefined);
+    const provider = new BlueskyProvider();
+    (provider as any).getAgent = vi.fn().mockResolvedValue({ deletePost });
+
+    const result = await provider.deletePost(
+      'did:plc:abc',
+      'token',
+      { id: 'post-1', releaseId: 'at://did:plc:abc/app.bsky.feed.post/abc' },
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(deletePost).toHaveBeenCalledWith('at://did:plc:abc/app.bsky.feed.post/abc');
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps a missing record to already_deleted', async () => {
+    const deletePost = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { status: 404 }));
+    const provider = new BlueskyProvider();
+    (provider as any).getAgent = vi.fn().mockResolvedValue({ deletePost });
+
+    const result = await provider.deletePost(
+      'did:plc:abc',
+      'token',
+      { id: 'post-1', releaseId: 'at://did:plc:abc/app.bsky.feed.post/abc' },
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+    expect(result).toEqual({ status: 'already_deleted' });
   });
 });
 

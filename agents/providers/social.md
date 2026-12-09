@@ -26,7 +26,7 @@ Required members (enforced by the conformance gate, `kernel/src/__tests__/all-pr
 | `refreshToken(refreshToken, clientInformation?)` | `Promise<AuthTokenDetails>` | Return a stub with empty strings when the platform has no refresh flow. |
 | `post(id, accessToken, postDetails, integration, clientInformation?)` | `Promise<PostResponse[]>` | Publish. |
 
-Optional flags on `SocialProvider`: `toolTip`, `refreshWait`, `refreshCron`, `convertToJPEG`, `stripLinks()`, `oneTimeToken`, `isWeb3`, `isChromeExtension`, `externalUrl()`, `mention()`/`mentionFormat()`, `fetchPageInformation()`, `analytics()`/`postAnalytics()`, `changeNickname()`/`changeProfilePicture()`/`missing()`, `listPublishedPosts()`, `reConnect()`, `dto`.
+Optional flags on `SocialProvider`: `toolTip`, `refreshWait`, `refreshCron`, `convertToJPEG`, `stripLinks()`, `oneTimeToken`, `isWeb3`, `isChromeExtension`, `externalUrl()`, `mention()`/`mentionFormat()`, `fetchPageInformation()`, `analytics()`/`postAnalytics()`, `deletePost()`, `changeNickname()`/`changeProfilePicture()`/`missing()`, `listPublishedPosts()`, `reConnect()`, `dto`.
 
 `listPublishedPosts(id, accessToken, since, limit, integration, clientInformation?)` returns `SocialPublishedPost[]` (`id`, `url`, `text`, `publishedAt`, `media`) for the connect-time import. It is conditionally bridged, so unsupported providers stay undefined and are skipped. X, Threads, Mastodon, and Bluesky implement it using their existing credentials; imports are capped at 30 days / 50 posts and persist provider-hosted media/thumbnail URLs without downloading media. Do not add OAuth scopes for this capability.
 
@@ -129,7 +129,14 @@ Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/dom
 | `linkPreview` | `boolean` | Platform renders link previews from URLs in the message. |
 | `refreshToken` | `boolean` | Tokens expire and `refreshToken()` must work; `false` for static API keys (pixelfed) or non-expiring OAuth (mastodon). |
 | `watchlist` | `boolean` | Eligible for the watchlist/ingestion surface. |
+| `deletePost?` | `boolean` | Optional; absent = unavailable. Set `true` only with a working `deletePost()` adapter for root posts and replies. Drives the platform-deletion API and UI. |
 | `richText?` | `boolean` | Optional; absent = supported. Set `false` only when the editor lacks link/bullet/heading constructs (telegram). |
+
+## 4.5 Optional: published-post deletion
+
+Implement `deletePost(id, accessToken, details, integration, clientInformation?)` only when the platform API can delete published content. `details` contains the local `id`, `releaseId`, optional `parentReleaseId`, parsed `settings`, and `releaseURL`; use the parent and settings for reply-specific endpoints. Handle compound release IDs and return `{ status: 'deleted' }` or `{ status: 'already_deleted' }` after an authoritative not-found response. Other failures must throw without exposing tokens or raw provider payloads. `runSocialDelete()` maps normal 404 responses and `splitReleaseIds()` handles comma-separated releases. Set `deletePost: true` in the same provider's capability entry; conformance rejects a flag/method mismatch.
+
+Postmill's `PostDeletionService` resolves the integration's pinned provider version and calls every stored release before soft-deleting the local group. Partial failures remain local for retry, so adapter idempotency is required. Do not claim deletion for redaction, deletion requests, unsend-resistant campaigns, or unavailable APIs.
 
 ## 5. Settings DTO
 

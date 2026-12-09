@@ -19,6 +19,7 @@ import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.pr
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { usePostActions } from './helpers';
 import { CalendarItem } from './card';
+import { clusterCalendarCards, groupCalendarPosts } from './model';
 import { Button } from '@postmill-ai/react/form/button';
 import { isInHourRange } from './hour-date';
 
@@ -82,6 +83,8 @@ const CalendarColumn: FC<{
   const user = useUser();
   const {
     integrations,
+    platformNames,
+    campaigns,
     posts,
     undatedPosts,
     changeDate,
@@ -99,7 +102,7 @@ const CalendarColumn: FC<{
   const toaster = useToaster();
   const fetch = useFetch();
 
-  const { editPost, editTags, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
+  const { editPost, editTags, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
   const postList = useMemo(() => {
     return posts.filter((post) => {
       const pList = newDayjs(post.publishDate, timezone);
@@ -123,12 +126,14 @@ const CalendarColumn: FC<{
   const showLessFunc = useCallback(() => {
     setShowAll(false);
   }, []);
+  const cards = useMemo(() => groupCalendarPosts(postList), [postList]);
   const list = useMemo(() => {
     if (showAll) {
-      return postList;
+      return cards;
     }
-    return postList.slice(0, 3);
-  }, [postList, showAll]);
+    return cards.slice(0, 3);
+  }, [cards, showAll]);
+  const rows = useMemo(() => clusterCalendarCards(list), [list]);
 
   const isBeforeNow = useMemo(
     // dayjs's zoned startOf/isBefore re-read the runtime zone's fields, so on a
@@ -162,6 +167,16 @@ const CalendarColumn: FC<{
       const post =
         posts.find((p) => p.id === item.id) ||
         undatedPosts.find((p) => p.id === item.id);
+      const draggedStates =
+        item.group && Array.isArray(item.states) ? item.states : post ? [post] : [];
+      const needsScheduleDecision = draggedStates.some(
+        (candidate: any) =>
+          candidate.state === 'PUBLISHED' ||
+          (candidate.state === 'QUEUE' &&
+            newDayjs(undefined, timezone).isAfter(
+              newDayjs(candidate.publishDate, timezone)
+            ))
+      );
 
 
       // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
@@ -178,12 +193,8 @@ const CalendarColumn: FC<{
 
       let action: 'schedule' | 'update' = 'schedule';
 
-      if (
-        post &&
-        (post.state === 'PUBLISHED' ||
-          (post.state === 'QUEUE' && newDayjs(undefined, timezone).isAfter(newDayjs(post.publishDate, timezone))))
-      ) {
-        const isPublished = post.state === 'PUBLISHED';
+      if (needsScheduleDecision) {
+        const isPublished = !item.group && post?.state === 'PUBLISHED';
         const whatToDo = await new Promise<
           'schedule' | 'update' | 'duplicate' | 'cancel'
         >((resolve) => {
@@ -252,11 +263,14 @@ const CalendarColumn: FC<{
         action = whatToDo;
       }
 
-      if (!item.interval) {
+      if (!item.interval && !item.group) {
         changeDate(item.id, targetDate);
       }
       try {
-        const res = await fetch(`/posts/${item.id}/date`, {
+        const endpoint = item.group
+          ? `/posts/group/${encodeURIComponent(item.group)}/date`
+          : `/posts/${item.id}/date`;
+        const res = await fetch(endpoint, {
           method: 'PUT',
           body: JSON.stringify({
             date: targetDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
@@ -290,7 +304,7 @@ const CalendarColumn: FC<{
             'success'
           );
         }
-        if (item.interval || action === 'schedule') {
+        if (item.group || item.interval || action === 'schedule') {
           reloadCalendarView();
         }
       } catch {
@@ -411,46 +425,59 @@ const CalendarColumn: FC<{
               <div className="h-full w-full bg-newSettings rounded-[10px]" />
             </div>
           )}
-          {list.map((post) => (
+          {rows.map((row) => (
             <div
-              key={post.id}
-              className={clsx(
-                'text-textColor p-[2.5px] relative flex flex-col justify-center items-center'
-              )}
+              key={row[0].minute}
+              className="flex items-stretch text-textColor p-[2.5px] relative"
             >
-              <div className="relative w-full flex flex-col items-center p-[2.5px]">
-                <CalendarItem
-                  display={display as 'day' | 'week' | 'month'}
-                  isBeforeNow={isBeforeNow}
-                  date={getDate}
-                  state={post.state}
-                  statistics={openStatistics(post.id)}
-                  missingRelease={openMissingRelease(post.id)}
-                  editPost={editPost(post, false)}
-                  editTags={editTags(post)}
-                  duplicatePost={editPost(post, true)}
-                  copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                  openPostDetail={openPostDetail(post)}
-                  changeColor={changeColor(post)}
-                  post={post}
-                  integrations={integrations}
-                  deletePost={deletePost(post)}
-                  retryPost={() => retryPost(post.id)}
-                  reconnectChannel={() => reconnectChannel(post.integration)}
-                />
-              </div>
+              {row.map((card) => (
+                <div
+                  key={card.key}
+                  className="relative min-w-0 flex-1 flex flex-col p-[2.5px]"
+                >
+                  <CalendarItem
+                    display={display as 'day' | 'week' | 'month'}
+                    isBeforeNow={isBeforeNow}
+                    date={getDate}
+                    state={card.status === 'FAILED' ? 'ERROR' : card.post.state}
+                    statistics={openStatistics(card.post.id)}
+                    missingRelease={openMissingRelease(card.post.id)}
+                    editPost={editPost(card.post, false)}
+                    editTags={editTags(card.post)}
+                    duplicatePost={editPost(card.post, true)}
+                    copyDebugJson={
+                      user?.isSuperAdmin ? copyDebugJson(card.post) : undefined
+                    }
+                    openPostDetail={openPostDetail(card.post)}
+                    changeColor={changeColor(card.post)}
+                    post={card.post}
+                    card={card}
+                    campaignName={
+                      campaigns.find(
+                        (campaign) => campaign.id === card.post.campaignId
+                      )?.name
+                    }
+                    platformNames={platformNames}
+                    integrations={integrations}
+                    deletePost={deletePost(card.post)}
+                    deletePostFromPlatforms={deletePostFromPlatforms(card.post)}
+                    retryPost={() => retryPost(card.post.id)}
+                    reconnectChannel={() => reconnectChannel(card.post.integration)}
+                  />
+                </div>
+              ))}
             </div>
           ))}
-          {!showAll && postList.length > 3 && (
+          {!showAll && cards.length > 3 && (
             <button
               type="button"
               className="w-full text-center hover:underline py-[5px] text-textColor m-0 p-0 border-0 bg-transparent"
               onClick={showAllFunc}
             >
-              {t('show_more', '+ Show more')} ({postList.length - 3})
+              {t('show_more', '+ Show more')} ({cards.length - 3})
             </button>
           )}
-          {showAll && postList.length > 3 && (
+          {showAll && cards.length > 3 && (
             <button
               type="button"
               className="w-full text-center hover:underline py-[5px] m-0 p-0 border-0 bg-transparent"

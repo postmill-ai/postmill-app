@@ -1502,3 +1502,26 @@ describe('imported post details', () => {
     expect(onEditTags).toHaveBeenCalledOnce();
   });
 });
+
+describe('PostDetailModal remote deletion action', () => {
+  it('uses distinct remote and Postmill-only callbacks', () => {
+    const onDelete = vi.fn();
+    const onDeleteFromPlatforms = vi.fn();
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal
+        postId="post-1"
+        onDelete={onDelete}
+        onDeleteFromPlatforms={onDeleteFromPlatforms}
+      />
+    );
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Delete from platforms too'));
+    expect(onDeleteFromPlatforms).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Remove from Postmill only'));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+});

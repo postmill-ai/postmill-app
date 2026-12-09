@@ -70,6 +70,7 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   missing?: SocialCapability['missing'];
   listPublishedPosts?: SocialCapability['listPublishedPosts'];
   comment?: SocialCapability['comment'];
+  deletePost?: SocialCapability['deletePost'];
   fetchComments?: SocialCapability['fetchComments'];
   replyToComment?: SocialCapability['replyToComment'];
   likeComment?: SocialCapability['likeComment'];
@@ -156,6 +157,22 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           lastCommentId,
           accessToken,
           postDetails as any,
+          integration,
+          this._creds(clientInformation)
+        );
+    }
+    if (_provider.deletePost) {
+      this.deletePost = (
+        id,
+        accessToken,
+        postDetails,
+        integration,
+        clientInformation
+      ) =>
+        _provider.deletePost!(
+          id,
+          accessToken,
+          postDetails,
           integration,
           this._creds(clientInformation)
         );

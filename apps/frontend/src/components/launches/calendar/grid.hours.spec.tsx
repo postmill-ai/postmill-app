@@ -11,6 +11,8 @@ vi.mock('./context', () => ({
   useCalendar: () => ({
     display: 'week',
     integrations: [],
+    campaigns: [],
+    platformNames: {},
     posts: state.posts,
     changeDate: vi.fn(),
     reloadCalendarView: vi.fn(),
@@ -31,6 +33,7 @@ vi.mock('./helpers', () => ({
     editPost: () => undefined,
     editTags: () => undefined,
     deletePost: () => undefined,
+    deletePostFromPlatforms: () => undefined,
     copyDebugJson: () => undefined,
     openStatistics: () => undefined,
     openMissingRelease: () => undefined,

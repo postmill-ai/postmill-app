@@ -23,7 +23,7 @@ import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.p
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
@@ -50,6 +50,7 @@ import {
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
 
 @ApiTags('Posts')
 @Controller('/posts')
@@ -59,7 +60,8 @@ export class PostsController {
     private _postsService: PostsService,
     private _postPauseService: PostPauseService,
     private _agentGraphService: AgentGraphService,
-    private _shortLinkService: ShortLinkService
+    private _shortLinkService: ShortLinkService,
+    private _postDeletionService: PostDeletionService
   ) {}
 
   @Get('/:id/statistics')
@@ -266,6 +268,16 @@ export class PostsController {
     return this._postsService.getPostGroupDebugExport(org.id, group);
   }
 
+  @Get('/group/:group/deletion-capabilities')
+  @ApiOperation({ summary: 'Check platform deletion support for every release in a post group' })
+  @RequirePermission('posts', 'delete')
+  getDeletionCapabilities(
+    @GetOrgFromRequest() org: Organization,
+    @Param('group') group: string
+  ) {
+    return this._postDeletionService.getCapabilities(org.id, group);
+  }
+
   @Get('/group/:group')
   getPostsByGroup(@GetOrgFromRequest() org: Organization, @Param('group') group: string) {
     return this._postsService.getPostsByGroup(org.id, group);
@@ -403,6 +415,18 @@ export class PostsController {
     }
   }
 
+  @Delete('/:group/remote')
+  @ApiOperation({ summary: 'Delete published releases from supported platforms and Postmill' })
+  @RequirePermission('posts', 'delete')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  deletePostFromPlatforms(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Param('group') group: string
+  ) {
+    return this._postDeletionService.deleteRemote(org.id, group, user.id);
+  }
+
   @Delete('/:group')
   @RequirePermission('posts', 'delete')
   deletePost(
@@ -420,6 +444,22 @@ export class PostsController {
     @Body() body: SetPostColorDto
   ) {
     return this._postsService.setGroupColor(org.id, group, body.color || null);
+  }
+
+  @Put('/group/:group/date')
+  @RequirePermission('posts', 'update')
+  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  changeGroupDate(
+    @GetOrgFromRequest() org: Organization,
+    @Param('group') group: string,
+    @Body() body: ChangePostDateDto
+  ) {
+    return this._postsService.changeGroupDate(
+      org.id,
+      group,
+      body.date,
+      body.action ?? 'schedule'
+    );
   }
 
   @Put('/:id/metadata')
