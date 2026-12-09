@@ -43,7 +43,7 @@ import { PagesPanel } from './panels/pages-panel';
 import { ShortcutsOverlay } from './shortcuts';
 import { CommandPalette } from './command-palette';
 import { ExportDialog } from './export-dialog';
-import { renderLibraryPreview } from './output-thumbnail';
+import { renderDesignLibraryPreview } from './output-thumbnail';
 import { VideoTimeline } from './video-timeline';
 import { fitWithin } from './panels/fit-within';
 import { MenuBar } from './menu-bar';
@@ -642,15 +642,7 @@ const DesignerContent: FC<
   }> => {
     if (doc.mode === 'video') return {};
     try {
-      // The design thumbnail is ALWAYS page 1 of output 0 (multi-page docs,
-      // doc v8) — not whatever page/output the stage happens to be showing.
-      const first = doc.outputs[0] as DesignerOutput | undefined;
-      const previewDataUrl = first && 'children' in first
-        ? await renderLibraryPreview(
-            { ...first, children: pageChildren(first, 0) },
-            doc.symbols as never
-          )
-        : undefined;
+      const previewDataUrl = await renderDesignLibraryPreview(doc);
       const previewBlob = previewDataUrl ? dataUrlToBlob(previewDataUrl) : null;
       if (previewBlob) {
         try {
@@ -792,20 +784,8 @@ const DesignerContent: FC<
     s.setSaving(true);
     let thumbnailFileId: string | undefined;
     try {
-      const previewDataUrl = s.doc.mode === 'image' ? captureStageThumbnail() : undefined;
-      const previewBlob = previewDataUrl ? dataUrlToBlob(previewDataUrl) : null;
-      if (previewBlob) {
-        try {
-          const form = new FormData();
-          form.append('file', previewBlob, 'thumbnail.jpg');
-          form.append('internal', 'design-preview');
-          const uploadRes = await fetch('/files/upload-simple', { method: 'POST', body: form });
-          if (uploadRes.ok) {
-            const uploadData = await uploadRes.json();
-            thumbnailFileId = uploadData.id;
-          }
-        } catch {}
-      }
+      const { previewFileId } = await uploadPreview(s.doc);
+      thumbnailFileId = previewFileId;
       const payload: Record<string, unknown> = {
         name: s.designName,
         category: s.doc.mode === 'video' ? 'Video' : s.doc.outputs[0]?.formatId || 'custom',
@@ -836,7 +816,7 @@ const DesignerContent: FC<
     } finally {
       s.setSaving(false);
     }
-  }, [fetch, toaster, store, getBrandViolationsNow, translate]);
+  }, [fetch, toaster, store, getBrandViolationsNow, translate, uploadPreview]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -1210,9 +1190,9 @@ const DesignerContent: FC<
     }
 
     for (const outline of data.elements) {
-      store.getState().addElement({ id: '', ...outline } as DesignerElement);
+      store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
     }
-    store.getState().removeElements([el.id]);
+    store.getState().removeElements([el.id], { notify: false, scope: 'current' });
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
@@ -1680,9 +1660,9 @@ const DesignerContent: FC<
               type="button"
               onClick={() => void returnToDesigns()}
               disabled={returningToDesigns}
-              aria-label={translate('designer_back_to_designs', '← Back to designs')}
+              aria-label={translate('designer_back_to_designs', 'Back to designs')}
               data-tooltip-id="tooltip"
-              data-tooltip-content={translate('designer_back_to_designs', '← Back to designs')}
+              data-tooltip-content={translate('designer_back_to_designs', 'Back to designs')}
               className="w-[26px] h-[26px] p-0 shrink-0 rounded-md hover:bg-designerAccent/10 disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             >
               <Logo size={26} className="" />
@@ -1693,7 +1673,7 @@ const DesignerContent: FC<
               href={`/media/designer?batchId=${encodeURIComponent(currentBatchId)}`}
               className="px-2 py-1 rounded-md text-[12px] text-btnPrimaryAccent hover:bg-designerAccent/10 whitespace-nowrap"
             >
-              {translate('designer_back_to_batch', '← Back to batch')}
+              {translate('designer_back_to_batch', 'Back to batch')}
             </a>
           )}
           <input
