@@ -4296,6 +4296,7 @@
   "webhook_date_format": "D MMM YYYY",
   "label_secret_hmac": "Secret (kunci HMAC)",
   "approved_app_date_format": "D MMM YYYY",
+  "are_you_sure_revoke_access": "Apakah Anda yakin ingin mencabut akses untuk {{name}}?",
   "import_failed_with_message": "Impor gagal: {{message}}",
   "api_key_date_format": "D MMM YYYY",
   "notification_full_date_format": "D MMM YYYY HH:mm",
