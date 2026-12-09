@@ -8,6 +8,12 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
 }));
 
+// The saved-replies picker fetches on open; stub it so the composer's fetch mock
+// is only consumed by the requests under test (send / AI draft).
+vi.mock('@postmill-ai/frontend/components/comments/saved-replies', () => ({
+  SavedRepliesMenu: () => <div data-testid="saved-replies-menu" />,
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string) => fallback || key,
@@ -25,7 +31,7 @@ const defaultProps = {
 
 describe('CommentComposer', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   function typeMessage(text: string) {
@@ -33,9 +39,49 @@ describe('CommentComposer', () => {
     fireEvent.change(textarea, { target: { value: text } });
   }
 
+  it('sends post and parent comment as separate AI drafting contexts', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ suggestion: 'Draft' }),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        postContent="Original post"
+        parentCommentText="Parent comment"
+      />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('✨ Draft with AI'));
+    });
+
+    await vi.waitFor(() => {
+      expect(mockFetchFn).toHaveBeenCalledWith('/ai/comment-reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          commentId: 'c1',
+          postContent: 'Original post',
+          commentContent: 'Parent comment',
+        }),
+      });
+    });
+  });
+
   it('shows "Replying as {integrationName}" text', () => {
     render(<CommentComposer {...defaultProps} integrationName="Twitter" />);
     expect(screen.getByText('Replying as Twitter')).toBeTruthy();
+  });
+
+  it('does not offer saved replies by default (post-detail thread)', () => {
+    render(<CommentComposer {...defaultProps} />);
+    expect(screen.queryByTestId('saved-replies-menu')).toBeNull();
+  });
+
+  it('offers saved replies when the Inbox enables them', () => {
+    render(<CommentComposer {...defaultProps} enableSavedReplies />);
+    expect(screen.getByTestId('saved-replies-menu')).toBeTruthy();
   });
 
   it('shows different integration name', () => {
@@ -231,6 +277,89 @@ describe('CommentComposer', () => {
     fireEvent.click(screen.getByText('Send'));
     await vi.waitFor(() => {
       expect((screen.getByText('Cancel') as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
+
+  it('disables Summarize without comment context and makes no request', async () => {
+    render(<CommentComposer {...defaultProps} replyToCommentId="c1" />);
+    const summarize = screen.getByText('📋 Summarize') as HTMLButtonElement;
+    expect(summarize.disabled).toBe(true);
+    fireEvent.click(summarize);
+    await act(async () => {});
+    expect(mockFetchFn).not.toHaveBeenCalled();
+  });
+
+  it('disables Summarize when the comment context is only whitespace', () => {
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="   "
+      />
+    );
+    expect(
+      (screen.getByText('📋 Summarize') as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
+  it('sends the summary action with the DTO-required comment context', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ summary: 'A concise summary' }),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="Original comment"
+      />
+    );
+    fireEvent.click(screen.getByText('📋 Summarize'));
+    await vi.waitFor(() => {
+      expect(mockFetchFn).toHaveBeenCalledWith('/ai/comment-reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          commentId: 'c1',
+          postContent: 'Original comment',
+          action: 'summary',
+        }),
+      });
+    });
+  });
+
+  it('fills the reply editor with the returned summary', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ summary: 'A concise summary' }),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="Original comment"
+      />
+    );
+    fireEvent.click(screen.getByText('📋 Summarize'));
+    await vi.waitFor(() => {
+      const textarea = screen.getByLabelText('Reply') as HTMLTextAreaElement;
+      expect(textarea.value).toBe('A concise summary');
+    });
+  });
+
+  it('shows summarize_failed when the summary request fails without a status', async () => {
+    mockFetchFn.mockRejectedValueOnce(new Error('network down'));
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="Original comment"
+      />
+    );
+    fireEvent.click(screen.getByText('📋 Summarize'));
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText('Summarize failed. Please try again.')
+      ).toBeTruthy();
     });
   });
 });

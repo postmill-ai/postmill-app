@@ -20,7 +20,10 @@ import {
 } from '@postmill-ai/provider-kernel';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
-import { GaxiosResponse } from 'gaxios/build/src/common';
+import {
+  FetchImplementation,
+  GaxiosResponse,
+} from 'gaxios/build/src/common';
 import Schema$Video = youtube_v3.Schema$Video;
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
@@ -28,15 +31,6 @@ import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
 
-// S-17 / known proxy gap: the googleapis SDK creates its own Gaxios/OAuth2 HTTP
-// clients and does not expose a hook that accepts an undici Dispatcher. The
-// per-channel VPN dispatcher returned by SocialAbstract.fetch() (via
-// getVpnDispatcher()) therefore cannot be applied to YouTube OAuth token calls or
-// to youtube/v3, youtubeAnalytics/v2, or oauth2/v2 API calls. SSRF protection is
-// still present for fixed *.googleapis.com hosts via normal TCP routing; the gap
-// is specifically per-channel VPN egress. Closing it would require a custom
-// Gaxios adapter/fetchImplementation that translates GaxiosOptions into undici
-// requests with the active dispatcher.
 let _clientAndYoutube: {
   client: OAuth2Client;
   youtube: (newClient: OAuth2Client) => ReturnType<typeof google.youtube>;
@@ -44,7 +38,11 @@ let _clientAndYoutube: {
   youtubeAnalytics: (newClient: OAuth2Client) => ReturnType<typeof google.youtubeAnalytics>;
 } | undefined;
 
-const clientAndYoutube = (clientId?: string, clientSecret?: string) => {
+const clientAndYoutube = (
+  fetchImplementation: FetchImplementation,
+  clientId?: string,
+  clientSecret?: string
+) => {
   const useClientId = clientId || '';
   const useClientSecret = clientSecret || '';
 
@@ -54,6 +52,7 @@ const clientAndYoutube = (clientId?: string, clientSecret?: string) => {
     clientId: useClientId,
     clientSecret: useClientSecret,
     redirectUri: `${process.env.FRONTEND_URL}/integrations/social/youtube`,
+    transporterOptions: { fetchImplementation },
   });
 
   const youtube = (newClient: OAuth2Client) =>
@@ -129,6 +128,27 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       "Create an OAuth 2.0 Client ID of type 'Web application' and add the redirect URL shown below to Authorized redirect URIs.",
       'Copy the Client ID and Client Secret into the fields below.',
     ],
+  };
+
+  private readonly googleFetch: FetchImplementation = (input, options: any = {}) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const body = options.body;
+    return this.fetchRaw(
+      url,
+      {
+        method: options.method,
+        headers: options.headers,
+        body,
+        signal: options.signal,
+        ...(body === undefined || body === null ? {} : { duplex: 'half' }),
+      } as RequestInit,
+      this.identifier
+    );
   };
 
   private readonly logger = new Logger(YoutubeProvider.name);
@@ -324,6 +344,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   async refreshToken(refresh_token: string, clientInformation?: ClientInformation): Promise<AuthTokenDetails> {
     const { client, oauth2 } = clientAndYoutube(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -357,6 +378,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   async generateAuthUrl(clientInformation?: ClientInformation) {
     const state = makeOauthState();
     const { client } = clientAndYoutube(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -382,6 +404,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ) {
     const { client, oauth2 } = clientAndYoutube(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -416,7 +439,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async pages(accessToken: string) {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -450,7 +473,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async fetchPageInformation(accessToken: string, data: { id: string }) {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -514,7 +537,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [firstPost, ...comments] = postDetails;
 
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -590,7 +613,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const endDate = dayjs().format('YYYY-MM-DD');
       const startDate = dayjs().subtract(date, 'day').format('YYYY-MM-DD');
 
-      const { client, youtubeAnalytics } = clientAndYoutube();
+      const { client, youtubeAnalytics } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
 
       const youtubeClient = youtubeAnalytics(client);
@@ -678,7 +701,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
@@ -747,7 +770,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
@@ -795,7 +818,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ) {
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 

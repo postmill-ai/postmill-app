@@ -11,6 +11,7 @@ import {
   filtersInFamily,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/filter-descriptors';
 import { layerActions } from './layer-actions';
+import { deselectAllLayers, selectAllLayers } from './selection-actions';
 import { buildShapeElement } from './tool-draw';
 import { addShapeClipToTimeline } from './add-media-to-timeline';
 import {
@@ -70,8 +71,9 @@ export interface DesignerActionCtx {
   aiActive: boolean;
   // Per-operation media-tool availability (the single status signal). Optimistic/fail-open:
   // returns true while loading or on a status outage, so a hiccup never greys every tool.
-  // Undefined ctx → treat as available. detect-subject deliberately stays on `aiActive`
-  // (it is AI-vision with a non-fatal center fallback, not a media-provider operation).
+  // Undefined ctx → treat as available. Operations that are pure AI-vision rather than
+  // media-provider calls (e.g. subject detection) are not gated here; they live in the
+  // Inspector AI Tools panel and gate on `aiActive` directly.
   mediaOperationAvailable?: (operation: string) => boolean;
   /**
    * Availability by TOOL category (text-to-video, text-to-music, …). A separate
@@ -86,6 +88,8 @@ export interface DesignerActionCtx {
   // callbacks
   onNew: (mode: 'image' | 'video') => void;
   onNewCustom: () => void;
+  onBackToDesigns?: () => void;
+  returningToDesigns?: boolean;
   onOpenDesigns: () => void;
   onBrowseTemplates: () => void;
   onSave: () => void;
@@ -143,9 +147,6 @@ export interface DesignerActionCtx {
   onAiRemoveBg: () => void;
   onAiUpscale: (scale: number) => void;
   onAiInpaint: () => void;
-  /** Open the Expand Image (AI outpaint) mode dialog for the selected image. */
-  onAiOutpaint: () => void;
-  onAiDetectSubject: () => void;
   onPathfinderFailure?: () => void;
 }
 
@@ -185,10 +186,7 @@ export const menuLabelKey = (m: DesignerMenu) => MENU_LABEL_KEYS[m];
 
 const SUBMENU_LABEL_KEYS: Record<string, string> = {
   New: 'designer_submenu_new',
-  Format: 'designer_menu_format',
   'Generate Audio': 'designer_submenu_generate_audio',
-  Options: 'designer_menu_options',
-  Upscale: 'designer_submenu_upscale',
 };
 
 /** i18n key for a submenu heading (e.g. New / Align / Arrange / Upscale). */
@@ -203,6 +201,7 @@ const REUSED_ACTION_LABEL_KEYS: Record<string, string> = {
   Text: 'provider_chip_text',
   Save: 'save',
   'Save as Template': 'save_as_template',
+  'Back to designs': 'designer_back_to_designs',
   Close: 'close',
   Copy: 'copy',
   Delete: 'delete',
@@ -379,14 +378,17 @@ export const useDesignerActions = (
       { id: 'new-custom', label: 'Custom Size…', menu: 'file', submenu: 'New', keywords: ['new', 'custom', 'size'], run: ctx.onNewCustom },
       { id: 'open-design', label: 'Open Design…', menu: 'file', group: 'open', keywords: ['open', 'my designs'], run: ctx.onOpenDesigns },
       { id: 'browse-templates', label: 'Browse Templates…', menu: 'file', group: 'open', keywords: ['template', 'browse'], run: ctx.onBrowseTemplates },
+      ...(!ctx.inModal && ctx.onBackToDesigns ? [{ id: 'back-to-designs', label: 'Back to designs', menu: 'file' as const, group: 'open', keywords: ['back', 'home', 'start', 'recent designs'], enabled: () => !ctx.returningToDesigns, run: ctx.onBackToDesigns }] : []),
       { id: 'save', label: 'Save', menu: 'file', group: 'save', shortcut: '⌘S', keywords: ['save'], run: ctx.onSave },
       { id: 'save-version', label: 'Save Version…', menu: 'file', group: 'save', keywords: ['version', 'snapshot', 'history'], enabled: () => !!store.getState().designId, run: ctx.onSaveVersion },
       { id: 'save-as-template', label: 'Save as Template', menu: 'file', group: 'save', keywords: ['template', 'save as'], run: ctx.onSaveAsTemplate },
+      { id: 'canvas-properties', label: 'Canvas Properties…', menu: 'file', group: 'document', keywords: ['canvas', 'properties', 'size', 'background'], run: ctx.onCanvasProperties },
+      { id: 'convert-mode', label: () => (store.getState().doc.mode === 'image' ? 'Edit as Video' : 'Convert to Image Mode'), menu: 'file', group: 'document', keywords: ['edit', 'convert', 'video', 'image', 'mode'], run: ctx.onConvertMode },
       { id: 'import-media', label: 'Import Media…', menu: 'file', group: 'io', keywords: ['import', 'media', 'upload'], run: ctx.onOpenMedia },
-      { id: 'export', label: 'Export…', menu: 'file', group: 'io', shortcut: '⌘E', keywords: ['export', 'download'], run: ctx.onExport },
-      { id: 'bulk-create', label: 'Bulk Create…', menu: 'file', group: 'io', keywords: ['bulk', 'csv', 'tsv', 'spreadsheet', 'variations'], enabled: () => !isVideoDoc(), run: ctx.onBulkCreate },
-      { id: 'export-postmill', label: () => (ctx.pdesignExporting ? 'Exporting .pdesign…' : 'Export .pdesign…'), menu: 'file', group: 'io', keywords: ['export', 'pdesign', 'design file', 'download'], enabled: () => !ctx.pdesignExporting, run: ctx.onExportPostmill },
       { id: 'import-design', label: 'Import Design File…', menu: 'file', group: 'io', keywords: ['import', 'pdesign', 'json', 'design file', 'open'], run: ctx.onImportDesign },
+      { id: 'export', label: 'Export…', menu: 'file', group: 'io', shortcut: '⌘E', keywords: ['export', 'download'], run: ctx.onExport },
+      { id: 'export-postmill', label: () => (ctx.pdesignExporting ? 'Exporting .pdesign…' : 'Export .pdesign…'), menu: 'file', group: 'io', keywords: ['export', 'pdesign', 'design file', 'download'], enabled: () => !ctx.pdesignExporting, run: ctx.onExportPostmill },
+      { id: 'bulk-create', label: 'Bulk Create…', menu: 'file', group: 'io', keywords: ['bulk', 'csv', 'tsv', 'spreadsheet', 'variations'], enabled: () => !isVideoDoc(), run: ctx.onBulkCreate },
       ...(ctx.onUseInPost ? [{ id: 'use-in-post', label: 'Use in Post', menu: 'file' as const, group: 'io', keywords: ['post', 'use'], run: ctx.onUseInPost }] : []),
       ...(ctx.onClose ? [{ id: 'close', label: 'Close', menu: 'file' as const, group: 'close', keywords: ['close', 'exit'], run: ctx.onClose }] : []),
 
@@ -397,21 +399,22 @@ export const useDesignerActions = (
       { id: 'copy', label: 'Copy', menu: 'edit', group: 'clip', shortcut: '⌘C', keywords: ['copy'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => store.getState().copySelection() },
       { id: 'paste', label: 'Paste', menu: 'edit', group: 'clip', shortcut: '⌘V', keywords: ['paste'], enabled: () => !isVideoDoc() && store.getState().clipboard.length > 0, run: () => store.getState().paste() },
       { id: 'duplicate', label: 'Duplicate', menu: 'edit', group: 'clip', shortcut: '⌘J', keywords: ['duplicate'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.duplicateElements(st.selectedIds); } },
-      { id: 'delete', label: 'Delete', menu: 'edit', group: 'clip', keywords: ['delete', 'remove'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); [...st.selectedIds].forEach((id) => st.removeElement(id)); } },
+      { id: 'delete', label: 'Delete', menu: 'edit', group: 'clip', keywords: ['delete', 'remove'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.removeElements([...st.selectedIds]); } },
+      { id: 'select-all-layers', label: 'Select All Layers', menu: 'edit', group: 'layers', shortcut: '⌥⌘A', keywords: ['select all', 'select all layers'], enabled: () => !isVideoDoc(), run: () => selectAllLayers(store) },
+      { id: 'select-deselect-layers', label: 'Deselect Layers', menu: 'edit', group: 'layers', keywords: ['deselect', 'deselect layers'], enabled: () => live().hasSelection, run: () => deselectAllLayers(store) },
+      { id: 'opt-format-only', label: 'Edit Format Only', menu: 'edit', group: 'options', keywords: ['format only', 'all formats'], checked: () => store.getState().editFormatOnly, run: () => { const st = store.getState(); st.setEditFormatOnly(!st.editFormatOnly); } },
+      { id: 'opt-brand', label: 'Brand Enforcement', menu: 'edit', group: 'options', keywords: ['brand'], checked: () => store.getState().brandEnforcement, run: () => { const st = store.getState(); st.setBrandEnforcement(!st.brandEnforcement); } },
       { id: 'fill', label: 'Fill…', menu: 'edit', group: 'pixels', shortcut: '⇧F5', keywords: ['fill', 'color', 'pattern'], enabled: () => ctx.canEditPixels(), run: () => ctx.onFill() },
       { id: 'stroke', label: 'Stroke…', menu: 'edit', group: 'pixels', keywords: ['stroke', 'outline', 'border'], enabled: () => ctx.canEditPixels(), run: () => ctx.onStroke() },
 
-      // ---------------- Select ----------------
-      // Photoshop's Select menu acts on the PIXEL selection; the two layer
-      // commands that used to sit in Edit move here as All/Deselect Layers.
+      // Select is reserved for detailed pixel-mask work. Layer-wide selection
+      // lives in Edit and the canvas context menu.
       // Pixel selection has no consumer in a video document (every pixel op is
       // image-only), so the whole group is gated off there.
       { id: 'select-all-pixels', label: 'All', menu: 'select', group: 'pixels', shortcut: '⌘A', keywords: ['select all', 'everything'], enabled: () => !isVideoDoc(), run: () => ctx.onSelectAll() },
       { id: 'select-deselect', label: 'Deselect', menu: 'select', group: 'pixels', shortcut: '⌘D', keywords: ['deselect', 'none'], enabled: () => !isVideoDoc() && !!store.getState().selection, run: () => store.getState().setSelection(null) },
       { id: 'select-reselect', label: 'Reselect', menu: 'select', group: 'pixels', shortcut: '⇧⌘D', keywords: ['reselect', 'restore'], enabled: () => !isVideoDoc() && !store.getState().selection && !!store.getState().lastSelection, run: () => { const st = store.getState(); if (st.lastSelection) st.setSelection(st.lastSelection); } },
       { id: 'select-inverse', label: 'Inverse', menu: 'select', group: 'pixels', shortcut: '⇧⌘I', keywords: ['inverse', 'invert selection'], enabled: () => !isVideoDoc() && !!store.getState().selection, run: () => ctx.onSelectInverse() },
-      { id: 'select-all-layers', label: 'All Layers', menu: 'select', group: 'layers', shortcut: '⌥⌘A', keywords: ['select all layers'], enabled: () => !isVideoDoc(), run: () => { const st = store.getState(); const out = st.doc.outputs[st.currentOutput] as DesignerOutput; if ('children' in out) st.setSelectedIds(pageChildren(out, st.currentPage).filter((c) => !c.hidden).map((c) => c.id)); } },
-      { id: 'select-deselect-layers', label: 'Deselect Layers', menu: 'select', group: 'layers', keywords: ['deselect layers'], enabled: () => live().hasSelection, run: () => store.getState().setSelectedIds([]) },
 
       // ---------------- Filter ----------------
       // Generated from the descriptor table so the menu and the implementations
@@ -478,6 +481,7 @@ export const useDesignerActions = (
       // that didn't exist.
       { id: 'view-grid', label: 'Grid', menu: 'view', group: 'overlay', keywords: ['grid'], checked: () => store.getState().showGrid, run: () => { const st = store.getState(); st.setShowGrid(!st.showGrid); } },
       { id: 'view-snap-grid', label: 'Snap to Grid', menu: 'view', group: 'overlay', keywords: ['snap', 'grid'], checked: () => store.getState().snapToGrid, run: () => { const st = store.getState(); st.setSnapToGrid(!st.snapToGrid); } },
+      { id: 'opt-snap', label: 'Snap to Guides', menu: 'view', group: 'overlay', keywords: ['snap', 'guides'], checked: () => store.getState().snapEnabled, run: ctx.onToggleSnap },
       { id: 'view-clear-guides', label: 'Clear Guides', menu: 'view', group: 'overlay', keywords: ['guides', 'clear'], run: () => store.getState().clearGuides() },
       { id: 'command-palette', label: 'Command Palette', menu: 'help', group: 'commands', shortcut: '⌘K', keywords: ['command', 'palette'], run: () => { if (typeof window !== 'undefined') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true })); } },
 
@@ -503,36 +507,24 @@ export const useDesignerActions = (
       { id: 'insert-sticker', label: 'Sticker…', menu: 'insert', keywords: ['sticker'], run: () => ctx.onInsertMedia('sticker') },
       { id: 'insert-vector', label: 'Vector…', menu: 'insert', keywords: ['vector', 'svg', 'illustration'], enabled: () => live().mode === 'image', run: () => ctx.onInsertMedia('vector') },
 
-      // ---------------- Format ----------------
-      { id: 'canvas-properties', label: 'Canvas Properties…', menu: 'file', submenuPath: ['Format'], group: 'canvas', keywords: ['canvas', 'properties', 'size', 'background'], run: ctx.onCanvasProperties },
-      // Distribute — align's missing half. Three or more, because the two
-      // outermost define the span and never move.
-      { id: 'distribute-h-centers', label: 'Horizontal Centers', menu: 'file', submenuPath: ['Format'], group: 'distribute', keywords: ['distribute', 'horizontal', 'spread'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('horizontal-centers') },
-      { id: 'distribute-v-centers', label: 'Vertical Centers', menu: 'file', submenuPath: ['Format'], group: 'distribute', keywords: ['distribute', 'vertical', 'spread'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('vertical-centers') },
-      { id: 'distribute-h-gaps', label: 'Horizontal Spacing', menu: 'file', submenuPath: ['Format'], group: 'distribute', keywords: ['distribute', 'spacing', 'gaps'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('horizontal-gaps') },
-      { id: 'distribute-v-gaps', label: 'Vertical Spacing', menu: 'file', submenuPath: ['Format'], group: 'distribute', keywords: ['distribute', 'spacing', 'gaps'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('vertical-gaps') },
-      { id: 'align-left', label: 'Left', menu: 'file', submenuPath: ['Format'], group: 'align', keywords: ['align left'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ x: f.x })) },
-      { id: 'align-center-h', label: 'Center', menu: 'file', submenuPath: ['Format'], group: 'align', keywords: ['align center'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ x: f.x + (f.width - el.width) / 2 })) },
-      { id: 'align-right', label: 'Right', menu: 'file', submenuPath: ['Format'], group: 'align', keywords: ['align right'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ x: f.x + f.width - el.width })) },
-      { id: 'align-top', label: 'Top', menu: 'file', submenuPath: ['Format'], group: 'align', keywords: ['align top'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ y: f.y })) },
-      { id: 'align-middle', label: 'Middle', menu: 'file', submenuPath: ['Format'], group: 'align', keywords: ['align middle'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ y: f.y + (f.height - el.height) / 2 })) },
-      { id: 'align-bottom', label: 'Bottom', menu: 'file', submenuPath: ['Format'], group: 'align', keywords: ['align bottom'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ y: f.y + f.height - el.height })) },
-      // ── Layer menu ────────────────────────────────────────────────────────
-      // Group / Ungroup / Lock live here rather than on Format, matching
-      // Photoshop and keeping one home per command (the ⌘K palette flattens
-      // submenus, so duplicates there read as ambiguous).
+      // ---------------- Layer / Arrange ----------------
+      // Three or more, because the two outermost define the span and never move.
+      { id: 'distribute-h-centers', label: 'Horizontal Centers', menu: 'layer', submenuPath: ['Arrange'], group: 'distribute', keywords: ['distribute', 'horizontal', 'spread'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('horizontal-centers') },
+      { id: 'distribute-v-centers', label: 'Vertical Centers', menu: 'layer', submenuPath: ['Arrange'], group: 'distribute', keywords: ['distribute', 'vertical', 'spread'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('vertical-centers') },
+      { id: 'distribute-h-gaps', label: 'Horizontal Spacing', menu: 'layer', submenuPath: ['Arrange'], group: 'distribute', keywords: ['distribute', 'spacing', 'gaps'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('horizontal-gaps') },
+      { id: 'distribute-v-gaps', label: 'Vertical Spacing', menu: 'layer', submenuPath: ['Arrange'], group: 'distribute', keywords: ['distribute', 'spacing', 'gaps'], enabled: () => !isVideoDoc() && store.getState().selectedIds.length >= 3, run: () => distributeSelected('vertical-gaps') },
+      { id: 'align-left', label: 'Left', menu: 'layer', submenuPath: ['Arrange'], group: 'align', keywords: ['align left'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ x: f.x })) },
+      { id: 'align-center-h', label: 'Center', menu: 'layer', submenuPath: ['Arrange'], group: 'align', keywords: ['align center'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ x: f.x + (f.width - el.width) / 2 })) },
+      { id: 'align-right', label: 'Right', menu: 'layer', submenuPath: ['Arrange'], group: 'align', keywords: ['align right'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ x: f.x + f.width - el.width })) },
+      { id: 'align-top', label: 'Top', menu: 'layer', submenuPath: ['Arrange'], group: 'align', keywords: ['align top'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ y: f.y })) },
+      { id: 'align-middle', label: 'Middle', menu: 'layer', submenuPath: ['Arrange'], group: 'align', keywords: ['align middle'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ y: f.y + (f.height - el.height) / 2 })) },
+      { id: 'align-bottom', label: 'Bottom', menu: 'layer', submenuPath: ['Arrange'], group: 'align', keywords: ['align bottom'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => alignSelected((el, f) => ({ y: f.y + f.height - el.height })) },
       ...layerActions(store, live, ctx.onPathfinderFailure),
 
-      { id: 'bring-front', label: 'Bring to Front', menu: 'file', submenuPath: ['Format'], group: 'arrange', keywords: ['front', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'front'); } },
-      { id: 'bring-forward', label: 'Bring Forward', menu: 'file', submenuPath: ['Format'], group: 'arrange', keywords: ['forward', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'forward'); } },
-      { id: 'send-backward', label: 'Send Backward', menu: 'file', submenuPath: ['Format'], group: 'arrange', keywords: ['backward', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'backward'); } },
-      { id: 'send-back', label: 'Send to Back', menu: 'file', submenuPath: ['Format'], group: 'arrange', keywords: ['back', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'back'); } },
-      { id: 'convert-mode', label: () => (store.getState().doc.mode === 'image' ? 'Edit as Video' : 'Convert to Image Mode'), menu: 'file', submenuPath: ['Format'], group: 'mode', keywords: ['edit', 'convert', 'video', 'image', 'mode'], run: ctx.onConvertMode },
-
-      // ---------------- Options ----------------
-      { id: 'opt-snap', label: 'Snap to Guides', menu: 'file', submenuPath: ['Options'], group: 'overlay', keywords: ['snap', 'guides'], checked: () => store.getState().snapEnabled, run: ctx.onToggleSnap },
-      { id: 'opt-format-only', label: 'Edit Format Only', menu: 'file', submenuPath: ['Options'], group: 'edit', keywords: ['format only', 'all formats'], checked: () => store.getState().editFormatOnly, run: () => { const st = store.getState(); st.setEditFormatOnly(!st.editFormatOnly); } },
-      { id: 'opt-brand', label: 'Brand Enforcement', menu: 'file', submenuPath: ['Options'], group: 'edit', keywords: ['brand'], checked: () => store.getState().brandEnforcement, run: () => { const st = store.getState(); st.setBrandEnforcement(!st.brandEnforcement); } },
+      { id: 'bring-front', label: 'Bring to Front', menu: 'layer', submenuPath: ['Arrange'], group: 'arrange', keywords: ['front', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'front'); } },
+      { id: 'bring-forward', label: 'Bring Forward', menu: 'layer', submenuPath: ['Arrange'], group: 'arrange', keywords: ['forward', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'forward'); } },
+      { id: 'send-backward', label: 'Send Backward', menu: 'layer', submenuPath: ['Arrange'], group: 'arrange', keywords: ['backward', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'backward'); } },
+      { id: 'send-back', label: 'Send to Back', menu: 'layer', submenuPath: ['Arrange'], group: 'arrange', keywords: ['back', 'order'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.reorder(st.selectedIds, 'back'); } },
 
       // ---------------- Tools ----------------
       { id: 'ai-generate', label: 'Generate Image…', menu: 'tools', group: 'gen', keywords: ['ai', 'generate', 'image'], enabled: () => mediaOp('image'), run: ctx.onAiGenerate },
@@ -547,13 +539,6 @@ export const useDesignerActions = (
       // The one vector operation that cannot happen in the browser: glyph
       // contours come from the font file, which only the server has.
       { id: 'text-to-outlines', label: 'Convert Text to Outlines', menu: 'tools', group: 'vector', keywords: ['outline', 'vector', 'text', 'convert', 'curves'], enabled: () => live().singleTextSelected, run: ctx.onTextToOutlines },
-      { id: 'ai-remove-bg', label: 'Remove Background', menu: 'tools', group: 'ai', keywords: ['ai', 'background', 'remove'], enabled: () => mediaOp('bg-remove') && live().singleImageSelected, run: ctx.onAiRemoveBg },
-      { id: 'ai-upscale-2x', label: '2×', menu: 'tools', submenu: 'Upscale', group: 'ai', keywords: ['ai', 'upscale'], enabled: () => mediaOp('upscale') && live().singleImageSelected, run: () => ctx.onAiUpscale(2) },
-      { id: 'ai-upscale-4x', label: '4×', menu: 'tools', submenu: 'Upscale', group: 'ai', keywords: ['ai', 'upscale'], enabled: () => mediaOp('upscale') && live().singleImageSelected, run: () => ctx.onAiUpscale(4) },
-      { id: 'ai-inpaint', label: 'Inpaint…', menu: 'tools', group: 'ai', keywords: ['ai', 'inpaint'], enabled: () => mediaOp('inpaint') && live().singleImageSelected, run: ctx.onAiInpaint },
-      { id: 'ai-outpaint', label: 'Expand Image (AI)…', menu: 'tools', group: 'ai', keywords: ['ai', 'outpaint', 'expand', 'extend', 'canvas'], enabled: () => mediaOp('outpaint') && live().singleImageSelected, run: ctx.onAiOutpaint },
-      { id: 'ai-detect-subject', label: 'Auto-detect Subject', menu: 'tools', group: 'ai2', keywords: ['ai', 'subject', 'focal'], enabled: () => ctx.aiActive && live().singleImageSelected, run: ctx.onAiDetectSubject },
-      { id: 'replace-image', label: 'Replace Image…', menu: 'tools', group: 'ai2', keywords: ['replace', 'image'], enabled: () => live().singleImageSelected, run: ctx.onOpenMedia },
 
       // ---------------- Workspace ----------------
       { id: 'win-layers', label: 'Layers', menu: 'tools', submenu: 'Workspace', group: 'workspace', keywords: ['layers', 'panel'], run: () => ctx.onTogglePanel('layers') },
