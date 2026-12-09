@@ -4745,6 +4745,7 @@
   "designer_duplicate_independent": "Дублировать независимо",
   "designer_frozen_label": "Заморожен",
   "designer_format_limit": "Достигнут лимит форматов",
+  "designer_needs_a_check": "Требует проверки",
   "designer_pages_hint": "Управление страницами в этом формате",
   "designer_carousel_hint": "Упорядочивание слайдов; вставка или удаление в любом месте",
   "designer_general_mode_no_rules": "Общий режим — Нет правил бренда",

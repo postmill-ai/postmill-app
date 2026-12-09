@@ -1030,6 +1030,7 @@ export class DesignService {
       designIds?: string[];
       templateIds?: string[];
       forceSourceThumbnails?: boolean;
+      includeSystemTemplates?: boolean;
     } = {}
   ) {
     const targeted = opts.designIds !== undefined || opts.templateIds !== undefined;
@@ -1061,7 +1062,8 @@ export class DesignService {
       ),
       this._designRepository.findTemplatesForPreviewRegen(
         orgId,
-        targeted ? opts.templateIds ?? [] : undefined
+        targeted ? opts.templateIds ?? [] : undefined,
+        opts.includeSystemTemplates ?? false
       ),
     ]);
 

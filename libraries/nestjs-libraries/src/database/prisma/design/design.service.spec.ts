@@ -1448,7 +1448,7 @@ describe('DesignService', () => {
       });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-design']);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-template']);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-template'], false);
       expect(videoThumbnailService.repairThumbnails).toHaveBeenCalledWith('org-1', ['video-1', 'video-2']);
       expect(videoThumbnailService.backfillOrgThumbnails).not.toHaveBeenCalled();
       expect(fileService.backfillDesignMetadata).not.toHaveBeenCalled();
@@ -1464,8 +1464,27 @@ describe('DesignService', () => {
       await service.regenPreviews('org-1', { designIds: ['only-design'] });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', ['only-design']);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', []);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', [], false);
       expect(previewService.renderPreviewBuffer).not.toHaveBeenCalled();
+    });
+
+    it('leaves a system template untouched in an ordinary targeted run', async () => {
+      repository.findDesignsForPreviewRegen.mockResolvedValue([]);
+      repository.findTemplatesForPreviewRegen.mockResolvedValue([]);
+
+      const result = await service.regenPreviews('org-1', { templateIds: ['system-template'] });
+
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith(
+        'org-1',
+        ['system-template'],
+        false
+      );
+      expect(previewService.renderPreviewBuffer).not.toHaveBeenCalled();
+      expect(previewService.uploadPreview).not.toHaveBeenCalled();
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+      expect(repository.setTemplateThumbnail).not.toHaveBeenCalled();
+      expect(fileService.softDelete).not.toHaveBeenCalled();
+      expect(result.templates).toEqual({ scanned: 0, regenerated: 0, skipped: 0, failed: 0 });
     });
 
     it('cleans a newly uploaded preview when linking it fails', async () => {

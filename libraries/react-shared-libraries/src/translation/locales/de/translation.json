@@ -4743,6 +4743,7 @@
   "designer_duplicate_independent": "Unabhängig duplizieren",
   "designer_frozen_label": "Fixiert",
   "designer_format_limit": "Formatlimit erreicht",
+  "designer_needs_a_check": "Prüfung erforderlich",
   "designer_pages_hint": "Seiten in diesem Format verwalten",
   "designer_carousel_hint": "Folien anordnen; an beliebiger Position einfügen oder löschen",
   "designer_general_mode_no_rules": "Allgemeiner Modus — Keine Markenregeln",
