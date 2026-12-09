@@ -12,6 +12,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { projectTextOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import { resolveTextEditTarget } from './symbol-edit';
 import { fittedFontSize } from './measure-text';
 import { boundedFontSize, fontSizeShortcutDelta } from './text-shortcuts';
@@ -811,6 +812,13 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
   const top = element.y * scale + stageRect.y;
   const width = element.width * scale;
   const minHeight = Math.max(element.height * scale, 20);
+  // Vertical Type keeps the horizontal source string editable — the committed
+  // text stays the source — but the editor mirrors what the renderers draw:
+  // upright glyphs stacked in vertical-rl columns, measured at the projected
+  // (grapheme-per-line) fit so an auto-fit layer matches the canvas size.
+  // Curved/on-path layers keep their own geometry and edit horizontally.
+  const vertical =
+    element.textOrientation === 'vertical' && !element.textPath && !(element.curve || 0);
 
   return (
     <>
@@ -851,12 +859,15 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
           // box is positioned at — otherwise the glyphs jump on blur.
           transform: element.textScaleX ? `scaleX(${element.textScaleX})` : undefined,
           transformOrigin: 'left top',
+          writingMode: vertical ? 'vertical-rl' : undefined,
+          textOrientation: vertical ? 'upright' : undefined,
           width: `${Math.max(width, 20) / (element.textScaleX || 1)}px`,
           minHeight: `${minHeight}px`,
           fontFamily: element.fontFamily || 'Arial',
           // The canvas paints flat text at the FITTED size (shrink-to-fit), so the
           // overlay must match it or the string reflows the moment editing ends.
-          fontSize: `${fittedFontSize(element) * scale}px`,
+          // Vertical layers fit the projected grapheme lines, not the source.
+          fontSize: `${fittedFontSize(vertical ? projectTextOrientation(element) : element) * scale}px`,
           fontWeight: element.fontWeight ?? 400,
           fontStyle: element.fontStyle === 'italic' ? 'italic' : 'normal',
           color: element.fill || '#000000',

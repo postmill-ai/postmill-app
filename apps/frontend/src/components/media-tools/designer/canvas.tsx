@@ -994,15 +994,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         const fontSize = Number(opts.fontSize ?? 32);
         const created = addText(
           store as never,
-          { fontSize, ...(effectiveTool === 'type-vertical' ? {} : {}) },
-          { at: { x: Math.round(pos.x), y: Math.round(pos.y) } }
+          { fontSize },
+          {
+            at: { x: Math.round(pos.x), y: Math.round(pos.y) },
+            orientation: effectiveTool === 'type-vertical' ? 'vertical' : 'horizontal',
+          }
         );
         if (created && !isVideo) {
           store.getState().setSelectedIds([created]);
-          store.getState().updateElement(created, {
-            align: 'left',
-            ...(effectiveTool === 'type-vertical' ? { verticalAlign: 'top' as const } : {}),
-          });
+          store.getState().updateElement(created, { align: 'left' });
           setEditingTextId(created);
         }
         store.getState().setActiveTool('move');
@@ -2930,6 +2930,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           locked: false,
           hidden: false,
           text: clip.text || '',
+          textOrientation: clip.textOrientation,
           fontFamily: clip.fontFamily,
           fontSize: clip.fontSize,
           fontWeight: clip.fontWeight,
