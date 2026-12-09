@@ -54,6 +54,8 @@
   "you_have_to_add_x_or_linkedin_or_threads": "Şunlardan birini eklemelisiniz: X veya LinkedIn veya Threads",
   "go_to_the_calendar_to_add_channels": "Kanalları eklemek için takvime gidin",
   "channels": "Kanallar",
+  "selected_channels_count_one": "{{count}} kanal",
+  "selected_channels_count_other": "{{count}} kanal",
   "activate": "Aktifleştir",
   "this_channel_needs_to_be_refreshed": "Bu kanalın yenilenmesi gerekiyor,",
   "click_here_to_refresh": "yenilemek için buraya tıklayın",

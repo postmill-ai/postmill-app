@@ -55,6 +55,8 @@
   "you_have_to_add_x_or_linkedin_or_threads": "You have to add: X or LinkedIn or Threads",
   "go_to_the_calendar_to_add_channels": "Go to the calendar to add channels",
   "channels": "Channels",
+  "selected_channels_count_one": "{{count}} channel",
+  "selected_channels_count_other": "{{count}} channels",
   "activate": "Activate",
   "this_channel_needs_to_be_refreshed": "This channel needs to be refreshed,",
   "click_here_to_refresh": "click here to refresh",

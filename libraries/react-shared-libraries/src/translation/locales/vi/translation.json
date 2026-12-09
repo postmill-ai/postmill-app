@@ -54,6 +54,7 @@
   "you_have_to_add_x_or_linkedin_or_threads": "Bạn cần thêm: X hoặc LinkedIn hoặc Threads",
   "go_to_the_calendar_to_add_channels": "Đi tới lịch để thêm kênh",
   "channels": "Kênh",
+  "selected_channels_count_other": "{{count}} kênh",
   "activate": "Kích hoạt",
   "this_channel_needs_to_be_refreshed": "Kênh này cần được làm mới,",
   "click_here_to_refresh": "bấm vào đây để làm mới",

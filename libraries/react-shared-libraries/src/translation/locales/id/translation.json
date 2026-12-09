@@ -55,6 +55,7 @@
   "you_have_to_add_x_or_linkedin_or_threads": "Anda harus menambahkan: X, LinkedIn, atau Threads",
   "go_to_the_calendar_to_add_channels": "Buka kalender untuk menambahkan kanal",
   "channels": "Kanal",
+  "selected_channels_count_other": "{{count}} saluran",
   "activate": "Aktifkan",
   "this_channel_needs_to_be_refreshed": "Kanal ini perlu disegarkan,",
   "click_here_to_refresh": "klik di sini untuk menyegarkan",

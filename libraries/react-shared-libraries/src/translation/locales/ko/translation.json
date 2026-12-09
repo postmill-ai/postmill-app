@@ -54,6 +54,7 @@
   "you_have_to_add_x_or_linkedin_or_threads": "X 또는 LinkedIn 또는 Threads를 추가해야 합니다",
   "go_to_the_calendar_to_add_channels": "채널을 추가하려면 캘린더로 이동하세요",
   "channels": "채널",
+  "selected_channels_count_other": "{{count}}개 채널",
   "activate": "활성화",
   "this_channel_needs_to_be_refreshed": "이 채널을 새로 고침해야 합니다.",
   "click_here_to_refresh": "여기를 클릭하여 새로 고침",

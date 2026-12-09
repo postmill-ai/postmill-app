@@ -55,6 +55,8 @@
   "you_have_to_add_x_or_linkedin_or_threads": "Je moet toevoegen: X, LinkedIn of Threads",
   "go_to_the_calendar_to_add_channels": "Ga naar de kalender om kanalen toe te voegen",
   "channels": "Kanalen",
+  "selected_channels_count_one": "{{count}} kanaal",
+  "selected_channels_count_other": "{{count}} kanalen",
   "activate": "Activeren",
   "this_channel_needs_to_be_refreshed": "Dit kanaal moet worden vernieuwd,",
   "click_here_to_refresh": "klik hier om te vernieuwen",
