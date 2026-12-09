@@ -50,9 +50,12 @@ against the production DB at boot, so every schema change must be backward-compa
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 
 Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP COLUMN`,
-`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`. Exit codes: `1` = findings
-and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input
-(upstream diff failed).
+`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`. The ADD COLUMN rule is
+evaluated per clause, not per statement: Prisma folds many changes into one `ALTER TABLE`, so
+a nullable `ADD COLUMN` is safe even when the same statement has an `ALTER COLUMN ... DROP NOT
+NULL` / `SET NOT NULL`, and commas inside type parentheses (`DECIMAL(10,2)`) or string
+defaults do not split a clause. Exit codes: `1` = findings and no override; `0` = clean or
+`ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input (upstream diff failed).
 
 ## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `test`)
 
