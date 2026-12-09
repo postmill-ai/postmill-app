@@ -41,8 +41,23 @@ describe('BestTimeTab', () => {
 
   it('renders the empty state when there is no heatmap', () => {
     mockUseBestTime.mockReturnValue({ data: { heatmap: [] }, isLoading: false, DAY_LABELS, HOUR_LABELS });
-    render(<BestTimeTab />);
+    const onContentStatus = vi.fn();
+    render(<BestTimeTab onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No data available yet/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
+  });
+
+  it('reports a settled request error', () => {
+    const onContentStatus = vi.fn();
+    mockUseBestTime.mockReturnValue({
+      data: undefined,
+      error: new Error('boom'),
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab onContentStatus={onContentStatus} />);
+    expect(onContentStatus).toHaveBeenCalledWith('error');
   });
 
   it('renders the heatmap grid across the full engagement colour range', () => {
@@ -57,10 +72,12 @@ describe('BestTimeTab', () => {
     mockUseBestTime.mockReturnValue({ data: { heatmap }, isLoading: false, DAY_LABELS, HOUR_LABELS });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      render(<BestTimeTab integrations={['i1']} />);
+      const onContentStatus = vi.fn();
+      render(<BestTimeTab integrations={['i1']} onContentStatus={onContentStatus} />);
 
       expect(mockUseBestTime).toHaveBeenCalledWith(['i1'], undefined);
       expect(screen.getByText(/Best Time to Post/i)).toBeTruthy();
+      expect(onContentStatus).toHaveBeenCalledWith('content');
       expect(consoleError.mock.calls.flat().join(' ')).not.toContain('unique "key" prop');
     } finally {
       consoleError.mockRestore();
