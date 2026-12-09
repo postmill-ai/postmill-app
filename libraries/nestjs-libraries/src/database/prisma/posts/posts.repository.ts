@@ -1134,12 +1134,16 @@ export class PostsRepository {
   async getPostsCountsByDates(
     orgId: string,
     times: number[],
-    date: dayjs.Dayjs
+    date: dayjs.Dayjs,
+    integrationIds?: string[]
   ) {
     const dates = await this._post.model.post.findMany({
       where: {
         deletedAt: null,
         organizationId: orgId,
+        ...(integrationIds
+          ? { integrationId: { in: integrationIds } }
+          : {}),
         publishDate: {
           in: times.map((time) => {
             return date.clone().add(time, 'minutes').toDate();
@@ -1160,6 +1164,35 @@ export class PostsRepository {
               .diff(date.clone().startOf('day'), 'minutes') == time
           );
         })
+    );
+  }
+
+  async getAvailablePostingDates(
+    orgId: string,
+    candidates: Date[],
+    integrationIds?: string[]
+  ) {
+    if (!candidates.length) return [];
+
+    const dates = await this._post.model.post.findMany({
+      where: {
+        deletedAt: null,
+        organizationId: orgId,
+        ...(integrationIds
+          ? { integrationId: { in: integrationIds } }
+          : {}),
+        publishDate: { in: candidates },
+      },
+      select: { publishDate: true },
+    });
+    const occupied = new Set(
+      dates.map(({ publishDate }) => publishDate.getTime())
+    );
+
+    return candidates.filter(
+      (candidate) =>
+        dayjs.utc(candidate).isAfter(dayjs.utc()) &&
+        !occupied.has(candidate.getTime())
     );
   }
 

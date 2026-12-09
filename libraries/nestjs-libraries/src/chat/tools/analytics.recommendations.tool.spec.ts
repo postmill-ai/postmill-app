@@ -51,6 +51,41 @@ describe('AnalyticsRecommendationsTool', () => {
     expect(res.recommendations[0].type).toBe('best_time');
   });
 
+  it('returns a thin best-time recommendation with nullable day/hour', async () => {
+    analyticsService.getRecommendations.mockResolvedValueOnce({
+      recommendations: [
+        {
+          type: 'best_time',
+          title: 'Best time to post',
+          description: 'Publish more posts to get a reliable best-time recommendation.',
+          action: 'View analytics',
+          link: '/analytics/v2?tab=insights',
+          priority: 2,
+          bestTime: {
+            day: null,
+            hour: null,
+            tz: 'Asia/Manila',
+            sampleSize: 22,
+          },
+        },
+      ],
+    });
+
+    const res = await executeTool(tool, {
+      inputData: { tz: 'Asia/Manila' },
+      organization: makeOrganization(),
+      user: makeUser(),
+      access: { mode: 'user' },
+    });
+
+    expect(res.recommendations[0].bestTime).toEqual({
+      day: null,
+      hour: null,
+      tz: 'Asia/Manila',
+      sampleSize: 22,
+    });
+  });
+
   it('passes an explicit timezone', async () => {
     await executeTool(tool, {
       inputData: { tz: 'Asia/Shanghai' },

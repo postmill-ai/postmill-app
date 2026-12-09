@@ -203,7 +203,12 @@ Invariants:
 
 ## Brand Kits and Knowledge
 
-- `AIBrandProfile` is the only Brand Kit store. `BrandsService` and `brands/brand-kit.ts`
+- `AIBrandProfile` is the Brand Kit store. Named reusable hashtag sets live separately in
+  `BrandHashtagSet` and are managed through `/brands/:id/hashtag-sets`. Reads use `brands:read`,
+  create/update use `brands:update`, and delete uses `brands:delete`; set creation uses the at-cap-safe
+  brand Update billing action. Names are unique per brand, with at most 100 sets per brand. Every
+  read/write is scoped by both organization and brand; deleting a brand cascades to its sets.
+  `BrandsService` and `brands/brand-kit.ts`
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve
   explicit ids strictly by organization. Palette and logo entries may carry optional semantic roles
   (`primary`/`accent`/`background`/`text` and `main`/`icon`/`dark`) inside their existing JSON columns.
@@ -229,7 +234,8 @@ Invariants:
   posts with that `Post.brandId` and skip unowned media. Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
-  chunks; template associations use `SetNull`. `GET /media/design-templates?scope=org` excludes
+  chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
+  same org-scoped summary query with soft-deleted templates excluded. `GET /media/design-templates?scope=org` excludes
   system templates from both results and count while retaining brand-first SQL ordering. Designer gallery
   query/sort/folder/category parameters use the same scoped list/count predicates; recent ordering joins only
   the current user and organization through `DesignerRecentOpen`, never shared template rows. Brand Studio

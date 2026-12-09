@@ -36,6 +36,7 @@ import { bakeElementTransform, buildResizePatch } from './transform-resize';
 import { useGeometryNonce } from './use-geometry-nonce';
 import { runGestureCommit } from './gesture-lifecycle';
 import { getTool, resolveToolShortcut } from './tools';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { rectFromDrag, rectFromTap, isMeaningfulDraw, buildShapeElement, buildShapeClip } from './tool-draw';
 import { addText } from './add-text';
 import { CropOverlay } from './crop-overlay';
@@ -112,6 +113,7 @@ import {
 import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
+import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
 /**
  * How much of the viewport a fitted artboard fills, leaving the rest as margin.
@@ -183,6 +185,8 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  onMobileSheetDismiss?: () => void;
+  dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
   onInsertMedia?: InsertDesignerMedia;
   sendImageAwareness?: (
@@ -213,6 +217,8 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  onMobileSheetDismiss,
+  dockedWorkspaceOpen = false,
   onAddImage,
   onInsertMedia,
   sendImageAwareness,
@@ -994,15 +1000,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         const fontSize = Number(opts.fontSize ?? 32);
         const created = addText(
           store as never,
-          { fontSize, ...(effectiveTool === 'type-vertical' ? {} : {}) },
-          { at: { x: Math.round(pos.x), y: Math.round(pos.y) } }
+          { fontSize },
+          {
+            at: { x: Math.round(pos.x), y: Math.round(pos.y) },
+            orientation: effectiveTool === 'type-vertical' ? 'vertical' : 'horizontal',
+          }
         );
         if (created && !isVideo) {
           store.getState().setSelectedIds([created]);
-          store.getState().updateElement(created, {
-            align: 'left',
-            ...(effectiveTool === 'type-vertical' ? { verticalAlign: 'top' as const } : {}),
-          });
+          store.getState().updateElement(created, { align: 'left' });
           setEditingTextId(created);
         }
         store.getState().setActiveTool('move');
@@ -1749,13 +1755,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
 
   // Refit the canvas when the viewport changes (window/browser resize, device
   // tilt/orientation) — rescales to fit and re-centers in the gray area, which
-  // reads better than a same-zoom recenter on big aspect changes. Only fires on
-  // a genuine stage-size change (side panels are absolute overlays, so toggling
-  // them doesn't trigger this). The first measurement is owned by the
-  // fit-on-doc-size effect above, so skip it here.
+  // reads better than a same-zoom recenter on big aspect changes. Compare the
+  // width the canvas would have WITHOUT the docked panel, so opening or
+  // closing the panel keeps the user's zoom and pan and only a genuine resize
+  // re-fits. The first measurement is owned by the fit-on-doc-size effect
+  // above, so skip it here. The docked state stays in a ref (synced on render,
+  // kept out of the deps) so this still fires only on measured-size changes.
+  const dockedWorkspaceOpenRef = useRef(dockedWorkspaceOpen);
+  dockedWorkspaceOpenRef.current = dockedWorkspaceOpen;
   const lastStageSize = useRef({ width: 0, height: 0 });
   useEffect(() => {
-    const width = stageSize.width;
+    const width = stageSize.width + (dockedWorkspaceOpenRef.current ? DOCKED_WORKSPACE_WIDTH : 0);
     const height = stageSize.height;
     const prev = lastStageSize.current;
     lastStageSize.current = { width, height };
@@ -1985,7 +1995,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             target: replacement.target,
             item: stock.item,
           })
-            .then((replaced) => {
+            .then(async (replaced) => {
+              if (replaced && stock.item.fileId) {
+                await recordFileUsage(fetch, stock.item.fileId, 'replace');
+              }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
@@ -2038,9 +2051,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       if (replacementTarget) {
         setUploadingFile(true);
         void uploadDroppedImage(fetch, file)
-          .then((item) => replaceUploadedImageAtDropTarget({
-            fetch, store, target: replacementTarget.target, item,
-          }))
+          .then(async (item) => {
+            const replaced = await replaceUploadedImageAtDropTarget({
+              fetch, store, target: replacementTarget.target, item,
+            });
+            if (replaced && item.fileId) {
+              await recordFileUsage(fetch, item.fileId, 'replace');
+            }
+            return replaced;
+          })
           .then((replaced) => {
             if (!replaced) {
               toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
@@ -2128,6 +2147,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               fitMode: 'cover',
               focalPoint: { x: 0.5, y: 0.5 },
             });
+            void recordFileUsage(fetch, data.id, 'insert');
             setUploadingFile(false);
           };
           img.onerror = () => {
@@ -2152,11 +2172,22 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // fold — matching the server, where drawBackground composites it over the base.
   const bgTexture = bg?.texture ? textureFillProps(bg.texture) : null;
 
+  const dismissMobileSheet = (event: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
+    if (!mobileSheetOpen || !onMobileSheetDismiss) return false;
+    if (event.type === 'mousedown' && (event as React.MouseEvent<HTMLDivElement>).button !== 0) return false;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.konva-stage')) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    onMobileSheetDismiss();
+    return true;
+  };
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       ref={containerRef}
-      className={`flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container ${mobileSheetOpen ? 'mobile:min-h-0' : 'mobile:min-h-[24dvh]'}`}
+      className="flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container mobile:min-h-0"
       // Space-to-pan always wins over the tool's own cursor, so the transient
       // Hand reads correctly no matter which tool is selected.
       style={{
@@ -2173,7 +2204,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       role="application"
       aria-label={t('design_canvas', 'Design canvas')}
       onKeyDown={handleKeyDown}
-      onTouchStartCapture={handlePinchStart}
+      onMouseDownCapture={dismissMobileSheet}
+      onTouchStartCapture={(event) => {
+        if (!dismissMobileSheet(event)) handlePinchStart(event);
+      }}
       onTouchMoveCapture={handlePinchMove}
       onTouchEndCapture={handlePinchEnd}
       onTouchCancelCapture={handlePinchEnd}
@@ -2930,6 +2964,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           locked: false,
           hidden: false,
           text: clip.text || '',
+          textOrientation: clip.textOrientation,
           fontFamily: clip.fontFamily,
           fontSize: clip.fontSize,
           fontWeight: clip.fontWeight,

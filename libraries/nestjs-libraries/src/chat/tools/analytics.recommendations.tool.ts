@@ -43,8 +43,8 @@ export class AnalyticsRecommendationsTool implements AgentToolInterface {
             priority: z.number(),
             bestTime: z
               .object({
-                day: z.number(),
-                hour: z.number(),
+                day: z.number().nullable(),
+                hour: z.number().nullable(),
                 tz: z.string(),
                 sampleSize: z.number(),
               })
