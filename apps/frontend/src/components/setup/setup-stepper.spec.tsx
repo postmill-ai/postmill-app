@@ -51,6 +51,22 @@ describe('SetupStepper', () => {
     expect(active).not.toBeNull();
   });
 
+  it('renders skipped state when a step is also marked completed', () => {
+    render(
+      <SetupStepper
+        steps={steps}
+        currentStep={1}
+        completedSteps={new Set([0])}
+        skippedSteps={new Set([0])}
+        onStepClick={vi.fn()}
+      />
+    );
+
+    const skipped = screen.getAllByRole('button')[0];
+    expect(skipped.className).toContain('text-newTableText');
+    expect(skipped.querySelector('svg')).toBeNull();
+  });
+
   it('calls onStepClick only for completed/visited steps', () => {
     const onClick = vi.fn();
     render(
