@@ -62,6 +62,8 @@ import {
 import { HistoryIcon, VersionsIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import { useMediaPicker } from '../use-media-picker';
 import { StartDialog } from './start-dialog';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
@@ -276,6 +278,24 @@ const DesignerContent: FC<
       !designId &&
       !(width && height)
   );
+  const [startReview, setStartReview] = useState(false);
+  const closeStartAfterReview = useRef(false);
+  const prepareDesignerTourReplay = useCallback(() => {
+    closeStartAfterReview.current = !showStart;
+    setStartReview(true);
+    setShowStart(true);
+  }, [showStart]);
+  const closeDesignerTourReplay = useCallback(() => {
+    if (closeStartAfterReview.current) setShowStart(false);
+    closeStartAfterReview.current = false;
+    setStartReview(false);
+  }, []);
+  useGuidedTourRegistration({
+    definition: DESIGNER_START_TOUR,
+    enabled: showStart && !startReview,
+    prepareReplay: prepareDesignerTourReplay,
+    onReplayClose: closeDesignerTourReplay,
+  });
   const [designLoadError, setDesignLoadError] = useState(false);
   const aiActive = useAiActive();
   // Per-operation media-tool availability gates the AI generation actions (remove-bg,
@@ -2049,7 +2069,10 @@ const DesignerContent: FC<
           onImportSuccess={syncDesignLocation}
           onBulkCreate={openBulkCreate}
           initialBatchId={initialBatchId}
-          onDone={() => setShowStart(false)}
+          onDone={() => {
+            setStartReview(false);
+            setShowStart(false);
+          }}
         />
       )}
       {mediaPicker.element}
