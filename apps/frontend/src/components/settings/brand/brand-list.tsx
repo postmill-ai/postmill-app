@@ -7,6 +7,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import { createBrand } from '@postmill-ai/frontend/components/settings/brand/create-brand';
 import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -33,11 +34,9 @@ export const BrandList = () => {
       toaster.show(t('brand_name_missing', 'Name is required'), 'warning');
       return;
     }
-    const res = await fetch('/brands', {
-      method: 'POST',
-      body: JSON.stringify({ name: newName.trim() }),
-    });
-    if (!res.ok) {
+    try {
+      await createBrand(fetch, { name: newName.trim() }, t('brand_create_failed', 'Failed to create brand'));
+    } catch {
       toaster.show(t('brand_create_failed', 'Failed to create brand'), 'warning');
       return;
     }

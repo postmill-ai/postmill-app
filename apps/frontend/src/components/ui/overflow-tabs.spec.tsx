@@ -79,6 +79,62 @@ describe('OverflowTabs', () => {
     expect(screen.queryByRole('button', { name: 'More tabs' })).toBeNull();
   });
 
+  it('keeps viewport-based folding as the default for existing callers', () => {
+    const { container } = render(
+      <OverflowTabs items={items(7)} activeKey="k0" ariaLabel="More tabs" />
+    );
+
+    expect(container.firstElementChild?.className).not.toContain('@container');
+    expect(document.querySelector('[data-overflow-slot="desktop-only"]')?.className)
+      .toContain('mobile:hidden');
+    expect(screen.getByRole('button', { name: 'More tabs' }).parentElement?.parentElement?.className)
+      .toContain('mobile:flex');
+  });
+
+  it('folds against its own container when container-aware', () => {
+    const { container } = render(
+      <OverflowTabs items={items(7)} activeKey="k0" containerAware ariaLabel="More tabs" />
+    );
+
+    expect(container.firstElementChild?.className).toContain('@container');
+    expect(document.querySelector('[data-overflow-slot="desktop-only"]')?.className)
+      .toContain('@max-[1025px]:hidden');
+    expect(screen.getByRole('button', { name: 'More tabs' }).parentElement?.parentElement?.className)
+      .toContain('@max-[1025px]:flex');
+  });
+
+  it('passes container-aware hiding through custom item slot props', () => {
+    render(
+      <OverflowTabs
+        items={items(7)}
+        activeKey="k0"
+        containerAware
+        ariaLabel="More tabs"
+        renderItem={(item, { hiddenOnOverflow, slotProps }) => (
+          <button {...slotProps}>
+            {item.label}:{String(hiddenOnOverflow)}
+          </button>
+        )}
+      />
+    );
+
+    const tail = document.querySelector('[data-overflow-slot="desktop-only"]');
+    expect(tail?.className).toContain('@max-[1025px]:hidden');
+    expect(tail?.textContent).toContain('true');
+  });
+
+  it('can wrap pills without a forced minimum row width or horizontal scrolling', () => {
+    render(
+      <OverflowTabs items={items(6)} activeKey="k0" variant="pill" wrap ariaLabel="More tabs" />
+    );
+
+    const track = screen.getByRole('tablist');
+    expect(track.className).toContain('overflow-visible');
+    expect(track.firstElementChild?.className).toContain('flex-wrap');
+    expect(track.firstElementChild?.className).toContain('min-w-0');
+    expect(track.firstElementChild?.className).not.toContain('min-w-max');
+  });
+
   it('keeps the desktop order stable when the active item is pulled forward', () => {
     // Reordering the DOM by activeness would visibly reshuffle desktop tabs.
     render(<OverflowTabs items={items(7)} activeKey="k6" ariaLabel="More tabs" />);
@@ -252,6 +308,48 @@ describe('OverflowTabs', () => {
     const menu = screen.getByRole('menu');
     expect(within(menu).getByText('AI Media')).toBeTruthy();
     expect(within(menu).getByText('Content Pack')).toBeTruthy();
+  });
+
+  it('applies rich labels and accessible names to inline and overflow navigation', () => {
+    const richItems: OverflowTabItem[] = [
+      {
+        key: 'first',
+        label: <span>First destination</span>,
+        ariaLabel: 'First destination (leaves Settings)',
+        href: '/first',
+      },
+      ...items(3).slice(1).map((item) => ({ ...item, href: `/${item.key}` })),
+      {
+        key: 'last',
+        label: (
+          <span>
+            <span>Last destination</span>
+            <span>Opens Last destination</span>
+          </span>
+        ),
+        ariaLabel: 'Last destination (leaves Settings)',
+        href: '/last',
+      },
+    ];
+    render(
+      <OverflowTabs
+        items={richItems}
+        semantics="nav"
+        mobileOnly
+        ariaLabel="More sections"
+      />,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'First destination (leaves Settings)' }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More sections' }));
+    const last = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: 'Last destination (leaves Settings)',
+    });
+    expect(last.getAttribute('href')).toBe('/last');
+    expect(within(last).getByText('Opens Last destination')).toBeTruthy();
   });
 
   it('skips the desktop copies entirely when the host is mobile-only', () => {

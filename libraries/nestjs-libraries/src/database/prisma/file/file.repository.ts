@@ -133,6 +133,10 @@ export class FileRepository {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
       sourceDesignName?: string;
     }
   ) {
@@ -149,6 +153,12 @@ export class FileRepository {
     if (options?.source) meta.source = options.source;
     if (options?.attribution) meta.attribution = options.attribution;
     if (options?.aiDesigner) meta.aiDesigner = options.aiDesigner;
+    if (options?.designId && options.outputId && options.formatId) {
+      meta.designId = options.designId;
+      meta.outputId = options.outputId;
+      meta.formatId = options.formatId;
+      if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
+    }
     if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
 
     let resolvedFileSize = fileSize ?? 0;
@@ -259,6 +269,29 @@ export class FileRepository {
             name: true,
           },
         },
+      },
+    });
+  }
+
+  findDesignExportFiles(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['designId'], equals: designId } },
+          { metadata: { path: ['outputId'], not: Prisma.AnyNull } },
+          { metadata: { path: ['formatId'], not: Prisma.AnyNull } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        path: true,
+        alt: true,
+        thumbnail: true,
+        thumbnailTimestamp: true,
+        metadata: true,
       },
     });
   }
@@ -467,16 +500,18 @@ export class FileRepository {
       where.tags = { contains: tag, mode: 'insensitive' };
     }
 
-    const orderBy: any = {};
+    const direction = order === 'asc' ? 'asc' : 'desc';
+    const orderBy: any[] = [];
     if (sort === 'name') {
-      orderBy.name = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ name: direction });
     } else if (sort === 'size') {
-      orderBy.fileSize = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ fileSize: direction });
     } else if (sort === 'type') {
-      orderBy.type = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ type: direction });
     } else {
-      orderBy.createdAt = order === 'asc' ? 'asc' : 'desc';
+      orderBy.push({ createdAt: direction });
     }
+    orderBy.push({ id: direction });
 
     const query = { where };
 
