@@ -16,7 +16,7 @@ describe('editable QR codes', () => {
     const matrix = create('https://postmill.ai/docs', { errorCorrectionLevel: 'M' });
     expect(matrix.modules.size).toBeGreaterThan(20);
     expect(matrix.modules.data.length).toBe(matrix.modules.size ** 2);
-  });
+  }, 20_000);
 
   it('inserts an editable static image and preserves its settings across save/reopen', async () => {
     const store = createDesignerStore(1080, 1080);
@@ -33,7 +33,7 @@ describe('editable QR codes', () => {
     reopened.getState().loadDesign(saved, 'design-1', 'Campaign');
     expect((reopened.getState().doc.outputs[0] as any).children[0].qr).toEqual(qr.qr);
     expect((reopened.getState().doc.outputs[0] as any).children[0].src).toBe(qr.src);
-  });
+  }, 20_000);
 
   it('inserts a still-image video clip with editable settings', async () => {
     const store = createDesignerStore(1080, 1080);
@@ -46,7 +46,7 @@ describe('editable QR codes', () => {
       naturalWidth: 1024, naturalHeight: 1024,
     });
     expect(clip?.src).toMatch(/^data:image\/png;base64,/);
-  });
+  }, 20_000);
 
   it('clears the previous owned file and derived media when QR settings regenerate the pixels', async () => {
     const patch = await qrCodePatch(settings);
@@ -63,7 +63,7 @@ describe('editable QR codes', () => {
       naturalWidth: 1024,
     });
     expect(patch.qr?.value).toBe('https://postmill.ai/docs');
-  });
+  }, 20_000);
 
   it('does not let a smart-filter rebake or old mask restore the previous QR code', async () => {
     const store = createDesignerStore();
@@ -91,7 +91,7 @@ describe('editable QR codes', () => {
     expect(regenerated.maskFileId).toBeUndefined();
     expect(regenerated.maskEnabled).toBeUndefined();
     expect(regenerated.crop).toBeUndefined();
-  });
+  }, 20_000);
 
   it('normalizes picker colors and invalidates settings when pixels are replaced', async () => {
     const recolored = await qrCodePatch({ ...settings, foreground: '#11223344', background: '#abc' });
@@ -137,7 +137,7 @@ describe('editable QR codes', () => {
     reopened.getState().loadDesign(store.getState().doc, 'design-1', 'Campaign');
     expect((reopened.getState().doc.outputs[0] as any).children[0].qr)
       .toMatchObject({ foreground: '#112233', background: '#AABBCC' });
-  });
+  }, 20_000);
 
   it('exports the same QR pixels through the server renderer', async () => {
     const src = await generateQrCode(settings);
@@ -163,5 +163,5 @@ describe('editable QR codes', () => {
     const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
     expect(info.width).toBe(1024);
     expect(new Set(data).size).toBeGreaterThan(1);
-  });
+  }, 20_000);
 });

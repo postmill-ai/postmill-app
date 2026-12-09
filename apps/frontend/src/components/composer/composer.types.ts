@@ -10,6 +10,7 @@ export interface AddEditModalProps {
   timezone?: string;
   brandId?: string | null;
   date: dayjs.Dayjs;
+  dateExplicit?: boolean;
   integrations: Integrations[];
   allIntegrations?: Integrations[];
   selectedChannels?: string[];

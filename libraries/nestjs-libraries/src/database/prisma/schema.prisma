@@ -28,16 +28,19 @@ model Organization {
   errors              Errors[]
   Integration         Integration[]
   files               File[]
+  fileUsageEvents     FileUsageEvent[]
   notifications       Notifications[]
   notificationDigestQueues NotificationDigestQueue[]
   plugs               Plugs[]
   post                Post[]               @relation("organization")
   socialComments      SocialComment[]
+  inboxSavedReplies   InboxSavedReply[]
   watchedAccounts     WatchedAccount[]
   campaigns           Campaign[]
   sets                Sets[]
   signatures          Signatures[]
   subscription        Subscription?
+  cancellationFeedback SubscriptionCancellationFeedback[]
   tags                Tags[]
   usedCodes           UsedCodes[]
   users               UserOrganization[]
@@ -48,6 +51,7 @@ model Organization {
   aiOrgProviderConfigs AIOrgProviderConfig[]
   orgDefaultModels    OrgDefaultModel[]
   aiBrandProfiles     AIBrandProfile[]
+  brandHashtagSets    BrandHashtagSet[]
   aiPromptTemplates   AIPromptTemplate[]
   aiSpendLogs         AISpendLog[]     // only includes rows where organizationId IS NOT null (nullable FK means null-org rows are excluded from back-relation)
   aiMediaJobs         AIMediaJob[]
@@ -79,6 +83,7 @@ model Organization {
   designVersions       DesignVersion[]
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
+  calendarShares       CalendarShare[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -143,12 +148,15 @@ model User {
   oauthAuthorizations   OAuthAuthorization[]
   federationGrants      FederationGrant[]
   commentReads          PostCommentRead[]
-  assignedComments      SocialComment[]
+  assignedComments      SocialComment[]       @relation("SocialCommentAssignee")
+  handledComments       SocialComment[]       @relation("SocialCommentHandledBy")
+  inboxSavedReplies     InboxSavedReply[]
   aiSettingsAudits      AISettingsAudit[]
   aiSpendLogs           AISpendLog[]
   aiMediaJobs           AIMediaJob[]
   apiKeys               ApiKey[]
   profile               UserProfile?
+  cancellationFeedback  SubscriptionCancellationFeedback[]
   sessions              Session[]
   designs               Design[]
   designBatches         DesignBatch[]
@@ -216,6 +224,8 @@ model File {
   tags               String?    // JSON: string[]
   description        String?
   metadata           Json?
+  lastUsedAt         DateTime?
+  usageCount         Int                 @default(0)
   folder             FileFolder? @relation(fields: [folderId], references: [id])
   organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   userProfiles       UserProfile[]
@@ -223,11 +233,30 @@ model File {
   designPreviews     Design[]
   designTemplateThumbnails DesignTemplate[]
   signatures         Signatures[]
+  usageEvents        FileUsageEvent[]
 
   @@index([name])
   @@index([organizationId])
   @@index([type])
   @@index([folderId])
+  @@index([organizationId, lastUsedAt])
+  @@index([organizationId, usageCount])
+}
+
+model FileUsageEvent {
+  id             String   @id @default(uuid())
+  organizationId String
+  fileId         String
+  action         String
+  actionId       String
+  usedAt         DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  file           File         @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, actionId])
+  @@index([organizationId, fileId])
+  @@index([fileId])
+  @@index([usedAt])
 }
 
 
@@ -251,6 +280,9 @@ model Subscription {
   subscriptionTier  SubscriptionTier
   identifier        String?
   cancelAt          DateTime?
+  trialEndsAt       DateTime?
+  currentPeriodEnd  DateTime?
+  scheduleCheckedAt DateTime?
   period            String          @default("MONTHLY")
   totalChannels     Int
   isLifetime        Boolean          @default(false)
@@ -265,6 +297,7 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
@@ -273,6 +306,25 @@ model Subscription {
 
   @@index([organizationId])
   @@index([deletedAt])
+  @@index([trialEndsAt])
+  @@index([currentPeriodEnd])
+  @@index([scheduleCheckedAt])
+  @@index([expiryCheckedAt])
+}
+
+model SubscriptionCancellationFeedback {
+  id             String           @id @default(uuid())
+  organizationId String
+  userId         String
+  plan           SubscriptionTier
+  reason         String
+  feedback       String?
+  createdAt      DateTime         @default(now())
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([userId])
 }
 
 // Webhook idempotency ledger for every payment provider. Mapped onto the
@@ -490,9 +542,9 @@ model Comments {
 model Post {
   id                         String                    @id @default(cuid())
   state                      State                     @default(QUEUE)
-  publishDate                DateTime
+  publishDate                DateTime?
   organizationId             String
-  integrationId              String
+  integrationId              String?
   content                    String
   delay                      Int                       @default(0)
   group                      String
@@ -511,7 +563,7 @@ model Post {
   deletedAt                  DateTime?
   comments                   Comments[]
   errors                     Errors[]
-  integration                Integration               @relation(fields: [integrationId], references: [id])
+  integration                Integration?              @relation(fields: [integrationId], references: [id], onDelete: Restrict)
   organization               Organization              @relation("organization", fields: [organizationId], references: [id], onDelete: Cascade)
   parentPost                 Post?                     @relation("parentPostId", fields: [parentPostId], references: [id])
   childrenPost               Post[]                    @relation("parentPostId")
@@ -525,6 +577,11 @@ model Post {
   approvalStatus             String?                   // campaign draft approval: pending|approved|rejected
   approvedById               String?
   approvedAt                 DateTime?
+  clientApprovedBy           String?
+  clientApprovedAt           DateTime?
+  clientChangesRequestedBy   String?
+  clientChangesRequestedAt   DateTime?
+  clientChangeNote           String?
   // User who created the post (composer/campaign paths). Null for system,
   // agent (MCP), API-key, and autopost creations — those surface creationMethod.
   createdById                String?
@@ -578,6 +635,10 @@ model SocialComment {
   priority                String?
   sentimentConfidence     Float?
   assigneeId              String?
+  // "Needs reply" → "Done" audit: who marked the thread handled, and when.
+  // Null for comments that were never handled (and cleared when reopened).
+  handledById             String?
+  handledAt               DateTime?
   createdAt               DateTime  @default(now())
   updatedAt               DateTime  @updatedAt
   deletedAt               DateTime?
@@ -585,7 +646,8 @@ model SocialComment {
   post         Post         @relation(fields: [postId], references: [id], onDelete: Cascade)
   integration  Integration  @relation(fields: [integrationId], references: [id], onDelete: Cascade)
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  assignee     User?        @relation(fields: [assigneeId], references: [id])
+  assignee     User?        @relation("SocialCommentAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  handledBy    User?        @relation("SocialCommentHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
 
   @@unique([integrationId, platformCommentId])
   @@index([postId])
@@ -596,6 +658,7 @@ model SocialComment {
   @@index([postId, deletedAt, isOwn, platformCreatedAt])
   @@index([status])
   @@index([assigneeId])
+  @@index([handledById])
   @@index([organizationId, platformCreatedAt])
   @@index([authorId])
   @@index([organizationId, sentiment])
@@ -616,6 +679,30 @@ model PostCommentRead {
   @@unique([userId, postId])
   @@index([postId])
   @@index([userId])
+}
+
+// Reusable canned replies for the inbox. Scoped to the organization; an
+// optional brandId narrows one to a brand (brand-specific replies are offered
+// alongside the org-wide ones when that brand is selected).
+model InboxSavedReply {
+  id             String       @id @default(uuid())
+  organizationId String
+  brandId        String?
+  name           String
+  content        String
+  createdById    String?
+  usageCount     Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brand        AIBrandProfile? @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  createdBy    User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([organizationId, brandId])
+  @@index([deletedAt])
 }
 
 model Notifications {
@@ -808,6 +895,7 @@ model FileFolder {
   parent            FileFolder?   @relation("FolderTree", fields: [parentId], references: [id])
   children          FileFolder[]  @relation("FolderTree")
   files             File[]
+  designs           Design[]
   storageProvider   StorageProviderConfig? @relation(fields: [storageProviderId], references: [id])
   organization      Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -1584,10 +1672,29 @@ model AIBrandProfile {
 
   organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts             Post[]
+  calendarShares    CalendarShare[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
+  hashtagSets       BrandHashtagSet[]
+  inboxSavedReplies InboxSavedReply[]
 
   @@index([organizationId])
+}
+
+model BrandHashtagSet {
+  id             String        @id @default(cuid())
+  organizationId String
+  brandProfileId String
+  name           String
+  hashtags       String[]      @default([])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brandProfile   AIBrandProfile @relation(fields: [brandProfileId], references: [id], onDelete: Cascade)
+
+  @@unique([brandProfileId, name])
+  @@index([organizationId, brandProfileId])
 }
 
 // Editable prompt templates — NOT seeded; in-code PROMPT_CONSTANTS is canonical
@@ -1699,6 +1806,12 @@ model AIContentIndex {
   @@index([organizationId, sourceType, sourceId])
   @@index([organizationId, brandProfileId])
   @@index([contentHash])
+}
+
+enum CalendarShareScope {
+  CAMPAIGN
+  BRAND
+  ALL
 }
 
 enum State {
@@ -1834,12 +1947,40 @@ model Campaign {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts          Post[]
   designs        Design[]
+  calendarShares CalendarShare[]
   items          CampaignItem[]
   notes          CampaignNote[]
 
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])
+}
+
+// One revocable client calendar link per campaign, brand, or whole organization.
+// scopeKey is derived by the service and is never included in public responses.
+model CalendarShare {
+  id              String             @id @default(uuid())
+  organizationId  String
+  scope           CalendarShareScope
+  scopeKey        String
+  campaignId      String?
+  brandId         String?
+  token           String             @unique
+  enabled         Boolean            @default(true)
+  approvalsEnabled Boolean           @default(false)
+  expiresAt       DateTime
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaign        Campaign?          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  brand           AIBrandProfile?    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, scopeKey])
+  @@index([organizationId])
+  @@index([expiresAt])
+  @@index([campaignId])
+  @@index([brandId])
 }
 
 // Jira-style internal "Discussion" thread on a campaign: org members post rich-HTML
@@ -1927,6 +2068,8 @@ model Design {
   createdById     String
   campaignId      String?
   batchId         String?
+  folderId        String?
+  isUserNamed     Boolean       @default(false)
   deletedAt       DateTime?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
@@ -1936,6 +2079,7 @@ model Design {
   campaign        Campaign?     @relation(fields: [campaignId], references: [id])
   previewFile     File?         @relation(fields: [previewFileId], references: [id])
   batch           DesignBatch?  @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  folder          FileFolder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
   versions        DesignVersion[]
   recentOpens     DesignerRecentOpen[]
   share           DesignShare?
@@ -1945,6 +2089,7 @@ model Design {
   @@index([createdById])
   @@index([campaignId])
   @@index([batchId])
+  @@index([folderId])
   @@index([deletedAt])
 }
 

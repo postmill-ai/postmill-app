@@ -30,8 +30,8 @@ import { BestTimePicker } from './best-time.picker';
 
 const response = {
   data: {
-    heatmap: [{ day: 1, hour: 9, postCount: 3 }],
-    bestSlots: [{ day: 1, hour: 9, avgEngagement: 20, postCount: 3 }],
+    heatmap: [{ day: 1, hour: 9, postCount: 4 }],
+    bestSlots: [{ day: 1, hour: 9, avgEngagement: 20, postCount: 4 }],
     tz: 'Asia/Manila',
   },
   error: undefined,

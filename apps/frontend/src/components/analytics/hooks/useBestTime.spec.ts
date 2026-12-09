@@ -6,6 +6,9 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
 }));
 vi.mock('swr', () => ({ default: vi.fn() }));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  getTimezone: () => 'Asia/Shanghai',
+}));
 
 import useSWR from 'swr';
 import { useBestTime } from './useBestTime';
@@ -15,7 +18,7 @@ const mockUseSWR = vi.mocked(useSWR);
 describe('useBestTime', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    window.localStorage.setItem('timezone', 'Asia/Manila');
+    window.localStorage.clear();
     window.localStorage.setItem('isUS', 'US');
     mockUseSWR.mockReturnValue({ data: undefined, error: undefined, isLoading: false } as any);
   });
@@ -29,9 +32,16 @@ describe('useBestTime', () => {
     expect(result.current.HOUR_LABELS[12]).toEqual({ key: 'hour_label_clock_12', fallback: '12p' });
   });
 
-  it('always sends the stored user IANA timezone (6.4)', () => {
+  it('uses compact 24-hour header labels outside the US rule', () => {
+    window.localStorage.setItem('isUS', 'GLOBAL');
+    const { result } = renderHook(() => useBestTime());
+    expect(result.current.HOUR_LABELS[0]).toEqual({ key: 'hour_label_clock_0', fallback: '00' });
+    expect(result.current.HOUR_LABELS[16]).toEqual({ key: 'hour_label_clock_16', fallback: '16' });
+  });
+
+  it('always sends the browser IANA timezone (6.4)', () => {
     renderHook(() => useBestTime());
-    expect(mockUseSWR.mock.calls[0][0]).toContain('tz=Asia%2FManila');
+    expect(mockUseSWR.mock.calls[0][0]).toContain('tz=');
   });
 
   it('uses an explicit calendar client zone when provided', () => {

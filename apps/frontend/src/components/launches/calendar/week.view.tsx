@@ -8,12 +8,15 @@ import clsx from 'clsx';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { hours } from './helpers';
 import { TimeAxisLabel } from './time-axis';
+import { hourDate } from './hour-date';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { NowLine, useCurrentMinute } from './now-line';
 
 export const WeekView = () => {
   const { startDate, timezone } = useCalendar();
   const t = useT();
+  const now = useCurrentMinute();
 
   // Recompute day names when the UI language changes (i18next is non-reactive).
   const [resolvedLanguage, setResolvedLanguage] = useState(
@@ -82,8 +85,12 @@ export const WeekView = () => {
                   key={`${startDate}-${day.date.format('YYYY-MM-DD')}-${hour}`}
                 >
                   <div className="relative">
+                    {day.date.isSame(now, 'day') && now.hour() === hour && (
+                      <NowLine now={now} />
+                    )}
                     <CalendarColumn
-                      getDate={day.date.startOf('day').add(hour, 'hour')}
+                      getDate={hourDate(day.date, hour)}
+                      getEndDate={hourDate(day.date, hour + 1)}
                     />
                   </div>
                 </Fragment>

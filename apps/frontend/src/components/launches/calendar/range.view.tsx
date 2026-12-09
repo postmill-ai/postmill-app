@@ -8,6 +8,7 @@ import clsx from 'clsx';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { hours } from './helpers';
 import { TimeAxisLabel } from './time-axis';
+import { hourDate } from './hour-date';
 import i18next from 'i18next';
 
 // Renders an arbitrary custom date range (start..end inclusive) as a week-style
@@ -30,17 +31,27 @@ export const RangeView = () => {
     const currentLanguage = resolvedLanguage || 'en';
     dayjs.locale(currentLanguage);
 
-    const start = newDayjs(startDate, timezone).startOf('day');
-    const end = newDayjs(endDate, timezone).startOf('day');
-    const count = Math.max(1, Math.min(92, end.diff(start, 'day') + 1));
+    // Calendar dates are pure dates, so step them in UTC (no DST there). Adding
+    // days to a zoned dayjs keeps the original UTC offset, and dayjs resolves
+    // its date/offset fields in the runtime zone, so both the span and the
+    // labels go wrong across a DST change whenever the calendar zone differs
+    // from the runtime zone. The UTC date also keys each column.
+    const utcStart = dayjs.utc(startDate);
+    const utcEnd = dayjs.utc(endDate);
+    const count = Math.max(1, Math.min(92, utcEnd.diff(utcStart, 'day') + 1));
+
+    // Hour rows still read from a zoned dayjs so they carry the calendar-zone
+    // instants; hour-level DST handling is tracked separately.
+    const zonedStart = newDayjs(startDate, timezone).startOf('day');
 
     const days = [];
     for (let i = 0; i < count; i++) {
-      const day = start.add(i, 'day');
+      const label = utcStart.add(i, 'day');
       days.push({
-        name: day.format('dddd'),
-        day: day.format('L'),
-        date: day,
+        name: label.format('dddd'),
+        day: label.format('L'),
+        key: label.format('YYYY-MM-DD'),
+        date: zonedStart.add(i, 'day'),
       });
     }
     return days;
@@ -87,10 +98,13 @@ export const RangeView = () => {
               </div>
               {localizedDays.map((day) => (
                 <div
-                  key={`${day.date.format('YYYY-MM-DD')}-${hour}`}
+                  key={`${day.key}-${hour}`}
                   className="relative"
                 >
-                  <CalendarColumn getDate={day.date.startOf('day').add(hour, 'hour')} />
+                  <CalendarColumn
+                    getDate={hourDate(day.date, hour)}
+                    getEndDate={hourDate(day.date, hour + 1)}
+                  />
                 </div>
               ))}
             </Fragment>

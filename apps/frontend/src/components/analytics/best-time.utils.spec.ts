@@ -51,11 +51,11 @@ describe('best-time formatting and selection', () => {
     expect(formatBestTimeSample(3, t)).toBe('Based on 3 posts');
   });
 
-  it('requires three posts before suggesting a slot', () => {
-    expect(hasEnoughBestTimeData({ day: 1, hour: 9, postCount: 2 })).toBe(
+  it('requires the minimum sample before suggesting a slot', () => {
+    expect(hasEnoughBestTimeData({ day: 1, hour: 9, postCount: 3 })).toBe(
       false,
     );
-    expect(hasEnoughBestTimeData({ day: 1, hour: 9, postCount: 3 })).toBe(true);
+    expect(hasEnoughBestTimeData({ day: 1, hour: 9, postCount: 4 })).toBe(true);
   });
 
   it('selects the next future occurrence in the user zone', () => {

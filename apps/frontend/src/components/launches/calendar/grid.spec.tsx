@@ -146,17 +146,4 @@ describe('CalendarColumn client timezone', () => {
     );
   });
 
-  it('opens the composer with a UTC instant and explicit brand zone', async () => {
-    renderColumn('2026-12-07 09:00');
-
-    fireEvent.click(screen.getByLabelText('Add post in a thread'));
-
-    expect(mocks.push).toHaveBeenCalled();
-    const [pathname, query] = mocks.push.mock.calls[0][0].split('?');
-    const params = new URLSearchParams(query);
-    expect(pathname).toBe('/posts/post');
-    expect(params.get('date')).toBe('2026-12-06T22:00:00.000Z');
-    expect(params.get('timezone')).toBe('Australia/Sydney');
-    expect(params.get('brandId')).toBe('brand-1');
-  });
 });

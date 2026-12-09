@@ -1,10 +1,10 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
-const pageMocks = vi.hoisted(() => ({
+const h = vi.hoisted(() => ({
   params: {} as Record<string, string>,
-  composer: vi.fn(),
+  composerProps: undefined as any,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -17,7 +17,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
   useSearchParams: () => ({
-    get: (key: string) => pageMocks.params[key] ?? null,
+    get: (key: string) => h.params[key] ?? null,
   }),
 }));
 
@@ -25,11 +25,11 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),
 }));
 
-// Composer pulls in the whole launch store tree; stub it — this spec covers the
-// page-level zero-channel guard, not the composer.
+// Composer pulls in the whole launch store tree; stub it — this spec covers
+// page-level zero-channel behavior, not the composer.
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
   Composer: (props: any) => {
-    pageMocks.composer(props);
+    h.composerProps = props;
     return <div data-testid="composer" />;
   },
 }));
@@ -39,6 +39,11 @@ vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
 }));
 
 const mockAddChannel = vi.fn();
+const mockTourRegistration = vi.fn();
+vi.mock('@postmill-ai/frontend/components/guided-tour/registration', () => ({
+  useGuidedTourRegistration: (registration: unknown) =>
+    mockTourRegistration(registration),
+}));
 vi.mock(
   '@postmill-ai/frontend/components/launches/add.provider.component',
   () => ({
@@ -78,7 +83,8 @@ function stubPermissions(over: any = {}) {
 describe('CreatePostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    pageMocks.params = {};
+    h.params = {};
+    h.composerProps = undefined;
     stubPermissions();
   });
 
@@ -92,11 +98,29 @@ describe('CreatePostPage', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     render(<CreatePostPage />);
     expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(mockTourRegistration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true })
+    );
+  });
+
+  it('leaves the date unset when no calendar slot was supplied', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    render(<CreatePostPage />);
+    expect(h.composerProps.date).toBeUndefined();
+  });
+
+  it('passes an explicitly supplied calendar date to the composer', () => {
+    h.params = { date: '2030-01-02T10:30:00' };
+    stubSWR({ data: [{ id: 'int-1' }] });
+    render(<CreatePostPage />);
+    expect(h.composerProps.date.format('YYYY-MM-DDTHH:mm:ss')).toBe(
+      h.params.date
+    );
   });
 
   it('passes the calendar instant, brand, and explicit zone to the composer', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
-    pageMocks.params = {
+    h.params = {
       date: '2026-12-06T22:00:00.000Z',
       timezone: 'Australia/Sydney',
       brandId: 'brand-1',
@@ -104,31 +128,40 @@ describe('CreatePostPage', () => {
 
     render(<CreatePostPage />);
 
-    expect(pageMocks.composer).toHaveBeenCalledWith(
+    expect(h.composerProps).toEqual(
       expect.objectContaining({
         timezone: 'Australia/Sydney',
         brandId: 'brand-1',
       })
     );
-    expect(pageMocks.composer.mock.calls[0][0].date.format()).toBe(
-      '2026-12-07T09:00:00+11:00'
-    );
+    expect(h.composerProps.date.format()).toBe('2026-12-07T09:00:00+11:00');
   });
 
-  it('renders an empty state with Add Channel when no channels exist', () => {
+  it('renders the composer and an Add Channel prompt when no channels exist', () => {
     stubSWR({ data: [] });
     render(<CreatePostPage />);
+
+    expect(screen.getByTestId('composer')).toBeTruthy();
     expect(screen.getByText('No channels connected')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Connect a channel to schedule or publish. You can still save this as a draft.'
+      )
+    ).toBeTruthy();
     fireEvent.click(screen.getByText('Add Channel'));
     expect(mockAddChannel).toHaveBeenCalled();
   });
 
-  it('hides the Add Channel action for users without channels:create', () => {
+  it('allows draft composition without channels:create and hides Add Channel', () => {
     stubSWR({ data: [] });
     stubPermissions({ hasPermission: () => false });
     render(<CreatePostPage />);
+
+    expect(screen.getByTestId('composer')).toBeTruthy();
     expect(
-      screen.getByText('Ask an admin to connect a channel before composing posts.')
+      screen.getByText(
+        'Ask an admin to connect a channel to schedule or publish. You can still save this as a draft.'
+      )
     ).toBeTruthy();
     expect(screen.queryByText('Add Channel')).toBeNull();
   });

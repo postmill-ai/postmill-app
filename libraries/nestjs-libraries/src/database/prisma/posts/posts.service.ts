@@ -13,6 +13,7 @@ import { PostValidationException } from '@postmill-ai/nestjs-libraries/errors/po
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
+import { UpdatePostMetadataDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-post-metadata.dto';
 import { sanitizeProviderSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/sanitize.settings';
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto, BulkCreatePostRowDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
@@ -29,6 +30,7 @@ import {
   Integration,
   Post,
   CreationMethod,
+  Prisma,
   State,
 } from '@prisma/client';
 import { GetPostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.posts.dto';
@@ -88,6 +90,25 @@ const LOCAL_DAYTIME_POSTING_TIMES = [560, 850, 1140];
 const isLegacyPostingSchedule = (times: number[]) =>
   times.length === LEGACY_POSTING_TIMES.length &&
   LEGACY_POSTING_TIMES.every((time) => times.includes(time));
+
+type PreflightFinding = {
+  code: string;
+  severity: 'block' | 'check';
+  integrationId: string;
+  providerIdentifier: string;
+  field?: string;
+  params: Record<string, unknown>;
+};
+
+const isMissingMediaProviderError = (message: string) =>
+  /should have at least one media|requires at least one (?:media|image)|need one media|requires one item|no video\s*\/\s*images selected|requires a video file|attach a video or an image|must attached exactly one media file/i.test(
+    message
+  );
+
+const isMediaProviderError = (message: string) =>
+  /\b(?:media|images?|videos?|attachments?|mp4|carousel|thumbnails?)\b|requires one item/i.test(
+    message
+  );
 
 @Injectable()
 export class PostsService {
@@ -416,18 +437,29 @@ export class PostsService {
     organization: string,
     replaceDraft: boolean = false
   ): Promise<CreatePostDto> {
-    if (!body?.posts?.every((p) => p?.integration?.id)) {
+    if (
+      body.type !== 'draft' &&
+      !body?.posts?.every((p) => p?.integration?.id)
+    ) {
       throw new BadRequestException('All posts must have an integration id');
     }
 
     const mappedValues = {
       ...body,
-      type: replaceDraft ? 'schedule' : body?.type,
+      type: replaceDraft && body.type !== 'draft' ? 'schedule' : body?.type,
       posts: await Promise.all(
         body?.posts?.map(async (post) => {
+          if (body.type === 'draft' && !post.integration?.id) {
+            return {
+              ...post,
+              type: 'draft',
+              settings: post.settings || {},
+            };
+          }
+
           const integration = await this._integrationService.getIntegrationById(
             organization,
-            post.integration.id
+            post.integration!.id
           );
 
           if (!integration) {
@@ -437,7 +469,7 @@ export class PostsService {
           }
 
           return {
-            type: replaceDraft ? 'schedule' : body?.type,
+            type: replaceDraft && body.type !== 'draft' ? 'schedule' : body?.type,
             ...post,
             settings: {
               // Strip settings keys the provider does not support (shared composer
@@ -509,6 +541,12 @@ export class PostsService {
       await this.enrichPostsWithLatestStats(orgId, posts);
     }
     return minifyPosts({ posts });
+  }
+
+  async getUndatedDrafts(orgId: string) {
+    return minifyPosts({
+      posts: await this._postRepository.getUndatedDrafts(orgId),
+    });
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto, userId?: string) {
@@ -636,7 +674,7 @@ export class PostsService {
     return {
       type: 'draft' as const,
       shortLink: false,
-      date: rootPost.publishDate.toISOString(),
+      date: rootPost.publishDate?.toISOString(),
       tags:
         rootPost.tags?.map((t: any) => ({
           value: t.tag.id,
@@ -687,6 +725,8 @@ export class PostsService {
       posts: await Promise.all(
         (posts || []).map(async (post) => ({
           ...post,
+          analyticsUpdatedAt: post.analyticsSnapshots?.[0]?.createdAt || null,
+          analyticsSnapshots: undefined,
           image: await this.updateMedia(
             post.id,
             JSON.parse(post.image || '[]'),
@@ -731,11 +771,29 @@ export class PostsService {
       if (!post?.integration) {
         return post;
       }
-      const { id, providerIdentifier, name, picture, profile } =
-        post.integration;
+      const {
+        id,
+        providerIdentifier,
+        providerConfigId,
+        refreshNeeded,
+        name,
+        picture,
+        profile,
+      } = post.integration;
       return {
         ...post,
-        integration: { id, providerIdentifier, name, picture, profile },
+        integration: {
+          id,
+          providerIdentifier,
+          providerName: this._integrationManager.getSocialProviderName(
+            providerIdentifier
+          ),
+          providerConfigId,
+          refreshNeeded,
+          name,
+          picture,
+          profile,
+        },
       };
     });
   }
@@ -749,6 +807,8 @@ export class PostsService {
       posts: await Promise.all(
         (posts || []).map(async (post) => ({
           ...post,
+          analyticsUpdatedAt: post.analyticsSnapshots?.[0]?.createdAt || null,
+          analyticsSnapshots: undefined,
           image: await this.updateMedia(
             post.id,
             JSON.parse(post.image || '[]'),
@@ -910,19 +970,15 @@ export class PostsService {
   }
 
   async startWorkflow(
-    providerIdentifier: string,
+    providerIdentifier: string | undefined,
     postId: string,
     orgId: string,
     state: State,
     providerVersion?: string
   ) {
-    const provider =
-      this._integrationManager.getSocialIntegrationUnchecked(
-        providerIdentifier,
-        providerVersion ?? undefined
-      );
-    const taskQueue = providerIdentifier.split('-')[0].toLowerCase();
-    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
+    if (!providerIdentifier && state !== 'DRAFT') {
+      throw new BadRequestException('A channel is required before publishing');
+    }
 
     try {
       if (isInngestEnabled()) {
@@ -944,6 +1000,14 @@ export class PostsService {
     if (state === 'DRAFT') {
       return;
     }
+
+    const provider =
+      this._integrationManager.getSocialIntegrationUnchecked(
+        providerIdentifier!,
+        providerVersion ?? undefined
+      );
+    const taskQueue = providerIdentifier!.split('-')[0].toLowerCase();
+    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
 
     try {
       if (isInngestEnabled()) {
@@ -997,7 +1061,8 @@ export class PostsService {
   async validatePosts(
     orgId: string,
     posts: Array<{
-      integration: { id: string };
+      type?: string;
+      integration?: { id: string };
       value?: Array<{
         content?: string;
         image?: Array<{ path: string; thumbnail?: string }>;
@@ -1007,9 +1072,27 @@ export class PostsService {
   ) {
     return Promise.all(
       (posts || []).map(async (post) => {
+        if (post.type === 'draft' && !post.integration?.id) {
+          const emptyContent = (post.value || []).some((a) => {
+            const strip = stripHtmlValidation('normal', a.content || '', true);
+            return strip.length === 0 && (a.image || []).length === 0;
+          });
+          return {
+            id: '',
+            identifier: 'draft',
+            name: 'Draft',
+            valid: true,
+            settingsError: '',
+            errors: true as const,
+            emptyContent,
+            tooLong: false,
+            maximumCharacters: 1000000,
+          };
+        }
+
         const integration = await this._integrationService.getIntegrationById(
           orgId,
-          post?.integration?.id
+          post.integration!.id
         );
 
         if (!integration) {
@@ -1038,6 +1121,7 @@ export class PostsService {
         // Settings DTO validation — mirrors the client `form.trigger()`.
         let valid = true;
         let settingsError = '';
+        let settingsField: string | undefined;
         if (provider?.dto) {
           const instance = plainToInstance(provider.dto, settings, {
             enableImplicitConversion: true,
@@ -1045,7 +1129,9 @@ export class PostsService {
           const validationErrors = await validate(instance as object, {
             skipMissingProperties: false,
           });
-          settingsError = this.firstValidationError(validationErrors);
+          const firstError = this.firstValidationErrorDetails(validationErrors);
+          settingsError = firstError.message;
+          settingsField = firstError.field;
           valid = validationErrors.length === 0;
         }
 
@@ -1064,19 +1150,21 @@ export class PostsService {
         const maximumCharacters = provider.maxLength(additionalSettings);
         const isX = integration.providerIdentifier === 'x';
 
-        const emptyContent = (post.value || []).some((a) => {
-          const strip = stripHtmlValidation('normal', a.content || '', true);
-          const length = isX ? weightedLength(strip) : strip.length;
-          return length === 0 && (a.image || []).length === 0;
-        });
-
-        const tooLong = (post.value || []).some((a) => {
-          const strip = stripHtmlValidation('normal', a.content || '', true);
+        const characterCounts = (post.value || []).map((item) => {
+          const strip = stripHtmlValidation('normal', item.content || '', true);
           const weighted = isX ? weightedLength(strip) : strip.length;
-          const totalCharacters =
-            weighted > strip.length ? weighted : strip.length;
-          return totalCharacters > (maximumCharacters || 1000000);
+          return weighted > strip.length ? weighted : strip.length;
         });
+        const characterCount = characterCounts.length
+          ? Math.max(...characterCounts)
+          : 0;
+        const emptyContent = (post.value || []).some(
+          (item, index) =>
+            characterCounts[index] === 0 && (item.image || []).length === 0
+        );
+        const tooLong = characterCounts.some(
+          (count) => count > (maximumCharacters || 1000000)
+        );
 
         return {
           id: integration.id,
@@ -1084,29 +1172,39 @@ export class PostsService {
           name: integration.name,
           valid,
           settingsError,
+          settingsField,
           errors,
           emptyContent,
           tooLong,
+          characterCount,
           maximumCharacters,
         };
       })
     );
   }
 
-  /** Returns the first class-validator message (incl. nested children), or ''. */
-  private firstValidationError(errors: any[]): string {
-    for (const e of errors || []) {
-      if (e?.constraints) {
-        return Object.values(e.constraints as Record<string, string>)[0] || '';
+  /** Returns the first class-validator message and its field path, including nested children. */
+  private firstValidationErrorDetails(
+    errors: any[],
+    parent = ''
+  ): { message: string; field?: string } {
+    for (const error of errors || []) {
+      const field = [parent, error?.property].filter(Boolean).join('.');
+      if (error?.constraints) {
+        return {
+          message:
+            Object.values(error.constraints as Record<string, string>)[0] || '',
+          field: field || undefined,
+        };
       }
-      const child = e?.children?.length
-        ? this.firstValidationError(e.children)
-        : '';
-      if (child) {
-        return child;
+      if (error?.children?.length) {
+        const child = this.firstValidationErrorDetails(error.children, field);
+        if (child.message) {
+          return child;
+        }
       }
     }
-    return '';
+    return { message: '' };
   }
 
   private _parsePostJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -1172,11 +1270,14 @@ export class PostsService {
   ): Promise<any[]> {
     const postList = [];
     for (const post of body.posts) {
+      const channellessDraft = body.type === 'draft' && !post.integration?.id;
       const providerIdentifier = (post.settings as any)?.__type;
-      const provider = await this._integrationManager.getSocialIntegration(
-        providerIdentifier,
-        orgId
-      );
+      const provider = channellessDraft
+        ? undefined
+        : await this._integrationManager.getSocialIntegration(
+            providerIdentifier,
+            orgId
+          );
       const removeLinks = !!provider?.stripLinks?.();
 
       let messages = (post.value || []).map((p) => p.content);
@@ -1189,7 +1290,7 @@ export class PostsService {
       );
       // No point shortlinking links on platforms that strip them out anyway
       const updateContent =
-        !body.shortLink || removeLinks
+        channellessDraft || !body.shortLink || removeLinks
           ? messages
           : await this._shortLinkService.convertTextToShortLinks(
               orgId,
@@ -1218,7 +1319,7 @@ export class PostsService {
         return [] as any[];
       }
 
-      if (body.type !== 'update') {
+      if (body.type !== 'update' && !channellessDraft) {
         this.startWorkflow(
           (post.settings as any)?.__type,
           posts[0].id,
@@ -1240,7 +1341,7 @@ export class PostsService {
 
       postList.push({
         postId: posts[0].id,
-        integration: post.integration.id,
+        integration: post.integration?.id ?? null,
       });
     }
 
@@ -1256,6 +1357,18 @@ export class PostsService {
   ): Promise<any[]> {
     const body = await this.mapTypeToPost(rawBody, orgId, replaceDraft);
 
+    if (body.type === 'update') {
+      const postIds = body.posts.flatMap((post) =>
+        post.value.map((value) => value.id).filter(Boolean)
+      );
+      const groups = body.posts.map((post) => post.group).filter(Boolean);
+      if (await this._postRepository.hasPublishedPostForUpdate(orgId, postIds, groups)) {
+        throw new BadRequestException(
+          'Published posts cannot change their time, channel, content, or media. Update campaign, tags, or notes instead, or duplicate the post.'
+        );
+      }
+    }
+
     if (replaceDraft) {
       (body as any).type = rawBody.type;
     }
@@ -1263,11 +1376,11 @@ export class PostsService {
     // Reject scheduling in the past — a past publishDate publishes immediately
     // (the worker clamps the sleep to 0) rather than at the intended time.
     // `now` is current by definition; `draft`/`update` legitimately carry
-    // historical dates (draft promotion / editing an already-published post).
+    // historical dates (draft promotion / editing existing non-published posts).
     if (
       body.type === 'schedule' &&
       body.date &&
-      dayjs(body.date).isBefore(dayjs())
+      dayjs.utc(body.date).isBefore(dayjs.utc())
     ) {
       throw new BadRequestException('Cannot schedule a post in the past');
     }
@@ -1339,81 +1452,179 @@ export class PostsService {
     const integrationById = new Map(integrations.map((i) => [i.id, i]));
 
     const enhanced = results.map((result) => {
-        const warnings: string[] = [];
-        const blocks: string[] = [];
+      const warnings: string[] = [];
+      const blocks: string[] = [];
+      const findings: PreflightFinding[] = [];
 
-        const integration = integrationById.get(result.id) || null;
-        const provider = integration
-          ? this._integrationManager.getSocialIntegrationUnchecked(
-              integration.providerIdentifier,
-              integration.providerVersion ?? undefined
-            )
-          : null;
+      const integration = integrationById.get(result.id) || null;
+      const provider = integration
+        ? this._integrationManager.getSocialIntegrationUnchecked(
+            integration.providerIdentifier,
+            integration.providerVersion ?? undefined
+          )
+        : null;
+      const providerAny = provider as any;
+      const providerName = this._integrationManager.getSocialProviderName(
+        result.identifier,
+        { provider, fallback: result.identifier }
+      );
+      const post = body.posts?.find((p) => p.integration?.id === result.id);
 
-        if (result.emptyContent) {
-          blocks.push('Post has no content or media');
-        }
-
-        if (result.tooLong) {
-          blocks.push(`Post exceeds maximum length of ${result.maximumCharacters} characters`);
-        }
-
-        if (!result.valid) {
-          blocks.push(result.settingsError || 'Invalid settings');
-        }
-
-        if (result.errors !== true) {
-          blocks.push(result.errors as string);
-        }
-
-        // Check alt text on media
-        const post = body.posts?.find((p) => p.integration?.id === result.id);
-        if (post?.value) {
-          for (const val of post.value) {
-            if (val.image?.length) {
-              for (const img of val.image) {
-                if (!(img as any).alt) {
-                  warnings.push('Some media items are missing alt text');
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        // Check unsupported media formats
-        const providerAny = provider as any;
-        if (providerAny?.maxMedia) {
-          for (const val of post?.value || []) {
-            if ((val.image?.length || 0) > providerAny.maxMedia) {
-              warnings.push(`Platform supports max ${providerAny.maxMedia} media items`);
-            }
-          }
-        }
-
-        // Link safety
-        for (const val of post?.value || []) {
-          if (val.content && /https?:\/\//.test(val.content)) {
-            warnings.push('Post contains links — ensure they are safe and functional');
-          }
-        }
-
-        // First comment / poll compatibility
-        const settings: any = post?.settings || {};
-        if (settings.firstComment && !providerAny?.comment) {
-          warnings.push('First comment is not supported on this platform');
-        }
-
-        return {
+      const addFinding = (
+        code: string,
+        severity: PreflightFinding['severity'],
+        legacyText: string,
+        field?: string,
+        params: Record<string, unknown> = {}
+      ) => {
+        const finding: PreflightFinding = {
+          code,
+          severity,
           integrationId: result.id,
-          identifier: result.identifier,
-          name: result.name,
-          valid: blocks.length === 0,
-          warnings,
-          blocks,
-          maximumCharacters: result.maximumCharacters,
+          providerIdentifier: result.identifier,
+          ...(field ? { field } : {}),
+          params: { platform: providerName, ...params },
         };
-      });
+        const key = JSON.stringify([
+          finding.code,
+          finding.severity,
+          finding.field,
+          finding.params,
+        ]);
+        if (
+          findings.some(
+            (existing) =>
+              JSON.stringify([
+                existing.code,
+                existing.severity,
+                existing.field,
+                existing.params,
+              ]) === key
+          )
+        ) {
+          return;
+        }
+        findings.push(finding);
+        (severity === 'block' ? blocks : warnings).push(legacyText);
+      };
+
+      if (result.emptyContent) {
+        addFinding(
+          'empty_content',
+          'block',
+          'Post has no content or media',
+          'content'
+        );
+      }
+
+      if (result.tooLong) {
+        addFinding(
+          'too_long',
+          'block',
+          `Post exceeds maximum length of ${result.maximumCharacters} characters`,
+          'content',
+          {
+            characterCount: result.characterCount,
+            maximumCharacters: result.maximumCharacters,
+          }
+        );
+      }
+
+      if (!result.valid) {
+        addFinding(
+          'invalid_settings',
+          'block',
+          result.settingsError || 'Invalid settings',
+          result.settingsField || 'settings',
+          { message: result.settingsError || 'Invalid settings' }
+        );
+      }
+
+      if (result.errors !== true) {
+        const message = result.errors as string;
+        const hasFirstPostMedia = !!post?.value?.[0]?.image?.length;
+        const code = !hasFirstPostMedia && isMissingMediaProviderError(message)
+          ? 'media_required'
+          : hasFirstPostMedia && isMediaProviderError(message)
+            ? 'media_invalid'
+            : 'provider_error';
+        addFinding(
+          code,
+          'block',
+          message,
+          code === 'provider_error' ? undefined : 'media',
+          code === 'media_required' ? {} : { message }
+        );
+      }
+
+      // Check alt text on media
+      const hasMissingAlt = (post?.value || []).some((value) =>
+        value.image?.some((image) => !(image as any).alt)
+      );
+      if (hasMissingAlt) {
+        addFinding(
+          'missing_alt_text',
+          'check',
+          'Some media items are missing alt text',
+          'alt'
+        );
+      }
+
+      // Check unsupported media counts
+      if (
+        providerAny?.maxMedia &&
+        (post?.value || []).some(
+          (value) => (value.image?.length || 0) > providerAny.maxMedia
+        )
+      ) {
+        addFinding(
+          'too_many_media',
+          'check',
+          `Platform supports max ${providerAny.maxMedia} media items`,
+          'media',
+          { maxMedia: providerAny.maxMedia }
+        );
+      }
+
+      // Link safety
+      if (
+        (post?.value || []).some(
+          (value) => value.content && /https?:\/\//.test(value.content)
+        )
+      ) {
+        addFinding(
+          'links_present',
+          'check',
+          'Post contains links — ensure they are safe and functional',
+          'content'
+        );
+      }
+
+      // First comment / poll compatibility
+      const settings: any = post?.settings || {};
+      if (settings.firstComment && !providerAny?.comment) {
+        addFinding(
+          'first_comment_unsupported',
+          'check',
+          'First comment is not supported on this platform',
+          'firstComment'
+        );
+      }
+
+      return {
+        integrationId: result.id,
+        identifier: result.identifier,
+        name: result.name,
+        providerName,
+        platform: providerName,
+        valid: blocks.length === 0,
+        warnings,
+        blocks,
+        findings,
+        characterCount: result.characterCount,
+        maximumCharacters: result.maximumCharacters,
+      };
+    });
 
     return {
       passed: enhanced.every((r) => r.valid && r.warnings.length === 0),
@@ -1440,6 +1651,13 @@ export class PostsService {
       throw new BadRequestException('Post not found');
     }
 
+    if (
+      status === 'schedule' &&
+      (!getPostById.publishDate || !getPostById.integration)
+    ) {
+      throw new BadRequestException('A channel and date are required before scheduling');
+    }
+
     // A campaign draft may only be promoted to the schedule once it has been
     // approved — mirrors the `promoteDrafts` gate so this route can't bypass it.
     if (
@@ -1455,13 +1673,20 @@ export class PostsService {
 
     try {
       await this.startWorkflow(
-        getPostById.integration.providerIdentifier,
+        getPostById.integration?.providerIdentifier,
         getPostById.id,
         orgId,
         state,
-        getPostById.integration.providerVersion ?? undefined
+        getPostById.integration?.providerVersion ?? undefined
       );
-    } catch (err) {}
+    } catch (err) {
+      Logger.warn(
+        `Failed to re-emit post/publish after status change for post ${id}: ${
+          (err as Error)?.message
+        }`,
+        PostsService.name
+      );
+    }
 
     return { id, state };
   }
@@ -1483,6 +1708,43 @@ export class PostsService {
 
   async setPostCampaign(orgId: string, postId: string, campaignId: string | null) {
     return this._postRepository.setPostCampaign(postId, orgId, campaignId);
+  }
+
+  async updatePostMetadata(
+    orgId: string,
+    postId: string,
+    body: UpdatePostMetadataDto
+  ) {
+    if (body.campaignId) {
+      const campaign = await this._campaignsRepository.findById(
+        body.campaignId,
+        orgId
+      );
+      if (!campaign) {
+        throw new NotFoundException('Campaign not found');
+      }
+    }
+
+    let tagIds: string[] | undefined;
+    if (body.tags !== undefined) {
+      const availableTags = await this._postRepository.getTags(orgId);
+      const tagIdsByName = new Map(availableTags.map((tag) => [tag.name, tag.id]));
+      tagIds = body.tags.map((tag) => tagIdsByName.get(tag.label) || '');
+      if (tagIds.some((id) => !id)) {
+        throw new BadRequestException('One or more tags were not found');
+      }
+    }
+
+    const result = await this._postRepository.updatePostMetadata(
+      orgId,
+      postId,
+      body.campaignId,
+      tagIds
+    );
+    if (!result) {
+      throw new NotFoundException('Post not found');
+    }
+    return { success: true, ...result };
   }
 
   async setCampaign(orgId: string, postId: string, campaignId: string | null) {
@@ -1604,10 +1866,12 @@ export class PostsService {
 
     return {
       type: 'draft',
-      date: post.publishDate ? new Date(post.publishDate).toISOString() : new Date().toISOString(),
+      date: post.publishDate ? new Date(post.publishDate).toISOString() : undefined,
       posts: [
         {
-          integration: { id: post.integration?.id || post.integrationId },
+          ...(post.integration?.id || post.integrationId
+            ? { integration: { id: post.integration?.id || post.integrationId } }
+            : {}),
           value: values,
           settings,
         },
@@ -1629,28 +1893,65 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
+    if (action === 'schedule' && getPostById.state === 'PUBLISHED') {
+      throw new BadRequestException(
+        'Published posts cannot be rescheduled; duplicate the post instead'
+      );
+    }
+    // A PUBLISHING row is already claimed by an in-flight publish run. Re-queuing
+    // it would let a second run claim and publish it again, and the first run's
+    // terminal write would clobber the new state.
+    if (action === 'schedule' && getPostById.state === 'PUBLISHING') {
+      throw new BadRequestException(
+        'This post is currently being published; try again in a moment'
+      );
+    }
+
+    if (getPostById.state !== 'DRAFT' && !getPostById.integration) {
+      throw new BadRequestException('A channel is required before scheduling');
+    }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
-    const newDate = await this._postRepository.changeDate(
-      orgId,
-      id,
-      date,
-      getPostById.state === 'DRAFT',
-      action
-    );
+    const newDate = await this._postRepository
+      .changeDate(
+        orgId,
+        id,
+        date,
+        getPostById.state === 'DRAFT',
+        action,
+        getPostById.state === 'PUBLISHED'
+      )
+      .catch((err: unknown) => {
+        if (
+          action === 'schedule' &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2025'
+        ) {
+          throw new BadRequestException(
+            'This post is already published or being published; it cannot be rescheduled'
+          );
+        }
+        throw err;
+      });
 
-    // Don't re-queue an already-published post when rescheduling.
-    if (action === 'schedule' && getPostById.state !== 'PUBLISHED') {
+    if (action === 'schedule') {
       try {
         await this.startWorkflow(
-          getPostById.integration.providerIdentifier,
+          getPostById.integration?.providerIdentifier,
           getPostById.id,
           orgId,
           getPostById.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
-          getPostById.integration.providerVersion ?? undefined
+          getPostById.integration?.providerVersion ?? undefined
         );
-      } catch (err) {}
+      } catch (err) {
+        Logger.warn(
+          `Failed to re-emit post/publish for rescheduled post ${id}: ${
+            (err as Error)?.message
+          }`,
+          PostsService.name
+        );
+      }
     }
 
     return newDate;
@@ -1912,8 +2213,12 @@ export class PostsService {
     );
   }
 
-  getComments(postId: string) {
-    return this._postRepository.getComments(postId);
+  async getComments(orgId: string, postId: string) {
+    const post = await this._postRepository.getPost(postId, orgId);
+    if (!post) {
+      throw new BadRequestException('Post not found');
+    }
+    return this._postRepository.getComments(orgId, postId);
   }
 
   getTags(orgId: string) {

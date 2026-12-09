@@ -29,6 +29,8 @@ export const MobileView = () => {
     openMissingRelease,
     openPostDetail,
     changeColor,
+    retryPost,
+    reconnectChannel,
     postAnalyticsDrawer,
   } = usePostActions();
 
@@ -195,6 +197,8 @@ export const MobileView = () => {
                     post={post}
                     integrations={integrations}
                     deletePost={deletePost(post)}
+                    retryPost={() => retryPost(post.id)}
+                    reconnectChannel={() => reconnectChannel(post.integration)}
                     showTime={true}
                   />
                 </div>

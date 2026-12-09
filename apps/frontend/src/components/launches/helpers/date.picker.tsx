@@ -18,7 +18,9 @@ export const DatePicker: FC<{
   date: dayjs.Dayjs;
   onChange: (day: dayjs.Dayjs) => void;
   timezone?: string;
-}> = ({ date, onChange, timezone = getTimezone() }) => {
+  showNoDate?: boolean;
+}> = (props) => {
+  const { date, onChange, timezone = getTimezone(), showNoDate } = props;
   const [open, setOpen] = useState(false);
   const t = useT();
   const userTimezone = getTimezone();
@@ -47,7 +49,7 @@ export const DatePicker: FC<{
   );
   return (
     <div
-      className="px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative min-h-[36px] lg:min-h-[44px] text-[13px] lg:text-[15px] font-[600] ms-[7px] select-none flex-1"
+      className="px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[600] ml-[7px] select-none flex-1"
       onClick={changeShow}
       ref={ref}
     >
@@ -55,14 +57,20 @@ export const DatePicker: FC<{
         <CalendarIcon />
       </div>
       <div className="cursor-pointer flex items-center gap-[6px] flex-wrap">
-        <span>{zonedDate.format(dateFormat)}</span>
-        <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
-          {getTimezoneLabel(zonedDate, timezone)}
-        </span>
-        {timezone !== userTimezone && (
-          <span className="text-[11px] text-newTableText font-[400] whitespace-nowrap">
-            {userDate.format(dateFormat)} {t('your_time_suffix', 'your time')}
-          </span>
+        {showNoDate ? (
+          <span>{t('no_date', 'No date')}</span>
+        ) : (
+          <>
+            <span>{zonedDate.format(dateFormat)}</span>
+            <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
+              {getTimezoneLabel(zonedDate, timezone)}
+            </span>
+            {timezone !== userTimezone && (
+              <span className="text-[11px] text-newTableText font-[400] whitespace-nowrap">
+                {userDate.format(dateFormat)} {t('your_time_suffix', 'your time')}
+              </span>
+            )}
+          </>
         )}
       </div>
       {open && (

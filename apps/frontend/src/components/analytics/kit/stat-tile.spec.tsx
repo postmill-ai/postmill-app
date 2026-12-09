@@ -76,6 +76,16 @@ describe('StatTile (rich / kpi variant)', () => {
     expect(screen.queryByText('0.0%')).toBeFalsy();
   });
 
+  it('renders a dash without a trend arrow when percentage change is missing', () => {
+    const { container } = render(
+      <StatTile kpi={{ ...baseKpi, percentageChange: null }} />
+    );
+
+    expect(screen.getByLabelText('Comparison unavailable').textContent).toBe('—');
+    expect(screen.queryByText('0.0%')).toBeFalsy();
+    expect(container.querySelector('svg')).toBeNull();
+  });
+
   it('renders percent format correctly', () => {
     render(<StatTile kpi={{ ...baseKpi, format: 'percent', total: 45.67 }} />);
     expect(screen.getByText('45.7%')).toBeTruthy();
@@ -116,6 +126,34 @@ describe('StatTile (rich / kpi variant)', () => {
       screen.getByText('Impressions').closest('[class*="cursor-pointer"]') as HTMLElement
     )!.click();
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it('shows the definition and previous range below the change badge', () => {
+    render(
+      <StatTile
+        kpi={baseKpi}
+        definition="Total impressions in this period."
+        comparisonRange="Dec 25 – Dec 31, 2023"
+      />
+    );
+    expect(screen.getByText('Total impressions in this period.')).toBeTruthy();
+    expect(screen.getByText('vs Dec 25 – Dec 31, 2023')).toBeTruthy();
+  });
+
+  it('hides an unavailable comparison instead of showing 0.0%', () => {
+    render(<StatTile kpi={{ ...baseKpi, previousTotal: null, percentageChange: null }} />);
+    expect(screen.queryByText('0.0%')).toBeFalsy();
+  });
+
+  it('distinguishes unreported metrics and partial platform coverage', () => {
+    const { rerender } = render(
+      <StatTile kpi={{ ...baseKpi, total: 0 }} reported={false} unreportedPlatforms={['X']} />
+    );
+    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+    rerender(<StatTile kpi={baseKpi} unreportedPlatforms={['X']} />);
+    expect(screen.getByText('12.3K')).toBeTruthy();
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
   });
 });
 

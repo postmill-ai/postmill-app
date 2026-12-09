@@ -79,6 +79,62 @@ describe('OverflowTabs', () => {
     expect(screen.queryByRole('button', { name: 'More tabs' })).toBeNull();
   });
 
+  it('keeps viewport-based folding as the default for existing callers', () => {
+    const { container } = render(
+      <OverflowTabs items={items(7)} activeKey="k0" ariaLabel="More tabs" />
+    );
+
+    expect(container.firstElementChild?.className).not.toContain('@container');
+    expect(document.querySelector('[data-overflow-slot="desktop-only"]')?.className)
+      .toContain('mobile:hidden');
+    expect(screen.getByRole('button', { name: 'More tabs' }).parentElement?.parentElement?.className)
+      .toContain('mobile:flex');
+  });
+
+  it('folds against its own container when container-aware', () => {
+    const { container } = render(
+      <OverflowTabs items={items(7)} activeKey="k0" containerAware ariaLabel="More tabs" />
+    );
+
+    expect(container.firstElementChild?.className).toContain('@container');
+    expect(document.querySelector('[data-overflow-slot="desktop-only"]')?.className)
+      .toContain('@max-[1025px]:hidden');
+    expect(screen.getByRole('button', { name: 'More tabs' }).parentElement?.parentElement?.className)
+      .toContain('@max-[1025px]:flex');
+  });
+
+  it('passes container-aware hiding through custom item slot props', () => {
+    render(
+      <OverflowTabs
+        items={items(7)}
+        activeKey="k0"
+        containerAware
+        ariaLabel="More tabs"
+        renderItem={(item, { hiddenOnOverflow, slotProps }) => (
+          <button {...slotProps}>
+            {item.label}:{String(hiddenOnOverflow)}
+          </button>
+        )}
+      />
+    );
+
+    const tail = document.querySelector('[data-overflow-slot="desktop-only"]');
+    expect(tail?.className).toContain('@max-[1025px]:hidden');
+    expect(tail?.textContent).toContain('true');
+  });
+
+  it('can wrap pills without a forced minimum row width or horizontal scrolling', () => {
+    render(
+      <OverflowTabs items={items(6)} activeKey="k0" variant="pill" wrap ariaLabel="More tabs" />
+    );
+
+    const track = screen.getByRole('tablist');
+    expect(track.className).toContain('overflow-visible');
+    expect(track.firstElementChild?.className).toContain('flex-wrap');
+    expect(track.firstElementChild?.className).toContain('min-w-0');
+    expect(track.firstElementChild?.className).not.toContain('min-w-max');
+  });
+
   it('keeps the desktop order stable when the active item is pulled forward', () => {
     // Reordering the DOM by activeness would visibly reshuffle desktop tabs.
     render(<OverflowTabs items={items(7)} activeKey="k6" ariaLabel="More tabs" />);
@@ -111,6 +167,78 @@ describe('OverflowTabs', () => {
     expect(onSelect).toHaveBeenCalledWith('k4');
   });
 
+  it('supports roving focus and keyboard selection', () => {
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <OverflowTabs items={items(3)} activeKey="k0" onSelect={onSelect} ariaLabel="More tabs" />
+    );
+    const tab0 = screen.getByRole('tab', { name: 'Tab 0' });
+    const tab1 = screen.getByRole('tab', { name: 'Tab 1' });
+    const tab2 = screen.getByRole('tab', { name: 'Tab 2' });
+
+    expect(tab0.tabIndex).toBe(0);
+    expect(tab1.tabIndex).toBe(-1);
+    expect(tab0.getAttribute('aria-selected')).toBe('true');
+    expect(tab1.getAttribute('aria-selected')).toBe('false');
+
+    fireEvent.keyDown(tab0, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenLastCalledWith('k1');
+    expect(document.activeElement).toBe(tab1);
+
+    rerender(
+      <OverflowTabs items={items(3)} activeKey="k1" onSelect={onSelect} ariaLabel="More tabs" />
+    );
+    expect(tab0.tabIndex).toBe(-1);
+    expect(tab1.tabIndex).toBe(0);
+    fireEvent.keyDown(tab1, { key: 'ArrowLeft' });
+    expect(onSelect).toHaveBeenLastCalledWith('k0');
+    expect(document.activeElement).toBe(tab0);
+
+    fireEvent.keyDown(tab0, { key: 'ArrowLeft' });
+    expect(onSelect).toHaveBeenLastCalledWith('k2');
+    expect(document.activeElement).toBe(tab2);
+    fireEvent.keyDown(tab2, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenLastCalledWith('k0');
+
+    fireEvent.keyDown(tab0, { key: 'End' });
+    expect(onSelect).toHaveBeenLastCalledWith('k2');
+    fireEvent.keyDown(tab2, { key: 'Home' });
+    expect(onSelect).toHaveBeenLastCalledWith('k0');
+  });
+
+  it('keeps keyboard focus on an overflow item pulled into the inline slots', () => {
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <OverflowTabs items={items(7)} activeKey="k5" onSelect={onSelect} ariaLabel="More tabs" />
+    );
+    const tab5 = screen.getByRole('tab', { name: 'Tab 5' });
+    const tab6 = screen.getByRole('tab', { name: 'Tab 6' });
+
+    fireEvent.keyDown(tab5, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenCalledWith('k6');
+    expect(document.activeElement).toBe(tab6);
+
+    rerender(
+      <OverflowTabs items={items(7)} activeKey="k6" onSelect={onSelect} ariaLabel="More tabs" />
+    );
+    expect(tab6.getAttribute('data-overflow-slot')).toBe('inline');
+    expect(inlineNames()).toEqual(['Tab 0', 'Tab 1', 'Tab 6']);
+  });
+
+  it('scrolls the selected tab fully into the visible track', () => {
+    const { rerender } = render(
+      <OverflowTabs items={items(7)} activeKey="k5" ariaLabel="More tabs" />
+    );
+    const track = document.querySelector('[data-slot="tabs-track"]') as HTMLDivElement;
+    const tab6 = screen.getByRole('tab', { name: 'Tab 6' });
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue({ left: 0, right: 300 } as DOMRect);
+    vi.spyOn(tab6, 'getBoundingClientRect').mockReturnValue({ left: 350, right: 400 } as DOMRect);
+
+    rerender(<OverflowTabs items={items(7)} activeKey="k6" ariaLabel="More tabs" />);
+
+    expect(track.scrollLeft).toBe(100);
+  });
+
   it('keeps the ⋮ outside the tablist — a menu is not a valid tab', () => {
     render(<OverflowTabs items={items(7)} activeKey="k0" ariaLabel="More tabs" />);
 
@@ -122,7 +250,11 @@ describe('OverflowTabs', () => {
   it('applies optional item IDs to tabs for panel labeling', () => {
     render(
       <OverflowTabs
-        items={items(2).map((item) => ({ ...item, id: `test-${item.key}-tab` }))}
+        items={items(2).map((item) => ({
+          ...item,
+          id: `test-${item.key}-tab`,
+          panelId: `test-${item.key}-panel`,
+        }))}
         activeKey="k0"
         semantics="tabs"
         ariaLabel="More tabs"
@@ -130,6 +262,9 @@ describe('OverflowTabs', () => {
     );
     expect(screen.getByRole('tab', { name: 'Tab 0' }).id).toBe('test-k0-tab');
     expect(screen.getByRole('tab', { name: 'Tab 1' }).id).toBe('test-k1-tab');
+    expect(screen.getByRole('tab', { name: 'Tab 0' }).getAttribute('aria-controls')).toBe(
+      'test-k0-panel'
+    );
   });
 
   it('uses navigation semantics for link bars, never tab roles', () => {
@@ -163,12 +298,58 @@ describe('OverflowTabs', () => {
       { key: 'e', label: 'E', section: 'AI Media' },
       { key: 'f', label: 'F', section: 'Content Pack' },
     ];
-    render(<OverflowTabs items={sectioned} activeKey="a" ariaLabel="More tools" />);
+    const { container } = render(
+      <OverflowTabs items={sectioned} activeKey="a" ariaLabel="More tools" />
+    );
+    expect(container.querySelector('[data-slot="tabs-section"]')).toBeNull();
+    expect(screen.queryByText('AI Media:')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
 
     const menu = screen.getByRole('menu');
     expect(within(menu).getByText('AI Media')).toBeTruthy();
     expect(within(menu).getByText('Content Pack')).toBeTruthy();
+  });
+
+  it('applies rich labels and accessible names to inline and overflow navigation', () => {
+    const richItems: OverflowTabItem[] = [
+      {
+        key: 'first',
+        label: <span>First destination</span>,
+        ariaLabel: 'First destination (leaves Settings)',
+        href: '/first',
+      },
+      ...items(3).slice(1).map((item) => ({ ...item, href: `/${item.key}` })),
+      {
+        key: 'last',
+        label: (
+          <span>
+            <span>Last destination</span>
+            <span>Opens Last destination</span>
+          </span>
+        ),
+        ariaLabel: 'Last destination (leaves Settings)',
+        href: '/last',
+      },
+    ];
+    render(
+      <OverflowTabs
+        items={richItems}
+        semantics="nav"
+        mobileOnly
+        ariaLabel="More sections"
+      />,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'First destination (leaves Settings)' }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More sections' }));
+    const last = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: 'Last destination (leaves Settings)',
+    });
+    expect(last.getAttribute('href')).toBe('/last');
+    expect(within(last).getByText('Opens Last destination')).toBeTruthy();
   });
 
   it('skips the desktop copies entirely when the host is mobile-only', () => {

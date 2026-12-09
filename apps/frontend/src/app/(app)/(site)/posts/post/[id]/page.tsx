@@ -11,6 +11,7 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
 export default function EditPostPage() {
   const fetch = useFetch();
@@ -38,7 +39,7 @@ export default function EditPostPage() {
     return response.json();
   }, [fetch]);
 
-  const { data: integrations, isLoading: integrationsLoading } = useSWR<
+  const { data: integrations, isLoading: integrationsLoading, mutate: mutateIntegrations } = useSWR<
     Integrations[]
   >('/integrations/list', loadIntegrations,
     {
@@ -91,30 +92,15 @@ export default function EditPostPage() {
     );
   }
 
-  if (!integrations.length) {
-    return (
-      <div className="flex justify-center p-[40px]">
-        <EmptyState
-          className="w-full max-w-[480px]"
-          title={t('composer_no_channels_title', 'No channels connected')}
-          description={t(
-            'composer_no_channels_desc',
-            'Connect a channel to start composing and scheduling posts.'
-          )}
-          action={
-            <Button onClick={() => router.push('/settings/channels')}>
-              {t('manage_channels', 'Manage channels')}
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
-  const publishDate = newDayjs(postData.posts[0].publishDate, timezone);
+  const publishDate = postData.posts[0].publishDate
+    ? newDayjs(postData.posts[0].publishDate, timezone)
+    : undefined;
 
   return (
     <ExistingDataContextProvider value={postData}>
+      {!integrations.length && (
+        <ComposerNoChannelsBanner onAdded={mutateIntegrations} />
+      )}
       <Composer
         integrations={integrations.filter(
           (f) => f.id === postData.integration

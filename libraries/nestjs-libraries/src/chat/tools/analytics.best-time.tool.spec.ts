@@ -15,16 +15,17 @@ describe('AnalyticsBestTimeTool', () => {
     analyticsService = {
       getBestTimeData: vi.fn().mockResolvedValue({
         heatmap: [],
+        tz: 'UTC',
         bestSlots: [
-          { day: 1, hour: 9, avgEngagement: 120 },
-          { day: 3, hour: 18, avgEngagement: 95 },
+          { day: 1, hour: 9, avgEngagement: 120, postCount: 4 },
+          { day: 3, hour: 18, avgEngagement: 95, postCount: 2 },
         ],
       }),
     };
     tool = new AnalyticsBestTimeTool(analyticsService as any);
   });
 
-  it('returns best time slots for the org', async () => {
+  it('returns structured best time slots with the default timezone', async () => {
     const res = await executeTool(tool, {
       inputData: {},
       organization: makeOrganization(),
@@ -35,17 +36,29 @@ describe('AnalyticsBestTimeTool', () => {
     expect(analyticsService.getBestTimeData).toHaveBeenCalledWith(
       'org-test-1',
       undefined,
-      undefined
+      'UTC',
     );
     expect(res.bestSlots).toEqual([
-      { day: 1, hour: 9, avgEngagement: 120 },
-      { day: 3, hour: 18, avgEngagement: 95 },
+      {
+        day: 1,
+        hour: 9,
+        avgEngagement: 120,
+        tz: 'UTC',
+        sampleSize: 4,
+      },
+      {
+        day: 3,
+        hour: 18,
+        avgEngagement: 95,
+        tz: 'UTC',
+        sampleSize: 2,
+      },
     ]);
   });
 
-  it('passes integrationIds when provided', async () => {
+  it('passes integrationIds and an explicit timezone when provided', async () => {
     await executeTool(tool, {
-      inputData: { integrationIds: ['int-1'] },
+      inputData: { integrationIds: ['int-1'], tz: 'Asia/Shanghai' },
       organization: makeOrganization(),
       user: makeUser(),
       access: { mode: 'user' },
@@ -54,19 +67,13 @@ describe('AnalyticsBestTimeTool', () => {
     expect(analyticsService.getBestTimeData).toHaveBeenCalledWith(
       'org-test-1',
       ['int-1'],
-      undefined
+      'Asia/Shanghai',
     );
   });
 
-  it('passes the requested time zone and returns the effective zone', async () => {
-    analyticsService.getBestTimeData.mockResolvedValue({
-      heatmap: [],
-      bestSlots: [],
-      tz: 'Asia/Manila',
-    });
-
-    const res = await executeTool(tool, {
-      inputData: { tz: 'Asia/Manila' },
+  it('normalizes an invalid timezone to UTC', async () => {
+    await executeTool(tool, {
+      inputData: { tz: 'not-a-timezone' },
       organization: makeOrganization(),
       user: makeUser(),
       access: { mode: 'user' },
@@ -75,9 +82,8 @@ describe('AnalyticsBestTimeTool', () => {
     expect(analyticsService.getBestTimeData).toHaveBeenCalledWith(
       'org-test-1',
       undefined,
-      'Asia/Manila'
+      'UTC',
     );
-    expect(res.tz).toBe('Asia/Manila');
   });
 
   it('requires read access', async () => {

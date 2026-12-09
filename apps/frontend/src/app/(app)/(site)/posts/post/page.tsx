@@ -6,11 +6,9 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { getTimezone, isValidTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
-import { Button } from '@postmill-ai/react/form/button';
-import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
-import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
-import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
+import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
 export default function CreatePostPage() {
   const fetch = useFetch();
@@ -35,9 +33,10 @@ export default function CreatePostPage() {
     }
   );
 
-  const t = useT();
-  const permissions = usePermissions();
-  const addChannel = useAddProvider(() => mutate());
+  useGuidedTourRegistration({
+    definition: CREATE_POST_TOUR,
+    enabled: !isLoading && integrations.length > 0,
+  });
 
   const dateParam = searchParams.get('date');
   const timezoneParam = searchParams.get('timezone');
@@ -66,48 +65,19 @@ export default function CreatePostPage() {
     return <LoadingComponent />;
   }
 
-  if (!integrations.length) {
-    // Zero-channel accounts used to render a blank page here. Offer the
-    // add-channel flow instead; members without channels:create just get
-    // the explanation (optimistic-render: hide the action only once resolved).
-    const canCreateChannels =
-      !permissions.isResolved || permissions.hasPermission('channels', 'create');
-    return (
-      <div className="flex justify-center p-[40px]">
-        <EmptyState
-          className="w-full max-w-[480px]"
-          title={t('composer_no_channels_title', 'No channels connected')}
-          description={
-            canCreateChannels
-              ? t(
-                  'composer_no_channels_desc',
-                  'Connect a channel to start composing and scheduling posts.'
-                )
-              : t(
-                  'composer_no_channels_desc_no_permission',
-                  'Ask an admin to connect a channel before composing posts.'
-                )
-          }
-          action={
-            canCreateChannels ? (
-              <Button onClick={addChannel}>{t('add_channel', 'Add Channel')}</Button>
-            ) : undefined
-          }
-        />
-      </div>
-    );
-  }
-
   return (
-    <Composer
-      integrations={integrations}
-      allIntegrations={integrations}
-      date={date}
-      timezone={timezone}
-      brandId={brandId}
-      selectedChannels={selectedChannels}
-      onlyValues={onlyValues}
-      onLoadDraft={handleLoadDraft}
-    />
+    <>
+      {!integrations.length && <ComposerNoChannelsBanner onAdded={mutate} />}
+      <Composer
+        integrations={integrations}
+        allIntegrations={integrations}
+        date={date}
+        timezone={timezone}
+        brandId={brandId}
+        selectedChannels={selectedChannels}
+        onlyValues={onlyValues}
+        onLoadDraft={handleLoadDraft}
+      />
+    </>
   );
 }

@@ -82,8 +82,9 @@ export class AnalyticsInsightsService {
 
   async getRecommendations(
     org: Organization,
-    timezone?: string,
+    tz?: string,
   ) {
+    const timeZone = tz && this.isValidTz(tz) ? tz : 'UTC';
     const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
     const integrations = await this.analyticsRepository.getBestTimeIntegrations(org.id);
     const integrationIds = integrations.map((i) => i.id);
@@ -160,7 +161,11 @@ export class AnalyticsInsightsService {
       });
     }
 
-    const bestTime = await this.getBestTimeData(org.id, integrationIds, timezone);
+    // Best-time opportunity. Name only a well-sampled slot; a thin-data
+    // recommendation still carries the structured sample so the UI can explain
+    // why there is no slot yet. `sampleSize` is the full heatmap total so every
+    // surface (recommendations, Home, Insights, composer) reports the same base.
+    const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
     const slot = bestTime.bestSlots.find(
       (candidate) => (candidate.postCount || 0) >= MIN_BEST_TIME_POSTS
     );
@@ -417,6 +422,7 @@ export class AnalyticsInsightsService {
       byChannel: overview.byChannel.map((c) => ({
         name: c.name,
         identifier: c.identifier,
+        providerName: c.providerName,
         kpis: c.kpis.map((k) => ({ metric: k.metric, total: k.total })),
       })),
       contentFindings: content.findings.slice(0, 8).map((f) => ({

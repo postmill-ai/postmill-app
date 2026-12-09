@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
   TextEffectPresets,
+  clearTextEffectsPatch,
+  isTextEffectActive,
   textEffectPatch,
   textEffectResetPatch,
 } from './text-effect-presets';
@@ -14,6 +16,12 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(vars[name]))
       : fallback,
 }));
+
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
+  useUser: () => ({ orgId: 'org-1' }),
+}));
+
+vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
 
 const element = {
   id: 'text-1',
@@ -134,11 +142,147 @@ describe('text effect presets', () => {
     store.getState().undo();
     expect(store.getState().doc.outputs[0].children[0].textShadow).toBeUndefined();
 
-    fireEvent.click(screen.getByRole('button', { name: /Reset Circle text/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Circle text' }));
     const current = store.getState().doc.outputs[0].children[0];
     expect(current.textPath).toBeUndefined();
     expect(current.curve).toBe(0);
     expect(current.styles).toEqual(element.styles);
     expect(textEffectResetPatch('shadow', current).textPath).toBeUndefined();
+  });
+
+  it('detects existing effect values and toggles compatible effects independently', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element,
+      fill: '#123456',
+      richText: [{ text: 'Effect', fill: '#abcdef' }],
+    });
+    render(<TextEffectPresets store={store} textElements={[element]} />);
+
+    const wave = screen.getByRole('button', { name: 'Wave text' });
+    const shadow = screen.getByRole('button', { name: 'Text shadow' });
+    const outline = screen.getByRole('button', { name: 'Text outline' });
+    expect(wave.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(wave);
+    fireEvent.click(shadow);
+    fireEvent.click(outline);
+
+    let current = store.getState().doc.outputs[0].children[0];
+    expect(wave.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.getAttribute('aria-pressed')).toBe('true');
+    expect(outline.getAttribute('aria-pressed')).toBe('true');
+    expect(current.textShadow?.blur).toBe(8);
+    expect(current.textStroke?.width).toBe(2);
+    expect(current.styles).toEqual(element.styles);
+
+    fireEvent.click(wave);
+    current = store.getState().doc.outputs[0].children[0];
+    expect(current.textPath).toBeUndefined();
+    expect(current.curve).toBe(0);
+    expect(current.textShadow).toBeDefined();
+    expect(current.textStroke).toBeDefined();
+    expect(current.fill).toBe('#123456');
+    expect(current.richText).toEqual([{ text: 'Effect', fill: '#abcdef' }]);
+    expect(isTextEffectActive('arc', { ...current, curve: 20 })).toBe(true);
+    expect(isTextEffectActive('custom', { ...current, textPath: 'M 0,0 L 1,1' })).toBe(true);
+  });
+
+  it('applies a mixed path state to every selected element before toggling it off', () => {
+    const store = createDesignerStore();
+    const second = { ...element, id: 'text-2', width: 800, height: 200 };
+    store.getState().addElement({ ...element, ...textEffectPatch('wave', element) });
+    store.getState().addElement(second);
+    const selected = store.getState().doc.outputs[0].children;
+    render(<TextEffectPresets store={store} textElements={selected} />);
+
+    const wave = screen.getByRole('button', { name: 'Wave text' });
+    expect(wave.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(wave);
+    expect(store.getState().doc.outputs[0].children.every((child) => isTextEffectActive('wave', child))).toBe(true);
+    fireEvent.click(wave);
+    expect(store.getState().doc.outputs[0].children.every((child) => child.textPath === undefined)).toBe(true);
+  });
+
+  it('previews and clears every effect in one undoable commit without changing text formatting', () => {
+    const store = createDesignerStore();
+    const styled = {
+      ...element,
+      curve: 30,
+      fill: '#123456',
+      richText: [{ text: 'Effect', fontWeight: 700 }],
+      fillGradient: textEffectPatch('gradient', element).fillGradient,
+      textStroke: { color: '#111111', width: 3 },
+      textShadow: { color: '#00000080', blur: 5, offsetX: 1, offsetY: 2 },
+      styles: [
+        { type: 'drop-shadow' as const },
+        { type: 'extrusion' as const, depth: 24 },
+      ],
+    };
+    store.getState().addElement(styled);
+    const history = store.getState().history.length;
+    render(<TextEffectPresets store={store} textElements={[styled]} />);
+
+    const clear = screen.getByRole('button', { name: 'Clear effects' });
+    const before = store.getState().doc;
+    fireEvent.mouseEnter(clear);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().previewPatches?.[element.id].styles).toBeUndefined();
+    fireEvent.mouseLeave(clear);
+    expect(store.getState().previewPatches).toBeNull();
+
+    fireEvent.click(clear);
+    const current = store.getState().doc.outputs[0].children[0];
+    expect(current).toMatchObject({ curve: 0, fill: '#123456', richText: [{ text: 'Effect', fontWeight: 700 }] });
+    expect(current.textPath).toBeUndefined();
+    expect(current.fillGradient).toBeUndefined();
+    expect(current.textStroke).toBeUndefined();
+    expect(current.textShadow).toBeUndefined();
+    expect(current.styles).toBeUndefined();
+    expect(store.getState().history.length).toBe(history + 1);
+    expect(clear).toHaveProperty('disabled', true);
+
+    store.getState().undo();
+    const restored = store.getState().doc.outputs[0].children[0];
+    expect(restored.curve).toBe(30);
+    expect(restored.fillGradient).toBeDefined();
+    expect(restored.textStroke).toBeDefined();
+    expect(restored.textShadow).toBeDefined();
+    expect(restored.styles).toHaveLength(2);
+    expect(clearTextEffectsPatch().richText).toBeUndefined();
+  });
+
+  it('keeps custom path editing and active-effect removal on the Effects surface', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element);
+    render(<TextEffectPresets store={store} textElements={[element]} />);
+
+    const custom = screen.getByRole('button', { name: 'Custom path' });
+    fireEvent.click(custom);
+    const input = screen.getByRole('textbox', { name: 'Custom' });
+    fireEvent.change(input, { target: { value: 'M 0,0 L 20,20' } });
+    expect(store.getState().doc.outputs[0].children[0].textPath).toBe('M 0,0 L 20,20');
+    expect(custom.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.mouseEnter(custom);
+    expect(store.getState().previewPatches?.[element.id].textPath).toBeUndefined();
+    fireEvent.mouseLeave(custom);
+    fireEvent.click(custom);
+    expect(store.getState().doc.outputs[0].children[0].textPath).toBeUndefined();
+  });
+
+  it('keeps shadow and outline detail controls on their existing document fields', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element);
+    render(<TextEffectPresets store={store} textElements={[element]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text shadow' }));
+    fireEvent.change(screen.getByRole('slider', { name: 'Blur' }), { target: { value: '12' } });
+    fireEvent.blur(screen.getByRole('slider', { name: 'Blur' }));
+    expect(store.getState().doc.outputs[0].children[0].textShadow?.blur).toBe(12);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Outline' }));
+    expect(store.getState().doc.outputs[0].children[0].textStroke).toEqual({ color: '#000000', width: 2 });
+    fireEvent.click(screen.getByRole('switch', { name: 'Outline' }));
+    expect(store.getState().doc.outputs[0].children[0].textStroke).toBeUndefined();
   });
 });

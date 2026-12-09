@@ -1,24 +1,30 @@
 'use client';
 
-import { FC, useMemo, useState } from 'react';
+import { FC, useEffect, useMemo, useState } from 'react';
 import { useBestTime, BestTimeEntry } from '../hooks/useBestTime';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { heatmapColor } from '../kit/palette';
 import { TabSkeleton, EmptyState } from '../kit/states';
-import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
-import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import {
   formatBestTimeSample,
-  formatBestTimeCompactHour,
-  formatBestTimeHour,
   formatBestTimeSlot,
+  formatBestTimeZone,
+  hasEnoughBestTimeSample,
+} from '../utils';
+import {
+  formatBestTimeCompactHour,
   hasEnoughBestTimeData,
 } from '../best-time.utils';
 import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
+import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { InsightsContentStatus } from './insights.types';
 
 interface BestTimeTabProps {
   integrations?: string[];
+  onContentStatus?: (status: InsightsContentStatus) => void;
 }
 
 // A cell is low-confidence when the backend says so, or (fallback) when its
@@ -28,10 +34,13 @@ function isLowConfidence(entry: BestTimeEntry): boolean {
   return entry.postCount < 3;
 }
 
-export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
+export const BestTimeTab: FC<BestTimeTabProps> = ({
+  integrations,
+  onContentStatus,
+}) => {
   const t = useT();
   const [channel, setChannel] = useState('');
-  const { data, isLoading, DAY_LABELS, HOUR_LABELS } = useBestTime(
+  const { data, error, isLoading, DAY_LABELS, HOUR_LABELS } = useBestTime(
     integrations,
     channel || undefined
   );
@@ -54,6 +63,12 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
     () => (data?.bestSlots || []).filter(hasEnoughBestTimeData),
     [data?.bestSlots]
   );
+  const hasContent = !!data?.heatmap?.length;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   if (isLoading) {
     return <TabSkeleton variant="chart" />;
@@ -61,15 +76,23 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
 
   if (
     !data?.heatmap?.length ||
-    data.heatmap.every((entry) => entry.avgEngagement === 0)
+    !data.heatmap.some((entry) => entry.avgEngagement > 0)
   ) {
     return (
       <EmptyState
-        title={t('best_time_empty_title', 'No data available yet')}
-        description={t(
-          'best_time_empty_desc',
-          'Publish posts to see best time insights.'
-        )}
+        title={totalPosts > 0
+          ? t('best_time_no_engagement_title', 'No engagement data yet')
+          : t('best_time_empty_title', 'No data available yet')}
+        description={totalPosts > 0
+          ? t(
+              'best_time_no_engagement_desc',
+              '{{sample}}. Engagement metrics are needed to identify the best posting time.',
+              { sample: formatBestTimeSample(t, totalPosts) },
+            )
+          : t(
+              'best_time_empty_desc',
+              'Publish posts to see best time insights.'
+            )}
       />
     );
   }
@@ -98,7 +121,10 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
             <option value="">{t('best_time_all_channels', 'All channels')}</option>
             {channelOptions.map((i) => (
               <option key={i.id} value={i.id}>
-                {i.name}
+                {formatChannelCompactLabel({
+                  providerName: i.providerName,
+                  accountName: i.name,
+                })}
               </option>
             ))}
           </select>
@@ -106,7 +132,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
       </div>
 
       <p className="text-[12px] text-newTableText mb-[16px]">
-        {formatBestTimeSample(totalPosts, t)}
+        {formatBestTimeSample(t, totalPosts)}
       </p>
 
       <div className="overflow-x-auto">
@@ -115,9 +141,11 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
           {HOUR_LABELS.map((label, hour) => (
             <div
               key={label.key}
-              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium whitespace-nowrap overflow-hidden"
+              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium whitespace-nowrap"
             >
-              {usTime ? t(label.key, label.fallback) : formatBestTimeCompactHour(hour)}
+              {usTime
+                ? t(label.key, label.fallback)
+                : formatBestTimeCompactHour(hour)}
             </div>
           ))}
 
@@ -145,15 +173,11 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                         data-tooltip-id="tooltip"
                         data-tooltip-content={t(
                           'heatmap_cell_tooltip',
-                          '{{day}} {{hour}}: {{avg}} avg engagement ({{count}} posts)',
+                          '{{slot}} · {{avg}} avg engagement · {{sample}}',
                           {
-                            day: t(
-                              DAY_LABELS[de.day].key,
-                              DAY_LABELS[de.day].fallback,
-                            ),
-                            hour: formatBestTimeHour(de.hour),
+                            slot: formatBestTimeSlot(t, de),
                             avg: de.avgEngagement,
-                            count: de.postCount,
+                            sample: formatBestTimeSample(t, de.postCount),
                           }
                         )}
                       />
@@ -174,9 +198,11 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
           </h3>
           <div className="flex flex-wrap gap-[8px]">
             {supportedSlots.map((slot) => {
+              const sampleSize = slot.postCount ?? 0;
+              const enoughData = hasEnoughBestTimeSample(sampleSize);
               const low = slot.confidence
                 ? slot.confidence === 'low' || slot.confidence === 'none'
-                : (slot.postCount ?? 0) < 3;
+                : sampleSize < 3;
               return (
                 <div
                   key={`${slot.day}-${slot.hour}`}
@@ -187,20 +213,27 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
                   }`}
                 >
                   <span className="font-medium">
-                    {formatBestTimeSlot(slot, t)}
+                    {enoughData
+                      ? formatBestTimeSlot(t, slot)
+                      : t('best_time_not_enough', 'Not enough data yet')}
                   </span>
-                  <span className="text-newTableText ml-[4px]">
+                  {data.tz && (
+                    <span className="text-newTableText ms-[4px]">
+                      · {formatBestTimeZone(t, data.tz)}
+                    </span>
+                  )}
+                  <span className="text-newTableText ms-[4px]">
                     {t('slot_avg_engagement', '({{avg}} avg)', {
                       avg: slot.avgEngagement,
                     })}
                   </span>
                   {slot.postCount != null && (
-                    <span className="text-newTableText ml-[4px]">
-                      · {formatBestTimeSample(slot.postCount, t)}
+                    <span className="text-newTableText ms-[4px]">
+                      · {formatBestTimeSample(t, slot.postCount)}
                     </span>
                   )}
-                  {low && (
-                    <span className="text-amber-600 ml-[4px]">
+                  {low && enoughData && (
+                    <span className="text-amber-600 ms-[4px]">
                       {t('best_time_low_confidence', '· low confidence')}
                     </span>
                   )}

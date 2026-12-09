@@ -2,6 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
 
 // deleteDialog always confirms so removeSlot proceeds.
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
@@ -35,6 +40,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
+  getTimezone: () => 'America/Los_Angeles',
 }));
 
 vi.mock('@postmill-ai/react/form/select', () => ({
@@ -148,5 +154,59 @@ describe('TimeTable', () => {
       expect(mutate).toHaveBeenCalled();
     });
     expect(closeAll).toHaveBeenCalled();
+  });
+
+  describe('DST-aware posting-time conversion (KAN-273)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('stores 09:00 PDT as 16:00 UTC (960 minutes)', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-08-28T12:00:00.000Z')); // PDT (UTC-7)
+
+      render(<TimeTable integration={integration([])} mutate={vi.fn()} />);
+
+      fireEvent.change(screen.getByTestId('hour'), { target: { value: '9' } });
+      fireEvent.change(screen.getByTestId('minutes'), { target: { value: '0' } });
+      fireEvent.click(screen.getByText('Add'));
+
+      await waitFor(() => {
+        const rows = document.querySelectorAll('span.tabular-nums');
+        expect(rows.length).toBe(1);
+      });
+
+      expect(screen.getByText('09:00')).toBeTruthy();
+      // Saved payload is sent by the Save button; inspect the fetch call.
+      fireEvent.click(screen.getByText('Save Changes'));
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalled();
+      });
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(body.time).toEqual([{ time: 960 }]);
+    });
+
+    it('stores 09:00 PST as 17:00 UTC (1020 minutes)', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-12-28T12:00:00.000Z')); // PST (UTC-8)
+
+      render(<TimeTable integration={integration([])} mutate={vi.fn()} />);
+
+      fireEvent.change(screen.getByTestId('hour'), { target: { value: '9' } });
+      fireEvent.change(screen.getByTestId('minutes'), { target: { value: '0' } });
+      fireEvent.click(screen.getByText('Add'));
+
+      await waitFor(() => {
+        const rows = document.querySelectorAll('span.tabular-nums');
+        expect(rows.length).toBe(1);
+      });
+
+      fireEvent.click(screen.getByText('Save Changes'));
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalled();
+      });
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(body.time).toEqual([{ time: 1020 }]);
+    });
   });
 });
