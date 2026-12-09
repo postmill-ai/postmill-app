@@ -43,7 +43,7 @@ export interface Brand {
   enforcement?: { enabled?: boolean } & Record<string, any>;
 }
 
-export const useBrands = () => {
+export const useBrands = (enabled = true) => {
   const fetch = useFetch();
   const user = useUser();
   const load = useCallback(async () => {
@@ -51,8 +51,12 @@ export const useBrands = () => {
     if (!res.ok) throw createFetchError('failed_to_load_brands', 'Failed to load brands');
     return res.json();
   }, [fetch]);
-  return useSWR<Brand[]>(user?.orgId ? `brands-list-${user.orgId}` : null, load, {
-    revalidateOnFocus: false,
-    keepPreviousData: true,
-  });
+  return useSWR<Brand[]>(
+    enabled && user?.orgId ? `brands-list-${user.orgId}` : null,
+    load,
+    {
+      revalidateOnFocus: false,
+      keepPreviousData: true,
+    },
+  );
 };

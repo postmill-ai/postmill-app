@@ -195,6 +195,7 @@ export const LineChart: FC<LineChartProps> = ({
               color: tableText,
               font: { size: 12 },
               maxTicksLimit: 6,
+              precision: format === 'number' ? 0 : undefined,
               callback(value) {
                 const v = Number(value);
                 if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';

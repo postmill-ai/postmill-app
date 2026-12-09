@@ -662,9 +662,13 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostById: vi.fn(),
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn(),
+    getTags: vi.fn().mockResolvedValue([]),
+    hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
+    updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
+    createOrUpdatePost: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
@@ -672,10 +676,13 @@ function makePostsService(overrides: Record<string, any> = {}) {
     ...overrides.postRepository,
   };
   const integrationManager = {
+    getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
   };
+  const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
+    getIntegrationById: vi.fn(),
     ...overrides.integrationService,
   };
   const shortLinkService = {
@@ -705,14 +712,14 @@ function makePostsService(overrides: Record<string, any> = {}) {
     shortLinkService as any, // _shortLinkService
     {} as any, // _openaiService
     {} as any, // _refreshIntegrationService
-    {} as any, // _ragService
+    ragService as any, // _ragService
     {} as any, // _storageService
     campaignsRepository as any, // _campaignsRepository
     {} as any, // _auditService
     subscriptionService as any, // _subscriptionService
   );
 
-  return { service, postRepository, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
 
 describe('internal post comments', () => {
@@ -821,6 +828,110 @@ describe('0.8 / 4.4e — unique publish event id + inngest-disabled warning', ()
   });
 });
 
+describe('draft completeness guards', () => {
+  it('cancels a channel-less draft without resolving a provider', async () => {
+    const { service, integrationManager } = makePostsService();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+
+    await service.startWorkflow(undefined, 'draft-1', 'org-1', 'DRAFT');
+
+    expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith({
+      name: 'post/cancel',
+      data: { postId: 'draft-1' },
+    });
+  });
+
+  it('refuses to schedule a draft without a channel and date', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'draft-1',
+      state: 'DRAFT',
+      publishDate: null,
+      integration: null,
+    });
+
+    await expect(
+      service.changePostStatus('org-1', 'draft-1', 'schedule')
+    ).rejects.toThrow('A channel and date are required before scheduling');
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+  });
+
+  it('preserves draft mode through the public replaceDraft mapping', async () => {
+    const { service, integrationService } = makePostsService();
+    const result = await service.mapTypeToPost(
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+      } as any,
+      'org-1',
+      true
+    );
+
+    expect(result.type).toBe('draft');
+    expect(result.posts[0].type).toBe('draft');
+    expect(integrationService.getIntegrationById).not.toHaveBeenCalled();
+  });
+
+  it('persists a channel-less draft without provider resolution or workflow dispatch', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    postRepository.createOrUpdatePost.mockResolvedValue({
+      posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await service.createPost(
+      'org-1',
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            type: 'draft',
+            value: [{ content: 'Draft text', image: [] }],
+            settings: {},
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledWith(
+      'draft',
+      'org-1',
+      undefined,
+      expect.objectContaining({ type: 'draft' }),
+      [],
+      'WEB',
+      undefined,
+      undefined,
+      undefined,
+      undefined
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves null date and missing integration when cloning a draft', () => {
+    const { service } = makePostsService();
+    const body = service.buildCreateDtoFromPost({
+      content: 'Draft text',
+      image: '[]',
+      settings: '{}',
+      publishDate: null,
+      integration: null,
+      integrationId: null,
+    });
+
+    expect(body.date).toBeUndefined();
+    expect(body.posts[0].integration).toBeUndefined();
+  });
+});
+
 describe('1.2 — changePostStatus approval gate', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
@@ -834,6 +945,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       campaignId: 'camp-1',
       approvalStatus: 'pending',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
       integration: { providerIdentifier: 'x' },
     });
 
@@ -849,6 +961,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       campaignId: 'camp-1',
       approvalStatus: 'approved',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
       integration: { providerIdentifier: 'x' },
     });
 
@@ -864,6 +977,7 @@ describe('1.2 — changePostStatus approval gate', () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
       id: 'p1',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
       integration: { providerIdentifier: 'x' },
     });
     const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
@@ -1141,6 +1255,117 @@ describe('1.7 — reject scheduling in the past', () => {
   });
 });
 
+describe('published post edit restrictions and metadata', () => {
+  const updateBody = {
+    type: 'update',
+    date: '2024-01-15T12:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        group: 'group-1',
+        integration: { id: 'int-1' },
+        settings: {},
+        value: [{ id: 'post-1', content: 'Changed', image: [] }],
+      },
+    ],
+  } as any;
+
+  it('rejects a composer update for a group containing a published post before validation or mutation', async () => {
+    const { service, postRepository } = makePostsService();
+    vi.spyOn(service, 'mapTypeToPost').mockResolvedValue(updateBody);
+    const validateSpy = vi.spyOn(service, 'validatePosts');
+    const createSpy = vi.spyOn(service, 'createPost');
+    postRepository.hasPublishedPostForUpdate.mockResolvedValue(true);
+
+    await expect(service.validateAndCreatePost('org-1', updateBody, 'WEB')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(postRepository.hasPublishedPostForUpdate).toHaveBeenCalledWith(
+      'org-1',
+      ['post-1'],
+      ['group-1']
+    );
+    expect(validateSpy).not.toHaveBeenCalled();
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps composer updates available for non-published groups', async () => {
+    const { service, postRepository } = makePostsService();
+    vi.spyOn(service, 'mapTypeToPost').mockResolvedValue(updateBody);
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([]);
+    const createSpy = vi.spyOn(service, 'createPost').mockResolvedValue([]);
+
+    await service.validateAndCreatePost('org-1', updateBody, 'WEB');
+
+    expect(postRepository.hasPublishedPostForUpdate).toHaveBeenCalled();
+    expect(createSpy).toHaveBeenCalled();
+  });
+
+  it('updates only campaign and validated tag metadata for the group', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1' });
+    postRepository.getTags.mockResolvedValue([
+      { id: 'tag-1', name: 'Launch' },
+      { id: 'tag-2', name: 'Evergreen' },
+    ]);
+
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', {
+        campaignId: 'campaign-1',
+        tags: [
+          { value: 'Launch', label: 'Launch' },
+          { value: 'Evergreen', label: 'Evergreen' },
+        ],
+      })
+    ).resolves.toEqual({ success: true, group: 'group-1', channels: 1 });
+    expect(postRepository.updatePostMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'post-1',
+      'campaign-1',
+      ['tag-1', 'tag-2']
+    );
+  });
+
+  it('allows clearing campaign and tags without changing delivery fields', async () => {
+    const { service, postRepository } = makePostsService();
+
+    await service.updatePostMetadata('org-1', 'post-1', { campaignId: null, tags: [] });
+
+    expect(postRepository.updatePostMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'post-1',
+      null,
+      []
+    );
+  });
+
+  it('rejects a foreign campaign or unknown tag before writing metadata', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue(null);
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', { campaignId: 'foreign' })
+    ).rejects.toMatchObject({ status: 404 });
+    expect(postRepository.updatePostMetadata).not.toHaveBeenCalled();
+
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', {
+        tags: [{ value: 'Missing', label: 'Missing' }],
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(postRepository.updatePostMetadata).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the post group no longer exists', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.updatePostMetadata.mockResolvedValue(null);
+
+    await expect(
+      service.updatePostMetadata('org-1', 'missing', { campaignId: null })
+    ).rejects.toMatchObject({ status: 404, message: 'Post not found' });
+  });
+});
+
 describe('4.1b — changeDate guards', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
@@ -1172,6 +1397,34 @@ describe('4.1b — changeDate guards', () => {
 
     expect(postRepository.changeDate).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a draft drop to assign a date without a channel or publish event', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'draft-1',
+      state: 'DRAFT',
+      integration: null,
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'draft-1', '2030-01-01', 'schedule');
+
+    expect(postRepository.changeDate).toHaveBeenCalledWith(
+      'org-1',
+      'draft-1',
+      '2030-01-01',
+      true,
+      'schedule',
+      false
+    );
+    expect(startSpy).toHaveBeenCalledWith(
+      undefined,
+      'draft-1',
+      'org-1',
+      'DRAFT',
+      undefined
+    );
   });
 
   it('rejects rescheduling a post while its publish run is in flight', async () => {
