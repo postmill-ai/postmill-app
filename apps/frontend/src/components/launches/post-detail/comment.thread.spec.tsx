@@ -26,8 +26,8 @@ vi.mock('dayjs', () => {
 });
 
 vi.mock('./comment.composer', () => ({
-  CommentComposer: ({ onClose, onSubmitted, postId, replyToCommentId, integrationName }: any) => (
-    <div data-testid="comment-composer" data-postid={postId} data-replyto={replyToCommentId || ''} data-integration={integrationName}>
+  CommentComposer: ({ onClose, onSubmitted, postId, replyToCommentId, integrationName, parentCommentText }: any) => (
+    <div data-testid="comment-composer" data-postid={postId} data-replyto={replyToCommentId || ''} data-integration={integrationName} data-parent-comment={parentCommentText || ''}>
       CommentComposer
       <button data-testid="composer-close" onClick={onClose}>Close</button>
       <button data-testid="composer-submitted" onClick={onSubmitted}>Submit</button>
@@ -365,6 +365,7 @@ describe('CommentThread', () => {
       screen.getByLabelText('Reply').click();
     });
     expect(screen.getByTestId('comment-composer')).toBeTruthy();
+    expect(screen.getByTestId('comment-composer').getAttribute('data-parent-comment')).toBe('Great post!');
   });
 
   it('reply button hides CommentComposer on second click', async () => {

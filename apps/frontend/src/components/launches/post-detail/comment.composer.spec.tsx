@@ -33,6 +33,36 @@ describe('CommentComposer', () => {
     fireEvent.change(textarea, { target: { value: text } });
   }
 
+  it('sends post and parent comment as separate AI drafting contexts', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ suggestion: 'Draft' }),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        postContent="Original post"
+        parentCommentText="Parent comment"
+      />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('✨ Draft with AI'));
+    });
+
+    await vi.waitFor(() => {
+      expect(mockFetchFn).toHaveBeenCalledWith('/ai/comment-reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          commentId: 'c1',
+          postContent: 'Original post',
+          commentContent: 'Parent comment',
+        }),
+      });
+    });
+  });
+
   it('shows "Replying as {integrationName}" text', () => {
     render(<CommentComposer {...defaultProps} integrationName="Twitter" />);
     expect(screen.getByText('Replying as Twitter')).toBeTruthy();
