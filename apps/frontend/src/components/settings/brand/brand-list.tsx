@@ -7,6 +7,8 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
@@ -19,14 +21,19 @@ export const BrandList = () => {
   const router = useRouter();
   const permissions = usePermissions();
   const canEdit = !permissions.isResolved || permissions.hasPermission('brands', 'update');
-  const { data: brands, isLoading, mutate: refetchBrands } = useBrands();
+  const { data: brands, error, isLoading, mutate: refetchBrands } = useBrands();
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const fetchError = error as FetchError | undefined;
+  const loadError = fetchError?.messageKey
+    ? t(fetchError.messageKey, fetchError.message)
+    : fetchError?.message;
 
   const [newName, setNewName] = useState('');
   const [showCreate, setShowCreate] = useState(false);
 
   const handleCreate = useCallback(async () => {
     if (!newName.trim()) {
-      toaster.show(t('name_required', 'Name is required'), 'warning');
+      toaster.show(t('brand_name_missing', 'Name is required'), 'warning');
       return;
     }
     const res = await fetch('/brands', {
@@ -34,7 +41,7 @@ export const BrandList = () => {
       body: JSON.stringify({ name: newName.trim() }),
     });
     if (!res.ok) {
-      toaster.show(t('create_failed', 'Failed to create brand'), 'warning');
+      toaster.show(t('brand_create_failed', 'Failed to create brand'), 'warning');
       return;
     }
     setNewName('');
@@ -45,7 +52,7 @@ export const BrandList = () => {
 
   const handleDelete = useCallback(
     async (brand: Brand) => {
-      if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name }))))
+      if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name, interpolation: { escapeValue: false } }))))
         return;
       const res = await fetch(`/brands/${brand.id}`, { method: 'DELETE' });
       if (!res.ok) {
@@ -129,6 +136,10 @@ export const BrandList = () => {
       )}
 
       <div className="flex flex-col gap-[8px]">
+        {loadError && !brands?.length ? (
+          <ErrorState message={loadError} onRetry={() => refetchBrands()} />
+        ) : (
+          <>
         {(!brands || brands.length === 0) && (
           <EmptyState
             icon={<BrandIcon />}
@@ -209,6 +220,8 @@ export const BrandList = () => {
             </div>
           </div>
         ))}
+          </>
+        )}
       </div>
     </div>
   );

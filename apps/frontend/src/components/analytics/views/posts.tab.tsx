@@ -6,7 +6,7 @@ import { usePostDetail } from '../hooks/usePostDetail';
 import { PostDetailBody } from '../post-analytics.drawer';
 import { Drawer } from '../kit/drawer';
 import { ChannelAvatar } from '../kit/channel-avatar';
-import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
+import { DataTable, StatusPill } from '@postmill-ai/frontend/components/ui/data-table';
 import type { Column } from '@postmill-ai/frontend/components/ui/data-table';
 import { TabSkeleton } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -22,6 +22,7 @@ interface PostsTabProps {
   limit: number;
   sort: string;
   dir: 'asc' | 'desc';
+  overviewHasActivity?: boolean;
   onPageChange: (page: number) => void;
   onSortChange: (sort: string, dir: 'asc' | 'desc') => void;
   filtered?: boolean;
@@ -37,6 +38,7 @@ export const PostsTab: FC<PostsTabProps> = ({
   limit,
   sort,
   dir,
+  overviewHasActivity,
   onPageChange,
   onSortChange,
   filtered,
@@ -108,9 +110,17 @@ export const PostsTab: FC<PostsTabProps> = ({
         header: t('date', 'Date'),
         sortable: true,
         render: (post: Post) => (
-          <span className="text-[12px] text-newTableText tabular-nums whitespace-nowrap">
-            {new Date(post.publishedAt).toLocaleDateString()}
-          </span>
+          <div className="flex flex-col items-start gap-[4px]">
+            <span className="text-[12px] text-newTableText tabular-nums whitespace-nowrap">
+              {new Date(post.publishedAt).toLocaleDateString()}
+            </span>
+            {post.publishedEarlier && (
+              <StatusPill
+                status="blue"
+                label={t('published_earlier', 'Published earlier')}
+              />
+            )}
+          </div>
         ),
       },
     ];
@@ -136,7 +146,7 @@ export const PostsTab: FC<PostsTabProps> = ({
     return <TabSkeleton variant="list" />;
   }
 
-  if (!loading && !error && posts && posts.length === 0) {
+  if (!loading && !error && posts && posts.length === 0 && !(overviewHasActivity && !filtered)) {
     return (
       <OnboardingEmptyState
         panel
@@ -216,7 +226,20 @@ export const PostsTab: FC<PostsTabProps> = ({
         limit={limit}
         onPageChange={onPageChange}
         onRowClick={(post: Post) => setSelectedPostId(post.postId)}
-        emptyState={{ title: t('no_posts_found_period', 'No posts found in this period') }}
+        emptyState={
+          overviewHasActivity
+            ? {
+                title: t(
+                  'no_postmill_posts_period',
+                  'No posts published from Postmill in this period'
+                ),
+                description: t(
+                  'overview_counts_elsewhere',
+                  'Overview also counts activity on posts made elsewhere.'
+                ),
+              }
+            : { title: t('no_posts_found_period', 'No posts found in this period') }
+        }
       />
 
       <Drawer

@@ -62,6 +62,7 @@ export const CalendarContext = createContext({
   posts: [] as Array<
     Post & {
       integration: Integration;
+      campaignColor?: string | null;
       tags: {
         tag: Tags;
       }[];
@@ -109,7 +110,7 @@ export const CalendarContext = createContext({
     /** empty **/
   },
   // Multi-select campaign filter (campaign ids), same client-side approach.
-  campaigns: [] as { id: string; name: string }[],
+  campaigns: [] as { id: string; name: string; color: string | null }[],
   campaignFilter: [] as string[],
   setCampaignFilter: (ids: string[]) => {
     /** empty **/
@@ -180,6 +181,7 @@ export interface Integrations {
   stripLinks?: boolean;
   display: string;
   identifier: string;
+  providerName?: string;
   type: string;
   picture: string;
   changeProfilePicture: boolean;
@@ -362,7 +364,7 @@ export const CalendarWeekProvider: FC<{
   });
   const campaigns = useMemo(
     () =>
-      (campaignList || []).map((c: any) => ({ id: c.id, name: c.name })),
+      (campaignList || []).map((c: any) => ({ id: c.id, name: c.name, color: c.color })),
     [campaignList]
   );
   const { data: tagsData } = useSWR('/posts/tags', loadTags, {

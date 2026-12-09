@@ -99,6 +99,36 @@ describe('PostsTab', () => {
     expect(onClearFilters).toHaveBeenCalledTimes(1);
   });
 
+  it('renders empty state with an Overview activity explanation', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={0}
+        overviewHasActivity={true}
+      />
+    );
+    expect(
+      screen.getByText('No posts published from Postmill in this period')
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Overview also counts activity on posts made elsewhere.')
+    ).toBeTruthy();
+  });
+
+  it('marks only posts flagged as published earlier', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedEarlier: true }, samplePosts[1]]}
+        total={2}
+      />
+    );
+
+    expect(screen.getAllByText('Published earlier')).toHaveLength(1);
+  });
+
   it('renders post table with content and metrics', () => {
     render(
       <PostsTab {...baseProps} posts={samplePosts} total={2} />
