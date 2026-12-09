@@ -102,14 +102,14 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 `agents/backend.md`. Connection-pool tuning via env `DATABASE_CONNECTION_LIMIT` /
 `DATABASE_POOL_TIMEOUT` (appended to `DATABASE_URL` by `PrismaService` when set).
 
-## Data model overview (95 models — read `schema.prisma` for ground truth)
+## Data model overview (96 models — read `schema.prisma` for ground truth)
 
 | Domain | Key models |
 |---|---|
 | Identity / RBAC / sessions | `User`, `UserProfile`, `Session`, `AppRole`, `Permission`, `AppRolePermission` |
 | Org | `Organization`, `UserOrganization`, `OrgPortabilityJob` |
 | Channels | `Integration`, `OrgProviderConfiguration` |
-| Posts / comments | `Post`, `Comments`, `PostCommentRead`, `Media`. `Post.publishDate`/`integrationId` may be null only for `DRAFT`; scheduling and publishing require both. |
+| Posts / comments / client sharing | `Post`, `Comments`, `PostCommentRead`, `Media`, `CalendarShare`. `Post.publishDate`/`integrationId` may be null only for `DRAFT`; scheduling and publishing require both. |
 | Designer | `Design`, `DesignBatch`, `DesignVersion`, `DesignShare`, `DesignShareComment`, `DesignTemplate`, `DesignTemplateFolder`, `DesignerRecentOpen`, `AiDesignerSession` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
 | Billing | `Subscription`, `Credits` |

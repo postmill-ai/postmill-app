@@ -1,7 +1,7 @@
 'use client';
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { PostPreviewDate } from '@postmill-ai/frontend/components/launches/helpers/post.preview.date';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
@@ -14,8 +14,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 export const InstagramPreview: FC<{
   maximumCharacters?: number;
 }> = (props) => {
-  const { value: topValue, integration } = useIntegration();
-  const current = useLaunchStore((state) => state.current);
+  const { value: topValue, integration, date, postState } = useIntegration();
   const mediaDir = useMediaDirectory();
   const t = useT();
 
@@ -68,6 +67,9 @@ export const InstagramPreview: FC<{
         </div>
         <div className="flex flex-col leading-[18px]">
           <div className="text-[15px] font-[600]">{integration?.name}</div>
+          <div className="text-[12px] font-[400] text-textLinkedin">
+            <PostPreviewDate date={date} postState={postState} />
+          </div>
         </div>
       </div>
       {!!renderContent?.[0]?.images?.length ? (
@@ -111,7 +113,6 @@ export const InstagramPreview: FC<{
               strokeLinejoin="round"
             />
           </svg>
-          <div>121</div>
         </div>
         <div className="flex gap-[4px] items-center">
           <svg
@@ -129,7 +130,6 @@ export const InstagramPreview: FC<{
               strokeLinejoin="round"
             />
           </svg>
-          <div>32</div>
         </div>
         <div className="flex gap-[4px] items-center flex-1">
           <svg
@@ -212,10 +212,6 @@ export const InstagramPreview: FC<{
                   </div>
                   <div className="flex font-[400] text-[12px] text-textLinkedin items-center">
                     <div className="flex gap-[16px] flex-1">
-                      <div className="font-[700]">30m</div>
-                      <div className="font-[700]">
-                        {t('like_count_8', '8 Likes')}
-                      </div>
                       <div className="font-[700]">{t('reply', 'Reply')}</div>
                     </div>
                   </div>

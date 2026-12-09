@@ -47,6 +47,7 @@ export const CalendarItem: FC<{
   post: Post & {
     integration: Integration | null;
     color?: string | null;
+    campaignColor?: string | null;
     tags: {
       tag: Tags;
     }[];
@@ -75,8 +76,8 @@ export const CalendarItem: FC<{
     openPostDetail,
     changeColor,
   } = props;
-  // Per-post heading colour (falls back to a tag colour, then the default primary blue).
-  const headerColor = post.color || post?.tags?.[0]?.tag?.color;
+  // Post colour wins, then campaign colour, then the first tag colour.
+  const headerColor = post.color || post.campaignColor || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,
   // which could land on mid-contrast text).
   const headerTextColor = headerColor ? readableTextColor(headerColor) : '#ffffff';

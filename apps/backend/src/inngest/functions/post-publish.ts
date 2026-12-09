@@ -105,7 +105,9 @@ const runPostPublish = (postActivity: PostActivity) =>
 
     // 0.7 — atomic publish claim. Repeat-posts re-enter the postNow path on an
     // already-PUBLISHED post, so they skip the QUEUE-requiring claim.
-    const { repeat = false } = event.data;
+    const { repeat = false, occurrenceDate } = event.data;
+    const currentOccurrenceDate =
+      occurrenceDate || (firstPost as any).publishDate;
     if (!repeat) {
       const claimed = await step.run('claim-publish', () =>
         postActivity.claimForPublish(postId, organizationId)
@@ -514,6 +516,11 @@ const runPostPublish = (postActivity: PostActivity) =>
       }
 
       if (todo.type === 'repeat-post') {
+        const nextOccurrence = dayjs(currentOccurrenceDate).add(
+          post.intervalInDays,
+          'day'
+        );
+        const nextOccurrenceDate = nextOccurrence.toISOString();
         await step.sendEvent(`repeat-post-${currentIndex}`, {
           name: 'post/publish',
           data: {
@@ -524,11 +531,11 @@ const runPostPublish = (postActivity: PostActivity) =>
             postNow: true,
             // 0.7 — the post is already PUBLISHED here; skip the QUEUE-requiring claim.
             repeat: true,
+            occurrenceDate: nextOccurrenceDate,
           },
-          // 4.4f — deterministic id so an executor retry can't emit a second event.
-          // Uses the post creation timestamp rather than startTime so the id is
-          // stable across retries and Inngest memoization boundaries.
-          id: `post_${post.id}_repeat_${currentIndex}_${post.createdAt.getTime()}`,
+          // Stable for this occurrence across executor retries, but distinct from
+          // every earlier and later occurrence of the same recurring post.
+          id: `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}`,
         });
       }
     }

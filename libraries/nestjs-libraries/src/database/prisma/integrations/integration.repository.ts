@@ -318,6 +318,9 @@ export class IntegrationRepository {
           : '[]',
       },
       update: {
+        ...(provider === 'pinterest' && name.trim()
+          ? { name: name.trim() }
+          : {}),
         ...(additionalSettings
           ? { additionalSettings: JSON.stringify(additionalSettings) }
           : {}),
