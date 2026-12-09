@@ -4761,7 +4761,6 @@
   "no_channels_found": "Kanal bulunamadı",
   "post_to_channels_one": "Şuraya Gönder · {{count}} kanal",
   "post_to_channels_other": "Şuraya Gönder · {{count}} kanal",
-  "remove_from_this_post": "Bu gönderiden kaldır",
   "remove_platform_from_post_title": "{{platform}} bu gönderiden kaldırılsın mı?",
   "remove_platform_from_post_description": "Bu gönderi {{platform}} ({{account}}) platformunda yayınlanmayacak. {{platform}} hesabınız Postmill'e bağlı kalacak.",
   "remove_from_post": "Gönderiden kaldır",

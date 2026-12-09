@@ -4763,7 +4763,6 @@
   "post_to_channels_one": "Publier sur · {{count}} canal",
   "post_to_channels_many": "Publier sur · {{count}} canaux",
   "post_to_channels_other": "Publier sur · {{count}} canaux",
-  "remove_from_this_post": "Retirer de cette publication",
   "remove_platform_from_post_title": "Retirer {{platform}} de cette publication ?",
   "remove_platform_from_post_description": "Cette publication ne sera pas publiée sur {{platform}} ({{account}}). Votre compte {{platform}} reste connecté à Postmill.",
   "remove_from_post": "Retirer de la publication",

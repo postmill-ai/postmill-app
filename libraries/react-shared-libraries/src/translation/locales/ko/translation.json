@@ -4761,7 +4761,6 @@
   "no_channels_found": "채널을 찾을 수 없습니다",
   "post_to_channels_one": "게시 위치 · {{count}}개 채널",
   "post_to_channels_other": "게시 위치 · {{count}}개 채널",
-  "remove_from_this_post": "이 게시물에서 제거",
   "remove_platform_from_post_title": "이 게시물에서 {{platform}}을(를) 제거하시겠습니까?",
   "remove_platform_from_post_description": "이 게시물은 {{platform}}({{account}})에 게시되지 않습니다. {{platform}} 계정은 Postmill에 연결된 상태로 유지됩니다.",
   "remove_from_post": "게시물에서 제거",

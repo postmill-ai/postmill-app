@@ -4771,7 +4771,6 @@
   "post_to_channels_few": "Опубликовать в · {{count}} каналах",
   "post_to_channels_many": "Опубликовать в · {{count}} каналах",
   "post_to_channels_other": "Опубликовать в · {{count}} канале",
-  "remove_from_this_post": "Удалить из этой публикации",
   "remove_platform_from_post_title": "Удалить {{platform}} из этой публикации?",
   "remove_platform_from_post_description": "Эта публикация не будет размещена в {{platform}} ({{account}}). Ваш аккаунт {{platform}} останется подключённым к Postmill.",
   "remove_from_post": "Удалить из публикации",
