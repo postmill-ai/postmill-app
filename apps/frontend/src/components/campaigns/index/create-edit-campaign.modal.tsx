@@ -4,6 +4,7 @@ import { FC, useCallback, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { useSWRConfig } from 'swr';
 import { Button } from '@postmill-ai/react/form/button';
 import dayjs from 'dayjs';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
@@ -19,6 +20,7 @@ export interface CreateEditCampaignModalProps {
 
 export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ editing, onDone }) => {
   const fetch = useFetch();
+  const { mutate } = useSWRConfig();
   const toast = useToaster();
   const t = useT();
   const [name, setName] = useState(editing?.name || '');
@@ -56,10 +58,10 @@ export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ edit
 
     const payload = {
       name: name.trim(),
-      color: color || undefined,
-      description: description.trim() || undefined,
-      startDate: startDate || undefined,
-      endDate: endDate || undefined,
+      color: color || (editing ? null : undefined),
+      description: description.trim() || (editing ? null : undefined),
+      startDate: startDate || (editing ? null : undefined),
+      endDate: endDate || (editing ? null : undefined),
       utmEnabled,
       // Sent unconditionally (not `|| undefined`) so emptying a field on edit
       // actually clears it — the backend update omits only undefined fields.
@@ -70,7 +72,9 @@ export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ edit
         ? goals
             .filter((g) => g.target && !Number.isNaN(Number(g.target)))
             .map((g) => ({ metric: g.metric, target: Number(g.target) }))
-        : undefined,
+        : editing
+          ? null
+          : undefined,
     };
 
     const url = editing ? `/campaigns/${editing.id}` : '/campaigns';
@@ -87,12 +91,13 @@ export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ edit
       return;
     }
 
+    await mutate('/campaigns');
     toast.show(
       editing ? t('campaign_updated', 'Campaign updated') : t('campaign_created', 'Campaign created'),
       'success'
     );
     onDone();
-  }, [name, color, description, startDate, endDate, utmEnabled, client, project, tags, goals, editing, fetch, toast, t, onDone]);
+  }, [name, color, description, startDate, endDate, utmEnabled, client, project, tags, goals, editing, fetch, mutate, toast, t, onDone]);
 
   return (
     <div className="flex flex-col gap-[16px] p-[16px] min-w-[400px]">

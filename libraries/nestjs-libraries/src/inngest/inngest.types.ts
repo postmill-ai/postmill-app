@@ -11,6 +11,7 @@ export type InngestEvents = {
       postNow?: boolean;
       repeat?: boolean;
       scheduledAt?: string;
+      occurrenceDate?: string;
     };
   };
   'post/resume': {

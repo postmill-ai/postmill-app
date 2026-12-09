@@ -79,7 +79,7 @@ describe('post pause controls', () => {
 
     await waitFor(() => expect(decisionOpen).toHaveBeenCalled());
     expect(decisionOpen.mock.calls[0][0].title).toBe('Pause all 6 scheduled posts?');
-    expect(decisionOpen.mock.calls[0][0].danger).toBe(true);
+    expect(decisionOpen.mock.calls[0][0].approveDanger).toBe(true);
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith('/posts/pause', { method: 'POST' })
     );

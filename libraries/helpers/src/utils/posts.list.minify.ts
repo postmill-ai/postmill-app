@@ -23,6 +23,7 @@ const POST_ITEM_KEYS: Record<string, string> = {
   pausedAt: 'pa',
   group: 'g',
   campaignId: 'ci',
+  campaignColor: 'ccl',
   approvalStatus: 'as',
   mediaType: 'mt',
   thumb: 'th',

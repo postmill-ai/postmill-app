@@ -250,6 +250,7 @@ export class FileService {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      sourceDesignName?: string;
     }
   ) {
     await this._storageService.assertWithinQuota(org, fileSize ?? 0);

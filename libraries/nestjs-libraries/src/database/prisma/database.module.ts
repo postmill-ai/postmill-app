@@ -28,6 +28,8 @@ import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/pr
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
+import { CalendarShareRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.repository';
+import { CalendarShareService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
@@ -116,6 +118,10 @@ import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/ba
 import { DemoSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/demo-seeder';
 import { FeaturedProviderSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/featured-provider.seeder';
 import { DesignTemplateSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/design-template.seeder';
+import {
+  runDatabaseSeedOnInit,
+  shouldRunDatabaseSeedOnInit,
+} from './database-seed-on-init';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
 import { InngestRunRepository } from '@postmill-ai/nestjs-libraries/database/prisma/inngest-runs/inngest-run.repository';
 import { HealthRepository } from '@postmill-ai/nestjs-libraries/database/prisma/health/health.repository';
@@ -180,6 +186,8 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     PostsService,
     PostPauseService,
     PostsRepository,
+    CalendarShareRepository,
+    CalendarShareService,
     SignatureRepository,
     AutopostRepository,
     AutopostService,
@@ -307,15 +315,16 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
         featured: FeaturedProviderSeeder,
         designTemplates: DesignTemplateSeeder,
       ) => {
-        // Run idempotently on every app bootstrap — safe and cheap.
-        seeder.seed()
-          .then(() => backfill.backfill())
-          .then(() => featured.seed())
-          .then(() => designTemplates.seed())
-          .catch((e: unknown) => {
-            const msg = e instanceof Error ? e.message : String(e);
-            new Logger('DatabaseModule').error(`RBAC seed/backfill/featured/templates failed: ${msg}`);
-          });
+        if (!shouldRunDatabaseSeedOnInit()) return false;
+        runDatabaseSeedOnInit({
+          rbac: seeder,
+          backfill,
+          featured,
+          designTemplates,
+        }).catch((e: unknown) => {
+          const msg = e instanceof Error ? e.message : String(e);
+          new Logger('DatabaseModule').error(`RBAC seed/backfill/featured/templates failed: ${msg}`);
+        });
         return true;
       },
       inject: [RbacSeeder, BackfillService, FeaturedProviderSeeder, DesignTemplateSeeder],

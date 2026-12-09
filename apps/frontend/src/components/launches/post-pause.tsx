@@ -166,7 +166,7 @@ const usePauseActions = () => {
       ),
       approveLabel: t('yes_pause_all', 'Yes, pause all'),
       cancelLabel: t('cancel', 'Cancel'),
-      danger: true,
+      approveDanger: true,
     });
     if (!approved) return;
 

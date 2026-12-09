@@ -365,7 +365,9 @@ export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 
           aria-haspopup="menu"
           aria-expanded={open === menu}
           onClick={() => setOpen((cur) => (cur === menu ? null : menu))}
-          onMouseEnter={() => setOpen((cur) => (cur !== null ? menu : cur))}
+          onMouseEnter={() =>
+            setOpen((cur) => (cur !== null && cur !== 'more' ? menu : cur))
+          }
           className={clsx(
             'px-2.5 py-1 rounded-sm text-[13px] transition-colors',
             open === menu
