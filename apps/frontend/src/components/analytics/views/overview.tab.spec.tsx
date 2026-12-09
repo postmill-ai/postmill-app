@@ -151,6 +151,62 @@ describe('OverviewTab', () => {
     expect(screen.getByText('2.5K')).toBeTruthy();
   });
 
+  it('shows a refresh note when fallback or provider failure affects the response', () => {
+    const { unmount } = render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          refresh: { fallbackUsed: true, failed: false },
+        }}
+      />
+    );
+    expect(screen.getByText('Some channels could not be refreshed')).toBeTruthy();
+
+    unmount();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          refresh: { fallbackUsed: false, failed: true },
+        }}
+      />
+    );
+    expect(screen.getByText('Some channels could not be refreshed')).toBeTruthy();
+  });
+
+  it('does not show a refresh note for a fully persisted response', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(screen.queryByText('Some channels could not be refreshed')).toBeNull();
+  });
+
+  it('explains that Overview includes activity outside Postmill', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(
+      screen.getByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeTruthy();
+  });
+
+  it('omits the channel-activity note for campaign-scoped post metrics', () => {
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, scope: 'campaign-posts' }}
+      />
+    );
+    expect(
+      screen.queryByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeNull();
+  });
+
   it('renders chart containers', () => {
     const { container } = render(
       <OverviewTab {...baseProps} loading={false} data={sampleData} />
