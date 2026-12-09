@@ -687,7 +687,7 @@ export const ROUTES: RouteDef[] = [
     "note": "param→add"
   },
   {
-    "name": "replies",
+    "name": "inbox",
     "path": "/replies",
     "area": "comments",
     "publicRoute": false,
