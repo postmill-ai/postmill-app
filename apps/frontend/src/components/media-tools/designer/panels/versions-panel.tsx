@@ -111,6 +111,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
         ),
         approveLabel: t('delete', 'Delete'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!approved || !designId) return;
       setBusyId(version.id);
@@ -171,6 +172,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
               {v.name ||
                 t('designer_version_untitled', 'Version {{date}}', {
                   date: new Date(v.createdAt).toLocaleString(),
+                  interpolation: { escapeValue: false },
                 })}
             </div>
             <div className="text-[10px] text-newTextColor/60">
