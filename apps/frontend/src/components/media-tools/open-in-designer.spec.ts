@@ -5,6 +5,7 @@ const TIMELINE_KEY = 'designer:timeline-handoff';
 
 describe('openInDesigner', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     window.sessionStorage.clear();
     window.localStorage.clear();
   });
@@ -116,18 +117,33 @@ describe('openInDesigner', () => {
   });
 
   it('keeps duration and dimensions in the query fallback without unsafe values', () => {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('full', 'QuotaExceededError');
+    const originalSessionStorage = Object.getOwnPropertyDescriptor(
+      window,
+      'sessionStorage'
+    );
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        setItem: () => {
+          throw new DOMException('full', 'QuotaExceededError');
+        },
+      },
     });
     const navigate = vi.fn();
-    openInDesigner(
-      {
-        operation: 'video',
-        artifactUrl: 'https://cdn.example/v.mp4',
-        metadata: { dimensions: { width: 720, height: -10 }, durationMs: 7320 },
-      },
-      navigate
-    );
+    try {
+      openInDesigner(
+        {
+          operation: 'video',
+          artifactUrl: 'https://cdn.example/v.mp4',
+          metadata: { dimensions: { width: 720, height: -10 }, durationMs: 7320 },
+        },
+        navigate
+      );
+    } finally {
+      if (originalSessionStorage) {
+        Object.defineProperty(window, 'sessionStorage', originalSessionStorage);
+      }
+    }
 
     const url = new URL(navigate.mock.calls[0][0], 'https://app.example');
     expect(url.searchParams.get('mediaWidth')).toBe('720');

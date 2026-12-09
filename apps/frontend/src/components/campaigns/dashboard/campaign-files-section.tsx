@@ -10,7 +10,6 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useModals, areYouSure } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import dayjs from 'dayjs';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -221,7 +220,6 @@ export const CampaignFilesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              date={newDayjs()}
               integrations={integrations || []}
               allIntegrations={integrations || []}
               onlyValues={[

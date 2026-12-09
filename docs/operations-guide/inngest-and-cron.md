@@ -97,6 +97,7 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `comms-matrix-sync-one` | `comms/matrix.sync-one` | One Matrix `/sync` round for one comms config |
 | `org-portability-export` | `org/portability.export` | Build one owner-requested, passphrase-encrypted organization export archive in the spool (concurrency 1) |
 | `org-portability-import` | `org/portability.import` | Validate or commit one setup-import archive into the destination organization (serialized per organization) |
+| `template-store-submission` | `template-store/submit` | Package and upload one Sell Design submission (concurrency 2) |
 
 ## Retention and data lifecycle
 
@@ -173,9 +174,22 @@ In the Inngest dashboard (Cloud or local dev server) you should see scheduled ru
 - `comms-matrix-sync` — every minute
 - `org-portability-expiry` — hourly (minute 17)
 
-Event-triggered functions (`post-publish-*`, `autopost-process`, `refresh-token`, `streak-tracker`, `send-email`, `digest-send-one`, `analytics-backfill`, `media-render`, `media-design-export`, `media-video-thumbnail`, `media-jobs-poll-job`, `agent-digest-org`, `analytics-sync-org`, `analytics-sync-integration`, `comments-sync-org`, `comms-inbound`, `comms-matrix-sync-one`, `org-portability-export`, `org-portability-import`) appear as they are triggered.
+Event-triggered functions (`post-publish-*`, `autopost-process`, `refresh-token`, `streak-tracker`, `send-email`, `digest-send-one`, `analytics-backfill`, `media-render`, `media-design-export`, `media-video-thumbnail`, `media-jobs-poll-job`, `agent-digest-org`, `analytics-sync-org`, `analytics-sync-integration`, `comments-sync-org`, `comms-inbound`, `comms-matrix-sync-one`, `org-portability-export`, `org-portability-import`, `template-store-submission`) appear as they are triggered.
 
-If scheduled functions are not running, check that `USE_INNGEST=true` is set and that the backend `/api/inngest` endpoint returns HTTP 200.
+If scheduled functions are not running, check that `USE_INNGEST=true` is set and that the backend `/api/inngest` endpoint returns HTTP 200. Also inspect `/health`: a non-empty `inngest.missingRequiredFunctions` means the built backend is missing a required handler. Sell Design preflight rejects new submissions in that state instead of creating an intent that cannot advance.
+
+### Re-syncing after deployment
+
+A backend update can add a function without updating an already-connected Inngest app. After deploying, re-sync the app from the Inngest dashboard, or with the default unauthenticated-sync configuration run this against the backend's configured serve origin:
+
+```bash
+curl --fail-with-body --request PUT \
+  "${INNGEST_SERVE_ORIGIN}${INNGEST_SERVE_PATH:-/api/inngest}"
+```
+
+Confirm that `template-store-submission` appears in the connected app's registered function list with the `template-store/submit` trigger. Do not create a replacement submission. Submissions that are still active are redispatched by the next `media-jobs-poll` sweep; processing retains the original archive, stable store idempotency key and upload state. Once a submission reaches `pending_review`, `live`, or another inactive status, the sweep no longer selects or redispatches it. Expired active submissions move to `needs_reconciliation` rather than being uploaded again.
+
+The redispatch loop is bounded: a submission still `queued` after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This turns an unconsumed handler into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key.
 
 ## Agent digest
 

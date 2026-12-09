@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, Fragment, ReactNode } from 'react';
+import React, { FC, Fragment, KeyboardEvent, ReactNode, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import clsx from 'clsx';
 import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/kebab-menu';
@@ -28,7 +28,10 @@ import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/ke
 export interface OverflowTabItem {
   key: string;
   label: ReactNode;
+  /** Stable tab id, used by a tabpanel's aria-labelledby. */
   id?: string;
+  /** Associated tabpanel id. */
+  panelId?: string;
   icon?: ReactNode;
   /** Renders a `Link` (navigation strips). Mutually exclusive with `onClick`. */
   href?: string;
@@ -130,11 +133,51 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
 }) => {
   const { visible, overflow } = splitOverflowItems(items, activeKey);
   const visibleKeys = new Set(visible.map((i) => i.key));
+  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const trackRef = useRef<HTMLDivElement>(null);
+  const tabbableKey = items.some((item) => item.key === activeKey)
+    ? activeKey
+    : items[0]?.key;
 
   const select = (item: OverflowTabItem) => {
     item.onClick?.();
     onSelect?.(item.key);
   };
+
+  const onTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    item: OverflowTabItem
+  ) => {
+    const currentIndex = items.findIndex((candidate) => candidate.key === item.key);
+    let nextIndex: number | undefined;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % items.length;
+    if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + items.length) % items.length;
+    }
+    if (event.key === 'Home') nextIndex = 0;
+    if (event.key === 'End') nextIndex = items.length - 1;
+    if (nextIndex === undefined) return;
+
+    event.preventDefault();
+    const next = items[nextIndex];
+    select(next);
+    tabRefs.current.get(next.key)?.focus();
+  };
+
+  useEffect(() => {
+    if (!activeKey) return;
+    const tab = tabRefs.current.get(activeKey);
+    const track = trackRef.current;
+    if (!tab || !track) return;
+
+    const tabRect = tab.getBoundingClientRect();
+    const trackRect = track.getBoundingClientRect();
+    if (tabRect.left < trackRect.left) {
+      track.scrollLeft += tabRect.left - trackRect.left;
+    } else if (tabRect.right > trackRect.right) {
+      track.scrollLeft += tabRect.right - trackRect.right;
+    }
+  }, [activeKey]);
 
   // The focus ring is carried over from analytics — it was the only bar that had one.
   const focusRing =
@@ -199,7 +242,12 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     );
     const a11y =
       semantics === 'tabs'
-        ? { role: 'tab' as const, 'aria-selected': active, id: item.id }
+        ? {
+            role: 'tab' as const,
+            'aria-selected': active,
+            'aria-controls': item.panelId,
+            id: item.id,
+          }
         : semantics === 'toolbar'
           ? { 'aria-pressed': active }
           : { 'aria-current': active ? ('page' as const) : undefined };
@@ -213,8 +261,14 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     ) : (
       <button
         key={item.key}
+        ref={(node) => {
+          if (node) tabRefs.current.set(item.key, node);
+          else tabRefs.current.delete(item.key);
+        }}
         type="button"
         onClick={() => select(item)}
+        onKeyDown={semantics === 'tabs' ? (event) => onTabKeyDown(event, item) : undefined}
+        tabIndex={semantics === 'tabs' ? (item.key === tabbableKey ? 0 : -1) : undefined}
         className={cls}
         {...a11y}
         {...slot}
@@ -240,6 +294,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
         labels can still exceed a 390px row.
       */}
       <div
+        ref={trackRef}
         className="flex-1 overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden"
         data-slot="tabs-track"
         {...(semantics === 'tabs'

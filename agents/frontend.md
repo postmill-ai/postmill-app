@@ -7,7 +7,7 @@ Tests: [`agents/testing.md`](./testing.md).
 
 ## Stack & layout
 
-- Next.js App Router + React, dev port **4200**, Tailwind 3, Sentry-instrumented.
+- Next.js App Router + React, dev port **4200**, Tailwind 4, Sentry-instrumented.
 - Path aliases (`tsconfig.base.json`): `@postmill-ai/frontend/*` → `apps/frontend/src/*`,
   `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*`,
   `@postmill-ai/helpers/*` → `libraries/helpers/src/*`,
@@ -26,7 +26,7 @@ Tests: [`agents/testing.md`](./testing.md).
 | `(app)/(preview)/` | Public post preview `p/[id]/page.tsx` | — |
 | `(provider)/` | Provider embed surface (`provider/…`); own `layout.tsx`, `error.tsx`, `not-found.tsx` | yes |
 | `(extension)/` | Browser-extension modal (`layout.tsx`, `modal/`) | no error.tsx |
-| `share/` | Public share pages (`analytics/`, `campaign/`; own `layout.tsx`) | — |
+| `share/` | Public share pages (`analytics/`, `campaign/`, `calendar/`; own `layout.tsx`) | — |
 | app root | `global-error.tsx` only — there is **no** root `error.tsx`/`not-found.tsx` | partial |
 
 New authenticated pages go under `(app)/(site)/<feature>/page.tsx`.
@@ -143,6 +143,8 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Backend re-export shim: `libraries/nestjs-libraries/src/integrations/social/provider-capabilities.ts`.
 - Fields: `analytics`, `comments`, `firstComment`, `poll`, `video`, `carousel`, `altText`, `maxMedia`,
   `linkPreview`, `refreshToken`, `watchlist`, `richText?` (absent ⇒ supported).
+- Scheduled thread comments are separate from the comments inbox: use `SCHEDULED_COMMENT_PROVIDERS`
+  from the same module, which contains only adapters implementing `SocialMediaIntegration.comment`.
 - See `agents/providers/social.md` for adding a provider.
 
 ## Billing / capability gating UI
@@ -281,7 +283,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `POST /media/designs/preview` renders the captured current doc and the org-scoped
   `GET /media/designs/:id/versions/:vid/preview` validates and renders a saved version. Both use
   output 0/page 1 or the video time-zero poster through `DesignPreviewService`, returning PNG with
-  `private, no-store` and no File row. Stored version thumbnails avoid only the version fetch;
+  `private, no-store` and no File row. `GET /media/design-templates/:id/preview?outputIndex=N` is the
+  media-read, org-scoped gallery counterpart: it renders the selected output/page 1 (or its video
+  time-zero poster), caps the long side at 1200px without upscaling, and returns PNG with
+  `private, max-age=60` so immediate reopens and format switches can reuse the browser cache without
+  creating a File row. Stored version thumbnails avoid only the version fetch;
   preview loads are request-scoped by design/version id and are not restarted by changing
   translation identities.
 - **Edit as Video clones instead of switching modes.** File → Format → Edit as Video opens
@@ -324,15 +330,23 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Linked static duplication shares page-one origins only; independent duplication removes origins and
   receives a fresh `contentLinkGroup`. Each copy inserts after its source with one Undo. The
   store and headless `addOutput` op both accept `linkContent: false`; omitting it preserves linked
-  behavior, and Undo adds/removes the whole format. The store seeds from the ACTIVE output (including
-  its pages); a frozen source is allowed unless linked copying would need to backfill its missing
-  `originId`s, in which case the popover stays open with a warning and independent copies remain
+  behavior, and Undo adds/removes the whole format. The store seeds a single add from the ACTIVE output
+  (including its pages); a multi-format batch captures that active source once and reuses it for every
+  addition instead of chaining from the previously added variant. A frozen source is allowed unless
+  linked copying would need to backfill its missing `originId`s, in which case the popover stays open
+  with a warning and independent copies remain
   available. Each output card contains its Freeze, actions, and Remove controls; Remove appears on
   the selected or hovered card and offers an Undo message while the removal is still the latest edit.
   The card's actions menu holds Resize, Rename, and Link/Unlink. Link/Unlink selects that card and
-  toggles the store-wide `editFormatOnly` flag, which applies to whichever output is active; a visible
-  **Format-only editing** status remains beside Add Format while the flag is on and clicking it resumes
-  linked editing. The toggle never rewrites existing element/clip links. Custom formats default to
+  toggles the store-wide `editFormatOnly` flag, which applies to whichever output is active. Whenever
+  multiple static formats are linked, a persistent **This format only / All formats** control exposes
+  that state beside Add Format. Page-1 insertion follows the selected scope: All formats inserts
+  matching origins across eligible linked outputs and reports the actual affected and frozen-skipped
+  formats. Ordinary deletion stays in the current format regardless of this toggle; only an explicit
+  store call with `scope: 'all'` removes matching origins across eligible linked outputs. Linked
+  deletion reports affected and frozen-skipped formats and commits one Undo for a multi-selection.
+  Independent and frozen outputs stay unchanged, and later-page edits remain local. The toggle never
+  rewrites existing element/clip links. Custom formats default to
   **Custom size** with dimensions shown separately and can be renamed from the same menu. Add, resize,
   and rename suffix colliding output names, and export filenames disambiguate legacy duplicates by
   dimensions and occurrence. Static page-1 insertion
@@ -351,6 +365,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
+  same-column text packs as whole units with their explicit/implicit backdrops, which share the text
+  stack frame during initial reflow as well as later repair. Overcrowded stacks shrink within auto-fit
+  floors, and overcrowded >2:1 formats split leading title copy left from body copy right. Icons scale
+  with the aspect-aware type basis alongside nearby text. Icons, paths, and grouped leaves receive
+  safe-area bounds without inflating zero-sized group containers or moving full-bleed artwork.
+  Existing outputs and ordinary resizes do not run the repair pass.
   Newly seeded shape/text-masked photos use cover geometry and a nested source window recalculated inside the
   original crop, preserving its centre and zoom instead of letterboxing the mask or exposing cropped pixels;
   this applies whether the masked photo is grouped or ungrouped. Ungrouped, unmasked cover crops use the same
@@ -456,13 +477,34 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   paint/marquee through its normal end handler, then the container capture phase suspends new tool
   commits until every finger lifts. Do not add mouse-only Stage handlers or reintroduce a
   synthetic-mouse duplicate commit after a touch gesture.
-- **Rich-text paste normalizes CSS into the save contract.** The content-editable commit path stores
+- **Inspector formatting preserves the active rich-text selection.** While text is being edited, the
+  Text panel remembers the last non-empty contenteditable range only while focus stays in the editor or
+  Inspector; collapsing the range or moving outside clears it. A partial edit on otherwise flat text
+  creates rich runs instead of changing the element-wide style. When an Inspector edit changes the runs
+  mid-edit, the editing overlay rewrites its contenteditable DOM from the new runs and restores the
+  saved range, so typing after the Inspector edit still commits the styled runs. If uncommitted typing
+  has diverged the editor text from the store text, the typed characters win: the overlay applies only
+  the style delta between the previous and new runs — mapped across the divergence — so typed
+  characters survive and pick up the style only when the selection visually covered them. The overlay
+  sets the editor's initial `innerHTML` imperatively — React-owned `dangerouslySetInnerHTML`
+  re-applies on every rerender and would wipe typing. The content-editable commit path stores
   only the primary font family from every quoted or unquoted stack (or inherits the element font),
   accepts only bounded pixel font sizes, and drops oversized run colors. Bounds come from
   `designer-doc.limits.ts` (`MAX_FONT_FAMILY_LEN`, `MAX_COLOR_LEN`, `MAX_RICH_TEXT_RUNS`), never local literals.
   Combined text is capped at `MAX_TEXT_LEN` with a visible toaster warning; runs beyond `MAX_RICH_TEXT_RUNS`
   are coalesced into the final run with a formatting-simplification warning so text is not lost.
   Enter-to-edit prevents the key's default action so selection/focus cannot replace the text with a newline.
+- **Selection offsets live in serialized text space.** Offsets the Text panel measures inside the
+  contenteditable editor count every text node character, one per `<br>`, and one `'\n'` before a
+  `div`/`p` block's content when something precedes it on the same line — exactly the text
+  `serializeNode` commits, because `applyStyleToRuns` slices run text in that space. A block always
+  ends its line, so a sibling after one starts on a new line even when the block is empty; Chrome's
+  trailing placeholder `<br>` is that empty line, not an extra break. The counting rule is shared in
+  `text-serialization.ts` so offsets and the commit serializer cannot drift.
+  Measuring with `Range.toString()` instead skips `<br>`s and block newlines and styles the wrong
+  slice of multi-line text. While an edit is in progress the editor text can also diverge from the
+  store run text (typing commits on blur); offsets are mapped across that divergence
+  (`text-run-map.ts`, common prefix/suffix) before they touch runs.
   Ordinary content-editable commits change only text/rich runs and retain the existing box's shrink-to-fit
   behavior. `measure-text.ts` owns growth for the explicit Inspector Size control: height grows for wrapping,
   width only for one unwrapped overflow word, growth never shrinks a manual box, and output bounds and
@@ -490,7 +532,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   node-canvas, SVG, preflight, previews and Bulk Create consume the shared result; curved/on-path and
   video/caption layout stay separate.
 - **Desktop/mobile workspace shares one store and tool registry.** Desktop docks Inspector, Layers,
-  Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; Elements, AI, and Brand mount on their first visible
+  Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; the open desktop panel is a
+  320px flex item beside `data-designer-canvas-area`, not an overlay above it. That remaining-width
+  wrapper owns the canvas, SelectionToolbar, and collaboration cursors. SelectionToolbar centres in
+  the same unobstructed area and wraps within its width, so Delete and image AI actions remain
+  pointer-accessible beside the panel at desktop widths; collapsing the panel returns the full width. Elements, AI, and Brand mount on their first visible
   activation, then stay mounted under hidden wrappers so results and in-flight work survive tab and
   collapse changes without eager fetches or hidden job adoption. Selection never changes the user's tab
   or collapsed state; Layers multi-select/rename and Brand/AI workflows stay sticky, and Expand restores
@@ -909,8 +955,17 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Safe zones are scaled, editor-only obstruction guides.** `designer-doc/safe-zones.ts` resolves the reference-space `ChannelPreset.safeZones` onto the active output with independent x/y scaling; the canvas, export preflight, reflow insets, and AI vision-critic context must all use that resolver. Preset zones are approximate platform UI that may cover artwork, so every obstruction is shaded and the generic custom/unknown-format fallback is an unshaded 5%-inset title-safe outline. `safeZoneLayout: 'guide-only'` draws feed regions only on the canvas, while layout, preflight, and the vision critic treat the format as zone-less; `'preserve-generic-margins'` retains 5% on unobstructed sides of newly zoned real overlays and checks preflight against both generic margins and obstructions, while existing edge-to-edge presets retain their prior default. Labels and the `Shaded = may be covered · Platform UI is approximate` legend are zoom-compensated and non-listening. Overlays never enter the document or PNG, PDF, SVG, poster, or video renderers.
 - **Export preflight is scoped, conservative, and non-blocking.** `design-preflight.ts` audits only
   the selected outputs/pages and returns stable element/clip targets for low solid-background
-  contrast, unsafe-zone text, structurally missing media, and measured text overflow. Static text
-  uses `fit-text.ts`; video text uses `layoutVideoText`. Safe-zone checks use the measured line
+  contrast, unsafe-zone text, structurally missing media, measured text overflow (including measured
+  canvas overflow), measured text-on-text overlap, and primary origins missing from linked outputs.
+  Static text uses `fit-text.ts`; video text uses `layoutVideoText`. Identical
+  overlapping text is exempt so deliberate layered headlines stay quiet. The format strip derives a
+  non-blocking **Needs a check** marker from text overlap/overflow across every output/page and
+  missing linked elements on page 1, debounced and analyzed off the render path rather than on every
+  drag frame. The affected card's Format actions menu summarizes its findings and offers **Add
+  missing elements** when appropriate. That action seeds only absent visible primary origins into
+  the selected linked target, preserves every existing target element and its geometry, remaps
+  parent/product references, keeps primary-relative z-order, and commits one Undo; frozen and
+  independent outputs are ineligible. Safe-zone checks use the measured line
   extents, including alignment and static vertical alignment, rather than the full text box. Hidden
   layers are skipped; rotated bounds and solid-shape backdrops are assessed directly, while
   image/gradient/obscured backgrounds and unavailable measurements remain unassessed rather than
@@ -928,7 +983,7 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Every failure retains a manual recovery action, independent of the automatic-retry policy, and a
   manual upload retry reuses its cached blob rather than rerendering. Non-retryable 4xx responses
   preserve sanitized server reasons without retry advice. Quality/scale fallbacks run only after an
-  actual blob exceeds 10 MiB.
+  actual blob exceeds 50 MiB.
   `runStaticExportBatch` keeps completed output/page keys, continues after individual failures, and
   reports progress as each task settles. Task identity includes the configuration generation, output,
   page, format, scale, quality, and selected pages/outputs; changing any of them clears completed,
@@ -941,6 +996,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   creation still requires that explicit action when any output failed. Every user-facing reliability
   string, including oversize fallback, retry UI, and plural forms, must have an entry in all 16
   locale catalogs.
+- **Designer exports retain source provenance.** Static uploads and ordinary video renders stamp
+  `File.metadata.sourceDesignName` with the trimmed export-time design name, capped at 200 characters
+  (and `source: 'designer'`).
+  The composer assistant reads that field through `/files/by-ids`; it must not call the design-open
+  route or reorder recent designs. Legacy exports without the field stay unknown.
 - **Video poster state distinguishes effective and generated images.** The export dialog sends
   only an uploaded File path as `posterUrl` and may send the paused playhead as `posterTimeMs`.
   Polling reads `thumbnailUrl` (effective), `generatedPosterUrl` (rendered alternative), `fileId`,
