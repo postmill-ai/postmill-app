@@ -75,10 +75,10 @@ export class CampaignsRepository {
     organizationId: string,
     data: {
       name?: string;
-      color?: string;
-      description?: string;
-      startDate?: Date;
-      endDate?: Date;
+      color?: string | null;
+      description?: string | null;
+      startDate?: Date | null;
+      endDate?: Date | null;
       archived?: boolean;
       goals?: any;
       shareToken?: string;

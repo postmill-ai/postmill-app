@@ -11412,12 +11412,16 @@ components:
           type: string
         color:
           type: string
+          nullable: true
         description:
           type: string
+          nullable: true
         startDate:
           type: string
+          nullable: true
         endDate:
           type: string
+          nullable: true
         archived:
           type: boolean
         utmEnabled:
@@ -11433,6 +11437,7 @@ components:
             type: string
             maxLength: 40
         goals:
+          nullable: true
           type: array
           items:
             $ref: "#/components/schemas/CampaignGoalDto"

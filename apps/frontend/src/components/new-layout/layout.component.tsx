@@ -311,14 +311,11 @@ const useCreateActions = () => {
       children: (
         <CreateEditCampaignModal
           editing={null}
-          onDone={() => {
-            modals.closeAll();
-            mutate('/campaigns');
-          }}
+          onDone={modals.closeAll}
         />
       ),
     });
-  }, [modals, mutate, t]);
+  }, [modals, t]);
 
   const openBulkImport = useCallback(() => {
     modals.openModal({
