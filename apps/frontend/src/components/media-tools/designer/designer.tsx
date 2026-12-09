@@ -1564,42 +1564,6 @@ const DesignerContent: FC<
         openWorkspaceTab('inspector');
         toaster.show(translate('draw_mask_ai_tools_inpaint', 'Draw a mask in the inspector’s AI Tools, then Inpaint'), 'success');
       },
-      onAiOutpaint: () => {
-        const id = selectedImageId();
-        if (!id) return;
-        modals.openModal({
-          title: translate('designer_expand_image_ai', 'Expand Image (AI)'),
-          children: (close: () => void) => (
-            <OutpaintDialog
-              pageWidth={store.getState().doc.outputs[store.getState().currentOutput].width}
-              pageHeight={store.getState().doc.outputs[store.getState().currentOutput].height}
-              onCancel={close}
-              onPrepare={(request) => request.scope === 'page'
-                ? prepareWholePageOutpaint({
-                    fetch,
-                    store,
-                    elementId: id,
-                    targetWidth: request.targetWidth!,
-                    targetHeight: request.targetHeight!,
-                    prompt: request.prompt,
-                  })
-                : prepareAiOutpaint({
-                    fetch,
-                    store,
-                    elementId: id,
-                    mode: request.mode!,
-                    prompt: request.prompt,
-                  })}
-              onApply={async (candidate) => candidate.kind === 'page'
-                ? applyWholePageOutpaint({ store, candidate })
-                : applyAiOutpaint({ store, candidate })}
-              onDiscard={(candidate) => cleanupOutpaintCandidate(fetch, candidate)}
-            />
-          ),
-        });
-      },
-      onAiDetectSubject: () =>
-        runAi((id) => aiDetectSubject({ fetch, store, elementId: id }), translate('subject_detection_failed', 'Subject detection failed')),
       onPathfinderFailure: () =>
         toaster.show(translate('designer_pathfinder_failed', 'Pathfinder could not combine the selected shapes. Try a different selection or operation.'), 'warning'),
     }),

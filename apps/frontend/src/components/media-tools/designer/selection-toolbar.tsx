@@ -4,6 +4,7 @@ import React, { FC } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import type { DesignerElement } from './designer.store';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
+import { CropToolIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 
 interface ToolbarProps {
   store: any;
@@ -58,6 +59,9 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
   const canGroup = selectedIds.length >= 2;
   const canUngroup = selected.some((s) => s.groupId);
   const singleImage = selected.length === 1 && selected[0].type === 'image';
+  const canCrop = selected.length === 1 &&
+    (selected[0].type === 'image' || selected[0].type === 'raster') &&
+    !selected[0].locked && !selected[0].hidden && !doc.outputs[currentOutput]?.frozen;
   const showAi = !!aiActive && singleImage;
 
   return (
@@ -67,6 +71,14 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
       data-selection-toolbar
       className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100%_-_1rem)] flex-wrap items-center justify-center gap-1 px-2 py-1 rounded-lg bg-newBgColorInner border border-studioBorder shadow-lg mobile:hidden"
     >
+      {canCrop && (
+        <>
+          <Btn onClick={() => store.getState().setActiveTool('crop')} title={t('tool_crop', 'Crop')}>
+            <CropToolIcon size={16} />
+          </Btn>
+          <div className="w-px h-5 bg-studioBorder mx-1" />
+        </>
+      )}
       <Btn onClick={() => reorder(selectedIds, 'front')} title={t('bring_to_front', 'Bring to front')}>⤒</Btn>
       <Btn onClick={() => reorder(selectedIds, 'forward')} title={t('bring_forward', 'Bring forward')}>↑</Btn>
       <Btn onClick={() => reorder(selectedIds, 'backward')} title={t('send_backward', 'Send backward')}>↓</Btn>

@@ -3386,7 +3386,6 @@
   "designer_action_paste_paste": "Paste",
   "designer_action_duplicate_duplicate": "Duplicate",
   "designer_action_select_all_select_all": "Select All",
-  "designer_action_deselect_deselect": "Deselect",
   "designer_action_zoom_in_zoom_in": "Zoom In",
   "designer_action_zoom_out_zoom_out": "Zoom Out",
   "designer_action_fit_screen_fit_to_screen": "Fit to Screen",
@@ -3466,7 +3465,6 @@
   "designer_type_a_command": "Type a command...",
   "designer_no_matching_commands": "No matching commands",
   "designer_keyboard_shortcuts_title": "Keyboard shortcuts",
-  "designer_select_all_lower": "Select all",
   "designer_delete_selection": "Delete selection",
   "designer_nudge_1px": "Nudge 1px",
   "designer_nudge_10px": "Nudge 10px",
@@ -6352,5 +6350,12 @@
   "home_recommendations_empty_title": "No recommendations yet",
   "home_recommendations_empty_description": "Connect channels and publish posts to get tailored next steps here.",
   "home_schedule_empty_title": "No upcoming posts",
-  "clear_filters": "Clear filters"
+  "clear_filters": "Clear filters",
+  "designer_action_select_all_layers_select_all_layers": "Select All Layers",
+  "designer_action_select_deselect_layers_deselect_layers": "Deselect Layers",
+  "designer_ai_detect_subject_desc": "Find the main subject and set the focal point so crops and frames keep it in view.",
+  "designer_deselect_layers": "Deselect layers",
+  "designer_deselect_pixels": "Deselect pixels",
+  "designer_select_all_pixels": "Select all pixels",
+  "tool_crop": "Crop"
 }

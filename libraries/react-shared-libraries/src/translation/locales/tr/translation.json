@@ -3359,7 +3359,6 @@
   "designer_action_paste_paste": "Yapıştır",
   "designer_action_duplicate_duplicate": "Çoğalt",
   "designer_action_select_all_select_all": "Tümünü Seç",
-  "designer_action_deselect_deselect": "Seçimi Kaldır",
   "designer_action_zoom_in_zoom_in": "Yakınlaştır",
   "designer_action_zoom_out_zoom_out": "Uzaklaştır",
   "designer_action_fit_screen_fit_to_screen": "Ekrana Sığdır",
@@ -3439,7 +3438,6 @@
   "designer_type_a_command": "Bir komut yazın...",
   "designer_no_matching_commands": "Eşleşen komut yok",
   "designer_keyboard_shortcuts_title": "Klavye kısayolları",
-  "designer_select_all_lower": "Tümünü seç",
   "designer_delete_selection": "Seçimi sil",
   "designer_nudge_1px": "1px kaydır",
   "designer_nudge_10px": "10px kaydır",
@@ -6352,5 +6350,12 @@
   "home_recommendations_empty_title": "Henüz öneri yok",
   "home_recommendations_empty_description": "Burada kişiselleştirilmiş sonraki adımları almak için kanallar bağla ve gönderiler yayınla.",
   "home_schedule_empty_title": "Yaklaşan gönderi yok",
-  "clear_filters": "Filtreleri temizle"
+  "clear_filters": "Filtreleri temizle",
+  "designer_action_select_all_layers_select_all_layers": "Tüm katmanları seç",
+  "designer_action_select_deselect_layers_deselect_layers": "Katman seçimini kaldır",
+  "designer_ai_detect_subject_desc": "Ana konuyu bulun ve kırpmaların ve çerçevelerin konuyu görüş alanında tutması için odak noktasını ayarlayın.",
+  "designer_deselect_layers": "Katman seçimini kaldır",
+  "designer_deselect_pixels": "Piksel seçimini kaldır",
+  "designer_select_all_pixels": "Tüm pikselleri seç",
+  "tool_crop": "Kırp"
 }

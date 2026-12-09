@@ -3359,7 +3359,6 @@
   "designer_action_paste_paste": "붙여넣기",
   "designer_action_duplicate_duplicate": "복제",
   "designer_action_select_all_select_all": "전체 선택",
-  "designer_action_deselect_deselect": "선택 해제",
   "designer_action_zoom_in_zoom_in": "확대",
   "designer_action_zoom_out_zoom_out": "축소",
   "designer_action_fit_screen_fit_to_screen": "화면에 맞추기",
@@ -3439,7 +3438,6 @@
   "designer_type_a_command": "명령어를 입력하세요...",
   "designer_no_matching_commands": "일치하는 명령어가 없습니다",
   "designer_keyboard_shortcuts_title": "키보드 단축키",
-  "designer_select_all_lower": "전체 선택",
   "designer_delete_selection": "선택 항목 삭제",
   "designer_nudge_1px": "1px씩 이동",
   "designer_nudge_10px": "10px씩 이동",
@@ -6352,5 +6350,12 @@
   "home_recommendations_empty_title": "아직 추천이 없습니다",
   "home_recommendations_empty_description": "채널을 연결하고 게시물을 게시하여 맞춤형 다음 단계를 확인하세요.",
   "home_schedule_empty_title": "예정된 게시물이 없습니다",
-  "clear_filters": "필터 지우기"
+  "clear_filters": "필터 지우기",
+  "designer_action_select_all_layers_select_all_layers": "모든 레이어 선택",
+  "designer_action_select_deselect_layers_deselect_layers": "레이어 선택 해제",
+  "designer_ai_detect_subject_desc": "주요 피사체를 찾아 초점 포인트를 설정하면 자르기와 프레임에서 피사체가 잘리지 않습니다.",
+  "designer_deselect_layers": "레이어 선택 해제",
+  "designer_deselect_pixels": "픽셀 선택 해제",
+  "designer_select_all_pixels": "모든 픽셀 선택",
+  "tool_crop": "자르기"
 }

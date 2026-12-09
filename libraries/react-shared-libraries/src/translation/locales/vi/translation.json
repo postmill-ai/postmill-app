@@ -3359,7 +3359,6 @@
   "designer_action_paste_paste": "Dán",
   "designer_action_duplicate_duplicate": "Nhân bản",
   "designer_action_select_all_select_all": "Chọn tất cả",
-  "designer_action_deselect_deselect": "Bỏ chọn",
   "designer_action_zoom_in_zoom_in": "Phóng to",
   "designer_action_zoom_out_zoom_out": "Thu nhỏ",
   "designer_action_fit_screen_fit_to_screen": "Vừa màn hình",
@@ -3439,7 +3438,6 @@
   "designer_type_a_command": "Nhập lệnh...",
   "designer_no_matching_commands": "Không có lệnh phù hợp",
   "designer_keyboard_shortcuts_title": "Phím tắt",
-  "designer_select_all_lower": "Chọn tất cả",
   "designer_delete_selection": "Xóa mục đã chọn",
   "designer_nudge_1px": "Dịch chuyển 1px",
   "designer_nudge_10px": "Dịch chuyển 10px",
@@ -6352,5 +6350,12 @@
   "home_recommendations_empty_title": "Chưa có đề xuất",
   "home_recommendations_empty_description": "Kết nối các kênh và đăng bài để nhận các bước tiếp theo phù hợp tại đây.",
   "home_schedule_empty_title": "Không có bài đăng sắp tới",
-  "clear_filters": "Xóa bộ lọc"
+  "clear_filters": "Xóa bộ lọc",
+  "designer_action_select_all_layers_select_all_layers": "Chọn tất cả lớp",
+  "designer_action_select_deselect_layers_deselect_layers": "Bỏ chọn lớp",
+  "designer_ai_detect_subject_desc": "Tìm chủ thể chính và đặt điểm tiêu điểm để phần cắt và khung luôn giữ chủ thể trong tầm nhìn.",
+  "designer_deselect_layers": "Bỏ chọn lớp",
+  "designer_deselect_pixels": "Bỏ chọn pixel",
+  "designer_select_all_pixels": "Chọn tất cả pixel",
+  "tool_crop": "Cắt"
 }

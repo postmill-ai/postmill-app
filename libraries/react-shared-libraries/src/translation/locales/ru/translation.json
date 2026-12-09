@@ -3365,7 +3365,6 @@
   "designer_action_paste_paste": "Вставить",
   "designer_action_duplicate_duplicate": "Дублировать",
   "designer_action_select_all_select_all": "Выделить всё",
-  "designer_action_deselect_deselect": "Снять выделение",
   "designer_action_zoom_in_zoom_in": "Увеличить",
   "designer_action_zoom_out_zoom_out": "Уменьшить",
   "designer_action_fit_screen_fit_to_screen": "По размеру экрана",
@@ -3445,7 +3444,6 @@
   "designer_type_a_command": "Введите команду...",
   "designer_no_matching_commands": "Совпадающих команд нет",
   "designer_keyboard_shortcuts_title": "Горячие клавиши",
-  "designer_select_all_lower": "Выделить всё",
   "designer_delete_selection": "Удалить выделенное",
   "designer_nudge_1px": "Сдвиг на 1 px",
   "designer_nudge_10px": "Сдвиг на 10 px",
@@ -6430,5 +6428,12 @@
   "home_recommendations_empty_title": "Пока нет рекомендаций",
   "home_recommendations_empty_description": "Подключайте каналы и публикуйте посты, чтобы получать персональные следующие шаги здесь.",
   "home_schedule_empty_title": "Нет предстоящих постов",
-  "clear_filters": "Очистить фильтры"
+  "clear_filters": "Очистить фильтры",
+  "designer_action_select_all_layers_select_all_layers": "Выделить все слои",
+  "designer_action_select_deselect_layers_deselect_layers": "Отменить выделение слоёв",
+  "designer_ai_detect_subject_desc": "Найдите основной объект и задайте фокусную точку, чтобы обрезка и рамки не теряли его из виду.",
+  "designer_deselect_layers": "Отменить выделение слоёв",
+  "designer_deselect_pixels": "Отменить выделение пикселей",
+  "designer_select_all_pixels": "Выделить все пиксели",
+  "tool_crop": "Обрезка"
 }

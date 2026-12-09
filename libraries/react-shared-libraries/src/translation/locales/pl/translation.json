@@ -3394,7 +3394,6 @@
   "designer_action_paste_paste": "Wklej",
   "designer_action_duplicate_duplicate": "Duplikuj",
   "designer_action_select_all_select_all": "Zaznacz wszystko",
-  "designer_action_deselect_deselect": "Odznacz",
   "designer_action_zoom_in_zoom_in": "Powiększ",
   "designer_action_zoom_out_zoom_out": "Pomniejsz",
   "designer_action_fit_screen_fit_to_screen": "Dopasuj do ekranu",
@@ -3474,7 +3473,6 @@
   "designer_type_a_command": "Wpisz polecenie...",
   "designer_no_matching_commands": "Brak pasujących poleceń",
   "designer_keyboard_shortcuts_title": "Skróty klawiszowe",
-  "designer_select_all_lower": "Zaznacz wszystko",
   "designer_delete_selection": "Usuń zaznaczenie",
   "designer_nudge_1px": "Przesuń o 1px",
   "designer_nudge_10px": "Przesuń o 10px",
@@ -6442,5 +6440,12 @@
   "home_recommendations_empty_title": "Brak rekomendacji",
   "home_recommendations_empty_description": "Połącz kanały i publikuj posty, aby otrzymywać tutaj spersonalizowane kolejne kroki.",
   "home_schedule_empty_title": "Brak nadchodzących postów",
-  "clear_filters": "Wyczyść filtry"
+  "clear_filters": "Wyczyść filtry",
+  "designer_action_select_all_layers_select_all_layers": "Zaznacz wszystkie warstwy",
+  "designer_action_select_deselect_layers_deselect_layers": "Odznacz warstwy",
+  "designer_ai_detect_subject_desc": "Znajdź główny obiekt i ustaw punkt ogniskowania, aby kadrowanie i ramki zachowały go w polu widzenia.",
+  "designer_deselect_layers": "Odznacz warstwy",
+  "designer_deselect_pixels": "Odznacz piksele",
+  "designer_select_all_pixels": "Zaznacz wszystkie piksele",
+  "tool_crop": "Kadruj"
 }

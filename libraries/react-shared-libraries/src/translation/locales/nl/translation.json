@@ -3386,7 +3386,6 @@
   "designer_action_paste_paste": "Plakken",
   "designer_action_duplicate_duplicate": "Dupliceren",
   "designer_action_select_all_select_all": "Alles selecteren",
-  "designer_action_deselect_deselect": "Selectie opheffen",
   "designer_action_zoom_in_zoom_in": "Inzoomen",
   "designer_action_zoom_out_zoom_out": "Uitzoomen",
   "designer_action_fit_screen_fit_to_screen": "Passend in scherm",
@@ -3466,7 +3465,6 @@
   "designer_type_a_command": "Typ een opdracht...",
   "designer_no_matching_commands": "Geen overeenkomende opdrachten",
   "designer_keyboard_shortcuts_title": "Sneltoetsen",
-  "designer_select_all_lower": "Alles selecteren",
   "designer_delete_selection": "Selectie verwijderen",
   "designer_nudge_1px": "1px verschuiven",
   "designer_nudge_10px": "10px verschuiven",
@@ -6352,5 +6350,12 @@
   "home_recommendations_empty_title": "Nog geen aanbevelingen",
   "home_recommendations_empty_description": "Koppel kanalen en publiceer berichten om hier persoonlijke volgende stappen te krijgen.",
   "home_schedule_empty_title": "Geen aankomende berichten",
-  "clear_filters": "Filters wissen"
+  "clear_filters": "Filters wissen",
+  "designer_action_select_all_layers_select_all_layers": "Alle lagen selecteren",
+  "designer_action_select_deselect_layers_deselect_layers": "Lagen deselecteren",
+  "designer_ai_detect_subject_desc": "Vind het hoofdonderwerp en stel het brandpunt in zodat uitsnedes en kaders het in beeld houden.",
+  "designer_deselect_layers": "Lagen deselecteren",
+  "designer_deselect_pixels": "Pixels deselecteren",
+  "designer_select_all_pixels": "Alle pixels selecteren",
+  "tool_crop": "Bijsnijden"
 }

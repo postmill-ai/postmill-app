@@ -1107,7 +1107,6 @@ test('Edit as Video preserves the source and opens a timed editable design throu
   await openDesigner(page);
 
   await page.getByRole('menuitem', { name: 'File', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Format ▶', exact: true }).hover();
   await page.getByRole('menuitem', { name: 'Edit as Video', exact: true }).click();
   await page.getByRole('spinbutton', { name: 'Page duration (seconds)' }).fill('2');
   await page.getByRole('button', { name: 'Create video design' }).click();
@@ -2101,6 +2100,157 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   expect(arrowRotation).toBe('180deg');
 });
 
+test('command homes, palette search, and Ctrl shortcuts preserve layer and pixel behavior', async ({ page }) => {
+  const state = await installMocks(page);
+  state.mediaOperations['bg-remove'] = { available: true };
+  await openDesigner(page);
+
+  await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /Generate Image/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Workspace/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Convert Text to Outlines/ })).toBeVisible();
+  for (const removed of ['Remove Background', 'Inpaint…', 'Expand Image (AI)…', 'Auto-detect Subject', 'Replace Image…']) {
+    await expect(page.getByRole('menuitem', { name: removed, exact: true })).toHaveCount(0);
+  }
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'File', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Canvas Properties…', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Edit as Video/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Import Media/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Import Design File/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Export…/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Format ▶/ })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: /Options ▶/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'Layer', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Arrange/ }).hover();
+  await expect(page.getByRole('menuitem', { name: /Bring to Front/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Horizontal Centers/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await expect(page.getByRole('menuitemcheckbox', { name: /Snap to Guides/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /^All/ })).toContainText('Ctrl + A');
+  await expect(page.getByRole('menuitem', { name: /Select All Layers/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const selectAll = page.getByRole('menuitem', { name: /Select All Layers/ });
+  await expect(selectAll).toContainText('Alt + Ctrl + A');
+  await selectAll.click();
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Deselect Layers', exact: true }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'false');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'false');
+
+  const canvas = page.getByRole('application', { name: 'Design canvas' });
+  await canvas.press('Control+Alt+a');
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+  await canvas.press('Escape');
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'false');
+
+  await canvas.press('Control+k');
+  await page.getByPlaceholder('Type a command...').fill('Select All Layers');
+  const paletteCommand = page.getByRole('button', { name: /Select All Layers/ });
+  await expect(paletteCommand).toContainText('Alt + Ctrl + A');
+  await paletteCommand.click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByRole('menuitem', { name: 'Help', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Keyboard Shortcuts/ }).click();
+  await expect(page.getByText('Ctrl + Z', { exact: true })).toBeVisible();
+  await expect(page.getByText('Alt + Ctrl + A', { exact: true })).toBeVisible();
+  await expect(page.getByText('⌘Z', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await page.locator('[data-element-id="drop-target"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove Background', exact: true })).toBeVisible();
+});
+
+test('macOS menus and palette show Command while Meta+K still opens the palette', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      configurable: true,
+      get: () => 'MacIntel',
+    });
+  });
+  await installMocks(page);
+  await openDesigner(page);
+
+  await page.getByRole('menuitem', { name: 'File', exact: true }).click();
+  await expect(page.getByText('⌘S', { exact: true })).toBeVisible();
+  await expect(page.getByText('Ctrl + S', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('application', { name: 'Design canvas' }).press('Meta+k');
+  await page.getByPlaceholder('Type a command...').fill('Save');
+  await expect(page.getByText('⌘S', { exact: true })).toBeVisible();
+  await expect(page.getByText('Ctrl + S', { exact: true })).toHaveCount(0);
+});
+
+test('right-click layer selection and floating Crop target only the chosen image', async ({ page }) => {
+  const cropDoc = structuredClone(initialDoc);
+  Object.assign(cropDoc.outputs[0].children[1], {
+    naturalWidth: 400,
+    naturalHeight: 300,
+    crop: { x: 0, y: 0, width: 400, height: 300 },
+  });
+  const state = await installMocks(page, cropDoc);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+
+  const textPoint = await contextMenuCanvasPoint(page, 100, 60);
+  await page.mouse.click(textPoint.x, textPoint.y, { button: 'right' });
+  await page.getByTestId('designer-context-menu').getByRole('button', { name: 'Select All Layers' }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.mouse.click(textPoint.x, textPoint.y, { button: 'right' });
+  await page.getByTestId('designer-context-menu').getByRole('button', { name: 'Deselect Layers' }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'false');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'false');
+
+  const originalText = structuredClone(initialDoc.outputs[0].children[0]);
+  await page.locator('[data-element-id="drop-target"]').click();
+  await page.getByRole('button', { name: 'Crop', exact: true }).click();
+  await expect(page.getByTestId('crop-actions')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('16:9');
+  const savesBeforeCancel = state.saveDocs.length;
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByTestId('crop-actions')).toHaveCount(0);
+  expect(state.saveDocs).toHaveLength(savesBeforeCancel);
+
+  await page.getByRole('button', { name: 'Crop', exact: true }).click();
+  const commitRatio = page.getByRole('combobox', { name: 'Ratio', exact: true });
+  await commitRatio.selectOption('16:9');
+  await expect(commitRatio).toHaveValue('16:9');
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.getByTestId('crop-actions')).toHaveCount(0);
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(savesBeforeCancel);
+
+  const saved = state.saveDocs.at(-1) as any;
+  const cropped = saved.outputs[0].children.find((child: any) => child.id === 'drop-target');
+  expect(cropped.crop.width / cropped.crop.height).toBeCloseTo(16 / 9, 8);
+  expect(saved.outputs[0].children.find((child: any) => child.id === 'body-copy')).toMatchObject(originalText);
+  });
+
 test('desktop workspace overflow stays mouse reachable at 1280px and 1440px', async ({ page }) => {
   await installMocks(page);
   await openDesigner(page);
@@ -2802,8 +2952,8 @@ test('Pathfinder flyout stays visible and keyboard accessible after a viewport r
   await openDesigner(page);
   await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await fitContextMenuCanvas(page);
-  await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'All Layers', exact: false }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Select All Layers/ }).click();
 
   const point = await contextMenuCanvasPoint(page, 320, 320);
   await page.mouse.click(point.x, point.y, { button: 'right' });
