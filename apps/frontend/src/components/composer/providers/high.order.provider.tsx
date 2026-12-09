@@ -19,6 +19,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { GeneralPreviewComponent } from '@postmill-ai/frontend/components/launches/general.preview.component';
 import { IntegrationContext } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
+import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
@@ -27,6 +28,7 @@ import { ChannelGlobalPlugs } from '@postmill-ai/frontend/components/composer/pr
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
 
 class Empty {
   @IsOptional()
@@ -88,6 +90,7 @@ export const withProvider = function <T extends object>(params: {
     const { selectedIntegration } = props;
     const t = useT();
     const fetch = useFetch();
+    const existingData = useExistingData();
     const {
       current,
       setCurrent,
@@ -105,6 +108,10 @@ export const withProvider = function <T extends object>(params: {
       setChars,
       setComments,
       setHide,
+      bumpSettingsRevision,
+      designAttachments,
+      designManualSelections,
+      setChannelPostType,
     } = useLaunchStore(
       useShallow((state) => ({
         date: state.date,
@@ -121,9 +128,13 @@ export const withProvider = function <T extends object>(params: {
         setCurrent: state.setCurrent,
         setComments: state.setComments,
         setTotalChars: state.setTotalChars,
+        designAttachments: state.designAttachments,
+        designManualSelections: state.designManualSelections,
+        setChannelPostType: state.setChannelPostType,
         setPostComment: state.setPostComment,
         setEditor: state.setEditor,
         setChars: state.setChars,
+        bumpSettingsRevision: state.bumpSettingsRevision,
       }))
     );
 
@@ -194,7 +205,7 @@ export const withProvider = function <T extends object>(params: {
       }
     );
 
-    const value = useMemo(() => {
+    const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
         return internal.integrationValue;
       }
@@ -211,10 +222,59 @@ export const withProvider = function <T extends object>(params: {
       criteriaMode: 'all',
       reValidateMode: 'onChange',
     });
+    const postType = form.watch('post_type') || selectedIntegration.settings?.post_type || 'post';
+
+    useEffect(() => {
+      setChannelPostType(props.id, postType);
+    }, [postType, props.id, setChannelPostType]);
+
+    const value = useMemo(() => {
+      if (internal?.integrationValue?.length) return sourceValue;
+      return applyDesignFormatMatches(
+        sourceValue,
+        designAttachments,
+        props.id,
+        selectedIntegration.integration.identifier,
+        postType,
+        designManualSelections,
+      );
+    }, [
+      sourceValue,
+      internal,
+      designAttachments,
+      designManualSelections,
+      props.id,
+      selectedIntegration.integration.identifier,
+      postType,
+    ]);
+
+    useEffect(() => {
+      const subscription = form.watch(() => bumpSettingsRevision());
+      return () => subscription.unsubscribe();
+    }, [form, bumpSettingsRevision]);
+
+    const fix = useCallback(
+      (field?: string) => {
+        setCurrent(props.id);
+        setHide(true);
+        if (field && field !== 'settings') {
+          setTimeout(() => {
+            form.setFocus(field, { shouldSelect: true });
+          }, 0);
+        }
+      },
+      [form, props.id, setCurrent, setHide]
+    );
+    const preview = useCallback(() => {
+      setCurrent(props.id);
+      setHide(true);
+    }, [props.id, setCurrent, setHide]);
 
     useImperativeHandle(
       ref,
       () => ({
+        fix,
+        preview,
         isValid: async () => {
           const settings = form.getValues();
           return {
@@ -233,14 +293,8 @@ export const withProvider = function <T extends object>(params: {
                       selectedIntegration.integration.additionalSettings || '[]'
                     )
                   ),
-            fix: () => {
-              setCurrent(props.id);
-              setHide(true);
-            },
-            preview: () => {
-              setCurrent(props.id);
-              setHide(true);
-            },
+            fix,
+            preview,
           };
         },
         getValues: () => {
@@ -261,13 +315,14 @@ export const withProvider = function <T extends object>(params: {
           return form.trigger();
         },
       }),
-      [value, form, props.id, selectedIntegration, setCurrent, setHide]
+      [value, form, props.id, selectedIntegration, fix, preview]
     );
 
     return (
       <IntegrationContext.Provider
         value={{
           date,
+          postState: existingData.posts?.[0]?.state,
           integration: selectedIntegration.integration,
           allIntegrations,
           value: value.map((p) => ({

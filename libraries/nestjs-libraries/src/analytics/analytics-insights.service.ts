@@ -18,6 +18,7 @@ import {
 } from './analytics.types';
 import {
   bestTimeConfidence,
+  MIN_BEST_TIME_POSTS,
   buildFilledDayMap,
   computeContentInsights,
   ContentInsightPost,
@@ -31,6 +32,16 @@ dayjs.extend(timezone);
 // no-provider rule is absolute — NO env-key fallback, ever.
 const AI_NOT_CONFIGURED_MESSAGE =
   'AI is not configured for this organization. Go to Settings → AI to configure a provider.';
+
+const DAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
 
 @Injectable()
 export class AnalyticsInsightsService {
@@ -71,7 +82,9 @@ export class AnalyticsInsightsService {
 
   async getRecommendations(
     org: Organization,
+    tz?: string,
   ) {
+    const timeZone = tz && this.isValidTz(tz) ? tz : 'UTC';
     const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
     const integrations = await this.analyticsRepository.getBestTimeIntegrations(org.id);
     const integrationIds = integrations.map((i) => i.id);
@@ -104,6 +117,12 @@ export class AnalyticsInsightsService {
       action: string;
       link: string;
       priority: number;
+      bestTime?: {
+        day: number | null;
+        hour: number | null;
+        tz: string;
+        sampleSize: number;
+      };
     }[] = [];
 
     // Underperforming channels — channels with >20% decline in primary metric
@@ -142,18 +161,35 @@ export class AnalyticsInsightsService {
       });
     }
 
-    // Best-time opportunity
-    const bestTime = await this.getBestTimeData(org.id, integrationIds);
+    // Best-time opportunity. Name only a well-sampled slot; a thin-data
+    // recommendation still carries the structured sample so the UI can explain
+    // why there is no slot yet. `sampleSize` is the full heatmap total so every
+    // surface (recommendations, Home, Insights, composer) reports the same base.
+    const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
+    const slot = bestTime.bestSlots.find(
+      (candidate) => (candidate.postCount || 0) >= MIN_BEST_TIME_POSTS
+    );
     if (bestTime.bestSlots.length > 0) {
-      const slot = bestTime.bestSlots[0];
-      const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       recommendations.push({
         type: 'best_time',
-        title: `Best time to post: ${dayNames[slot.day]} at ${slot.hour}:00`,
-        description: `Your content gets the highest engagement when posted at this time. Try scheduling more posts here.`,
-        action: 'Schedule a post',
-        link: `/posts`,
+        title: slot
+          ? `Best time to post: ${DAY_NAMES[slot.day]} at ${slot.hour}:00`
+          : 'Best time to post',
+        description: slot
+          ? 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.'
+          : 'Publish more posts to get a reliable best-time recommendation.',
+        action: slot ? 'Schedule a post' : 'View analytics',
+        link: slot ? `/posts` : `/analytics/v2?tab=insights`,
         priority: 2,
+        bestTime: {
+          day: slot?.day ?? null,
+          hour: slot?.hour ?? null,
+          tz: bestTime.tz || 'UTC',
+          sampleSize: bestTime.heatmap.reduce(
+            (total, candidate) => total + (candidate.postCount || 0),
+            0
+          ),
+        },
       });
     }
 
@@ -263,9 +299,13 @@ export class AnalyticsInsightsService {
       }
     }
 
-    const bestSlots = heatmap
+    const ranked = heatmap
       .filter((e) => e.postCount > 0)
-      .sort((a, b) => b.avgEngagement - a.avgEngagement)
+      .sort((a, b) => b.avgEngagement - a.avgEngagement);
+    const bestSlots = [
+      ...ranked.filter((e) => e.postCount >= MIN_BEST_TIME_POSTS),
+      ...ranked.filter((e) => e.postCount < MIN_BEST_TIME_POSTS),
+    ]
       .slice(0, 10)
       .map(({ day, hour, avgEngagement, postCount, confidence }) => ({
         day,

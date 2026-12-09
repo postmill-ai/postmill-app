@@ -250,6 +250,17 @@ describe('SellDesignDialog review states', () => {
     expect(await screen.findByText(/exceeds the store size limits/)).toBeTruthy();
   });
 
+  it('offers to resume a submission whose Inngest handler was unavailable', async () => {
+    mocks.latest = makeSubmission('failed', { errorCode: 'handler_unavailable' });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume submission' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/retry', { method: 'POST' }));
+    expect(await screen.findByText('Preparing your design for review')).toBeTruthy();
+  });
+
   it('requires explicit duplicate-risk confirmation for reconciliation', async () => {
     mocks.latest = makeSubmission('needs_reconciliation');
     mocks.decisionOpen.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
