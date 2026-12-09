@@ -28,6 +28,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CalendarShareRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.repository';
 import { CalendarShareService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.service';
@@ -188,6 +189,7 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     IntegrationService,
     IntegrationRepository,
     PostsService,
+    PostPauseService,
     PostsRepository,
     CalendarShareRepository,
     CalendarShareService,

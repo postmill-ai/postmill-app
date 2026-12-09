@@ -395,6 +395,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Brand Studio, Add Formats, and Start a design share `designer/format-presets.ts` for media classification,
+  provider groups, stable ID deduplication, and preferred-format priority. `category === 'video'` selects the
+  Video tab; Start a design hides story-category `ig-reel`/`tiktok` from the photo list because their video twins
+  `reel`/`tiktok-video` are the intended outputs. Saved unknown IDs stay ordered and editable in Brand Studio but
+  are not converted into Designer outputs without known geometry.
   Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
   same-column text packs as whole units with their explicit/implicit backdrops, which share the text
   stack frame during initial reflow as well as later repair. Overcrowded stacks shrink within auto-fit

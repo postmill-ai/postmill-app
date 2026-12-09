@@ -19,7 +19,9 @@ describe('PostsRepository', () => {
         where: {
           id: 'post-1',
           organizationId: 'org-1',
+          organization: { pausedAt: null },
           state: 'QUEUE',
+          pausedAt: null,
           deletedAt: null,
           publishDate: { not: null },
           integrationId: { not: null },
@@ -47,7 +49,9 @@ describe('PostsRepository', () => {
         where: {
           id: 'post-1',
           organizationId: 'org-a',
+          organization: { pausedAt: null },
           state: 'QUEUE',
+          pausedAt: null,
           deletedAt: null,
           publishDate: { not: null },
           integrationId: { not: null },
@@ -152,6 +156,7 @@ describe('PostsRepository', () => {
         },
         data: {
           publishDate: dayjs.utc('2030-01-01').toDate(),
+          pausedAt: null,
           state: 'QUEUE',
           releaseId: null,
           releaseURL: null,
@@ -168,7 +173,7 @@ describe('PostsRepository', () => {
 
       expect(update).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', id: 'post-1' },
-        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate(), pausedAt: null },
       });
     });
 
@@ -188,7 +193,7 @@ describe('PostsRepository', () => {
 
       expect(update).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', id: 'post-1' },
-        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate(), pausedAt: null },
       });
     });
 
@@ -207,6 +212,7 @@ describe('PostsRepository', () => {
         },
         data: {
           publishDate: dayjs.utc('2030-01-01').toDate(),
+          pausedAt: null,
           state: 'DRAFT',
           releaseId: null,
           releaseURL: null,
@@ -294,6 +300,8 @@ describe('PostsRepository', () => {
       repository.searchForMissingThreeHoursPosts();
 
       const where = findMany.mock.calls[0][0].where;
+      expect(where.pausedAt).toBeNull();
+      expect(where.organization).toEqual({ pausedAt: null });
       expect(where.integrationId).toEqual({ not: null });
       expect(where.state).toBe('QUEUE');
       const upper = dayjs.utc(where.publishDate.lt);
