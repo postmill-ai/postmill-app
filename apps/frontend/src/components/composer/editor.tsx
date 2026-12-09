@@ -84,6 +84,15 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { SocialTextDecoration } from '@postmill-ai/frontend/components/composer/social-text/social-text-decoration.extension';
+import { AiHashtags } from '@postmill-ai/frontend/components/launches/ai.hashtags';
+import {
+  appendHashtagsToComment,
+  getEditorPlatform,
+  getFirstCommentTargets,
+  insertHashtagsAtEnd,
+  moveTrailingHashtagsToComment,
+} from '@postmill-ai/frontend/components/composer/social-text/hashtag-actions';
 import { Button } from '@postmill-ai/react/form/button';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
@@ -126,6 +135,7 @@ export const EditorWrapper: FC<{
     setInternalValue,
     setInternalDelay,
     setGlobalDelay,
+    internalOverrides,
     internalFromAll,
     totalChars,
     postComment,
@@ -139,6 +149,7 @@ export const EditorWrapper: FC<{
   } = useLaunchStore(
     useShallow((state) => ({
       internal: state.internal.find((p) => p.integration.id === state.current),
+      internalOverrides: state.internal,
       internalFromAll: state.integrations.find((p) => p.id === state.current),
       global: state.global,
       comments: state.comments,
@@ -174,6 +185,39 @@ export const EditorWrapper: FC<{
 
   const existingData = useExistingData();
   const [mountKey, setMountKey] = useState(0);
+  const firstCommentTargets = useMemo(
+    () => getFirstCommentTargets(current, selectedIntegration, internalOverrides),
+    [current, selectedIntegration, internalOverrides]
+  );
+  const moveDisabledReason = useMemo(() => {
+    if (!firstCommentTargets.length) {
+      if (current === 'global' && selectedIntegration.length) {
+        return t(
+          'first_comment_overridden_channels',
+          'Move hashtags for channels with separately edited captions from their own editors.'
+        );
+      }
+      return t(
+        'select_channel_for_first_comment',
+        'Select a channel that supports first comments to use this action.'
+      );
+    }
+    const unsupported = firstCommentTargets.filter(
+      (item) =>
+        !PROVIDER_CAPABILITIES[item.integration.identifier]?.firstComment
+    );
+    if (unsupported.length) {
+      return t(
+        'first_comment_unsupported_channels',
+        'First comments are not supported for: {{channels}}',
+        {
+          channels: unsupported.map((item) => item.integration.name).join(', '),
+          interpolation: { escapeValue: false },
+        }
+      );
+    }
+    return undefined;
+  }, [current, firstCommentTargets, selectedIntegration.length, t]);
 
   const canEdit = useMemo(() => {
     return current === 'global' || !!internal;
@@ -469,12 +513,17 @@ export const EditorWrapper: FC<{
                 setImages={changeImages(index)}
                 editable={canEdit}
                 validateChars={true}
-                identifier={internalFromAll?.identifier || 'global'}
+                identifier={getEditorPlatform(
+                  internalFromAll?.identifier,
+                  selectedIntegration
+                )}
                 totalChars={totalChars}
                 appendImages={appendImages(index)}
                 dummy={dummy}
                 selectedIntegration={selectedIntegration}
                 chars={chars}
+                firstCommentTargets={firstCommentTargets}
+                moveDisabledReason={moveDisabledReason}
                 childButton={
                   <>
                     {(canEdit && items.length - 1 === index) || !comments ? (
@@ -610,6 +659,8 @@ export const Editor: FC<{
   selectedIntegration: SelectedIntegrations[];
   dummy: boolean;
   chars: Record<string, number>;
+  firstCommentTargets?: SelectedIntegrations[];
+  moveDisabledReason?: string;
   childButton?: React.ReactNode;
   ariaLabel?: string;
 }> = (props) => {
@@ -793,6 +844,41 @@ export const Editor: FC<{
     [editorInstance]
   );
 
+  const moveHashtags = useCallback(() => {
+    const firstCommentTargets = props.firstCommentTargets || [];
+    const targets = firstCommentTargets
+      .map((target) => target.ref?.current)
+      .filter(Boolean);
+    if (
+      !editorInstance ||
+      targets.length !== firstCommentTargets.length ||
+      !targets.length
+    ) {
+      return false;
+    }
+
+    const existingComments = targets.map((target) =>
+      String(target.getFirstComment?.() || '')
+    );
+    const result = moveTrailingHashtagsToComment(editorInstance);
+    if (!result) {
+      toaster.show(
+        t('no_trailing_hashtags', 'There are no trailing hashtags to move.'),
+        'warning'
+      );
+      return false;
+    }
+
+    targets.forEach((target, index) => {
+      target.setFirstComment(
+        appendHashtagsToComment(existingComments[index], result.hashtags)
+      );
+    });
+    toaster.show(t('hashtags_moved', 'Hashtags moved to first comment'), 'success');
+    return {
+      channels: firstCommentTargets.map((target) => target.integration.name),
+    };
+  }, [editorInstance, props.firstCommentTargets, t, toaster]);
   const insertFromContentTools = useCallback(
     (content: string, mode: ContentToolsInsertMode) =>
       insertContentToolsResult(editorInstance, content, mode),
@@ -894,6 +980,13 @@ export const Editor: FC<{
                       <SignatureBox
                         editor={editorInstance}
                         appendImages={appendImages}
+                      />
+                      <AiHashtags
+                        content={valueWithoutHtml}
+                        platform={identifier}
+                        onSelect={(tags) => insertHashtagsAtEnd(editorInstance, tags)}
+                        onMoveToFirstComment={props.firstCommentTargets ? moveHashtags : undefined}
+                        moveDisabledReason={props.moveDisabledReason}
                       />
                       {editorType !== 'none' && (
                         <TextStylePicker editor={editorInstance}>
@@ -1150,6 +1243,7 @@ export const OnlyEditor = forwardRef<
       // extension order, so the @-suggestion popup keeps Escape and the arrow
       // keys while it is open.
       GhostCompletion,
+      SocialTextDecoration,
       ...(editorType === 'html' || editorType === 'markdown'
         ? [
             Heading.configure({
