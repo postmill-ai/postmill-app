@@ -77,6 +77,15 @@ describe('4.5 manifest validation', () => {
   it('accepts a valid manifest', () => {
     expect(() => validateManifest(makeManifest())).not.toThrow();
   });
+  it('accepts optional human-written cost guidance', () => {
+    expect(() =>
+      validateManifest(
+        makeManifest({
+          costNote: 'Free tier covers light use; after that you pay the provider directly.',
+        }),
+      ),
+    ).not.toThrow();
+  });
 });
 
 describe('PF-06 semver-aware version ordering', () => {

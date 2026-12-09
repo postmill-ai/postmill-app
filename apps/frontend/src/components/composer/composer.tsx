@@ -52,7 +52,6 @@ export const Composer: FC<ComposerProps> = (props) => {
       }))
     );
 
-  const integrations = useLaunchStore((state) => state.integrations);
   useEffect(() => {
     setDummy(!!props.dummy);
     setDate(props.date || newDayjs());
@@ -75,13 +74,6 @@ export const Composer: FC<ComposerProps> = (props) => {
     setAllIntegrations,
     setIsCreateSet,
   ]);
-
-  // Looser guard than the old modal wrapper: on the standalone route the store's
-  // `integrations` start empty (channels arrive via the `allIntegrations` prop),
-  // so gating only on the store would render the route/agent-chat as null forever.
-  if (!integrations.length && !props.allIntegrations?.length) {
-    return null;
-  }
 
   return <ComposerInner {...props} />;
 };
@@ -217,6 +209,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
   // handoffs and dummy modals.
   const isNewPost =
     !existingData.integration &&
+    !existingData.group &&
     !props.onlyValues?.length &&
     !props.set?.posts?.length &&
     !props.addEditSets &&
@@ -261,7 +254,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
   }, [isNewPost, autoSignatures, props.selectedChannels, addGlobalValue, fetch]);
 
   useEffect(() => {
-    if (existingData.integration) {
+    if (existingData.integration || existingData.group) {
       if (existingData?.posts?.[0]?.intervalInDays) {
         setRepeater(existingData.posts[0].intervalInDays);
       }
@@ -312,6 +305,19 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
               // @ts-ignore
               media: p.image || p.media || [],
             }))
+          : existingData.group && !existingData.integration
+          ? existingData.posts.map((post) => ({
+              content:
+                post.content.indexOf('<p>') > -1
+                  ? post.content
+                  : post.content
+                      .split('\n')
+                      .map((line: string) => `<p>${line}</p>`)
+                      .join(''),
+              id: post.id,
+              media: post.image as unknown as any[],
+              delay: post.delay,
+            }))
           : [
               {
                 content: '',
@@ -351,6 +357,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       <ManageModal
         {...props}
         date={props.date || newDayjs()}
+        dateExplicit={!!props.date}
         customClose={props.customClose ?? (() => router.push('/posts'))}
         mutate={props.mutate ?? (() => router.refresh())}
         reopenModal={props.reopenModal ?? (() => {})}
