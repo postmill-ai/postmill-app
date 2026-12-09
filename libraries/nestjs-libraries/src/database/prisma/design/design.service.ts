@@ -552,6 +552,20 @@ export class DesignService {
     return this._designRepository.findTemplateForOrg(id, orgId);
   }
 
+  async renderTemplatePreview(orgId: string, id: string, outputIndex = 0): Promise<Buffer> {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
+    const doc = this._designerDocService.validate(template.doc);
+    const output = doc.outputs[outputIndex];
+    if (!output) throw new BadRequestException('Invalid template output index');
+    const pixelRatio = Math.min(1, 1200 / Math.max(output.width, output.height));
+    return this._designPreviewService.renderPreviewBuffer(doc, {
+      orgId,
+      outputIndex,
+      pixelRatio,
+    });
+  }
+
   async createTemplate(data: {
     organizationId?: string;
     name: string;

@@ -7,7 +7,7 @@ Tests: [`agents/testing.md`](./testing.md).
 
 ## Stack & layout
 
-- Next.js App Router + React, dev port **4200**, Tailwind 3, Sentry-instrumented.
+- Next.js App Router + React, dev port **4200**, Tailwind 4, Sentry-instrumented.
 - Path aliases (`tsconfig.base.json`): `@postmill-ai/frontend/*` → `apps/frontend/src/*`,
   `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*`,
   `@postmill-ai/helpers/*` → `libraries/helpers/src/*`,
@@ -26,7 +26,7 @@ Tests: [`agents/testing.md`](./testing.md).
 | `(app)/(preview)/` | Public post preview `p/[id]/page.tsx` | — |
 | `(provider)/` | Provider embed surface (`provider/…`); own `layout.tsx`, `error.tsx`, `not-found.tsx` | yes |
 | `(extension)/` | Browser-extension modal (`layout.tsx`, `modal/`) | no error.tsx |
-| `share/` | Public share pages (`analytics/`, `campaign/`; own `layout.tsx`) | — |
+| `share/` | Public share pages (`analytics/`, `campaign/`, `calendar/`; own `layout.tsx`) | — |
 | app root | `global-error.tsx` only — there is **no** root `error.tsx`/`not-found.tsx` | partial |
 
 New authenticated pages go under `(app)/(site)/<feature>/page.tsx`.
@@ -143,6 +143,8 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Backend re-export shim: `libraries/nestjs-libraries/src/integrations/social/provider-capabilities.ts`.
 - Fields: `analytics`, `comments`, `firstComment`, `poll`, `video`, `carousel`, `altText`, `maxMedia`,
   `linkPreview`, `refreshToken`, `watchlist`, `richText?` (absent ⇒ supported).
+- Scheduled thread comments are separate from the comments inbox: use `SCHEDULED_COMMENT_PROVIDERS`
+  from the same module, which contains only adapters implementing `SocialMediaIntegration.comment`.
 - See `agents/providers/social.md` for adding a provider.
 
 ## Billing / capability gating UI
@@ -271,7 +273,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `POST /media/designs/preview` renders the captured current doc and the org-scoped
   `GET /media/designs/:id/versions/:vid/preview` validates and renders a saved version. Both use
   output 0/page 1 or the video time-zero poster through `DesignPreviewService`, returning PNG with
-  `private, no-store` and no File row. Stored version thumbnails avoid only the version fetch;
+  `private, no-store` and no File row. `GET /media/design-templates/:id/preview?outputIndex=N` is the
+  media-read, org-scoped gallery counterpart: it renders the selected output/page 1 (or its video
+  time-zero poster), caps the long side at 1200px without upscaling, and returns PNG with
+  `private, max-age=60` so immediate reopens and format switches can reuse the browser cache without
+  creating a File row. Stored version thumbnails avoid only the version fetch;
   preview loads are request-scoped by design/version id and are not restarted by changing
   translation identities.
 - **Edit as Video clones instead of switching modes.** File → Format → Edit as Video opens
@@ -461,13 +467,34 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   paint/marquee through its normal end handler, then the container capture phase suspends new tool
   commits until every finger lifts. Do not add mouse-only Stage handlers or reintroduce a
   synthetic-mouse duplicate commit after a touch gesture.
-- **Rich-text paste normalizes CSS into the save contract.** The content-editable commit path stores
+- **Inspector formatting preserves the active rich-text selection.** While text is being edited, the
+  Text panel remembers the last non-empty contenteditable range only while focus stays in the editor or
+  Inspector; collapsing the range or moving outside clears it. A partial edit on otherwise flat text
+  creates rich runs instead of changing the element-wide style. When an Inspector edit changes the runs
+  mid-edit, the editing overlay rewrites its contenteditable DOM from the new runs and restores the
+  saved range, so typing after the Inspector edit still commits the styled runs. If uncommitted typing
+  has diverged the editor text from the store text, the typed characters win: the overlay applies only
+  the style delta between the previous and new runs — mapped across the divergence — so typed
+  characters survive and pick up the style only when the selection visually covered them. The overlay
+  sets the editor's initial `innerHTML` imperatively — React-owned `dangerouslySetInnerHTML`
+  re-applies on every rerender and would wipe typing. The content-editable commit path stores
   only the primary font family from every quoted or unquoted stack (or inherits the element font),
   accepts only bounded pixel font sizes, and drops oversized run colors. Bounds come from
   `designer-doc.limits.ts` (`MAX_FONT_FAMILY_LEN`, `MAX_COLOR_LEN`, `MAX_RICH_TEXT_RUNS`), never local literals.
   Combined text is capped at `MAX_TEXT_LEN` with a visible toaster warning; runs beyond `MAX_RICH_TEXT_RUNS`
   are coalesced into the final run with a formatting-simplification warning so text is not lost.
   Enter-to-edit prevents the key's default action so selection/focus cannot replace the text with a newline.
+- **Selection offsets live in serialized text space.** Offsets the Text panel measures inside the
+  contenteditable editor count every text node character, one per `<br>`, and one `'\n'` before a
+  `div`/`p` block's content when something precedes it on the same line — exactly the text
+  `serializeNode` commits, because `applyStyleToRuns` slices run text in that space. A block always
+  ends its line, so a sibling after one starts on a new line even when the block is empty; Chrome's
+  trailing placeholder `<br>` is that empty line, not an extra break. The counting rule is shared in
+  `text-serialization.ts` so offsets and the commit serializer cannot drift.
+  Measuring with `Range.toString()` instead skips `<br>`s and block newlines and styles the wrong
+  slice of multi-line text. While an edit is in progress the editor text can also diverge from the
+  store run text (typing commits on blur); offsets are mapped across that divergence
+  (`text-run-map.ts`, common prefix/suffix) before they touch runs.
   Ordinary content-editable commits change only text/rich runs and retain the existing box's shrink-to-fit
   behavior. `measure-text.ts` owns growth for the explicit Inspector Size control: height grows for wrapping,
   width only for one unwrapped overflow word, growth never shrinks a manual box, and output bounds and
@@ -495,7 +522,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   node-canvas, SVG, preflight, previews and Bulk Create consume the shared result; curved/on-path and
   video/caption layout stay separate.
 - **Desktop/mobile workspace shares one store and tool registry.** Desktop docks Inspector, Layers,
-  Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; Elements, AI, and Brand mount on their first visible
+  Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; the open desktop panel is a
+  320px flex item beside `data-designer-canvas-area`, not an overlay above it. That remaining-width
+  wrapper owns the canvas, SelectionToolbar, and collaboration cursors. SelectionToolbar centres in
+  the same unobstructed area and wraps within its width, so Delete and image AI actions remain
+  pointer-accessible beside the panel at desktop widths; collapsing the panel returns the full width. Elements, AI, and Brand mount on their first visible
   activation, then stay mounted under hidden wrappers so results and in-flight work survive tab and
   collapse changes without eager fetches or hidden job adoption. Selection never changes the user's tab
   or collapsed state; Layers multi-select/rename and Brand/AI workflows stay sticky, and Expand restores
@@ -943,7 +974,7 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Every failure retains a manual recovery action, independent of the automatic-retry policy, and a
   manual upload retry reuses its cached blob rather than rerendering. Non-retryable 4xx responses
   preserve sanitized server reasons without retry advice. Quality/scale fallbacks run only after an
-  actual blob exceeds 10 MiB.
+  actual blob exceeds 50 MiB.
   `runStaticExportBatch` keeps completed output/page keys, continues after individual failures, and
   reports progress as each task settles. Task identity includes the configuration generation, output,
   page, format, scale, quality, and selected pages/outputs; changing any of them clears completed,
@@ -956,6 +987,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   creation still requires that explicit action when any output failed. Every user-facing reliability
   string, including oversize fallback, retry UI, and plural forms, must have an entry in all 16
   locale catalogs.
+- **Designer exports retain source provenance.** Static uploads and ordinary video renders stamp
+  `File.metadata.sourceDesignName` with the trimmed export-time design name, capped at 200 characters
+  (and `source: 'designer'`).
+  The composer assistant reads that field through `/files/by-ids`; it must not call the design-open
+  route or reorder recent designs. Legacy exports without the field stay unknown.
 - **Video poster state distinguishes effective and generated images.** The export dialog sends
   only an uploaded File path as `posterUrl` and may send the paused playhead as `posterTimeMs`.
   Polling reads `thumbnailUrl` (effective), `generatedPosterUrl` (rendered alternative), `fileId`,

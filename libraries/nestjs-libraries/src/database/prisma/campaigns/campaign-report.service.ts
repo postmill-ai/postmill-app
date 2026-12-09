@@ -7,7 +7,10 @@ import { CampaignItemResolverRepository } from '@postmill-ai/nestjs-libraries/da
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { ENTITY_ENUM_TO_SLUG } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-entity.types';
 import { campaignReportHtml } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-report.html';
-import { computeGoalProgress } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
+import {
+  computeGoalProgress,
+  resolveCampaignGoalWindow,
+} from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import type { CampaignEntityType, State } from '@prisma/client';
@@ -114,7 +117,35 @@ export class CampaignReportService {
       itemInventory[slug] = Array.from(resolved.values()).map((r) => ({ ...r, entityType: slug }));
     }
 
-    const goals = computeGoalProgress(campaign.goals, engagement, stateCounts, clickTotal);
+    const integrationIds = [
+      ...new Set([
+        ...posts.map((post) => post.integrationId).filter(Boolean),
+        ...allItems
+          .filter((item) => item.entityType === 'INTEGRATION')
+          .map((item) => item.entityId),
+      ]),
+    ];
+    const { from, to } = resolveCampaignGoalWindow(
+      campaign.startDate,
+      campaign.endDate,
+    );
+    const hasFollowerGoal = Array.isArray(campaign.goals) &&
+      campaign.goals.some((goal: any) => goal?.metric === 'followers');
+    const followerGrowth = hasFollowerGoal && integrationIds.length
+      ? await this._analyticsService.getFollowerGrowth(
+          organizationId,
+          integrationIds,
+          from,
+          to,
+        )
+      : 0;
+    const goals = computeGoalProgress(
+      campaign.goals,
+      engagement,
+      stateCounts,
+      clickTotal,
+      followerGrowth,
+    );
 
     // Share tokens are internal-only; never let them leak through report exports.
     const { shareToken: _shareToken, shareEnabled: _shareEnabled, ...campaignForReport } = campaign;
