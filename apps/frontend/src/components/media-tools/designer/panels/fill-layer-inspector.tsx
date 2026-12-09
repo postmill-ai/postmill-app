@@ -30,10 +30,13 @@ export const FillLayerInspector: FC<{
   const brandColors = useBrandColors();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
   const updateElements = store((s: any) => s.updateElements);
+  const updateElementsSilent = store((s: any) => s.updateElementsSilent);
 
   const style: DesignerFillStyle = element.fillStyle || { type: 'solid', color: '#2B5CD3' };
-  const set = (next: Partial<DesignerFillStyle>) =>
-    updateElements(ids, { fillStyle: { ...style, ...next } } as Partial<DesignerElement>);
+  const set = (next: Partial<DesignerFillStyle>, commit = true) =>
+    (commit ? updateElements : updateElementsSilent)(ids, {
+      fillStyle: { ...style, ...next },
+    } as Partial<DesignerElement>);
 
   return (
     <InspectorTabGroup for="style" active={tab}>
@@ -49,7 +52,8 @@ export const FillLayerInspector: FC<{
       {style.type === 'gradient' ? (
         <GradientEditor
           value={style.gradient as DesignerGradient}
-          onChange={(g) => set({ gradient: g })}
+          onChange={(g) => set({ gradient: g }, false)}
+          onCommit={() => store.getState().pushHistory()}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
