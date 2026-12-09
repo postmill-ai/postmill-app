@@ -1447,7 +1447,7 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await persist();
   let savedTarget = (state.saveDocs.at(-1) as any).outputs[1];
   expect(savedTarget.children).toHaveLength(5);
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(1);
 
@@ -1471,17 +1471,23 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await page.mouse.move(box.x + 45, box.y + 40, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
-  // Chromium dispatches mouse events on integer device pixels, so a fractional
-  // target here can land up to a pixel away from the document point this test
-  // models. Rounding keeps the click and the expected 200,200 center aligned
-  // across layout/font-size changes.
-  await stage.click({
-    button: 'right',
-    position: {
-      x: Math.round(outputX + 15 + 200 * zoom),
-      y: Math.round(outputY + 10 + 200 * zoom),
-    },
+  const clickPosition = {
+    x: Math.round(outputX + 15 + 200 * zoom),
+    y: Math.round(outputY + 10 + 200 * zoom),
+  };
+  await page.evaluate(() => {
+    window.addEventListener('contextmenu', (event) => {
+      (window as any).__designerContextPoint = { x: event.clientX, y: event.clientY };
+    }, { once: true, capture: true });
   });
+  await stage.click({ button: 'right', position: clickPosition });
+  const contextPoint = await page.evaluate(() =>
+    (window as any).__designerContextPoint as { x: number; y: number }
+  );
+  const expectedPointer = {
+    x: (contextPoint.x - box.x - outputX - 15) / zoom,
+    y: (contextPoint.y - box.y - outputY - 10) / zoom,
+  };
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
 
@@ -1504,8 +1510,8 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   const right = Math.max(...leaves.map((child: any) => child.x + child.width));
   const top = Math.min(...leaves.map((child: any) => child.y));
   const bottom = Math.max(...leaves.map((child: any) => child.y + child.height));
-  expect((left + right) / 2).toBeCloseTo(200, 0);
-  expect((top + bottom) / 2).toBeCloseTo(200, 0);
+  expect((left + right) / 2).toBeCloseTo(expectedPointer.x, 6);
+  expect((top + bottom) / 2).toBeCloseTo(expectedPointer.y, 6);
   expect(pasted.find((child: any) => child.type === 'image')).toMatchObject({
     crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
     focalPoint: { x: 0.25, y: 0.75 }, rotation: 8,
@@ -1517,16 +1523,16 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   }]);
   expect((state.saveDocs.at(-1) as any).outputs[0].children).toEqual(doc.outputs[0].children);
 
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(1);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await persist();
 
   // The bare pasteboard opens the canvas menu. Its off-artboard point must clamp
   // the whole batch onto the target rather than using the keyboard fallback.
-  // x=40 clears the 20 px vertical ruler, which sits over the stage's left edge.
-  await stage.click({ button: 'right', position: { x: 40, y: 150 } });
+  // x=25 clears the 20 px vertical ruler and stays left of the fitted artboard.
+  await stage.click({ button: 'right', position: { x: 25, y: 150 } });
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
   savedTarget = (state.saveDocs.at(-1) as any).outputs[1];
@@ -1540,10 +1546,10 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   expect(canvasRight).toBeLessThanOrEqual(400);
   expect(canvasTop).toBeGreaterThanOrEqual(0);
   expect(canvasBottom).toBeLessThanOrEqual(400);
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(5);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await persist();
 
   await page.reload();
