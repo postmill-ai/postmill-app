@@ -1248,13 +1248,28 @@ export const createDesignerStore = (
         const removedIds = sourceChildren
           .filter((el) => remove.has(el.id))
           .map((el) => el.id);
+        // Replacements take the target's place in the paint order instead of
+        // jumping to the top of the stack. Without a target this is a pure
+        // add, which appends like addElement.
+        const firstTargetIndex = sourceChildren.findIndex((el) => remove.has(el.id));
+        const nextChildren = firstTargetIndex < 0
+          ? [...kept, ...baseEls]
+          : [
+              ...sourceChildren
+                .slice(0, firstTargetIndex)
+                .filter((el) => !remove.has(el.id)),
+              ...baseEls,
+              ...sourceChildren
+                .slice(firstTargetIndex)
+                .filter((el) => !remove.has(el.id)),
+            ];
         // Cross-format seeding is a PAGE-1 behavior (same rule as addElement).
         // Replace-in-place actions that must stay local to the active format
         // (detach, convert to outlines) pass `scope: 'current'`.
         if (currentPage > 0 || options?.scope === 'current' ||
             (options?.scope !== 'all' && editFormatOnly)) {
           const accepted = mutate({
-            doc: { ...doc, outputs: withActiveChildren([...kept, ...baseEls]) },
+            doc: { ...doc, outputs: withActiveChildren(nextChildren) },
             isDirty: true,
             selectedIds: nextSelection,
           });
@@ -1269,7 +1284,7 @@ export const createDesignerStore = (
         const copyIdsByEl = new Map<string, Map<number, string>>();
         const outs = doc.outputs.map((out, i) => {
           if (i === currentOutput) {
-            return { ...out, children: [...kept, ...baseEls] };
+            return { ...out, children: nextChildren };
           }
           const target = out as DesignerOutput;
           if (!baseEls.length || !outputsLinkedForInsertion(sourceOutput, target) || isOutputFrozen(out)) return out;
