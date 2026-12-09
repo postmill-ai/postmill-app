@@ -6715,5 +6715,15 @@
   "designer_stickers_empty": "Noch keine Aufkleber. Entferne einen Hintergrund und wähle dann Als Aufkleber speichern.",
   "designer_turn_into_sticker": "In Aufkleber verwandeln",
   "designer_history_turn_into_sticker": "In Aufkleber verwandeln",
-  "designer_sticker_preview_unavailable": "Vorschau nicht verfügbar"
+  "designer_sticker_preview_unavailable": "Vorschau nicht verfügbar",
+  "calendar_time": "Kalenderzeit",
+  "use_my_time_zone": "Meine Zeitzone verwenden ({{zone}})",
+  "failed_to_save_calendar_timezone": "Kalenderzeitzone konnte nicht gespeichert werden",
+  "calendar_timezone_read_only": "Sie können Kundenzeitzonen anzeigen, aber nur Markenbearbeiter können sie ändern.",
+  "your_time": "{{time}} Ihrer Zeit",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "Ihrer Zeit",
+  "calendar_zone_owner_you": "Sie",
+  "calendar_zone_owner_client": "Kunde",
+  "time_zone": "Zeitzone"
 }

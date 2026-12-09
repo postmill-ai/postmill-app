@@ -6809,5 +6809,15 @@
   "designer_stickers_empty": "Brak naklejek. Usuń tło, a następnie wybierz Zapisz jako naklejkę.",
   "designer_turn_into_sticker": "Zamień w naklejkę",
   "designer_history_turn_into_sticker": "Zamień w naklejkę",
-  "designer_sticker_preview_unavailable": "Podgląd niedostępny"
+  "designer_sticker_preview_unavailable": "Podgląd niedostępny",
+  "calendar_time": "Czas kalendarza",
+  "use_my_time_zone": "Użyj mojej strefy czasowej ({{zone}})",
+  "failed_to_save_calendar_timezone": "Nie udało się zapisać strefy czasowej kalendarza",
+  "calendar_timezone_read_only": "Możesz wyświetlać strefy czasowe klientów, ale tylko edytory marki mogą je zmieniać.",
+  "your_time": "{{time}} twój czas",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "twój czas",
+  "calendar_zone_owner_you": "ty",
+  "calendar_zone_owner_client": "klient",
+  "time_zone": "Strefa czasowa"
 }

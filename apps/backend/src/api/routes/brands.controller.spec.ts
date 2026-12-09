@@ -224,6 +224,22 @@ describe('BrandsController', () => {
     });
   });
 
+  describe('timezone DTO validation', () => {
+    const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+    const metadata = { type: 'body' as const, metatype: UpdateBrandDto };
+
+    it.each(['Australia/Sydney', 'Asia/Manila', null])(
+      'accepts %s as a brand calendar timezone',
+      async (timezone) => {
+        await expect(pipe.transform({ timezone }, metadata)).resolves.toEqual({ timezone });
+      }
+    );
+
+    it('rejects an invalid IANA timezone', async () => {
+      await expect(pipe.transform({ timezone: 'Sydney/Client' }, metadata)).rejects.toMatchObject({ status: 400 });
+    });
+  });
+
   describe('setDefault', () => {
     it('returns the new default brand', async () => {
       brandsService.setDefaultBrand.mockResolvedValue({

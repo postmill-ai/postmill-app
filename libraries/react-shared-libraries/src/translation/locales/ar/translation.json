@@ -6879,5 +6879,15 @@
   "designer_stickers_empty": "لا توجد ملصقات بعد. أزل الخلفية، ثم اختر حفظ كملصق.",
   "designer_turn_into_sticker": "تحويل إلى ملصق",
   "designer_history_turn_into_sticker": "تحويل إلى ملصق",
-  "designer_sticker_preview_unavailable": "المعاينة غير متاحة"
+  "designer_sticker_preview_unavailable": "المعاينة غير متاحة",
+  "calendar_time": "وقت التقويم",
+  "use_my_time_zone": "استخدام منطقتي الزمنية ({{zone}})",
+  "failed_to_save_calendar_timezone": "فشل حفظ المنطقة الزمنية للتقويم",
+  "calendar_timezone_read_only": "يمكنك عرض المناطق الزمنية للعميل، لكن فقط محرري العلامة التجارية يمكنهم تغييرها.",
+  "your_time": "{{time}} بتوقيتك",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "بتوقيتك",
+  "calendar_zone_owner_you": "أنت",
+  "calendar_zone_owner_client": "عميل",
+  "time_zone": "المنطقة الزمنية"
 }

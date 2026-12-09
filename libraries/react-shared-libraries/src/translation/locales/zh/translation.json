@@ -6715,5 +6715,15 @@
   "designer_stickers_empty": "暂无贴纸。移除背景，然后选择保存为贴纸。",
   "designer_turn_into_sticker": "转为贴纸",
   "designer_history_turn_into_sticker": "转为贴纸",
-  "designer_sticker_preview_unavailable": "预览不可用"
+  "designer_sticker_preview_unavailable": "预览不可用",
+  "calendar_time": "日历时间",
+  "use_my_time_zone": "使用我的时区 ({{zone}})",
+  "failed_to_save_calendar_timezone": "保存日历时区失败",
+  "calendar_timezone_read_only": "你可以查看客户时区，但只有品牌编辑可以更改。",
+  "your_time": "{{time}} 你的时间",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "你的时间",
+  "calendar_zone_owner_you": "你",
+  "calendar_zone_owner_client": "客户",
+  "time_zone": "时区"
 }

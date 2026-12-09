@@ -6719,5 +6719,15 @@
   "designer_stickers_empty": "Aucun autocollant pour l'instant. Supprimez un arrière-plan, puis choisissez Enregistrer en tant qu'autocollant.",
   "designer_turn_into_sticker": "Transformer en autocollant",
   "designer_history_turn_into_sticker": "Transformer en autocollant",
-  "designer_sticker_preview_unavailable": "Aperçu indisponible"
+  "designer_sticker_preview_unavailable": "Aperçu indisponible",
+  "calendar_time": "Heure du calendrier",
+  "use_my_time_zone": "Utiliser mon fuseau horaire ({{zone}})",
+  "failed_to_save_calendar_timezone": "Échec de l'enregistrement du fuseau horaire du calendrier",
+  "calendar_timezone_read_only": "Vous pouvez voir les fuseaux horaires des clients, mais seuls les éditeurs de la marque peuvent les modifier.",
+  "your_time": "{{time}} votre heure",
+  "your_time_on_day": "{{day}} : {{time}}",
+  "your_time_suffix": "votre heure",
+  "calendar_zone_owner_you": "vous",
+  "calendar_zone_owner_client": "client",
+  "time_zone": "Fuseau horaire"
 }

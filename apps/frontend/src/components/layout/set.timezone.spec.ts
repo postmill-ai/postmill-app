@@ -219,4 +219,46 @@ describe('newDayjs', () => {
     expect(date.toISOString()).toBe('2026-03-08T08:00:00.000Z');
     expect(date.format('YYYY-MM-DD')).toBe('2026-03-08');
   });
+
+  it('uses the explicit client zone offset on either side of a DST transition', () => {
+    expect(
+      newDayjs('2026-04-04T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-04-03T22:00:00.000Z');
+    expect(
+      newDayjs('2026-04-06T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-04-05T23:00:00.000Z');
+    expect(
+      newDayjs('2026-10-04T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-10-03T22:00:00.000Z');
+  });
+
+  it('preserves the same instant when switching between client and user zones', () => {
+    const instant = '2026-03-08T09:00:00';
+    const client = newDayjs(instant, 'America/New_York');
+    const user = newDayjs(client, 'Asia/Manila');
+
+    expect(client.utc().toISOString()).toBe('2026-03-08T13:00:00.000Z');
+    expect(user.utc().toISOString()).toBe(client.utc().toISOString());
+    expect(user.format('YYYY-MM-DD HH:mm')).toBe('2026-03-08 21:00');
+  });
+});
+
+describe('newDayjs on the runtime zone DST day', () => {
+  const original = process.env.TZ;
+  afterEach(() => {
+    process.env.TZ = original;
+  });
+
+  it('keeps the calendar date when the runtime zone changes clocks that day', () => {
+    process.env.TZ = 'Australia/Sydney'; // Sydney starts DST on 2026-10-04
+    const d = newDayjs('2026-10-04', 'Europe/Berlin');
+    expect(d.format('YYYY-MM-DD HH:mm')).toBe('2026-10-04 00:00');
+    expect(d.endOf('day').format('YYYY-MM-DD')).toBe('2026-10-04');
+  });
 });

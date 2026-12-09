@@ -25,6 +25,10 @@ describe('Brand Kit normalization', () => {
       palette: ['#010203'],
     });
     expect(normalizeBrandProfilePatch({ name: 'Brand' })).toEqual({ name: 'Brand' });
+    expect(normalizeBrandProfilePatch({ timezone: 'Australia/Sydney' })).toEqual({
+      timezone: 'Australia/Sydney',
+    });
+    expect(normalizeBrandProfilePatch({ timezone: null })).toEqual({ timezone: null });
   });
 
   it('preserves palette order, duplicate colors, and indexed semantic roles', () => {

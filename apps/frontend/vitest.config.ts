@@ -43,6 +43,7 @@ export default defineConfig({
       'src/components/launches/post-detail/*.spec.{ts,tsx}',
       'src/components/launches/general.preview.component.spec.{ts,tsx}',
       'src/components/launches/calendar.spec.{ts,tsx}',
+      'src/components/launches/calendar.context.spec.{ts,tsx}',
       'src/components/launches/copilot-bridges.spec.{ts,tsx}',
       'src/components/launches/launches.component.spec.{ts,tsx}',
       'src/components/launches/brand-picker.spec.{ts,tsx}',

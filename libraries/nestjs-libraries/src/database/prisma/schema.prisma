@@ -1654,6 +1654,7 @@ model AIBrandProfile {
   organizationId    String
   instructions      String?
   language          String?
+  timezone          String?
   platformInstructions Json?    @default("{}")
   // Per-language datasets: { [lang]: { instructions, overrides: { [channelId]: string } } }.
   // `language` is the active language; instructions/platformInstructions mirror its profile.

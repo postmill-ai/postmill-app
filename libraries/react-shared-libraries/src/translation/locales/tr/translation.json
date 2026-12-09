@@ -6715,5 +6715,15 @@
   "designer_stickers_empty": "Henüz çıkartma yok. Bir arka plan kaldırın, ardından Çıkartma olarak kaydet seçin.",
   "designer_turn_into_sticker": "Çıkartmaya dönüştür",
   "designer_history_turn_into_sticker": "Çıkartmaya dönüştür",
-  "designer_sticker_preview_unavailable": "Önizleme kullanılamıyor"
+  "designer_sticker_preview_unavailable": "Önizleme kullanılamıyor",
+  "calendar_time": "Takvim saati",
+  "use_my_time_zone": "Benim saat dilimimi kullan ({{zone}})",
+  "failed_to_save_calendar_timezone": "Takvim saat dilimi kaydedilemedi",
+  "calendar_timezone_read_only": "Müşteri saat dilimlerini görüntüleyebilirsiniz, ancak bunları yalnızca marka düzenleyicileri değiştirebilir.",
+  "your_time": "{{time}} senin saatin",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "senin saatin",
+  "calendar_zone_owner_you": "sen",
+  "calendar_zone_owner_client": "müşteri",
+  "time_zone": "Saat dilimi"
 }

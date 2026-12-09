@@ -6715,5 +6715,15 @@
   "designer_stickers_empty": "ステッカーはまだありません。背景を削除し、ステッカーとして保存を選択してください。",
   "designer_turn_into_sticker": "ステッカーに変換",
   "designer_history_turn_into_sticker": "ステッカーに変換",
-  "designer_sticker_preview_unavailable": "プレビューを表示できません"
+  "designer_sticker_preview_unavailable": "プレビューを表示できません",
+  "calendar_time": "カレンダー時刻",
+  "use_my_time_zone": "自分のタイムゾーンを使用する ({{zone}})",
+  "failed_to_save_calendar_timezone": "カレンダーのタイムゾーンを保存できませんでした",
+  "calendar_timezone_read_only": "クライアントのタイムゾーンを表示できますが、変更できるのはブランド編集者のみです。",
+  "your_time": "{{time}}（あなたの時間）",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "あなたの時間",
+  "calendar_zone_owner_you": "あなた",
+  "calendar_zone_owner_client": "クライアント",
+  "time_zone": "タイムゾーン"
 }

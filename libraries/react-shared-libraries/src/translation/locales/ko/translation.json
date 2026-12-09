@@ -6715,5 +6715,15 @@
   "designer_stickers_empty": "아직 스티커가 없습니다. 배경을 제거한 후 스티커로 저장을 선택하세요.",
   "designer_turn_into_sticker": "스티커로 변환",
   "designer_history_turn_into_sticker": "스티커로 변환",
-  "designer_sticker_preview_unavailable": "미리보기를 사용할 수 없습니다"
+  "designer_sticker_preview_unavailable": "미리보기를 사용할 수 없습니다",
+  "calendar_time": "캘린더 시간",
+  "use_my_time_zone": "내 시간대 사용 ({{zone}})",
+  "failed_to_save_calendar_timezone": "캘린더 시간대 저장 실패",
+  "calendar_timezone_read_only": "클라이언트 시간대를 볼 수 있지만, 변경은 브랜드 편집자만 할 수 있습니다.",
+  "your_time": "{{time}} 당신의 시간",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "당신의 시간",
+  "calendar_zone_owner_you": "당신",
+  "calendar_zone_owner_client": "클라이언트",
+  "time_zone": "시간대"
 }

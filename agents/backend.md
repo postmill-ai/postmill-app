@@ -212,6 +212,8 @@ Invariants:
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve
   explicit ids strictly by organization. Palette and logo entries may carry optional semantic roles
   (`primary`/`accent`/`background`/`text` and `main`/`icon`/`dark`) inside their existing JSON columns.
+  `AIBrandProfile.timezone` is the nullable per-brand calendar zone: the calendar uses it before
+  falling back to the user's zone, and updates require `brands:update`.
   Normalized responses retain ordered `palette`/`logoFileIds` string arrays and add `colorRoles`/
   `logoRoles` only when present; writes store objects only for role-bearing entries. Color roles are
   not unique: multiple entries may share one role as ordered candidates for that purpose. No role backfill

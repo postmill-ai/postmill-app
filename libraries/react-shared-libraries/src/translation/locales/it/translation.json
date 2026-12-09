@@ -6719,5 +6719,15 @@
   "designer_stickers_empty": "Nessun adesivo ancora. Rimuovi uno sfondo, poi scegli Salva come adesivo.",
   "designer_turn_into_sticker": "Trasforma in adesivo",
   "designer_history_turn_into_sticker": "Trasforma in adesivo",
-  "designer_sticker_preview_unavailable": "Anteprima non disponibile"
+  "designer_sticker_preview_unavailable": "Anteprima non disponibile",
+  "calendar_time": "Orario calendario",
+  "use_my_time_zone": "Usa il mio fuso orario ({{zone}})",
+  "failed_to_save_calendar_timezone": "Impossibile salvare il fuso orario del calendario",
+  "calendar_timezone_read_only": "Puoi visualizzare i fusi orari dei clienti, ma solo gli editor del brand possono modificarli.",
+  "your_time": "{{time}} ora tua",
+  "your_time_on_day": "{{day}}: {{time}}",
+  "your_time_suffix": "ora tua",
+  "calendar_zone_owner_you": "tu",
+  "calendar_zone_owner_client": "cliente",
+  "time_zone": "Fuso orario"
 }
