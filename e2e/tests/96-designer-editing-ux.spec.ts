@@ -1905,11 +1905,11 @@ test('text effect bounds stay aligned through drag, resize, undo, and reopen', a
   await openDesigner(page);
   await selectBodyCopy(page);
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('tabpanel', { name: 'Effects', exact: true });
   for (const name of ['Arc', 'Drop shadow', 'Outline']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('menuitem', { name: 'View', exact: true }).click();
   await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
 
@@ -1933,9 +1933,10 @@ test('text effect bounds stay aligned through drag, resize, undo, and reopen', a
   expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
   expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
 
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  const canvasRegion = page.getByRole('application', { name: 'Design canvas' });
+  await canvasRegion.press('Control+z');
   await expect.poll(() => state.doc.outputs[0].children[0].width).toBe(300);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
 
   await expect.poll(() => {
@@ -2041,6 +2042,7 @@ async function dropPng(page: Page, x: number, y: number, altKey = false, shiftKe
 }
 
 test('desktop workspace tabs switch the visible panel and keep View display-only', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await installMocks(page);
   await openDesigner(page);
   await expect(page.locator('[data-workspace-panel="inspector"]')).toBeVisible();
@@ -3516,7 +3518,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   let decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
-  await decision.getByRole('button', { name: 'No', exact: true }).click();
+  await decision.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(decision).toHaveCount(0);
   await expect(nameInput).toHaveValue('Unsaved return attempt');
   await expect(page).toHaveURL(new RegExp(`designId=${DESIGN_ID}`));
@@ -3525,7 +3527,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
-  await decision.getByRole('button', { name: 'Yes', exact: true }).click();
+  await decision.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/media\/designer$/);
   expect(state.saveDocs).toHaveLength(0);
@@ -3667,6 +3669,7 @@ test('Template card actions remain visible without hover on touch devices', asyn
 });
 
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
   await openDesigner(page);
 
@@ -3735,6 +3738,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
 
 
 test('Bulk Create from an image template works over an unrelated video canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await installMocks(page, initialVideoDoc, { catalog: 'bulk' });
   await openDesigner(page);
 
