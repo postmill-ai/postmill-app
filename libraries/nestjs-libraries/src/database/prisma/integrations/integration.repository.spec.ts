@@ -285,6 +285,20 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('getIntegrationsList', () => {
+    it('returns channels in deterministic id order', async () => {
+      await repository.getIntegrationsList('org-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+        orderBy: { id: 'asc' },
+      });
+    });
+  });
+
   describe('disableIntegrations', () => {
     it('includes organizationId in the bulk disable update', async () => {
       mockIntegration.findMany.mockResolvedValue([{ id: 'int-1' }, { id: 'int-2' }]);

@@ -5,6 +5,7 @@ import {
   consistencyBoxOutsideCanvas,
   findMissingLinkedElements,
   findOffCanvasText,
+  findSafeZoneOverlaps,
   rotatedConsistencyBox,
 } from './format-consistency';
 
@@ -64,6 +65,34 @@ describe('format consistency', () => {
     const result = findOffCanvasText(doc([primary]));
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ outputIndex: 0, pageNumber: 1, elementId: 'page-two' });
+  });
+
+  it('reports visible content in blocking safe zones without flagging backgrounds or clear content', () => {
+    const banner = output('linkedin-banner', [
+      element('headline', { x: 100, y: 200 }),
+      element('logo', { type: 'image', x: 300, y: 250, width: 80, height: 80 }),
+      element('grouped-icon', { type: 'icon', parentId: 'folder', x: 100, y: 250, width: 60, height: 60 }),
+      element('folder', { type: 'group', x: 0, y: 0, width: 0, height: 0 }),
+      element('clear', { x: 500, y: 200 }),
+      element('hidden', { x: 100, y: 200, hidden: true }),
+      element('backdrop', { type: 'shape', x: 0, y: 0, width: 1584, height: 396 }),
+    ], { width: 1584, height: 396 });
+
+    const result = findSafeZoneOverlaps(doc([banner]));
+
+    expect(result.map((finding) => finding.elementId)).toEqual(['headline', 'logo', 'grouped-icon']);
+    expect(result.every((finding) => finding.zone === 'Profile Photo')).toBe(true);
+    expect(result[0]).toMatchObject({ outputIndex: 0, pageNumber: 0, elementType: 'text' });
+  });
+
+  it('uses rotated bounds for safe-zone overlaps', () => {
+    const banner = output('linkedin-banner', [
+      element('rotated', { x: 390, y: 100, width: 100, height: 40, rotation: 90 }),
+    ], { width: 1584, height: 396 });
+
+    expect(findSafeZoneOverlaps(doc([banner]))).toEqual([
+      expect.objectContaining({ elementId: 'rotated', zone: 'Profile Photo' }),
+    ]);
   });
 
   it('finds primary elements missing only from linked outputs', () => {

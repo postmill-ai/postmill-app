@@ -307,8 +307,9 @@ export class PublicAnalyticsV1Controller {
   @Get('/recommendations')
   async getRecommendations(
     @GetOrgFromRequest() org: Organization,
+    @Query('tz') tz?: string,
   ) {
-    return this._analyticsService.getRecommendations(org);
+    return this._analyticsService.getRecommendations(org, tz);
   }
 
   // ── 6.6: data-health panel ──

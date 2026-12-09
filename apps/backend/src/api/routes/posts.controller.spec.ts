@@ -22,12 +22,15 @@ import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/sh
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
-  let postsService: { getComments: ReturnType<typeof vi.fn> };
+  let postsService: {
+    getComments: ReturnType<typeof vi.fn>;
+    updatePostMetadata: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
-    postsService = { getComments: vi.fn() };
+    postsService = { getComments: vi.fn(), updatePostMetadata: vi.fn() };
     controller = new PostsController(
       postsService as unknown as PostsService,
       {} as AgentGraphService,
@@ -44,6 +47,17 @@ describe('PostsController', () => {
 
       expect(postsService.getComments).toHaveBeenCalledWith('org-1', 'post-1');
       expect(result).toEqual({ comments });
+    });
+  });
+
+  describe('updatePostMetadata', () => {
+    it('delegates org-scoped campaign and tag metadata updates', async () => {
+      const body = { campaignId: 'campaign-1', tags: [{ value: 'Launch', label: 'Launch' }] };
+      postsService.updatePostMetadata.mockResolvedValue({ success: true });
+
+      await controller.updatePostMetadata({ id: 'org-1' } as any, 'post-1', body);
+
+      expect(postsService.updatePostMetadata).toHaveBeenCalledWith('org-1', 'post-1', body);
     });
   });
 

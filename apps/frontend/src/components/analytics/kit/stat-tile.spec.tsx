@@ -76,6 +76,16 @@ describe('StatTile (rich / kpi variant)', () => {
     expect(screen.queryByText('0.0%')).toBeFalsy();
   });
 
+  it('renders a dash without a trend arrow when percentage change is missing', () => {
+    const { container } = render(
+      <StatTile kpi={{ ...baseKpi, percentageChange: null }} />
+    );
+
+    expect(screen.getByLabelText('Comparison unavailable').textContent).toBe('—');
+    expect(screen.queryByText('0.0%')).toBeFalsy();
+    expect(container.querySelector('svg')).toBeNull();
+  });
+
   it('renders percent format correctly', () => {
     render(<StatTile kpi={{ ...baseKpi, format: 'percent', total: 45.67 }} />);
     expect(screen.getByText('45.7%')).toBeTruthy();

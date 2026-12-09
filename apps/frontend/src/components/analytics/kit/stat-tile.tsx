@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, KeyboardEvent } from 'react';
+import { FC, KeyboardEvent, ReactNode } from 'react';
 import { KPI, formatCompactNumber } from '../utils';
 import { useCountUp } from '../hooks/useCountUp';
 import { AreaChart } from '../charts/area.chart';
@@ -12,6 +12,8 @@ interface StatTileProps {
   label?: string;
   value?: string;
   accent?: string;
+  /** Optional content below the metric, such as campaign goal progress. */
+  footer?: ReactNode;
   onClick?: () => void;
   definition?: string;
   comparisonRange?: string;
@@ -22,6 +24,7 @@ interface StatTileProps {
 interface RichTileProps {
   kpi: KPI;
   color: string;
+  footer?: ReactNode;
   onClick?: () => void;
   definition?: string;
   comparisonRange?: string;
@@ -34,6 +37,7 @@ export const StatTile: FC<StatTileProps> = ({
   label,
   value,
   accent,
+  footer,
   onClick,
   definition,
   comparisonRange,
@@ -45,6 +49,7 @@ export const StatTile: FC<StatTileProps> = ({
       <RichTile
         kpi={kpi}
         color={accent ?? `var(--chart-1, ${ACCENT})`}
+        footer={footer}
         onClick={onClick}
         definition={definition}
         comparisonRange={comparisonRange}
@@ -71,6 +76,7 @@ export const StatTile: FC<StatTileProps> = ({
       >
         {value}
       </span>
+      {footer && <div className="relative">{footer}</div>}
     </div>
   );
 };
@@ -78,6 +84,7 @@ export const StatTile: FC<StatTileProps> = ({
 const RichTile: FC<RichTileProps> = ({
   kpi,
   color,
+  footer,
   onClick,
   definition,
   comparisonRange,
@@ -146,26 +153,36 @@ const RichTile: FC<RichTileProps> = ({
     >
       <div className="px-[16px] pt-[14px] pb-[8px] mobile:px-[12px] mobile:pt-[10px] mobile:pb-[4px] flex items-start justify-between gap-[6px] mobile:flex-col mobile:gap-[4px]">
         <span className="text-[13px] mobile:text-[11px] font-medium text-newTableText truncate">{kpi.label}</span>
-        {hasChange && (
-          <div className="flex flex-col items-end mobile:items-start shrink-0">
-            <div
-              className={`flex items-center gap-[4px] text-[13px] mobile:text-[11px] font-medium ${
-                isPositive ? 'text-(--positive,#32d583)' : 'text-(--negative,#f97066)'
-              }`}
-            >
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" className={isPositive ? '' : 'rotate-180'}>
-                <path d="M6 2.5L10 7.5H2L6 2.5Z" fill="currentColor" />
-              </svg>
-              <span className="tabular-nums">
-                {Math.abs(kpi.percentageChange!).toFixed(1)}{kpi.format === 'percent' ? 'pp' : '%'}
-              </span>
+        {kpi.percentageChange == null ? (
+          <span
+            className="text-[13px] mobile:text-[11px] font-medium text-newTableText shrink-0"
+            title={t('comparison_unavailable', 'Comparison unavailable')}
+            aria-label={t('comparison_unavailable', 'Comparison unavailable')}
+          >
+            —
+          </span>
+        ) : (
+          hasChange && (
+            <div className="flex flex-col items-end mobile:items-start shrink-0">
+              <div
+                className={`flex items-center gap-[4px] text-[13px] mobile:text-[11px] font-medium ${
+                  isPositive ? 'text-(--positive,#32d583)' : 'text-(--negative,#f97066)'
+                }`}
+              >
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" className={isPositive ? '' : 'rotate-180'}>
+                  <path d="M6 2.5L10 7.5H2L6 2.5Z" fill="currentColor" />
+                </svg>
+                <span className="tabular-nums">
+                  {Math.abs(kpi.percentageChange!).toFixed(1)}{kpi.format === 'percent' ? 'pp' : '%'}
+                </span>
+              </div>
+              {comparisonRange && (
+                <span className="text-[10px] text-newTableText whitespace-nowrap mobile:whitespace-normal">
+                  {t('analytics_vs_range', 'vs {{range}}', { range: comparisonRange })}
+                </span>
+              )}
             </div>
-            {comparisonRange && (
-              <span className="text-[10px] text-newTableText whitespace-nowrap mobile:whitespace-normal">
-                {t('analytics_vs_range', 'vs {{range}}', { range: comparisonRange })}
-              </span>
-            )}
-          </div>
+          )
         )}
       </div>
       <div className="px-[16px] mobile:px-[12px]">
@@ -200,7 +217,11 @@ const RichTile: FC<RichTileProps> = ({
           })}
         </div>
       )}
-      <div className="px-[16px] pb-[14px] mobile:pb-[10px]" />
+      {footer ? (
+        <div className="px-[16px] pb-[14px] mobile:px-[12px] mobile:pb-[10px]">{footer}</div>
+      ) : (
+        <div className="px-[16px] pb-[14px] mobile:pb-[10px]" />
+      )}
     </div>
   );
 };
