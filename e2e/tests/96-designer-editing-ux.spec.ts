@@ -3010,3 +3010,34 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
     color: 'Tekstkleur',
   });
 });
+
+test('selection toolbar stays inside the available canvas beside the desktop panel', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+
+  const toolbar = page.locator('[data-selection-toolbar]');
+  const canvas = page.locator('[data-designer-canvas-area]');
+  const panel = page.locator('[data-workspace-panel]');
+  await expect(toolbar).toBeVisible();
+  const toolbarBox = await toolbar.boundingBox();
+  const canvasBox = await canvas.boundingBox();
+  const panelBox = await panel.boundingBox();
+  if (!toolbarBox || !canvasBox || !panelBox) throw new Error('Missing desktop toolbar layout bounds');
+  expect(toolbarBox.x).toBeGreaterThanOrEqual(canvasBox.x);
+  expect(toolbarBox.x + toolbarBox.width).toBeLessThanOrEqual(panelBox.x);
+  expect(Math.abs((toolbarBox.x + toolbarBox.width / 2) - (canvasBox.x + canvasBox.width / 2))).toBeLessThanOrEqual(2);
+
+  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await expect(panel).toBeHidden();
+  const collapsedToolbar = await toolbar.boundingBox();
+  const collapsedCanvas = await canvas.boundingBox();
+  if (!collapsedToolbar || !collapsedCanvas) throw new Error('Missing collapsed toolbar layout bounds');
+  expect(Math.abs((collapsedToolbar.x + collapsedToolbar.width / 2) - (collapsedCanvas.x + collapsedCanvas.width / 2))).toBeLessThanOrEqual(2);
+
+  await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
+  await expect(panel).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveCount(0);
+});
