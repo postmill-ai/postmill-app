@@ -4952,6 +4952,7 @@
   "designer_format_limit": "Limite de formatos atingido",
   "designer_needs_a_check": "Precisa de verificação",
   "designer_needs_a_check_hint": "Precisa de verificação. Abra as ações do formato para rever.",
+  "designer_format_profile_photo_safe_zone": "O texto está sob a área da foto do perfil",
   "designer_format_text_issues": "{{count}} problema(s) de transbordo ou sobreposição de texto",
   "designer_format_text_issues_one": "{{count}} problema de transbordo ou sobreposição de texto",
   "designer_format_text_issues_other": "{{count}} problemas de transbordo ou sobreposição de texto",

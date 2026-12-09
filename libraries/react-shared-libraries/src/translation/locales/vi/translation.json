@@ -4950,6 +4950,7 @@
   "designer_format_limit": "Đã đạt giới hạn định dạng",
   "designer_needs_a_check": "Cần kiểm tra",
   "designer_needs_a_check_hint": "Cần kiểm tra. Mở Thao tác định dạng để xem xét.",
+  "designer_format_profile_photo_safe_zone": "Văn bản nằm dưới vùng ảnh đại diện",
   "designer_format_text_issues": "{{count}} vấn đề tràn hoặc chồng chéo văn bản",
   "designer_format_text_issues_one": "{{count}} vấn đề tràn hoặc chồng chéo văn bản",
   "designer_format_text_issues_other": "{{count}} vấn đề tràn hoặc chồng chéo văn bản",

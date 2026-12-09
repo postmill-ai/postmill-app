@@ -4950,6 +4950,7 @@
   "designer_format_limit": "フォーマット数の上限に達しました",
   "designer_needs_a_check": "要確認",
   "designer_needs_a_check_hint": "要確認。フォーマットアクションを開いて確認してください。",
+  "designer_format_profile_photo_safe_zone": "テキストがプロフィール写真の領域の下にあります",
   "designer_format_text_issues": "テキストのオーバーフローまたは重なりの問題が{{count}}件",
   "designer_format_text_issues_one": "テキストのオーバーフローまたは重なりの問題が{{count}}件",
   "designer_format_text_issues_other": "テキストのオーバーフローまたは重なりの問題が{{count}}件",

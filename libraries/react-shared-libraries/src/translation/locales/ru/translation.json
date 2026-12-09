@@ -4988,6 +4988,7 @@
   "designer_format_limit": "Достигнут лимит форматов",
   "designer_needs_a_check": "Требует проверки",
   "designer_needs_a_check_hint": "Требует проверки. Откройте действия формата для проверки.",
+  "designer_format_profile_photo_safe_zone": "Текст находится под областью фото профиля",
   "designer_format_text_issues": "{{count}} проблема/проблемы с переполнением или наложением текста",
   "designer_format_text_issues_one": "{{count}} проблема с переполнением или наложением текста",
   "designer_format_text_issues_few": "{{count}} проблемы с переполнением или наложением текста",

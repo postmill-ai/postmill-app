@@ -4952,6 +4952,7 @@
   "designer_format_limit": "Limite di formati raggiunto",
   "designer_needs_a_check": "Richiede un controllo",
   "designer_needs_a_check_hint": "Richiede un controllo. Apri le azioni del formato per rivedere.",
+  "designer_format_profile_photo_safe_zone": "Il testo si trova sotto l'area della foto del profilo",
   "designer_format_text_issues": "{{count}} problema/i di overflow o sovrapposizione del testo",
   "designer_format_text_issues_one": "{{count}} problema di overflow o sovrapposizione del testo",
   "designer_format_text_issues_other": "{{count}} problemi di overflow o sovrapposizione del testo",

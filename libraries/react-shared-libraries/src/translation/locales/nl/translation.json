@@ -4950,6 +4950,7 @@
   "designer_format_limit": "Formaatlimiet bereikt",
   "designer_needs_a_check": "Controle nodig",
   "designer_needs_a_check_hint": "Controle nodig. Open Format-acties om te controleren.",
+  "designer_format_profile_photo_safe_zone": "Tekst staat onder het gebied van de profielfoto",
   "designer_format_text_issues": "{{count}} tekstoverloop- of overlappingprobleem(en)",
   "designer_format_text_issues_one": "{{count}} tekstoverloop- of overlappingprobleem",
   "designer_format_text_issues_other": "{{count}} tekstoverloop- of overlappingproblemen",

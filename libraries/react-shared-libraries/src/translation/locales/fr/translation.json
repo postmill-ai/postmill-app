@@ -4952,6 +4952,7 @@
   "designer_format_limit": "Limite de formats atteinte",
   "designer_needs_a_check": "Vérification nécessaire",
   "designer_needs_a_check_hint": "Vérification nécessaire. Ouvrez les actions de format pour vérifier.",
+  "designer_format_profile_photo_safe_zone": "Le texte se trouve sous la zone de la photo de profil",
   "designer_format_text_issues": "{{count}} problème(s) de dépassement ou de chevauchement de texte",
   "designer_format_text_issues_one": "{{count}} problème de dépassement ou de chevauchement de texte",
   "designer_format_text_issues_other": "{{count}} problèmes de dépassement ou de chevauchement de texte",
