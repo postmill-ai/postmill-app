@@ -41,6 +41,7 @@ import { pointsForShape, starPoints } from '../designer-doc/shape-geometry';
 import { warpedOutlines, warpPadding } from '../designer-doc/warp';
 import { cornerRadii, hasCornerRadius } from '../designer-doc/shape-geometry';
 import { arcBaselineY, arcGeometry, arcVerticalOffset } from '../designer-doc/curved-text';
+import { projectTextOrientation } from '../designer-doc/text-orientation';
 import { arrowHeadPoints, strokeEndpoints } from '../designer-doc/stroke-style';
 import { pathContours, tracePathContours } from '../designer-doc/path-geometry';
 import { buildLayerTree, groupBounds, type LayerNode } from '../designer-doc/layer-tree';
@@ -2499,7 +2500,8 @@ export class DesignRenderService {
     }
   }
 
-  private drawText(ctx: any, el: DesignerElement): void {
+  private drawText(ctx: any, sourceEl: DesignerElement): void {
+    const el = projectTextOrientation(sourceEl);
     const text = el.text ?? '';
     const rich = el.richText;
     if (!text && !rich?.length) return;

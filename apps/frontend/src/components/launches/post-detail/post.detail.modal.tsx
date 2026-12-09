@@ -24,6 +24,11 @@ import { Providers } from '@postmill-ai/frontend/components/composer/providers/s
 import { getProviderSettingsMeta } from '@postmill-ai/frontend/components/composer/providers/high.order.provider';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { CommentThread } from './comment.thread';
+import { Button } from '@postmill-ai/react/form/button';
+import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
+import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
+import { PostMetadataEditor } from './post.metadata';
+import { PostNotes } from './post.notes';
 
 interface PostDetailModalProps {
   postId: string;
@@ -233,6 +238,23 @@ const DetailRow: FC<{ label: string; children: React.ReactNode }> = ({
     <div className="text-[11px] text-newTableText">{label}</div>
     <div className="text-[13px] min-w-0 wrap-break-word">{children}</div>
   </div>
+);
+
+const LockIcon: FC = () => (
+  <svg
+    width="12"
+    height="12"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="5" y="10" width="14" height="10" rx="2" />
+    <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+  </svg>
 );
 
 // A mono id that copies itself on click (post id, group id).
@@ -519,6 +541,21 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     detailsPost?.approvedById || detailsPost?.createdById
   );
 
+  const refreshActivePost = useCallback(() => {
+    void mutate(`/posts/${activePostId}`);
+    const group = detailsPost?.group || postData?.group;
+    if (group) {
+      void mutate(`/posts/group/${group}`);
+    }
+    void mutate((key: any) => typeof key === 'string' && key.startsWith('/posts-'));
+  }, [activePostId, detailsPost?.group, mutate, postData?.group]);
+  const {
+    retryPost,
+    reconnectChannel,
+    retryingPostId,
+    reconnectingChannelId,
+  } = usePostRecovery(refreshActivePost);
+
   const approverName = useMemo(() => {
     if (!detailsPost?.approvedById || !teamData?.users) {
       return null;
@@ -709,7 +746,9 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   const activePost =
     (channels.length > 1 ? activeChannel?.root : null) || mainPost;
   const state = activePost?.state || 'QUEUE';
+  const isPublished = state === 'PUBLISHED';
   const integration = activePost?.integration || mainPost?.integration;
+  const platform = getPostPlatformName(integration?.providerIdentifier);
 
   // The calendar card, expanded: same heading colour cascade (per-post colour,
   // then first tag colour, then the default primary blue).
@@ -762,13 +801,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   };
 
   const actionItems: KebabMenuItem[] = [
-    ...(onEdit
+    ...(onEdit && !isPublished
       ? [{ label: t('edit_post', 'Edit Post'), onClick: runAndClose(onEdit) }]
       : []),
     ...(onDuplicate
       ? [
           {
-            label: t('duplicate_post', 'Duplicate Post'),
+            label: isPublished
+              ? t('duplicate_as_new_post', 'Duplicate as new post')
+              : t('duplicate_post', 'Duplicate Post'),
             onClick: runAndClose(onDuplicate),
           },
         ]
@@ -776,7 +817,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     ...(hasValidReleaseUrl
       ? [
           {
-            label: t('open_on_platform', 'Open on platform'),
+            label: t('view_on_platform', 'View on {{platform}}', { platform }),
             onClick: () =>
               window.open(activePost.releaseURL, '_blank', 'noopener,noreferrer'),
           },
@@ -799,7 +840,9 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     ...(onDelete
       ? [
           {
-            label: t('remove_from_postmill_only', 'Remove from Postmill only'),
+            label: isPublished
+              ? t('remove_from_postmill_only', 'Remove from Postmill only')
+              : t('delete_post', 'Delete Post'),
             onClick: runAndClose(onDelete),
             danger: true,
           },
@@ -918,7 +961,57 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 'An error occurred while publishing this post'
               )}
           </div>
+          <div className="flex flex-wrap gap-[8px] mt-[8px]">
+            <Button
+              secondary
+              loading={retryingPostId === activePost?.id}
+              onClick={() => retryPost(activePost.id)}
+            >
+              {t('retry', 'Retry')}
+            </Button>
+            {integration?.refreshNeeded && (
+              <Button
+                secondary
+                loading={reconnectingChannelId === integration?.id}
+                onClick={() => reconnectChannel(integration)}
+              >
+                {t('reconnect', 'Reconnect')}
+              </Button>
+            )}
+          </div>
         </div>
+      )}
+
+      {isPublished && (
+        <section className="rounded-[8px] border border-newTableBorder bg-newTableHeader p-[14px]">
+          <div className="flex items-center gap-[6px] text-[14px] font-[500] text-newTableText">
+            <LockIcon />
+            {t('posted_locked', 'Posted · locked')}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-[12px] mt-[12px]">
+            <DetailRow label={t('when', 'When')}>
+              <span className="flex items-center gap-[6px]">
+                <LockIcon />
+                {formatDateTime(activePost?.publishDate)}
+              </span>
+            </DetailRow>
+            <DetailRow label={t('channel', 'Channel')}>
+              <span className="flex items-center gap-[6px]">
+                <LockIcon />
+                {integration?.name}
+              </span>
+            </DetailRow>
+            <DetailRow label={t('media', 'Media')}>
+              <span className="flex items-center gap-[6px]">
+                <LockIcon />
+                {t('media_locked', 'Locked')}
+              </span>
+            </DetailRow>
+          </div>
+          <p className="text-[12px] text-newTableText mt-[12px]">
+            {t('edit_caption_on_platform', 'To change the caption, edit it on {{platform}}.', { platform })}
+          </p>
+        </section>
       )}
 
       {/* Channel tabs (multi-channel groups only) */}
@@ -984,8 +1077,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         <div className="flex flex-col gap-[10px] min-w-0">
           <div className="flex items-center justify-between gap-[8px] flex-wrap">
             <div className="text-[14px] font-[500] text-newTableText">
-              {t('analytics', 'Analytics')}
+              {isPublished ? t('results_so_far', 'Results so far') : t('analytics', 'Analytics')}
             </div>
+            {isPublished && activePost?.analyticsUpdatedAt && (
+              <div className="w-full text-[11px] text-newTableText">
+                {t('results_updated_at', 'Updated {{date}}', {
+                  date: formatDateTime(activePost.analyticsUpdatedAt) || '',
+                })}
+              </div>
+            )}
             <div
               className="flex items-center gap-[6px]"
               role="group"
@@ -1043,10 +1143,25 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         </div>
       </div>
 
-      {/* Details — everything known about the post; each row renders only when
-          its data exists (the command-center readout for the post). */}
+      {/* Details — delivery fields stay read-only; published organizational
+          metadata and internal notes use the dedicated editors above. */}
       <div className="flex flex-col gap-[8px]">
         <div className="text-[16px] font-[500]">{t('details', 'Details')}</div>
+        {isPublished && (
+          <>
+            <PostMetadataEditor
+              key={activePost.id}
+              postId={activePost.id}
+              campaignId={activePost.campaignId}
+              initialTags={(activePost.tags || []).map((wrapper: any) => ({
+                value: wrapper.tag?.name,
+                label: wrapper.tag?.name,
+              }))}
+              onSaved={refreshActivePost}
+            />
+            <PostNotes key={`notes-${activePost.id}`} postId={activePost.id} />
+          </>
+        )}
         <div className="bg-newTableHeader border border-newTableBorder rounded-[8px] p-[14px] grid grid-cols-2 md:grid-cols-3 gap-x-[16px] gap-y-[12px]">
           <DetailRow label={t('post_id', 'Post ID')}>
             <CopyableId value={activePost?.id || postId} />
@@ -1136,7 +1251,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               })}
             </DetailRow>
           )}
-          {activePost?.campaignId && (
+          {!isPublished && activePost?.campaignId && (
             <DetailRow label={t('campaign', 'Campaign')}>
               <Link
                 href={`/campaigns/${activePost.campaignId}`}
@@ -1219,7 +1334,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               </a>
             </DetailRow>
           )}
-          {!!activePost?.tags?.length && (
+          {!isPublished && !!activePost?.tags?.length && (
             <DetailRow label={t('tags', 'Tags')}>
               <span className="flex flex-wrap gap-x-[10px] gap-y-[4px]">
                 {activePost.tags.map((tw: any) => (
@@ -1263,6 +1378,31 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           />
         )}
       </div>
+
+      {isPublished && (onDuplicate || hasValidReleaseUrl) && (
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-[12px] border-t border-newTableBorder pt-[16px]">
+          <div className="text-[12px] text-newTableText">
+            {t('published_original_stays_unchanged', 'Duplicating creates a new editable post. The published original stays unchanged.')}
+          </div>
+          <div className="flex flex-wrap gap-[8px]">
+            {hasValidReleaseUrl && (
+              <Button
+                secondary
+                onClick={() =>
+                  window.open(activePost.releaseURL, '_blank', 'noopener,noreferrer')
+                }
+              >
+                {t('view_on_platform', 'View on {{platform}}', { platform })}
+              </Button>
+            )}
+            {onDuplicate && (
+              <Button onClick={runAndClose(onDuplicate)}>
+                {t('duplicate_as_new_post', 'Duplicate as new post')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       </div>
     </div>
   );

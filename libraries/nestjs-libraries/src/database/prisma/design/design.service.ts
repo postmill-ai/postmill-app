@@ -32,6 +32,11 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { isBlankDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc-blank';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
+import type {
+  DesignExportedFormatsResponse,
+  DesignExportedFormat,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
 import {
   cleanupDesignerInlineFiles,
   materializeDesignerInlineAssets,
@@ -125,6 +130,117 @@ export class DesignService {
     return design;
   }
 
+  async getExportedFormatsBatch(
+    orgId: string,
+    fileIds: string[],
+  ): Promise<Record<string, DesignExportedFormatsResponse>> {
+    const entries = await Promise.all(fileIds.map(async (fileId) => {
+      try {
+        return [fileId, await this.getExportedFormats(orgId, fileId)] as const;
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+        return [fileId, {
+          design: null,
+          sourceFileId: fileId,
+          sourceOutputId: null,
+          formats: [],
+        }] as const;
+      }
+    }));
+    return Object.fromEntries(entries);
+  }
+
+  async getExportedFormats(orgId: string, fileId: string): Promise<DesignExportedFormatsResponse> {
+    const empty: DesignExportedFormatsResponse = {
+      design: null,
+      sourceFileId: fileId,
+      sourceOutputId: null,
+      formats: [],
+    };
+    const source = await this._fileService.getFileById(orgId, fileId);
+    if (!source || source.deletedAt) {
+      throw new NotFoundException('File not found');
+    }
+    const sourceMetadata = source.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata)
+      ? source.metadata as Record<string, unknown>
+      : {};
+    const { designId, outputId, formatId, pageNumber } = sourceMetadata;
+    const sourcePageNumber = typeof pageNumber === 'number' && Number.isInteger(pageNumber) && pageNumber >= 0
+      ? pageNumber
+      : null;
+    if (typeof designId !== 'string' || typeof outputId !== 'string' || typeof formatId !== 'string') {
+      return empty;
+    }
+
+    const design = await this._designRepository.findById(orgId, designId);
+    const outputs = design?.doc && typeof design.doc === 'object' && !Array.isArray(design.doc) &&
+      Array.isArray((design.doc as Record<string, unknown>).outputs)
+      ? (design.doc as Record<string, unknown>).outputs as Array<{
+          id: string;
+          formatId: string;
+          name?: string;
+          width: number;
+          height: number;
+        }>
+      : [];
+    const sourceOutput = outputs.find((output) =>
+      output.id === outputId && output.formatId === formatId
+    );
+    if (!design || !sourceOutput) {
+      return empty;
+    }
+
+    const exportedFiles = await this._fileService.getDesignExportFiles(orgId, designId);
+    const fileByOutputAndPage = new Map<string, (typeof exportedFiles)[number]>();
+    for (const file of exportedFiles) {
+      const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? file.metadata as Record<string, unknown>
+        : {};
+      const output = outputs.find((candidate) =>
+        candidate.id === metadata.outputId && candidate.formatId === metadata.formatId
+      );
+      if (!output) continue;
+      const filePageNumber = typeof metadata.pageNumber === 'number' && Number.isInteger(metadata.pageNumber)
+        ? metadata.pageNumber
+        : null;
+      if (sourcePageNumber !== null && filePageNumber !== sourcePageNumber) continue;
+      const key = `${output.id}:${filePageNumber ?? 'legacy'}`;
+      if (!fileByOutputAndPage.has(key)) fileByOutputAndPage.set(key, file);
+    }
+
+    const formats: DesignExportedFormat[] = [];
+    for (const output of outputs) {
+      const file = output.id === sourceOutput.id
+        ? source
+        : fileByOutputAndPage.get(`${output.id}:${sourcePageNumber ?? 'legacy'}`);
+      if (!file) continue;
+      const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === output.formatId);
+      formats.push({
+        outputId: output.id,
+        formatId: output.formatId,
+        name: output.name || preset?.name || output.formatId,
+        width: output.width,
+        height: output.height,
+        provider: preset?.provider ?? null,
+        category: preset?.category ?? 'custom',
+        file: {
+          id: file.id,
+          path: file.path,
+          alt: file.alt,
+          thumbnail: file.thumbnail,
+          thumbnailTimestamp: file.thumbnailTimestamp,
+        },
+      });
+    }
+
+    return {
+      design: { id: design.id, name: design.name },
+      sourceFileId: fileId,
+      sourceOutputId: outputId,
+      formats,
+    };
+  }
+
   async listDesigns(
     orgId: string,
     page: number = 1,
@@ -158,8 +274,13 @@ export class DesignService {
     campaignId?: string;
     sourceTemplateId?: string;
     batchId?: string;
+    isUserNamed?: boolean;
   }) {
-    const { sourceTemplateId, ...designData } = data;
+    // A caller that supplies a real name without the marker (the API, the AI
+    // Designer saver, imports) means it was named by a user — only the
+    // Designer's generated default names send an explicit `false`.
+    const isUserNamed = data.isUserNamed ?? data.name !== undefined;
+    const { sourceTemplateId, ...designData } = { ...data, isUserNamed };
     if (sourceTemplateId) {
       const template = await this._designRepository.findTemplateForOrg(sourceTemplateId, orgId);
       if (!template) throw new NotFoundException('Template not found');
@@ -196,6 +317,7 @@ export class DesignService {
     previewFileId?: string;
     campaignId?: string;
     batchId?: string;
+    isUserNamed?: boolean;
   }) {
     let payload: any = { ...data, organizationId: orgId, createdById: userId };
     if (data.previewFileId) {
@@ -245,7 +367,17 @@ export class DesignService {
     height?: number;
     previewDataUrl?: string;
     previewFileId?: string;
+    folderId?: string | null;
+    isUserNamed?: boolean;
   }) {
+    if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
+    // A rename through the API carries a name but not the marker; only the
+    // Designer's own autosave sends one. Leave the flag untouched on a
+    // doc-only save so an existing user-named design is never reset.
+    const payload: typeof data & { doc?: any } = { ...data };
+    if (payload.isUserNamed === undefined && data.name !== undefined) {
+      payload.isUserNamed = true;
+    }
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
       orgId,
       data.doc,
@@ -253,7 +385,7 @@ export class DesignService {
       this._storageService
     );
     try {
-      return await this.updateDesignPersisted(orgId, id, { ...data, doc });
+      return await this.updateDesignPersisted(orgId, id, { ...payload, doc });
     } catch (error) {
       await cleanupDesignerInlineFiles(orgId, createdFileIds, this._fileService);
       throw error;
@@ -267,6 +399,8 @@ export class DesignService {
     height?: number;
     previewDataUrl?: string;
     previewFileId?: string;
+    folderId?: string | null;
+    isUserNamed?: boolean;
   }) {
     let payload: any = { ...data };
     if (data.previewFileId) {

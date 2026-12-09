@@ -84,6 +84,7 @@ const CalendarColumn: FC<{
   const {
     integrations,
     posts,
+    undatedPosts,
     changeDate,
     display,
     reloadCalendarView,
@@ -95,7 +96,7 @@ const CalendarColumn: FC<{
   const toaster = useToaster();
   const fetch = useFetch();
 
-  const { editPost, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer } = usePostActions();
+  const { editPost, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
   const postList = useMemo(() => {
     return posts.filter((post) => {
       const pList = newDayjs(post.publishDate);
@@ -155,17 +156,19 @@ const CalendarColumn: FC<{
     drop: async (item: any) => {
       if (isBeforeNow) return;
 
-      const post = posts.find((p) => p.id === item.id);
+      const post =
+        posts.find((p) => p.id === item.id) ||
+        undatedPosts.find((p) => p.id === item.id);
+
 
       // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
       // dragged post's original time-of-day instead of snapping to end-of-day.
       let targetDate = getDate;
       if (display === 'month' && post) {
-        const orig = newDayjs(post.publishDate);
-        targetDate = getDate
-          .startOf('day')
-          .hour(orig.hour())
-          .minute(orig.minute());
+        const orig = post.publishDate ? newDayjs(post.publishDate) : null;
+        targetDate = orig
+          ? getDate.startOf('day').hour(orig.hour()).minute(orig.minute())
+          : getDate.startOf('day').hour(9).minute(0);
       }
 
       let action: 'schedule' | 'update' = 'schedule';
@@ -273,6 +276,14 @@ const CalendarColumn: FC<{
           reloadCalendarView();
           return;
         }
+        if (item.undated) {
+          toaster.show(
+            t('draft_date_added', 'Draft date set to {{date}}', {
+              date: newDayjs(targetDate).local().format('MMM D, YYYY HH:mm'),
+            }),
+            'success'
+          );
+        }
         if (item.interval || action === 'schedule') {
           reloadCalendarView();
         }
@@ -289,7 +300,7 @@ const CalendarColumn: FC<{
     collect: (monitor) => ({
       canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
+  }), [posts, undatedPosts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {
@@ -354,6 +365,10 @@ const CalendarColumn: FC<{
   }, [getDate, sets, signature, router, modal, randomHour, t]);
 
   const addProvider = useAddProvider();
+  const newPostTime = getDate.format('LT');
+  const newPostLabel = t('new_post_at_time', 'New post · {{time}}', {
+    time: newPostTime,
+  });
   return (
     <div
       className={clsx(
@@ -379,8 +394,7 @@ const CalendarColumn: FC<{
         <div
           className={clsx(
             'flex-col text-[12px] pointer w-full flex scrollbar scrollbar-thumb-tableBorder scrollbar-track-secondary',
-            isBeforeNow ? 'flex-1' : 'cursor-pointer',
-            isBeforeNow && postList.length === 0 && 'col-calendar'
+            isBeforeNow ? 'flex-1' : 'cursor-pointer'
           )}
         >
           {loading && (
@@ -412,6 +426,8 @@ const CalendarColumn: FC<{
                   integrations={integrations}
                   deletePost={deletePost(post)}
                   deletePostFromPlatforms={deletePostFromPlatforms(post)}
+                  retryPost={() => retryPost(post.id)}
+                  reconnectChannel={() => reconnectChannel(post.integration)}
                 />
               </div>
             </div>
@@ -438,8 +454,14 @@ const CalendarColumn: FC<{
         {!isBeforeNow && (
           <button
             type="button"
-            aria-label={t('add_post', 'Add post in a thread')}
-            className="pb-[2.5px] px-[5px] flex-1 flex m-0 p-0 border-0 bg-transparent"
+            aria-label={
+              display === 'month'
+                ? t('create_post', 'New post')
+                : t('create_post_at', 'New post at {{time}}', {
+                    time: newPostTime,
+                  })
+            }
+            className="group pb-[2.5px] px-[5px] flex-1 flex m-0 p-0 border-0 bg-transparent"
             onClick={integrations.length ? addModal : addProvider}
           >
             <div
@@ -453,58 +475,65 @@ const CalendarColumn: FC<{
               )}
             >
               {display !== 'day' && (
-                <div
-                  className={clsx(
-                    'group hover:before:h-[30px] w-full h-full rounded-[10px] flex justify-center items-center text-white'
-                  )}
-                >
+                <div className="w-full h-full rounded-[10px] flex justify-center items-center text-white">
                   <div
-                    className={`group-hover:before:content-["+"] pb-[5px] flex justify-center items-center rounded-[8px] transition-all group-hover:bg-btnPrimary w-full h-full max-w-[40px] max-h-[40px]`}
-                  />
+                    className={clsx(
+                      'flex justify-center items-center rounded-[8px] transition-all group-hover:bg-btnPrimary group-focus-within:bg-btnPrimary w-full h-full max-h-[40px]',
+                      !postList.length && display !== 'month'
+                        ? 'w-max min-w-full max-w-[220px] px-[12px]'
+                        : 'max-w-[40px]'
+                    )}
+                  >
+                    <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 whitespace-nowrap text-[13px] font-[500]">
+                      {!postList.length && display !== 'month'
+                        ? `+ ${newPostLabel}`
+                        : '+'}
+                    </span>
+                  </div>
                 </div>
               )}
               {display === 'day' && (
-                <div
-                  className={`w-full h-full rounded-[10px] py-[10px] flex-wrap hover:border hover:border-seventh flex justify-center items-center gap-[20px] opacity-30 grayscale hover:grayscale-0 hover:opacity-100`}
-                >
-                  {integrations.map((selectedIntegrations) => (
-                    <div
-                      className="relative"
-                      key={selectedIntegrations.identifier}
-                    >
-                      <div
-                        className={clsx(
-                          'relative w-[34px] h-[34px] rounded-[8px] flex justify-center items-center filter transition-all duration-500'
-                        )}
-                      >
-                        <SafeImage
-                          src={
-                            selectedIntegrations.picture || '/no-picture.jpg'
-                          }
-                          className="rounded-[8px]"
-                          alt={selectedIntegrations.identifier}
-                          width={32}
-                          height={32}
-                        />
-                        {selectedIntegrations.identifier === 'youtube' ? (
-                          <SafeImage
-                            src="/icons/platforms/youtube.svg"
-                            alt={selectedIntegrations.identifier}
-                            className="absolute z-10 bottom-[-5px] inset-e-[-5px]"
-                            width={20}
-                          />
-                        ) : (
-                          <SafeImage
-                            src={`/icons/platforms/${selectedIntegrations.identifier}.png`}
-                            className="rounded-[8px] absolute z-10 bottom-[-5px] inset-e-[-5px] border border-newTableBorder"
-                            alt={selectedIntegrations.identifier}
-                            width={20}
-                            height={20}
-                          />
-                        )}
-                      </div>
+                <div className="w-full h-full rounded-[10px] py-[10px] flex justify-center items-center">
+                  {!postList.length ? (
+                    <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 bg-btnPrimary text-white px-[12px] py-[8px] rounded-[8px] whitespace-nowrap text-[13px] font-[500]">
+                      + {newPostLabel}
+                    </span>
+                  ) : (
+                    <div className="flex flex-wrap justify-center items-center gap-[20px] opacity-30 grayscale group-hover:grayscale-0 group-hover:opacity-100 group-focus-within:grayscale-0 group-focus-within:opacity-100">
+                      {integrations.map((selectedIntegrations) => (
+                        <div
+                          className="relative"
+                          key={selectedIntegrations.identifier}
+                        >
+                          <div className="relative w-[34px] h-[34px] rounded-[8px] flex justify-center items-center filter transition-all duration-500">
+                            <SafeImage
+                              src={selectedIntegrations.picture || '/no-picture.jpg'}
+                              className="rounded-[8px]"
+                              alt={selectedIntegrations.identifier}
+                              width={32}
+                              height={32}
+                            />
+                            {selectedIntegrations.identifier === 'youtube' ? (
+                              <SafeImage
+                                src="/icons/platforms/youtube.svg"
+                                alt={selectedIntegrations.identifier}
+                                className="absolute z-10 bottom-[-5px] inset-e-[-5px]"
+                                width={20}
+                              />
+                            ) : (
+                              <SafeImage
+                                src={`/icons/platforms/${selectedIntegrations.identifier}.png`}
+                                className="rounded-[8px] absolute z-10 bottom-[-5px] inset-e-[-5px] border border-newTableBorder"
+                                alt={selectedIntegrations.identifier}
+                                width={20}
+                                height={20}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </div>

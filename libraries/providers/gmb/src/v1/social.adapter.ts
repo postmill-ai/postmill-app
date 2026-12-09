@@ -11,6 +11,7 @@ import {
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { google } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
+import { FetchImplementation } from 'gaxios/build/src/common';
 import {
   SocialAbstract,
   ValidityMedia,
@@ -22,21 +23,16 @@ import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 
-// S-17 / known proxy gap: the googleapis SDK creates its own Gaxios/OAuth2 HTTP
-// clients and does not expose a hook that accepts an undici Dispatcher. The
-// per-channel VPN dispatcher returned by SocialAbstract.fetch() (via
-// getVpnDispatcher()) therefore cannot be applied to GMB OAuth token calls or
-// to oauth2/v2 API calls. SSRF protection is still present for fixed
-// *.googleapis.com hosts via normal TCP routing; the gap is specifically
-// per-channel VPN egress. Closing it would require a custom Gaxios
-// adapter/fetchImplementation that translates GaxiosOptions into undici requests
-// with the active dispatcher.
 let _clientAndGmb: {
   client: OAuth2Client;
   oauth2: (newClient: OAuth2Client) => ReturnType<typeof google.oauth2>;
 } | undefined;
 
-const clientAndGmb = (clientId?: string, clientSecret?: string) => {
+const clientAndGmb = (
+  fetchImplementation: FetchImplementation,
+  clientId?: string,
+  clientSecret?: string
+) => {
   const useClientId = clientId || '';
   const useClientSecret = clientSecret || '';
 
@@ -46,6 +42,7 @@ const clientAndGmb = (clientId?: string, clientSecret?: string) => {
     clientId: useClientId,
     clientSecret: useClientSecret,
     redirectUri: `${process.env.FRONTEND_URL}/integrations/social/gmb`,
+    transporterOptions: { fetchImplementation },
   });
 
   const oauth2 = (newClient: OAuth2Client) =>
@@ -76,6 +73,27 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
   ];
   editor = 'normal' as const;
   dto = GmbSettingsDto;
+
+  private readonly googleFetch: FetchImplementation = (input, options: any = {}) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const body = options.body;
+    return this.fetchRaw(
+      url,
+      {
+        method: options.method,
+        headers: options.headers,
+        body,
+        signal: options.signal,
+        ...(body === undefined || body === null ? {} : { duplex: 'half' }),
+      } as RequestInit,
+      this.identifier
+    );
+  };
 
   // Beginner-friendly setup metadata for the per-tenant "Add channel" form.
   // The default callback URL is computed by the catalog
@@ -193,6 +211,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
 
   async refreshToken(refresh_token: string, clientInformation?: ClientInformation): Promise<AuthTokenDetails> {
     const { client, oauth2 } = clientAndGmb(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -226,6 +245,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
   async generateAuthUrl(clientInformation?: ClientInformation) {
     const state = makeOauthState();
     const { client } = clientAndGmb(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -251,6 +271,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ) {
     const { client, oauth2 } = clientAndGmb(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );

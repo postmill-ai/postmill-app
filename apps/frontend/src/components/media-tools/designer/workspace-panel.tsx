@@ -3,6 +3,7 @@
 import React, { FC, useEffect, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { PanelRightCloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { AiPanel } from './panels/ai-panel';
 import { BrandPanel } from './panels/brand-panel';
 import { CanvasInspector } from './panels/canvas-inspector';
@@ -13,6 +14,11 @@ import { LayersPanel } from './panels/layers-panel';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
 
 export type WorkspaceTab = 'inspector' | 'layers' | 'elements' | 'brand' | 'ai';
+
+// Width of the docked desktop workspace panel. DesignerCanvas subtracts this
+// from the available canvas width while the panel is open, so the two must
+// stay in sync (the panel's w-[320px] class below).
+export const DOCKED_WORKSPACE_WIDTH = 320;
 
 export interface DesktopWorkspacePreference {
   activeTab: WorkspaceTab;
@@ -28,12 +34,12 @@ export const isMobileDesignerViewport = () =>
   typeof window !== 'undefined' && window.matchMedia('(max-width: 1025px)').matches;
 
 export const readDesktopWorkspacePreference = (
-  storage: Pick<Storage, 'getItem'>,
+  storage: Pick<Storage, 'getItem'> | undefined,
   orgId?: string | null
 ): DesktopWorkspacePreference => {
   const suffix = storageSuffix(orgId);
   try {
-    const saved = JSON.parse(storage.getItem(`designer-workspace-panel${suffix}`) || 'null');
+    const saved = JSON.parse(storage?.getItem(`designer-workspace-panel${suffix}`) || 'null');
     if (workspaceTabs.has(saved?.activeTab) && typeof saved?.collapsed === 'boolean') {
       return saved;
     }
@@ -43,7 +49,7 @@ export const readDesktopWorkspacePreference = (
 
   const legacyOpen = (panel: 'layers' | 'brand') => {
     try {
-      return !!JSON.parse(storage.getItem(`designer-${panel}-panel${suffix}`) || 'null')?.open;
+      return !!JSON.parse(storage?.getItem(`designer-${panel}-panel${suffix}`) || 'null')?.open;
     } catch {
       return false;
     }
@@ -55,12 +61,12 @@ export const readDesktopWorkspacePreference = (
 };
 
 export const writeDesktopWorkspacePreference = (
-  storage: PreferenceStorage,
+  storage: PreferenceStorage | undefined,
   orgId: string | null | undefined,
   preference: DesktopWorkspacePreference
 ) => {
   try {
-    storage.setItem(
+    storage?.setItem(
       `designer-workspace-panel${storageSuffix(orgId)}`,
       JSON.stringify(preference)
     );
@@ -116,6 +122,7 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
   }[activeTab];
 
   return (
+    // Keep w-[320px] in sync with DOCKED_WORKSPACE_WIDTH — the canvas subtracts it.
     <div
       role="region"
       aria-label={title}
@@ -135,19 +142,21 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
           activeKey={activeTab}
           onSelect={(key) => onTabChange(key as WorkspaceTab)}
           variant="underline"
+          containerAware
           semantics="tabs"
           ariaLabel={t('designer_workspace_tabs', 'Workspace panels')}
           listAriaLabel={t('designer_workspace_tabs', 'Workspace panels')}
-          className="min-w-0 flex-1 border-b-0 [&_button]:px-[10px] [&_button]:text-[12px]"
+          className="min-w-0 flex-1 border-b-0 [&_button]:px-[8px] [&_button]:text-[12px]"
         />
         <button
           type="button"
           onClick={onClose}
-          aria-label={t('collapse_panel', 'Collapse panel')}
-          title={t('collapse_panel', 'Collapse panel')}
+          aria-label={t('hide_panel', 'Hide panel')}
+          data-tooltip-id="tooltip"
+          data-tooltip-content={t('hide_panel', 'Hide panel')}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm text-textColor/60 hover:bg-studioBorder/30 hover:text-textColor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
         >
-          <span className="inline-block rtl:rotate-180">›</span>
+          <PanelRightCloseIcon size={18} aria-hidden="true" className="rtl:rotate-180" />
         </button>
       </div>
 
