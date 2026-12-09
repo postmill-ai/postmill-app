@@ -54,6 +54,42 @@ describe('SocialAbstract.fetch', () => {
       new TestProvider().fetch('https://api.example.com/x')
     ).rejects.toBeInstanceOf(TestBadBodyError);
   });
+
+  it('honours a per-call timeoutMs instead of the 30s default', async () => {
+    setPorts(
+      vi.fn(
+        (_url: string, init: any) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal.addEventListener('abort', () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+            );
+          })
+      )
+    );
+
+    await expect(
+      new TestProvider().fetch('https://api.example.com/x', {
+        timeoutMs: 20,
+      } as any)
+    ).rejects.toThrow('timed out after 20ms');
+  });
+
+  it('strips the transport-only timeoutMs from the request init', async () => {
+    const undiciFetch = vi.fn(
+      async () => new Response('{}', { status: 200 })
+    );
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://api.example.com/x', {
+      timeoutMs: 60_000,
+      headers: { 'x-test': '1' },
+    } as any);
+
+    const init = undiciFetch.mock.calls[0][1] as any;
+    expect(init.timeoutMs).toBeUndefined();
+    expect(init.headers).toEqual({ 'x-test': '1' });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
 });
 
 

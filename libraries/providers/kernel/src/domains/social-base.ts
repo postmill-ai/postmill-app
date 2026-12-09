@@ -73,6 +73,18 @@ export function safeFetch(url: string, init?: any): Promise<Response> {
 }
 
 /**
+ * Port-bound `isSafePublicHttpsUrl`. Providers use it to pre-validate
+ * user-influenced destination URLs (post media, connect flows) before routing
+ * them through `SocialAbstract.fetch`. That transport applies connect-time SSRF
+ * protection and per-channel VPN egress, but unlike `safeFetch` it does not
+ * itself require HTTPS or re-validate redirect hops — so the public-HTTPS
+ * guarantee has to be established here first.
+ */
+export function isSafePublicHttpsUrl(url: string): Promise<boolean> {
+  return _ports!.isSafePublicHttpsUrl(url);
+}
+
+/**
  * True for any spec-compliant FormData (the web-global class, an undici copy,
  * a test double) without depending on a specific implementation's identity.
  */
@@ -319,7 +331,9 @@ export abstract class SocialAbstract {
     // dispatcher. Callers may override `dispatcher` for trusted first-party
     // hosts. The heavier `safeFetch` (HTTPS + isSafePublicHttpsUrl pre-check +
     // per-hop re-validation) is reserved for the dedicated user-URL paths
-    // (mastodon `uploadFile`, bluesky `downloadVideo`, provider connect flows).
+    // (mastodon `uploadFile`, provider connect flows). Providers that route
+    // user media through this transport (e.g. bluesky image/video downloads)
+    // must call `isSafePublicHttpsUrl` themselves before fetching.
     //
     // When a per-channel VPN dispatcher is active (set by PostActivity for a
     // VPN-enabled channel), it replaces the SSRF Agent for this leg. Proxying
@@ -331,10 +345,16 @@ export abstract class SocialAbstract {
     }
     // D1: bound every outbound provider call by a timeout so one slow platform
     // can't hang the publish concurrency pool. Default OUTBOUND_HTTP_TIMEOUT_MS
-    // (30s), merged with any caller-supplied signal.
-    const timeoutMs = Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS) > 0
-      ? Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS)
-      : 30_000;
+    // (30s), merged with any caller-supplied signal. A per-call `timeoutMs`
+    // (capped at 5 min, matching safeFetch) extends the budget for known-slow
+    // requests such as a video upload.
+    const requestedTimeoutMs = Number((options as any).timeoutMs);
+    const timeoutMs =
+      Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+        ? Math.min(requestedTimeoutMs, 300_000)
+        : Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS) > 0
+          ? Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS)
+          : 30_000;
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const callerSignal = (options as any).signal as AbortSignal | undefined;
     const signal = callerSignal
@@ -342,11 +362,16 @@ export abstract class SocialAbstract {
       : timeoutSignal;
     let request: Response;
     try {
+      // `timeoutMs` is a transport-level option, not a fetch/undici one — strip
+      // it before dispatch so it never reaches the HTTP client.
+      const { timeoutMs: _timeoutMs, ...requestOptions } = options as RequestInit & {
+        timeoutMs?: number;
+      };
       // Multipart normalization — see formDataToMultipart. Converted BEFORE
       // the port call so any FormData implementation reaches the wire as a
       // real multipart body.
-      let body = options.body;
-      let headers = options.headers;
+      let body = requestOptions.body;
+      let headers = requestOptions.headers;
       if (isFormDataLike(body)) {
         const multipart = await formDataToMultipart(body);
         body = multipart.body as any;
@@ -356,7 +381,7 @@ export abstract class SocialAbstract {
         } as any;
       }
       request = (await _ports!.undiciFetch(url, {
-        ...(options as any),
+        ...(requestOptions as any),
         body,
         headers,
         signal,

@@ -45,6 +45,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `CREDENTIAL_HEADER_NAMES`, :41-49) are stripped once a redirect leaves the original origin.
 - Must use **npm undici's** `fetch`, not the global one — the v8 `Agent` dispatcher is
   incompatible with Node's built-in undici (comment :93-98).
+- **Channel-aware provider transports** (`SocialAbstract.fetch` in
+  `@postmill-ai/provider-kernel`) apply the SSRF-safe dispatcher plus per-channel
+  VPN egress, but do not require HTTPS or re-validate redirect hops. A
+  user-influenced URL routed through that transport (e.g. Bluesky post image/video
+  downloads) must first pass `isSafePublicHttpsUrl` (exported by the kernel).
+  `safeFetch` remains the requirement where per-hop redirect validation matters.
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
   (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
   a caller `signal` disables the built-in timer; it is only for a streaming caller that
