@@ -1520,10 +1520,8 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   const right = Math.max(...leaves.map((child: any) => child.x + child.width));
   const top = Math.min(...leaves.map((child: any) => child.y));
   const bottom = Math.max(...leaves.map((child: any) => child.y + child.height));
-  // Paste lands at the pointer, but browser pointer events report whole client
-  // pixels: allow one screen pixel in document units at the current zoom.
-  expect(Math.abs((left + right) / 2 - 200)).toBeLessThanOrEqual(1 / zoom);
-  expect(Math.abs((top + bottom) / 2 - 200)).toBeLessThanOrEqual(1 / zoom);
+  expect((left + right) / 2).toBeCloseTo(expectedPointer.x, 6);
+  expect((top + bottom) / 2).toBeCloseTo(expectedPointer.y, 6);
   expect(pasted.find((child: any) => child.type === 'image')).toMatchObject({
     crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
     focalPoint: { x: 0.25, y: 0.75 }, rotation: 8,
@@ -2196,15 +2194,15 @@ test('canvas controls stay usable through workspace, viewport, and fullscreen ch
     await page.setViewportSize({ width, height: 800 });
     await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole('button', { name: 'Enter full screen', exact: true })).toBeInViewport({ ratio: 1 });
-    for (const name of ['Inspector', 'Layers', 'Elements', 'Brand', 'AI']) {
-      await page.getByRole('tab', { name, exact: true }).evaluate((element: HTMLElement) => element.click());
+    for (const name of ['Inspector', 'Layers', 'Elements', 'Brand', 'AI'] as const) {
+      await selectWorkspaceTab(page, name);
       await expect(page.locator(`[data-workspace-panel="${name.toLowerCase()}"]`)).toBeVisible();
       await expectControlsInCanvas();
     }
     await expectFit();
   }
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   const restore = page.getByRole('button', { name: 'Expand properties panel', exact: true });
   await expect(restore).toContainText('Properties');
   await expectControlsInCanvas();
@@ -2212,7 +2210,7 @@ test('canvas controls stay usable through workspace, viewport, and fullscreen ch
   await restore.click();
   await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.reload();
   await expect(page.locator('[data-workspace-panel="ai"]')).toBeHidden();
   await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
@@ -2227,9 +2225,13 @@ test('canvas controls stay usable through workspace, viewport, and fullscreen ch
   await expect(percentage).toHaveText(beforeKeyboard || '');
 
   await page.setViewportSize({ width: 390, height: 844 });
+  // A mobile workspace sheet is an overlay, not a docked panel: close it before
+  // checking that the canvas controls are still reachable.
+  const mobileSheetCollapse = page.getByRole('button', { name: 'Collapse panel', exact: true });
+  if (await mobileSheetCollapse.isVisible()) await mobileSheetCollapse.click();
   await expectControlsInCanvas();
   await expect(page.getByRole('button', { name: 'Expand properties panel', exact: true })).toBeHidden();
-  });
+});
 
 test('desktop workspace overflow stays mouse reachable at 1280px and 1440px', async ({ page }) => {
   await installMocks(page);
@@ -3099,10 +3101,13 @@ test('records, edits, and reloads a custom motion path with easing and Undo', as
   await page.mouse.down();
   await page.mouse.move(moved.x, moved.y, { steps: 6 });
   await page.mouse.up();
-  // Screen-to-canvas mapping is fractional, so allow one canvas unit either way.
+  // Screen-to-canvas mapping is fractional, and browser pointer events report
+  // whole client pixels: allow one screen pixel at the fitted zoom plus one
+  // canvas unit.
+  const pointerTolerance = 1 / scale + 1;
   await expect.poll(() => Math.abs(
     state.doc.outputs[0].tracks[0].clips[0].motionPath.points[0].x - (recorded[0].x + 20)
-  )).toBeLessThanOrEqual(1);
+  )).toBeLessThanOrEqual(pointerTolerance);
 
   const latest = state.doc.outputs[0].tracks[0].clips[0].motionPath.points;
   const midpoint = point((latest[0].x + latest[1].x) / 2, (latest[0].y + latest[1].y) / 2);

@@ -2226,12 +2226,19 @@ test.describe('Designer video Inspector and timeline essentials (mocked local do
     const target = timelineTrackRow(page, 'Extra 2');
     await source.scrollIntoViewIfNeeded();
     await target.scrollIntoViewIfNeeded();
+    const dragViewport = await trackRegion.boundingBox();
+    const targetBefore = await target.boundingBox();
+    expect(targetBefore).not.toBeNull();
+    expect(dragViewport).not.toBeNull();
+    // Center the target row in the track region. A row at the bottom edge
+    // triggers the timeline's drag auto-scroll, which drops the copy on the
+    // next row instead of the target row.
+    await trackRegion.evaluate((element, delta) => { element.scrollTop += delta; },
+      targetBefore!.y + targetBefore!.height / 2 - (dragViewport!.y + dragViewport!.height / 2));
     const sourceBox = await source.boundingBox();
     const targetBox = await target.boundingBox();
-    const dragViewport = await trackRegion.boundingBox();
     expect(sourceBox).not.toBeNull();
     expect(targetBox).not.toBeNull();
-    expect(dragViewport).not.toBeNull();
     const sourceX = Math.max(
       sourceBox!.x + 8,
       Math.min(sourceBox!.x + sourceBox!.width / 2, dragViewport!.x + dragViewport!.width - 24)
@@ -3045,6 +3052,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
 
     await page.getByRole('slider', { name: 'Clip', exact: true }).click();
     await fitDesignerCanvas(page);
+    // Pointer events report whole client pixels; at the fitted zoom that can
+    // shift a drag by up to one screen pixel in document units.
+    const oneScreenPixel = 1 / (await canvasFit(page, 400, 300)).zoom;
     const clipCenter = await canvasDocumentPoint(page, 400, 300, 150, 90);
     await page.mouse.click(clipCenter.x, clipCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
@@ -3054,18 +3064,25 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.savedClips()[0]?.crop?.height).toBeCloseTo(360, 0);
     const assertGeometry = () => {
       const clip = mocks.savedClips()[0];
-      expect(clip.x).toBeCloseTo(50, 0);
-      expect(clip.y).toBeCloseTo(40, 0);
-      expect(clip.width).toBeCloseTo(100, 0);
-      expect(clip.height).toBeCloseTo(100, 0);
+      for (const [actual, expected] of [
+        [clip.x, 50],
+        [clip.y, 40],
+        [clip.width, 100],
+        [clip.height, 100],
+      ] as const) {
+        expect(Math.abs(actual - expected)).toBeLessThanOrEqual(oneScreenPixel);
+      }
       expect(clip).toMatchObject({ naturalWidth: 720, naturalHeight: 1280, fitMode: 'cover' });
       expect(clip.crop!.x).toBeCloseTo(0, 0);
       expect(clip.crop!.y).toBeCloseTo(690, 0);
-      // Fractional canvas scaling can quantize the half-width drag by ~2 source px.
-      expect(clip.crop!.width).toBeGreaterThan(358);
-      expect(clip.crop!.width).toBeLessThan(361.5);
-      expect(clip.crop!.height).toBeGreaterThan(359);
-      expect(clip.crop!.height).toBeLessThan(361.5);
+      // Fractional canvas scaling can quantize the half-width drag; allow one
+      // screen pixel mapped into source pixels on each axis.
+      const cropWidthTolerance = oneScreenPixel * (clip.naturalWidth! / clip.width!);
+      const cropHeightTolerance = oneScreenPixel * (clip.naturalHeight! / clip.height!);
+      expect(clip.crop!.width).toBeGreaterThan(360 - cropWidthTolerance);
+      expect(clip.crop!.width).toBeLessThan(360 + cropWidthTolerance);
+      expect(clip.crop!.height).toBeGreaterThan(360 - cropHeightTolerance);
+      expect(clip.crop!.height).toBeLessThan(360 + cropHeightTolerance);
       expect(clip.width! / clip.height!).toBeCloseTo(clip.crop!.width / clip.crop!.height, 8);
     };
     assertGeometry();
