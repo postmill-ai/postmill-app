@@ -12227,6 +12227,9 @@ components:
           enum:
             - design-preview
             - design-asset
+        sourceDesignName:
+          type: string
+          maxLength: 200
     UploadSimpleBodyDto:
       type: object
       properties:
@@ -12242,6 +12245,9 @@ components:
         source:
           type: string
           maxLength: 64
+        sourceDesignName:
+          type: string
+          maxLength: 200
         attribution:
           type: object
         aiDesigner:
@@ -13497,6 +13503,9 @@ components:
           maximum: 180000
         folderId:
           type: string
+        sourceDesignName:
+          type: string
+          maxLength: 200
       required:
         - composition
     RenderVideoStatusDto:
