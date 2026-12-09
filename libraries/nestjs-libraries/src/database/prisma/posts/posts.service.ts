@@ -132,6 +132,17 @@ export class PostsService {
     private _subscriptionService: SubscriptionService,
   ) {}
 
+  private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
+    if (post?.creationMethod === CreationMethod.IMPORT) {
+      throw new BadRequestException('Imported posts are read-only');
+    }
+  }
+
+  private async _assertGroupNotImported(orgId: string, group: string) {
+    const posts = await this._postRepository.getPostsByGroup(orgId, group);
+    posts.forEach((post) => this._assertNotImported(post));
+  }
+
   searchForMissingThreeHoursPosts() {
     return this._postRepository.searchForMissingThreeHoursPosts();
   }
@@ -223,6 +234,9 @@ export class PostsService {
   }
 
   async updateReleaseId(orgId: string, postId: string, releaseId: string) {
+    this._assertNotImported(
+      await this._postRepository.getPostById(postId, orgId)
+    );
     return this._postRepository.updateReleaseId(postId, orgId, releaseId);
   }
 
@@ -556,6 +570,7 @@ export class PostsService {
   }
 
   async setGroupColor(orgId: string, group: string, color: string | null) {
+    await this._assertGroupNotImported(orgId, group);
     return this._postRepository.setGroupColor(orgId, group, color);
   }
 
@@ -932,6 +947,7 @@ export class PostsService {
   }
 
   async deletePost(orgId: string, group: string) {
+    await this._assertGroupNotImported(orgId, group);
     const { count, posts } = await this._postRepository.deletePost(orgId, group);
 
     // One pending publish run per parent (channel) post — cancel them all.
@@ -1035,6 +1051,41 @@ export class PostsService {
         }`
       );
     }
+  }
+
+  async startRepeatWorkflow(
+    providerIdentifier: string,
+    postId: string,
+    orgId: string,
+    scheduledAt: string,
+    providerVersion?: string
+  ) {
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      providerIdentifier,
+      providerVersion ?? undefined
+    );
+    const taskQueue = providerIdentifier.split('-')[0].toLowerCase();
+    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
+
+    if (!isInngestEnabled()) {
+      this._warnInngestDisabledOnce();
+      return;
+    }
+
+    await inngest.send({ name: 'post/cancel', data: { postId } });
+    await inngest.send({
+      name: 'post/publish',
+      data: {
+        postId,
+        organizationId: orgId,
+        taskQueue,
+        maxConcurrentJob,
+        postNow: true,
+        repeat: true,
+        scheduledAt,
+      },
+      id: `post_${postId}_resume_${uuidv4()}`,
+    });
   }
 
   private static _inngestDisabledWarned = false;
@@ -1371,6 +1422,19 @@ export class PostsService {
 
     if (replaceDraft) {
       (body as any).type = rawBody.type;
+    }
+
+    for (const post of body.posts) {
+      if (post.group) {
+        await this._assertGroupNotImported(orgId, post.group);
+      }
+      for (const value of post.value) {
+        if (value.id) {
+          this._assertNotImported(
+            await this._postRepository.getPostById(value.id, orgId)
+          );
+        }
+      }
     }
 
     // Reject scheduling in the past — a past publishDate publishes immediately
@@ -1893,7 +1957,12 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
-    if (action === 'schedule' && getPostById.state === 'PUBLISHED') {
+    this._assertNotImported(getPostById);
+    if (
+      action === 'schedule' &&
+      getPostById.state === 'PUBLISHED' &&
+      !(getPostById.pausedAt && getPostById.intervalInDays)
+    ) {
       throw new BadRequestException(
         'Published posts cannot be rescheduled; duplicate the post instead'
       );
@@ -1905,6 +1974,27 @@ export class PostsService {
       throw new BadRequestException(
         'This post is currently being published; try again in a moment'
       );
+    }
+
+    if (
+      action === 'schedule' &&
+      getPostById.state === 'PUBLISHED' &&
+      getPostById.pausedAt &&
+      getPostById.intervalInDays
+    ) {
+      const newDate = await this._postRepository.changeHeldRepeatDate(
+        orgId,
+        id,
+        date
+      );
+      await this.startRepeatWorkflow(
+        getPostById.integration.providerIdentifier,
+        id,
+        orgId,
+        newDate.publishDate.toISOString(),
+        getPostById.integration.providerVersion ?? undefined
+      );
+      return newDate;
     }
 
     if (getPostById.state !== 'DRAFT' && !getPostById.integration) {
@@ -1955,6 +2045,71 @@ export class PostsService {
     }
 
     return newDate;
+  }
+
+  async changeGroupDate(
+    orgId: string,
+    group: string,
+    date: string,
+    action: 'schedule' | 'update' = 'schedule'
+  ) {
+    const posts = await this._postRepository.getPostRootsByGroup(orgId, group);
+    if (!posts.length) {
+      throw new NotFoundException('Post not found');
+    }
+    if (action === 'schedule' && posts.some((post) => post.state === 'PUBLISHED')) {
+      throw new BadRequestException('Cannot reschedule a published post');
+    }
+    // A PUBLISHING row is already claimed by an in-flight publish run. Re-queuing
+    // it would let a second run claim and publish it again.
+    if (
+      action === 'schedule' &&
+      posts.some((post) => post.state === 'PUBLISHING')
+    ) {
+      throw new BadRequestException(
+        'This post is currently being published; try again in a moment'
+      );
+    }
+    if (
+      action === 'schedule' &&
+      posts.some((post) => post.state !== 'DRAFT' && !post.integration)
+    ) {
+      throw new BadRequestException('All posts must have an integration id');
+    }
+
+    const updated = await this._postRepository
+      .changeGroupDate(orgId, posts, date, action)
+      .catch((err: unknown) => {
+        if (
+          action === 'schedule' &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2025'
+        ) {
+          throw new BadRequestException(
+            'This post is already published or being published; it cannot be rescheduled'
+          );
+        }
+        throw err;
+      });
+
+    if (action === 'schedule') {
+      for (const post of posts) {
+        if (!post.integration) {
+          continue;
+        }
+        try {
+          await this.startWorkflow(
+            post.integration.providerIdentifier,
+            post.id,
+            orgId,
+            post.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
+            post.integration.providerVersion ?? undefined
+          );
+        } catch (err) {}
+      }
+    }
+
+    return updated;
   }
 
   async generatePostsDraft(orgId: string, body: CreateGeneratedPostsDto) {
@@ -2235,6 +2390,18 @@ export class PostsService {
 
   deleteTag(id: string, orgId: string) {
     return this._postRepository.deleteTag(id, orgId);
+  }
+
+  async updatePostTags(
+    orgId: string,
+    postId: string,
+    tags: { value: string; label: string }[]
+  ) {
+    const post = await this._postRepository.getPostById(postId, orgId);
+    if (!post) {
+      throw new NotFoundException('Post not found');
+    }
+    return this._postRepository.updatePostTags(orgId, postId, tags);
   }
 
   async createComment(
@@ -2543,6 +2710,7 @@ export class PostsService {
     if (!post || post.organizationId !== orgId) {
       throw new BadRequestException('Post not found');
     }
+    this._assertNotImported(post);
 
     if (post.state !== State.ERROR) {
       throw new BadRequestException('Post is not in an error state');

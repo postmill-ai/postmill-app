@@ -124,6 +124,14 @@ describe.each(providerModules)(
       it('implements all required domain methods', () => {
         runDomainConformance(m.manifest.domain, m, { requiredMethods }, {});
       });
+      if (m.manifest.domain === 'social') {
+        it('keeps the optional deletePost flag and method in sync', () => {
+          const capability = m.create(fakeRuntime) as any;
+          expect(!!m.manifest.capabilities.deletePost).toBe(
+            typeof capability.deletePost === 'function'
+          );
+        });
+      }
     } else {
       it.fails(
         `has no required-method list for unknown domain "${m.manifest.domain}"`,

@@ -3,9 +3,11 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
   ThreadsSettingsDto,
 } from '@postmill-ai/provider-kernel';
@@ -19,6 +21,7 @@ import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
@@ -487,6 +490,22 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  async deletePost(
+    _userId: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `https://graph.threads.net/v1.0/${encodeURIComponent(
+          postDetails.releaseId
+        )}?access_token=${encodeURIComponent(accessToken)}`,
+        { method: 'DELETE' },
+        this.identifier
+      )
+    );
+  }
+
   async post(
     userId: string,
     accessToken: string,
@@ -663,6 +682,54 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     }
 
     return false;
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number
+  ): Promise<SocialPublishedPost[]> {
+    const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
+    const response = await (
+      await this.fetch(
+        `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
+      )
+    ).json() as any;
+    const posts = (response?.data || [])
+      .filter((post: any) => {
+        const publishedAt = dayjs(post.timestamp);
+        return post.id && post.permalink && !post.reply_to && publishedAt.isValid() && !publishedAt.isBefore(dayjs(since));
+      })
+      .slice(0, limit);
+
+    return Promise.all(posts.map(async (post: any) => {
+      let mediaItems = [post];
+      if (post.media_type === 'CAROUSEL') {
+        const children = await (
+          await this.fetch(
+            `https://graph.threads.net/v1.0/${encodeURIComponent(post.id)}/children?fields=id,media_type,media_url,thumbnail_url&limit=50&access_token=${encodeURIComponent(accessToken)}`
+          )
+        ).json() as any;
+        mediaItems = children?.data || [];
+      }
+
+      const media = mediaItems
+        .filter((item: any) => ['IMAGE', 'VIDEO'].includes(item.media_type) && item.media_url)
+        .map((item: any) => ({
+          type: item.media_type === 'VIDEO' ? ('video' as const) : ('image' as const),
+          path: item.media_url,
+          thumbnail: item.media_type === 'VIDEO' ? item.thumbnail_url || undefined : undefined,
+        }));
+
+      return {
+        id: post.id,
+        url: post.permalink,
+        text: post.text || '',
+        publishedAt: dayjs(post.timestamp).toISOString(),
+        media,
+      };
+    }));
   }
 
   async postAnalytics(

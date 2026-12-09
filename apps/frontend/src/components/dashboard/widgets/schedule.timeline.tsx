@@ -4,9 +4,12 @@ import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { Button } from '@postmill-ai/react/form/button';
 import {
   ChevronLeftIcon,
@@ -29,6 +32,10 @@ interface ScheduleTimelineProps {
 const ComposerFillButton: FC<{ date: string }> = ({ date }) => {
   const router = useRouter();
   const t = useT();
+  const permissions = usePermissions();
+  if (permissions.isResolved && !permissions.hasPermission('posts', 'create')) {
+    return null;
+  }
   return (
     <button
       type="button"
@@ -102,14 +109,22 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
     return <TabSkeleton variant="list" />;
   }
 
-  if (!schedule?.days.length) {
+  if (
+    schedule &&
+    (!schedule.days.length ||
+      (schedule.days.every((day) => day.count === 0) && upcomingPosts.length === 0))
+  ) {
     return (
-      <EmptyState
-        title={t('no_schedule_data_title', 'No schedule data')}
+      <OnboardingEmptyState
+        panel
+        icon={<CalendarIcon />}
+        title={t('home_schedule_empty_title', 'No upcoming posts')}
         description={t('no_schedule_data_description', 'Create a post to fill your calendar.')}
       />
     );
   }
+
+  if (!schedule) return null;
 
   return (
     <div>

@@ -2,10 +2,12 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ChannelSetupDescriptor,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentAuthor,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -30,6 +32,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import sharp from 'sharp';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { timer } from '@postmill-ai/helpers/utils/timer';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
@@ -510,6 +513,16 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     }
 
     return { embed, images };
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const agent = await this.getAgent(integration);
+    return runSocialDelete(() => agent.deletePost(postDetails.releaseId));
   }
 
   async post(
@@ -1013,6 +1026,63 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       service: 'https://public.api.bsky.app',
       fetch: this.agentFetch,
     });
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration
+  ): Promise<SocialPublishedPost[]> {
+    const agent = await this.getAgent(integration);
+    const response = await agent.app.bsky.feed.getAuthorFeed({
+      actor: id,
+      limit: Math.min(limit, 100),
+      filter: 'posts_no_replies',
+    });
+
+    return (response.data.feed || [])
+      .filter((item: any) => {
+        const post = item.post;
+        const publishedAt = dayjs(post?.record?.createdAt);
+        return (
+          post?.uri &&
+          !item.reason &&
+          !post.record?.reply &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since))
+        );
+      })
+      .slice(0, limit)
+      .map((item: any) => {
+        const post = item.post;
+        const recordEmbed = post.embed?.media ? post.embed.media : post.embed;
+        const images = (recordEmbed?.images || [])
+          .map((image: any) => ({
+            type: 'image' as const,
+            path: image.fullsize || image.thumb,
+            alt: image.alt || undefined,
+          }))
+          .filter((image: any) => image.path);
+        const isVideo = recordEmbed?.$type === 'app.bsky.embed.video#view';
+        const videoPath = recordEmbed?.playlist || recordEmbed?.thumbnail;
+        const videos = isVideo && videoPath
+          ? [{
+              type: 'video' as const,
+              path: videoPath,
+              thumbnail: recordEmbed.thumbnail || undefined,
+            }]
+          : [];
+
+        return {
+          id: post.uri,
+          url: `https://bsky.app/profile/${post.author?.did || id}/post/${post.uri.split('/').pop()}`,
+          text: this.blueskyContentWithLinks(post.record),
+          publishedAt: dayjs(post.record.createdAt).toISOString(),
+          media: [...images, ...videos],
+        };
+      });
   }
 
   async analytics(

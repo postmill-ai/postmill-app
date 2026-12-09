@@ -38,9 +38,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback || _key,
 }));
 
+const mockTimezone = vi.hoisted(() => ({ value: 'America/Los_Angeles' }));
+
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
-  getTimezone: () => 'America/Los_Angeles',
+  getTimezone: () => mockTimezone.value,
 }));
 
 vi.mock('@postmill-ai/react/form/select', () => ({
@@ -73,6 +75,12 @@ describe('TimeTable', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fetchMock.mockResolvedValue({ ok: true } as any);
+  });
+
+  afterEach(() => {
+    mockTimezone.value = 'America/Los_Angeles';
+    dayjs.tz.setDefault();
+    vi.useRealTimers();
   });
 
   // 3.4 — deletion is keyed by the slot value, not the sorted display index.
@@ -117,6 +125,24 @@ describe('TimeTable', () => {
       );
     });
     expect(closeAll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['2026-04-04T00:00:00Z', -120],
+    ['2026-04-06T00:00:00Z', -60],
+  ])('stores a 09:00 Sydney slot with the DST offset for %s', async (now, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(now));
+    mockTimezone.value = 'Australia/Sydney';
+    render(<TimeTable integration={integration([])} mutate={vi.fn()} />);
+
+    fireEvent.change(screen.getByTestId('hour'), { target: { value: '9' } });
+    fireEvent.click(screen.getByText('Add'));
+    fireEvent.click(screen.getByText('Save Changes'));
+
+    expect(fetchMock).toHaveBeenCalled();
+    const [, options] = fetchMock.mock.calls.at(-1)!;
+    expect(JSON.parse(options.body).time).toEqual([{ time: expected }]);
   });
 
   it('saves and closes the modal on success', async () => {

@@ -51,6 +51,22 @@ const initialDoc = {
   }],
 };
 
+const longLayersDoc: any = structuredClone(initialDoc);
+longLayersDoc.outputs[0].children[1].maskSrc = PNG_DATA_URL;
+longLayersDoc.outputs[0].children.push(
+  ...Array.from({ length: 36 }, (_, index) => ({
+    id: `long-${String(index + 1).padStart(2, '0')}`,
+    name: `Layer ${String(index + 1).padStart(2, '0')}`,
+    type: 'shape', shape: 'rect', fill: '#2B5CD3',
+    x: 20 + (index % 6) * 50, y: 20 + (index % 6) * 50, width: 30, height: 30,
+    rotation: 0, opacity: 1, locked: false, hidden: false,
+  })),
+  {
+    id: 'locked-logo', name: 'Locked logo', type: 'shape', shape: 'rect', fill: '#2B5CD3',
+    x: 300, y: 300, width: 60, height: 60, rotation: 0, opacity: 1, locked: true, hidden: false,
+  }
+);
+
 const initialVideoDoc = {
   version: 13,
   mode: 'video',
@@ -203,6 +219,10 @@ async function installMocks(
     bulkRequests: [] as any[],
     batchStarted: false,
     designCreates: 0,
+    versions: [] as Array<Record<string, any>>,
+    versionCreates: [] as Array<Record<string, unknown>>,
+    restoreCalls: [] as string[],
+    failNextVersionCreate: false,
     designName: 'Editing UX',
     designFolder: null as { id: string; name: string } | null,
     folderOptions: [] as Array<Record<string, unknown>>,
@@ -429,7 +449,9 @@ async function installMocks(
     }
     if (method === 'POST' && pathname === '/media/designs') {
       state.designCreates++;
-      return json(route, { id: 'unexpected-source-copy', ...request.postDataJSON() }, 201);
+      const body = request.postDataJSON() as { doc?: typeof state.doc; name?: string };
+      if (body.doc) state.doc = body.doc;
+      return json(route, { ...body, id: DESIGN_ID, name: body.name || 'Untitled Design', doc: state.doc }, 201);
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}`) {
       return json(route, {
@@ -461,7 +483,47 @@ async function installMocks(
       });
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
-      return json(route, []);
+      return json(route, state.versions.map(({ doc: _doc, ...metadata }) => metadata));
+    }
+    if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
+      if (state.failNextVersionCreate) {
+        state.failNextVersionCreate = false;
+        return json(route, { message: 'Mock version create failure' }, 500);
+      }
+      const body = request.postDataJSON() as { name?: string };
+      state.versionCreates.push(body);
+      const savedVersion = {
+        id: `version-${state.versions.length + 1}`,
+        name: body.name || null,
+        auto: false,
+        width: state.doc.outputs[0]?.width || 400,
+        height: state.doc.outputs[0]?.height || 400,
+        previewDataUrl: PNG_DATA_URL,
+        createdAt: '2026-12-07T12:00:00.000Z',
+        doc: structuredClone(state.doc),
+      };
+      state.versions.unshift(savedVersion);
+      const { doc: _doc, ...metadata } = savedVersion;
+      return json(route, metadata, 201);
+    }
+    const restoreMatch = pathname.match(new RegExp(`^/media/designs/${DESIGN_ID}/versions/([^/]+)/restore$`));
+    if (method === 'POST' && restoreMatch) {
+      const versionId = restoreMatch[1];
+      const selected = state.versions.find((item) => item.id === versionId);
+      if (!selected) return json(route, { message: 'Version not found' }, 404);
+      state.restoreCalls.push(versionId);
+      state.versions.unshift({
+        id: `auto-${state.restoreCalls.length}`,
+        name: null,
+        auto: true,
+        width: state.doc.outputs[0]?.width || 400,
+        height: state.doc.outputs[0]?.height || 400,
+        previewDataUrl: PNG_DATA_URL,
+        createdAt: '2026-12-07T12:01:00.000Z',
+        doc: structuredClone(state.doc),
+      });
+      state.doc = structuredClone(selected.doc);
+      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
     }
     if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/convert-to-video`) {
       const body = request.postDataJSON() as { pageDurationMs: number };
@@ -631,6 +693,16 @@ async function editText(page: Page) {
   await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 }
 
+async function selectDesignFormat(page: Page, id: string) {
+  const tab = page.locator(`[data-format-select="${id}"]`);
+  // The format tabs can re-render while the design finishes loading, which can
+  // swallow a single click. Retry until the selection is actually reflected.
+  await expect(async () => {
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current', 'true');
+  }).toPass({ timeout: 15_000 });
+}
+
 async function selectBodyCopy(page: Page) {
   await page.getByRole('tab', { name: 'Layers', exact: true }).click();
   const row = page.locator('[data-element-id="body-copy"]');
@@ -655,7 +727,9 @@ async function editBodyCopyWithPointer(page: Page) {
   const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
   const outputX = (box.width - 400 * scale) / 2;
   const outputY = (box.height - 400 * scale) / 2;
-  await stage.click({ position: { x: outputX + 10 * scale, y: outputY + 390 * scale } });
+  // Deselect on blank canvas. Use the bottom-right corner because the zoom
+  // controls sit at the bottom-start and the selection toolbar at the top.
+  await stage.click({ position: { x: outputX + 390 * scale, y: outputY + 390 * scale } });
   await stage.dblclick({ position: { x: outputX + 230 * scale, y: outputY + 50 * scale } });
   await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 }
@@ -1107,7 +1181,6 @@ test('Edit as Video preserves the source and opens a timed editable design throu
   await openDesigner(page);
 
   await page.getByRole('menuitem', { name: 'File', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Format ▶', exact: true }).hover();
   await page.getByRole('menuitem', { name: 'Edit as Video', exact: true }).click();
   await page.getByRole('spinbutton', { name: 'Page duration (seconds)' }).fill('2');
   await page.getByRole('button', { name: 'Create video design' }).click();
@@ -1356,8 +1429,7 @@ test('shape insertion stays on an independent format through save, reload, and e
     expect(doc.outputs[0].contentLinkGroup).not.toBe(doc.outputs[1].contentLinkGroup);
   };
   await openDesigner(page);
-  await page.locator('[data-format-select="independent-output"]').click();
-  await expect(page.locator('[data-format-select="independent-output"]')).toHaveAttribute('aria-current', 'true');
+  await selectDesignFormat(page, 'independent-output');
 
   const stage = page.locator('.konva-stage').first();
   // The canvas menu opens only on the bare stage: right of the 20px ruler,
@@ -1372,8 +1444,7 @@ test('shape insertion stays on an independent format through save, reload, and e
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
   await expect(page.locator('.konva-stage').first()).toBeVisible();
-  await page.locator('[data-format-select="independent-output"]').click();
-  await expect(page.locator('[data-format-select="independent-output"]')).toHaveAttribute('aria-current', 'true');
+  await selectDesignFormat(page, 'independent-output');
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Save to Files' }).click();
   await page.getByRole('button', { name: 'Next: Choose Folder' }).click();
@@ -2077,13 +2148,17 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   await page.keyboard.press('Escape');
 
   const panel = page.locator('[data-workspace-panel="ai"]');
+  const zoomControls = page.getByRole('group', { name: 'Canvas zoom controls' });
   const dark = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const darkZoom = await zoomControls.evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.evaluate(() => {
     document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
     document.documentElement.classList.add('light');
   });
   const light = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const lightZoom = await zoomControls.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(light).not.toBe(dark);
+  expect(lightZoom).not.toBe(darkZoom);
 
   await page.evaluate(() => { document.dir = 'rtl'; });
   const rtl = await panel.evaluate((element) => {
@@ -2095,11 +2170,351 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   const expand = page.getByRole('button', { name: 'Expand properties panel', exact: true });
   await expect(expand).toHaveClass(/rounded-s-md/);
-  const arrowRotation = await expand.locator('span').evaluate((element) =>
+  await expect(expand).toContainText('Properties');
+  await expect(expand).toHaveAttribute('data-tooltip-content', 'Show properties');
+  const arrowRotation = await expand.locator('svg').evaluate((element) =>
     getComputedStyle(element).rotate
   );
   expect(arrowRotation).toBe('180deg');
 });
+
+test('canvas controls stay usable through workspace, viewport, and fullscreen changes', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openDesigner(page);
+
+  const canvas = page.getByRole('application', { name: 'Design canvas' });
+  const controls = page.getByRole('group', { name: 'Canvas zoom controls' });
+  const percentage = controls.locator('[aria-live="polite"]');
+  const output = state.doc.outputs[0];
+
+  const expectControlsInCanvas = async () => {
+    await expect(controls).toBeVisible();
+    const geometry = await controls.evaluate((element) => {
+      const toolbar = element.getBoundingClientRect();
+      const viewport = element.closest('[role="application"]')!.getBoundingClientRect();
+      const hit = document.elementFromPoint(toolbar.x + toolbar.width / 2, toolbar.y + toolbar.height / 2);
+      const ancestors: { className: string; left: number; scrollLeft: number }[] = [];
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        ancestors.push({
+          className: parent.className,
+          left: parent.getBoundingClientRect().left,
+          scrollLeft: parent.scrollLeft,
+        });
+      }
+      return {
+        inside: toolbar.left >= viewport.left && toolbar.bottom <= viewport.bottom,
+        startAnchored: Math.abs(toolbar.left - viewport.left - 12) < 2,
+        bottomAnchored: Math.abs(viewport.bottom - toolbar.bottom - 12) < 2,
+        hit: !!hit?.closest('[data-testid="canvas-zoom-controls"]'),
+        noScrolledAncestor: ancestors.every((ancestor) => ancestor.scrollLeft === 0),
+        diagnostics: {
+          toolbar: { x: toolbar.x, y: toolbar.y, width: toolbar.width, height: toolbar.height },
+          viewport: { x: viewport.left, width: viewport.width, scrollLeft: viewport.scrollLeft },
+          window: { width: window.innerWidth, scrollX: window.scrollX, direction: document.dir },
+          panel: document.querySelector('[data-workspace-panel]')?.getAttribute('data-workspace-panel'),
+          ancestors,
+          hit: hit?.outerHTML.slice(0, 300),
+        },
+      };
+    });
+    expect(geometry, JSON.stringify(geometry.diagnostics)).toMatchObject({
+      inside: true, startAnchored: true, bottomAnchored: true, hit: true, noScrolledAncestor: true,
+    });
+    expect(await canvas.evaluate((element) => element.closest('.overflow-y-auto')?.scrollLeft || 0)).toBe(0);
+  };
+
+  const expectFit = async () => {
+    await controls.getByRole('button', { name: 'Fit to screen', exact: true }).click();
+    const size = await canvas.evaluate((element) => ({ width: element.clientWidth, height: element.clientHeight }));
+    const zoom = Math.min(size.width / output.width, size.height / output.height) * 0.85;
+    await expect(percentage).toHaveText(`${Math.round(zoom * 100)}%`);
+  };
+
+  await expectControlsInCanvas();
+  await expectFit();
+  const fittedPercentage = await percentage.textContent();
+  await controls.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(percentage).not.toHaveText(fittedPercentage || '');
+  await expectFit();
+
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).hover();
+  await expect(page.locator('#tooltip')).toContainText('Full screen');
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Exit full screen', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expectControlsInCanvas();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Enter full screen', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /Save to Files/ })).toContainText('Export images or videos to your Files library');
+  await expect(page.getByRole('menuitem', { name: /Create Post/ })).toContainText('Export this design and start a new post');
+  await page.keyboard.press('Escape');
+
+  for (const width of [1440, 1280, 1100]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Enter full screen', exact: true })).toBeInViewport({ ratio: 1 });
+    for (const name of ['Inspector', 'Layers', 'Elements', 'Brand', 'AI'] as const) {
+      await selectWorkspaceTab(page, name);
+      await expect(page.locator(`[data-workspace-panel="${name.toLowerCase()}"]`)).toBeVisible();
+      await expectControlsInCanvas();
+    }
+    await expectFit();
+  }
+
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
+  const restore = page.getByRole('button', { name: 'Expand properties panel', exact: true });
+  await expect(restore).toContainText('Properties');
+  await expectControlsInCanvas();
+  await expectFit();
+  await restore.click();
+  await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
+  await page.reload();
+  await expect(page.locator('[data-workspace-panel="ai"]')).toBeHidden();
+  await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
+  await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
+
+  await canvas.focus();
+  const beforeKeyboard = await percentage.textContent();
+  await page.keyboard.press('Control+=');
+  await expect(percentage).not.toHaveText(beforeKeyboard || '');
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Zoom Out/ }).click();
+  await expect(percentage).toHaveText(beforeKeyboard || '');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  // A mobile workspace sheet is an overlay, not a docked panel: close it before
+  // checking that the canvas controls are still reachable.
+  const mobileSheetCollapse = page.getByRole('button', { name: 'Collapse panel', exact: true });
+  if (await mobileSheetCollapse.isVisible()) await mobileSheetCollapse.click();
+  await expectControlsInCanvas();
+  await expect(page.getByRole('button', { name: 'Expand properties panel', exact: true })).toBeHidden();
+});
+
+test('command homes, palette search, and Ctrl shortcuts preserve layer and pixel behavior', async ({ page }) => {
+  const state = await installMocks(page);
+  state.mediaOperations['bg-remove'] = { available: true };
+  await openDesigner(page);
+
+  await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /Generate Image/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Workspace/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Convert Text to Outlines/ })).toBeVisible();
+  for (const removed of ['Remove Background', 'Inpaint…', 'Expand Image (AI)…', 'Auto-detect Subject', 'Replace Image…']) {
+    await expect(page.getByRole('menuitem', { name: removed, exact: true })).toHaveCount(0);
+  }
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'File', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Canvas Properties…', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Edit as Video/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Import Media/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Import Design File/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Export…/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Format ▶/ })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: /Options ▶/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'Layer', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Arrange/ }).hover();
+  await expect(page.getByRole('menuitem', { name: /Bring to Front/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Horizontal Centers/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await expect(page.getByRole('menuitemcheckbox', { name: /Snap to Guides/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /^All/ })).toContainText('Ctrl + A');
+  await expect(page.getByRole('menuitem', { name: /Select All Layers/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const selectAll = page.getByRole('menuitem', { name: /Select All Layers/ });
+  await expect(selectAll).toContainText('Alt + Ctrl + A');
+  await selectAll.click();
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Deselect Layers', exact: true }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'false');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'false');
+
+  const canvas = page.getByRole('application', { name: 'Design canvas' });
+  await canvas.press('Control+Alt+a');
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+  await canvas.press('Escape');
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'false');
+
+  await canvas.press('Control+k');
+  await page.getByPlaceholder('Type a command...').fill('Select All Layers');
+  const paletteCommand = page.getByRole('button', { name: /Select All Layers/ });
+  await expect(paletteCommand).toContainText('Alt + Ctrl + A');
+  await paletteCommand.click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByRole('menuitem', { name: 'Help', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Keyboard Shortcuts/ }).click();
+  await expect(page.getByText('Ctrl + Z', { exact: true })).toBeVisible();
+  await expect(page.getByText('Alt + Ctrl + A', { exact: true })).toBeVisible();
+  await expect(page.getByText('⌘Z', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await page.locator('[data-element-id="drop-target"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove Background', exact: true })).toBeVisible();
+});
+
+test('macOS menus and palette show Command while Meta+K still opens the palette', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      configurable: true,
+      get: () => 'MacIntel',
+    });
+  });
+  await installMocks(page);
+  await openDesigner(page);
+
+  await page.getByRole('menuitem', { name: 'File', exact: true }).click();
+  await expect(page.getByText('⌘S', { exact: true })).toBeVisible();
+  await expect(page.getByText('Ctrl + S', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('application', { name: 'Design canvas' }).press('Meta+k');
+  await page.getByPlaceholder('Type a command...').fill('Save');
+  await expect(page.getByText('⌘S', { exact: true })).toBeVisible();
+  await expect(page.getByText('Ctrl + S', { exact: true })).toHaveCount(0);
+});
+
+test('right-click layer selection and floating Crop target only the chosen image', async ({ page }) => {
+  const cropDoc = structuredClone(initialDoc);
+  Object.assign(cropDoc.outputs[0].children[1], {
+    naturalWidth: 400,
+    naturalHeight: 300,
+    crop: { x: 0, y: 0, width: 400, height: 300 },
+  });
+  const state = await installMocks(page, cropDoc);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+
+  const textPoint = await contextMenuCanvasPoint(page, 100, 60);
+  await page.mouse.click(textPoint.x, textPoint.y, { button: 'right' });
+  await page.getByTestId('designer-context-menu').getByRole('button', { name: 'Select All Layers' }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.mouse.click(textPoint.x, textPoint.y, { button: 'right' });
+  await page.getByTestId('designer-context-menu').getByRole('button', { name: 'Deselect Layers' }).click();
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveAttribute('aria-selected', 'false');
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'false');
+
+  const originalText = structuredClone(initialDoc.outputs[0].children[0]);
+  await page.locator('[data-element-id="drop-target"]').click();
+  await page.getByRole('button', { name: 'Crop', exact: true }).click();
+  await expect(page.getByTestId('crop-actions')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('16:9');
+  const savesBeforeCancel = state.saveDocs.length;
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByTestId('crop-actions')).toHaveCount(0);
+  expect(state.saveDocs).toHaveLength(savesBeforeCancel);
+
+  await page.getByRole('button', { name: 'Crop', exact: true }).click();
+  const commitRatio = page.getByRole('combobox', { name: 'Ratio', exact: true });
+  await commitRatio.selectOption('16:9');
+  await expect(commitRatio).toHaveValue('16:9');
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.getByTestId('crop-actions')).toHaveCount(0);
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(savesBeforeCancel);
+
+  const saved = state.saveDocs.at(-1) as any;
+  const cropped = saved.outputs[0].children.find((child: any) => child.id === 'drop-target');
+  expect(cropped.crop.width / cropped.crop.height).toBeCloseTo(16 / 9, 8);
+  expect(saved.outputs[0].children.find((child: any) => child.id === 'body-copy')).toMatchObject(originalText);
+});
+
+test('desktop and mobile share eight tool groups, member access, and actionable hints', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  const rail = page.getByRole('toolbar', { name: 'Tools', exact: true });
+  await expect(rail.locator('[data-tooltip-content*=" — "]')).toHaveCount(8);
+  await expect(page.getByRole('button', { name: 'Crop (C)', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Gradient (G)', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Rectangular Marquee (M)', exact: true }).hover();
+  await expect(page.locator('#tooltip')).toContainText('Drag from grey canvas space');
+  await page.getByRole('button', { name: 'Blur (R)', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Burn/ }).click();
+  await expect(page.getByRole('button', { name: 'Burn (O)', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Blur (R)', exact: true })).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await page.getByRole('button', { name: 'Show Retouch tools', exact: true }).click();
+  const mobileBurn = page.getByRole('button', { name: 'Burn O', exact: true });
+  await expect(mobileBurn).toHaveAttribute('aria-pressed', 'true');
+  await expect(mobileBurn).toHaveAttribute('data-tooltip-content', /darken pixels/);
+  await page.getByRole('button', { name: 'Show Select tools', exact: true }).click();
+  await page.getByRole('button', { name: /Quick Selection/ }).click();
+  await expect(page.getByRole('button', { name: /Quick Selection/ }).first()).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Gradient setup targets only the dragged layer with Cancel, saved Apply, and one Undo', async ({ page }) => {
+  const doc = structuredClone(initialDoc) as any;
+  doc.outputs[0].children.push({
+    id: 'gradient-shape', type: 'shape', shape: 'rect', x: 40, y: 140, width: 160, height: 100,
+    rotation: 0, opacity: 1, locked: false, hidden: false, fill: '#112233',
+  });
+  const state = await installMocks(page, doc);
+  await openDesigner(page);
+  await selectEditingLayer(page, 'body-copy');
+  await page.getByRole('application', { name: 'Design canvas' }).press('g');
+  await expect(page.getByText('Choose colors and stops, then drag across a supported layer.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Add stop', exact: true }).click();
+  await page.getByRole('button', { name: 'Colors and stops', exact: true }).click();
+
+  const drag = async () => {
+    const start = await editingCanvasPoint(page, 50, 150);
+    const end = await editingCanvasPoint(page, 180, 160);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 8 });
+    await page.mouse.up();
+  };
+  await drag();
+  await expect(page.getByTestId('gradient-actions')).toBeVisible();
+  expect(state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient).toBeUndefined();
+  const savesBeforeCancel = state.saveDocs.length;
+  await page.getByTestId('gradient-actions').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByTestId('gradient-actions')).toHaveCount(0);
+  expect(state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient).toBeUndefined();
+  expect(state.saveDocs).toHaveLength(savesBeforeCancel);
+
+  await drag();
+  await page.getByTestId('gradient-actions').getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient?.stops?.length).toBe(3);
+  expect(state.doc.outputs[0].children.find((child: any) => child.id === 'body-copy').fillGradient).toBeUndefined();
+  await page.getByRole('application', { name: 'Design canvas' }).press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(savesBeforeCancel);
+  const saved = state.saveDocs.at(-1) as any;
+  expect(saved.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient.stops).toHaveLength(3);
+  expect(saved.outputs[0].children.find((child: any) => child.id === 'body-copy').fillGradient).toBeUndefined();
+
+  await page.getByRole('button', { name: /^Undo \(/ }).click();
+  await expect.poll(() => state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient).toBeUndefined();
+  });
 
 test('desktop workspace overflow stays mouse reachable at 1280px and 1440px', async ({ page }) => {
   await installMocks(page);
@@ -2212,6 +2627,129 @@ test('AI results survive tab and collapse changes without another request', asyn
   await selectWorkspaceTab(page, 'AI');
   await expect(page.getByAltText('Paid generation result')).toBeVisible();
   expect(state.generationCalls).toBe(1);
+});
+
+test('Layers keeps labeled actions visible through long-list scrolling, grouping, multi-select, rename, and masks', async ({ page }) => {
+  const state = await installMocks(page, longLayersDoc);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  const panel = page.locator('[data-workspace-panel="layers"]');
+  const actions = panel.locator('[data-layers-actions]');
+  await expect(actions).toBeVisible();
+  for (const label of ['New', 'Group', 'Mask', 'Effects', 'Adjust', 'Clip', 'Delete']) {
+    const control = actions.getByRole('button', { name: label, exact: true });
+    await expect(control).toBeVisible();
+    await expect(control).toHaveAttribute('data-tooltip-id', 'tooltip');
+  }
+  await expect(actions.getByRole('button', { name: 'New', exact: true }))
+    .toHaveAttribute('data-tooltip-content', /Add a transparent layer/);
+  const initialActionsBox = await actions.boundingBox();
+
+  const body = panel.locator('[data-element-id="body-copy"]');
+  await body.scrollIntoViewIfNeeded();
+  await expect(body).toBeVisible();
+  await expect(actions).toBeVisible();
+  expect((await actions.boundingBox())?.y).toBe(initialActionsBox?.y);
+
+  await body.click();
+  await panel.locator('[data-element-id="drop-target"]').click({ modifiers: ['Control'] });
+  await expect(body).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('[data-element-id="drop-target"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(actions.getByRole('button', { name: 'Group', exact: true }))
+    .toHaveAttribute('data-tooltip-content', /Ctrl or Cmd \+ G/);
+  await actions.getByRole('button', { name: 'Group', exact: true }).click();
+  const firstGroup = panel.getByText('Group 1', { exact: true });
+  await expect(firstGroup).toBeVisible();
+  await expect(panel.locator('[data-layer-row][aria-selected="true"]').filter({ hasText: 'Group 1' }))
+    .toHaveClass(/border-dashed/);
+
+  await actions.getByRole('button', { name: 'Group', exact: true }).click();
+  const secondGroupRow = panel.locator('[data-layer-row][aria-selected="true"]').filter({ hasText: 'Group 2' });
+  await expect(secondGroupRow).toBeVisible();
+  await secondGroupRow.dblclick();
+  const rename = panel.locator('[data-layer-row] input');
+  await expect(rename).toBeVisible();
+  await rename.fill('Campaign group');
+  await rename.press('Enter');
+  await expect(panel.getByText('Campaign group', { exact: true })).toBeVisible();
+
+  const mask = panel.getByRole('button', { name: 'Image 1 mask', exact: true });
+  await mask.click();
+  await expect(mask).toHaveAttribute('aria-pressed', 'true');
+
+  const savesBefore = state.saveDocs.length;
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(savesBefore);
+  const savedChildren = (state.saveDocs.at(-1) as any).outputs[0].children;
+  const outer = savedChildren.find((child: any) => child.name === 'Campaign group');
+  const inner = savedChildren.find((child: any) => child.name === 'Group 1');
+  expect(outer.type).toBe('group');
+  expect(inner.parentId).toBe(outer.id);
+  expect(savedChildren.filter((child: any) => child.parentId === inner.id).map((child: any) => child.id).sort())
+    .toEqual(['body-copy', 'drop-target']);
+  expect(savedChildren.every((child: any) => !Array.isArray(child.children))).toBe(true);
+});
+
+test('Layers shows lock state and provides guarded per-row delete', async ({ page }) => {
+  await installMocks(page, longLayersDoc);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  const panel = page.locator('[data-workspace-panel="layers"]');
+  const locked = panel.locator('[data-element-id="locked-logo"]');
+  await expect(locked).toHaveAttribute('data-locked', 'true');
+  await expect(locked.getByText('Locked', { exact: true })).toBeVisible();
+  const lockedDelete = locked.getByRole('button', { name: 'Delete Locked logo', exact: true });
+  await expect(lockedDelete).toHaveAttribute('aria-disabled', 'true');
+  await lockedDelete.click({ force: true });
+  await expect(locked).toBeVisible();
+
+  await locked.getByRole('button', { name: 'Unlock layer', exact: true }).click();
+  await expect(locked).not.toHaveAttribute('data-locked', 'true');
+  await expect(lockedDelete).toHaveAttribute('aria-disabled', 'false');
+  await lockedDelete.click();
+  await expect(panel.locator('[data-element-id="locked-logo"]')).toHaveCount(0);
+
+  const removable = panel.locator('[data-element-id="long-36"]');
+  await removable.getByRole('button', { name: 'Delete Layer 36', exact: true }).click();
+  await expect(removable).toHaveCount(0);
+});
+
+test('mobile Layers keeps its actions and row controls available while the list scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMocks(page, longLayersDoc);
+  await openDesigner(page);
+  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  const layersMenuItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
+  await layersMenuItem.focus();
+  await layersMenuItem.press('Enter');
+  // MobileWorkspaceSheet renders the mobile Layers sheet as a named <section>
+  // (region), not a dialog.
+  const panel = page.getByRole('region', { name: 'Layers', exact: true });
+  const actions = panel.locator('[data-layers-actions]');
+  await expect(actions).toBeVisible();
+  const panelBox = await panel.boundingBox();
+  expect(panelBox!.x).toBeGreaterThanOrEqual(0);
+  expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(390);
+  const initialActionsBox = await actions.boundingBox();
+
+  const body = panel.locator('[data-element-id="body-copy"]');
+  await body.scrollIntoViewIfNeeded();
+  await expect(body).toBeVisible();
+  await expect(actions).toBeVisible();
+  expect((await actions.boundingBox())?.y).toBe(initialActionsBox?.y);
+  await body.click();
+  await panel.locator('[data-element-id="drop-target"]').click({ modifiers: ['Control'] });
+  await actions.getByRole('button', { name: 'Group', exact: true }).click();
+  await expect(panel.getByText('Group 1', { exact: true })).toBeVisible();
+
+  await actions.getByRole('button', { name: 'New', exact: true }).click();
+  await expect(panel.getByText('Solid Fill 1', { exact: true })).toBeVisible();
+  const removable = panel.locator('[data-element-id="long-36"]');
+  await removable.scrollIntoViewIfNeeded();
+  await expect(actions).toBeVisible();
+  await removable.getByRole('button', { name: 'Delete Layer 36', exact: true }).click();
+  await expect(removable).toHaveCount(0);
 });
 
 test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async ({ page }) => {
@@ -2802,8 +3340,8 @@ test('Pathfinder flyout stays visible and keyboard accessible after a viewport r
   await openDesigner(page);
   await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await fitContextMenuCanvas(page);
-  await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'All Layers', exact: false }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Select All Layers/ }).click();
 
   const point = await contextMenuCanvasPoint(page, 320, 320);
   await page.mouse.click(point.x, point.y, { button: 'right' });
@@ -2969,10 +3507,13 @@ test('records, edits, and reloads a custom motion path with easing and Undo', as
   await page.mouse.down();
   await page.mouse.move(moved.x, moved.y, { steps: 6 });
   await page.mouse.up();
-  // Screen-to-canvas mapping is fractional, so allow one canvas unit either way.
+  // Screen-to-canvas mapping is fractional, and browser pointer events report
+  // whole client pixels: allow one screen pixel at the fitted zoom plus one
+  // canvas unit.
+  const pointerTolerance = 1 / scale + 1;
   await expect.poll(() => Math.abs(
     state.doc.outputs[0].tracks[0].clips[0].motionPath.points[0].x - (recorded[0].x + 20)
-  )).toBeLessThanOrEqual(1);
+  )).toBeLessThanOrEqual(pointerTolerance);
 
   const latest = state.doc.outputs[0].tracks[0].clips[0].motionPath.points;
   const midpoint = point((latest[0].x + latest[1].x) / 2, (latest[0].y + latest[1].y) / 2);
@@ -3973,6 +4514,118 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
   });
 });
 
+
+test('History names Inspector edits and tracks Current and Saved entries', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await openDesigner(page);
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toContainText('History');
+  await expect(page.getByRole('button', { name: 'Versions', exact: true })).toContainText('Versions');
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Versions', exact: true })).toBeVisible();
+
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Layout', exact: true }).click();
+  const x = page.getByRole('spinbutton', { name: 'X', exact: true });
+  await x.fill('90');
+  await x.press('Tab');
+
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const history = page.getByRole('dialog', { name: 'History', exact: true });
+  const moved = history.getByRole('option', { name: /Move layer/ });
+  await expect(moved).toBeVisible();
+  await expect(moved).toContainText('Current');
+  await expect(history.getByText('Saved', { exact: true })).toBeVisible();
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(0);
+  await expect(moved).toContainText('Saved');
+
+  await history.getByRole('option', { name: /Open/ }).click();
+  const opened = history.getByRole('option', { name: /Open/ });
+  await expect(opened).toContainText('Current');
+  await expect(moved).toContainText('Saved');
+
+  await history.getByRole('button', { name: 'Close', exact: true }).click();
+  await selectBodyCopy(page);
+  await page.getByRole('button', { name: '#111111', exact: true }).click();
+  const hex = page.getByRole('textbox', { name: 'Hex color', exact: true });
+  await hex.fill('#ff0000');
+  await hex.press('Enter');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const updatedHistory = page.getByRole('dialog', { name: 'History', exact: true });
+  await expect(updatedHistory.getByRole('option', { name: /Change fill color/ })).toBeVisible();
+  const darkBackground = await updatedHistory.evaluate((element) => getComputedStyle(element).backgroundColor);
+  await page.evaluate(() => {
+    document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
+    document.body.classList.add('light');
+  });
+  await expect.poll(() => updatedHistory.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(darkBackground);
+});
+
+test('VersionsPanel saves a first version, reports errors, and restores with one saved undo entry', async ({ page }) => {
+  // History/Versions sit inside maxMedia:hidden (max-width: 1400px); use a
+  // desktop width where the top-bar control is visible.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
+  await page.goto('/media/designer');
+  await page.getByRole('button', { name: /New Photo Image design/ }).click();
+  await page.getByRole('button', { name: 'Custom size…', exact: true }).click();
+  await page.getByPlaceholder('W', { exact: true }).fill('400');
+  await page.getByPlaceholder('H', { exact: true }).fill('400');
+  await page.getByRole('button', { name: 'Create design', exact: true }).click();
+  await expect(page.locator('.konva-stage').first()).toBeVisible({ timeout: 60_000 });
+
+  await page.getByRole('button', { name: 'Versions', exact: true }).click();
+  const versionsPanel = page.getByRole('dialog', { name: 'Versions', exact: true });
+  await expect(versionsPanel.getByText('No versions yet. Save a version to keep a named snapshot.')).toBeVisible();
+  await versionsPanel.getByRole('button', { name: 'Save version', exact: true }).click();
+  const saveDialog = page.getByRole('dialog', { name: 'Save version', exact: true });
+  await saveDialog.getByRole('textbox', { name: 'Version name (optional)' }).fill('Milestone 1');
+
+  state.failNextVersionCreate = true;
+  await saveDialog.getByRole('button', { name: 'Save version', exact: true }).click();
+  await expect(page.getByText('Failed to save version', { exact: true })).toBeVisible();
+  await expect(saveDialog).toBeVisible();
+  expect(state.versions).toHaveLength(0);
+
+  await saveDialog.getByRole('button', { name: 'Save version', exact: true }).click();
+  await expect(versionsPanel.getByText('Milestone 1', { exact: true })).toBeVisible();
+  await expect(saveDialog).toHaveCount(0);
+  expect(state.designCreates).toBe(1);
+  expect(state.versionCreates).toEqual([{ name: 'Milestone 1' }]);
+
+  await versionsPanel.getByRole('button', { name: 'Close', exact: true }).click();
+  const stage = page.locator('.konva-stage').first();
+  await stage.click({ button: 'right', position: { x: 60, y: 150 } });
+  await page.getByRole('button', { name: 'Add Shape', exact: true }).click();
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(0);
+  expect(state.doc.outputs[0].children.filter((child: any) => child.type === 'shape')).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Versions', exact: true }).click();
+  const milestone = versionsPanel.getByRole('listitem').filter({ hasText: 'Milestone 1' });
+  await milestone.getByRole('button', { name: 'Restore', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Restore this version?', exact: true });
+  await confirmation.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(page.getByText('Version restored', { exact: true })).toBeVisible();
+  await expect.poll(() => state.doc.outputs[0].children.filter((child: any) => child.type === 'shape').length).toBe(0);
+  expect(state.restoreCalls).toEqual(['version-1']);
+  expect(state.versions.some((version) => version.auto)).toBe(true);
+
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const history = page.getByRole('dialog', { name: 'History', exact: true });
+  const restored = history.getByRole('option', { name: /Restore version/ });
+  await expect(restored).toBeVisible();
+  await expect(restored).toContainText('Current');
+  await expect(restored).toContainText('Saved');
+
+  await page.getByRole('button', { name: /^Undo \(/ }).click();
+  await expect(restored).toContainText('Saved');
+  await expect(restored).not.toContainText('Current');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Unsaved changes');
+  await page.getByRole('button', { name: /^Redo \(/ }).click();
+  await expect(restored).toContainText('Current');
+  await expect(restored).toContainText('Saved');
+});
 
 test('floating selection Delete remains clickable beside the docked workspace', async ({ page }) => {
   await installMocks(page);

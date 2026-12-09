@@ -19,7 +19,9 @@ import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.pr
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { usePostActions } from './helpers';
 import { CalendarItem } from './card';
+import { clusterCalendarCards, groupCalendarPosts } from './model';
 import { Button } from '@postmill-ai/react/form/button';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { isInHourRange } from './hour-date';
 
 const startOfHourInstant = (date: dayjs.Dayjs) =>
@@ -77,12 +79,17 @@ const CalendarColumn: FC<{
   randomHour?: boolean;
 }> = memo((props) => {
   const t = useT();
+  const permissions = usePermissions();
+  const canCreatePosts = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdatePosts = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canCreateChannels = !permissions.isResolved || permissions.hasPermission('channels', 'create');
 
   const { getDate, getEndDate, randomHour } = props;
-  const [now, setNow] = useState(() => newDayjs());
   const user = useUser();
   const {
     integrations,
+    platformNames,
+    campaigns,
     posts,
     undatedPosts,
     changeDate,
@@ -92,15 +99,18 @@ const CalendarColumn: FC<{
     sets,
     signature,
     loading,
+    timezone,
+    activeBrandId,
   } = useCalendar();
+  const [now, setNow] = useState(() => newDayjs(undefined, timezone));
   const modal = useModals();
   const toaster = useToaster();
   const fetch = useFetch();
 
-  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
+  const { editPost, editTags, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
   const postList = useMemo(() => {
     return posts.filter((post) => {
-      const pList = newDayjs(post.publishDate);
+      const pList = newDayjs(post.publishDate, timezone);
       const check =
         display === 'day'
           ? pList.format('YYYY-MM-DD HH:mm') ===
@@ -113,7 +123,7 @@ const CalendarColumn: FC<{
           : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
       return check;
     });
-  }, [posts, display, getDate, getEndDate]);
+  }, [posts, display, getDate, getEndDate, timezone]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
     setShowAll(true);
@@ -121,12 +131,14 @@ const CalendarColumn: FC<{
   const showLessFunc = useCallback(() => {
     setShowAll(false);
   }, []);
+  const cards = useMemo(() => groupCalendarPosts(postList), [postList]);
   const list = useMemo(() => {
     if (showAll) {
-      return postList;
+      return cards;
     }
-    return postList.slice(0, 3);
-  }, [postList, showAll]);
+    return cards.slice(0, 3);
+  }, [cards, showAll]);
+  const rows = useMemo(() => clusterCalendarCards(list), [list]);
 
   const isBeforeNow = useMemo(
     // dayjs's zoned startOf/isBefore re-read the runtime zone's fields, so on a
@@ -141,8 +153,8 @@ const CalendarColumn: FC<{
       if (isBeforeNow) {
         return;
       }
-      setNow(newDayjs());
-    }, [isBeforeNow]),
+      setNow(newDayjs(undefined, timezone));
+    }, [isBeforeNow, timezone]),
     random(120000, 150000)
   );
 
@@ -155,18 +167,30 @@ const CalendarColumn: FC<{
   const [{ canDrop }, drop] = useDrop(() => ({
     accept: 'post',
     drop: async (item: any) => {
-      if (isBeforeNow) return;
+      if (isBeforeNow || !canUpdatePosts) return;
 
       const post =
         posts.find((p) => p.id === item.id) ||
         undatedPosts.find((p) => p.id === item.id);
+      const draggedStates =
+        item.group && Array.isArray(item.states) ? item.states : post ? [post] : [];
+      const needsScheduleDecision = draggedStates.some(
+        (candidate: any) =>
+          candidate.state === 'PUBLISHED' ||
+          (candidate.state === 'QUEUE' &&
+            newDayjs(undefined, timezone).isAfter(
+              newDayjs(candidate.publishDate, timezone)
+            ))
+      );
 
 
       // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
       // dragged post's original time-of-day instead of snapping to end-of-day.
       let targetDate = getDate;
       if (display === 'month' && post) {
-        const orig = post.publishDate ? newDayjs(post.publishDate) : null;
+        const orig = post.publishDate
+          ? newDayjs(post.publishDate, timezone)
+          : null;
         targetDate = orig
           ? getDate.startOf('day').hour(orig.hour()).minute(orig.minute())
           : getDate.startOf('day').hour(9).minute(0);
@@ -174,12 +198,8 @@ const CalendarColumn: FC<{
 
       let action: 'schedule' | 'update' = 'schedule';
 
-      if (
-        post &&
-        (post.state === 'PUBLISHED' ||
-          (post.state === 'QUEUE' && newDayjs().isAfter(newDayjs(post.publishDate))))
-      ) {
-        const isPublished = post.state === 'PUBLISHED';
+      if (needsScheduleDecision) {
+        const isPublished = !item.group && post?.state === 'PUBLISHED';
         const whatToDo = await new Promise<
           'schedule' | 'update' | 'duplicate' | 'cancel'
         >((resolve) => {
@@ -248,11 +268,14 @@ const CalendarColumn: FC<{
         action = whatToDo;
       }
 
-      if (!item.interval) {
+      if (!item.interval && !item.group) {
         changeDate(item.id, targetDate);
       }
       try {
-        const res = await fetch(`/posts/${item.id}/date`, {
+        const endpoint = item.group
+          ? `/posts/group/${encodeURIComponent(item.group)}/date`
+          : `/posts/${item.id}/date`;
+        const res = await fetch(endpoint, {
           method: 'PUT',
           body: JSON.stringify({
             date: targetDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
@@ -286,7 +309,7 @@ const CalendarColumn: FC<{
             'success'
           );
         }
-        if (item.interval || action === 'schedule') {
+        if (item.group || item.interval || action === 'schedule') {
           reloadCalendarView();
         }
       } catch {
@@ -301,12 +324,13 @@ const CalendarColumn: FC<{
       }
     },
     collect: (monitor) => ({
-      canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
+      canDrop: isBeforeNow || !canUpdatePosts ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, undatedPosts, isBeforeNow, changeDate, clearDateOverride, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
+  }), [posts, undatedPosts, isBeforeNow, canUpdatePosts, changeDate, clearDateOverride, getDate, display, fetch, modal, toaster, t, reloadCalendarView, timezone, editPost]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {
+    if (!canCreatePosts) return;
     const set: any = !sets.length
       ? undefined
       : await new Promise((resolve) => {
@@ -339,12 +363,14 @@ const CalendarColumn: FC<{
       randomHour
         ? getDate.hour(Math.floor(Math.random() * 24))
         : getDate.format('YYYY-MM-DDTHH:mm:ss') ===
-          newDayjs().startOf('hour').format('YYYY-MM-DDTHH:mm:ss')
-        ? newDayjs().add(10, 'minute')
+          newDayjs(undefined, timezone).startOf('hour').format('YYYY-MM-DDTHH:mm:ss')
+        ? newDayjs(undefined, timezone).add(10, 'minute')
         : getDate;
 
     const params = new URLSearchParams();
-    params.set('date', date.format('YYYY-MM-DDTHH:mm:ss'));
+    params.set('date', date.utc().toISOString());
+    params.set('timezone', timezone);
+    if (activeBrandId) params.set('brandId', activeBrandId);
 
     if (set?.content) {
       try {
@@ -365,7 +391,7 @@ const CalendarColumn: FC<{
     }
 
     router.push(`/posts/post?${params.toString()}`);
-  }, [getDate, sets, signature, router, modal, randomHour, t]);
+  }, [getDate, sets, signature, router, modal, randomHour, t, timezone, activeBrandId, canCreatePosts]);
 
   const addProvider = useAddProvider();
   const newPostTime = getDate.format('LT');
@@ -405,45 +431,59 @@ const CalendarColumn: FC<{
               <div className="h-full w-full bg-newSettings rounded-[10px]" />
             </div>
           )}
-          {list.map((post) => (
+          {rows.map((row) => (
             <div
-              key={post.id}
-              className={clsx(
-                'text-textColor p-[2.5px] relative flex flex-col justify-center items-center'
-              )}
+              key={row[0].minute}
+              className="flex items-stretch text-textColor p-[2.5px] relative"
             >
-              <div className="relative w-full flex flex-col items-center p-[2.5px]">
-                <CalendarItem
-                  display={display as 'day' | 'week' | 'month'}
-                  isBeforeNow={isBeforeNow}
-                  date={getDate}
-                  state={post.state}
-                  statistics={openStatistics(post.id)}
-                  missingRelease={openMissingRelease(post.id)}
-                  editPost={editPost(post, false)}
-                  duplicatePost={editPost(post, true)}
-                  copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                  openPostDetail={openPostDetail(post)}
-                  changeColor={changeColor(post)}
-                  post={post}
-                  integrations={integrations}
-                  deletePost={deletePost(post)}
-                  retryPost={() => retryPost(post.id)}
-                  reconnectChannel={() => reconnectChannel(post.integration)}
-                />
-              </div>
+              {row.map((card) => (
+                <div
+                  key={card.key}
+                  className="relative min-w-0 flex-1 flex flex-col p-[2.5px]"
+                >
+                  <CalendarItem
+                    display={display as 'day' | 'week' | 'month'}
+                    isBeforeNow={isBeforeNow}
+                    date={getDate}
+                    state={card.status === 'FAILED' ? 'ERROR' : card.post.state}
+                    statistics={openStatistics(card.post.id)}
+                    missingRelease={openMissingRelease(card.post.id)}
+                    editPost={editPost(card.post, false)}
+                    editTags={editTags(card.post)}
+                    duplicatePost={editPost(card.post, true)}
+                    copyDebugJson={
+                      user?.isSuperAdmin ? copyDebugJson(card.post) : undefined
+                    }
+                    openPostDetail={openPostDetail(card.post)}
+                    changeColor={changeColor(card.post)}
+                    post={card.post}
+                    card={card}
+                    campaignName={
+                      campaigns.find(
+                        (campaign) => campaign.id === card.post.campaignId
+                      )?.name
+                    }
+                    platformNames={platformNames}
+                    integrations={integrations}
+                    deletePost={deletePost(card.post)}
+                    deletePostFromPlatforms={deletePostFromPlatforms(card.post)}
+                    retryPost={() => retryPost(card.post.id)}
+                    reconnectChannel={() => reconnectChannel(card.post.integration)}
+                  />
+                </div>
+              ))}
             </div>
           ))}
-          {!showAll && postList.length > 3 && (
+          {!showAll && cards.length > 3 && (
             <button
               type="button"
               className="w-full text-center hover:underline py-[5px] text-textColor m-0 p-0 border-0 bg-transparent"
               onClick={showAllFunc}
             >
-              {t('show_more', '+ Show more')} ({postList.length - 3})
+              {t('show_more', '+ Show more')} ({cards.length - 3})
             </button>
           )}
-          {showAll && postList.length > 3 && (
+          {showAll && cards.length > 3 && (
             <button
               type="button"
               className="w-full text-center hover:underline py-[5px] m-0 p-0 border-0 bg-transparent"
@@ -453,7 +493,7 @@ const CalendarColumn: FC<{
             </button>
           )}
         </div>
-        {!isBeforeNow && (
+        {!isBeforeNow && (integrations.length ? canCreatePosts : canCreateChannels) && (
           <button
             type="button"
             aria-label={
