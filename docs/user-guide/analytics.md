@@ -21,7 +21,7 @@ For the underlying API endpoints, see [Analytics API](../developer-docs/analytic
 The analytics page has seven tabs, accessible from the tab bar at the top: **Overview**,
 **Channels**, **Posts**, **Insights**, **Links**, **Watchlist**, and **Usage**. (Older
 `?tab=best-time` and `?tab=recommendations` deep links still work — they now resolve to the Insights
-tab, scrolled to the matching section.)
+tab with the matching section selected.)
 
 On a phone the first three tabs stay on screen and the rest move into the **⋮** menu at the end of
 the bar, so nothing is cut off. Whichever tab you are on is always one of the ones shown.
@@ -66,8 +66,10 @@ A sortable, filterable table of individual posts:
 
 ### 4. Insights
 
-The Insights tab merges the former Best time and Recommendations tabs with a new Alerts section into
-one place. It has three sections:
+The Insights tab contains five sub-tabs: **Best time**, **Recommendations**, **What works**,
+**Alerts**, and **Channel health**. Selecting one updates `?section=` in the URL so reloads and
+shared links reopen the same view. Without an explicit section, Insights opens the first view that
+has data, falling back to Best time when all five are empty.
 
 **Best time** — a day-by-hour heatmap showing when your audience engages most:
 
@@ -91,8 +93,14 @@ Use this data to schedule posts during peak engagement windows.
 Each card includes a deep link to the relevant view (e.g., clicking "Comment Backlog" opens the
 comments inbox filtered to that channel).
 
+**What works** — ranked content-attribute findings that compare post types, timing, and other
+patterns with your organization's average engagement. Each finding links back to the related posts.
+
 **Alerts** — the list of detected anomalies (spikes and drops) with the ability to dismiss each one.
 See [Anomaly alerts](#anomaly-alerts).
+
+**Channel health** — snapshot freshness and analytics coverage for each connected channel, including
+channels whose providers do not support analytics.
 
 ### 5. Links
 

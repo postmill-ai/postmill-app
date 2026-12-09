@@ -47,10 +47,12 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
 }) => {
   const t = useT();
   const updateElements = store((s: any) => s.updateElements);
+  const updateElementsSilent = store((s: any) => s.updateElementsSilent);
   const brandColors = useBrandColors();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
 
-  const set = (u: Partial<DesignerElement>) => updateElements(ids, u);
+  const set = (u: Partial<DesignerElement>, commit = true) =>
+    commit ? updateElements(ids, u) : updateElementsSilent(ids, u);
   /** Stroke options merge — writing the whole object would drop the other keys. */
   const setStroke = (u: Partial<NonNullable<DesignerElement['strokeStyle']>>) =>
     set({ strokeStyle: { ...(element.strokeStyle || {}), ...u } });
@@ -73,6 +75,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
         <FillSection
           element={element}
           set={set}
+          onCommit={() => store.getState().pushHistory()}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
