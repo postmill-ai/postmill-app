@@ -2832,7 +2832,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2841,7 +2841,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -2961,6 +2961,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
 
     await page.getByRole('button', { name: 'Image to Image', exact: true }).click();
     const prompt = page.getByRole('textbox', { name: 'Image to Image', exact: true });
@@ -2976,7 +2977,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.src).toBe(REPLACEMENT_IMAGE_URL);
 
     await page.getByRole('button', { name: 'Upscale', exact: true }).click();
-    await page.getByLabel('Upscale', { exact: true }).selectOption('4');
+    await page.getByRole('combobox', { name: 'Upscale', exact: true }).selectOption('4');
     await page.getByRole('button', { name: 'Generate', exact: true }).click();
     await expect.poll(() => mocks.directImagePosts.length).toBe(2);
     expect(mocks.directImagePosts[1]).toEqual({
@@ -4135,8 +4136,10 @@ test.describe('Designer non-destructive cutout refinement', () => {
 
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 50)).toEqual([0, 0, 0, 255]);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 125)).toEqual([255, 0, 0, 255]);
+    // The cutout's red row ends at document y≈175; sample far enough below the
+    // antialiased boundary that a sub-pixel layout shift cannot pick up red.
     await expect.poll(async () => {
-      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 175);
+      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 190);
       return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 2 && rgba[3] === 255;
     }).toBe(true);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 250)).toEqual([0, 0, 0, 255]);

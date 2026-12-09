@@ -52,6 +52,10 @@ export class PinterestProvider
     return process.env.PINTEREST_API_BASE || 'https://api.pinterest.com';
   }
 
+  private accountName(businessName: string | undefined, username: string) {
+    return businessName?.trim() || username;
+  }
+
   override setupDescriptor: ChannelSetupDescriptor = {
     authType: 'oauth2',
     credentialFields: [
@@ -187,7 +191,7 @@ export class PinterestProvider
       })
     ).json();
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity lookups always stay on production: OAuth issues production
       // tokens, and the sandbox rejects them. PINTEREST_API_BASE moves only
       // the data plane (boards/media/pins/analytics).
@@ -201,7 +205,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refreshToken,
       expiresIn: expires_in,
@@ -252,7 +256,7 @@ export class PinterestProvider
 
     this.checkScopes(this.scopes, scope);
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity on production — see refreshToken above.
       await this.fetch('https://api.pinterest.com/v5/user_account', {
         method: 'GET',
@@ -264,7 +268,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refresh_token,
       expiresIn: expires_in,

@@ -14,6 +14,11 @@ import type { InsertDesignerMedia } from './use-designer-media-insertion';
 
 export type WorkspaceTab = 'inspector' | 'layers' | 'elements' | 'brand' | 'ai';
 
+// Width of the docked desktop workspace panel. DesignerCanvas subtracts this
+// from the available canvas width while the panel is open, so the two must
+// stay in sync (the panel's w-[320px] class below).
+export const DOCKED_WORKSPACE_WIDTH = 320;
+
 export interface DesktopWorkspacePreference {
   activeTab: WorkspaceTab;
   collapsed: boolean;
@@ -116,12 +121,13 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
   }[activeTab];
 
   return (
+    // Keep w-[320px] in sync with DOCKED_WORKSPACE_WIDTH — the canvas subtracts it.
     <div
       role="region"
       aria-label={title}
       data-workspace-panel={activeTab}
       hidden={collapsed}
-      className={`absolute end-0 top-0 bottom-0 w-[320px] z-20 flex-col border-s border-studioBorder bg-newBgColorInner shadow-xl ${collapsed ? 'hidden' : 'flex'}`}
+      className={`relative w-[320px] shrink-0 self-stretch z-20 flex-col border-s border-studioBorder bg-newBgColorInner shadow-xl ${collapsed ? 'hidden' : 'flex'}`}
     >
       <div className="flex items-center border-b border-studioBorder shrink-0">
         <OverflowTabs

@@ -43,7 +43,7 @@ export default function CreatePostPage() {
   const channelParam = searchParams.get('channel');
   const contentParam = searchParams.get('content');
 
-  const date = dateParam ? newDayjs(dateParam) : newDayjs();
+  const date = dateParam ? newDayjs(dateParam) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
   const onlyValues = contentParam
     ? [{ content: decodeURIComponent(contentParam), id: 'new' }]
