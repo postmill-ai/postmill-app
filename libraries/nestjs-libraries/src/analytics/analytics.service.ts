@@ -23,6 +23,7 @@ import {
   buildSeries,
   buildSparkline,
   computePercentageChange,
+  computeStockGrowth,
   getMetricDef,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
@@ -39,6 +40,7 @@ import { getRetentionDays } from './analytics-aggregation';
 import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
+import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
 
@@ -218,6 +220,34 @@ export class AnalyticsService {
     return this.overviewService.getOverview(org, from, to, integrations, compare, opts);
   }
 
+  async getFollowerGrowth(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    if (integrationIds.length === 0) return 0;
+    const [snapshots, baselineRows] = await Promise.all([
+      this.analyticsRepository.getSnapshotsByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+        to,
+      ),
+      this.analyticsRepository.getLatestSnapshotsBeforeByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+      ),
+    ]);
+    const baselines = new Map(
+      baselineRows.map((row) => [row.integrationId, row.value]),
+    );
+    return computeStockGrowth(snapshots, baselines, integrationIds);
+  }
+
   async getChannel(
     org: Organization,
     integrationId: string,
@@ -237,7 +267,7 @@ export class AnalyticsService {
     dir?: string,
     page?: number,
     limit?: number,
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; timezone?: string } = {}
   ) {
     return this.overviewService.getPosts(
       org, from, to, integrationIds, sort, dir, page, limit, opts
@@ -259,6 +289,54 @@ export class AnalyticsService {
     compare: boolean,
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsMetricDetailResponse> {
+    if (isMetricGroup(metric)) {
+      const overview = await this.overviewService.getOverview(
+        org, from, to, integrationIds, compare, opts
+      );
+      const group = overview.groups?.find((item) => item.metric === metric);
+      if (!group) throw new NotFoundException(`Unknown metric group: ${metric}`);
+      const totalValue = group.byChannel.reduce((sum, channel) => sum + channel.value, 0) || 1;
+      const changes = group.byChannel.map((channel) => ({
+        integrationId: channel.integrationId,
+        name: channel.name,
+        identifier: channel.identifier,
+        providerName: this.integrationManager.getSocialProviderName(channel.identifier),
+        picture: channel.picture,
+        value: channel.value,
+        previousValue: channel.previousValue || 0,
+        percentageChange: channel.percentageChange,
+      }));
+      return {
+        metric: group.metric,
+        label: group.label,
+        format: group.format,
+        total: group.total,
+        previousTotal: group.previousTotal,
+        percentageChange: group.percentageChange,
+        series: group.series,
+        byChannel: group.byChannel.map((channel) => ({
+          integrationId: channel.integrationId,
+          name: channel.name,
+          identifier: channel.identifier,
+          providerName: this.integrationManager.getSocialProviderName(channel.identifier),
+          picture: channel.picture,
+          value: channel.value,
+          percentageChange: channel.percentageChange,
+          share: Math.round((channel.value / totalValue) * 10000) / 100,
+        })),
+        topPosts: [],
+        movers: {
+          up: changes
+            .filter((channel) => (channel.percentageChange || 0) > 0)
+            .sort((a, b) => (b.percentageChange || 0) - (a.percentageChange || 0))
+            .slice(0, 3),
+          down: changes
+            .filter((channel) => (channel.percentageChange || 0) < 0)
+            .sort((a, b) => (a.percentageChange || 0) - (b.percentageChange || 0))
+            .slice(0, 3),
+        },
+      };
+    }
     return this.detailService.getMetricDetail(
       org, metric, from, to, integrationIds, compare, opts
     );
@@ -271,6 +349,28 @@ export class AnalyticsService {
     integrationIds: string[],
     opts: { campaignIds?: string[] } = {}
   ) {
+    if (isMetricGroup(metric)) {
+      const from = dayjs(date).format('YYYY-MM-DD');
+      const overview = await this.overviewService.getOverview(
+        org, from, from, integrationIds, false, opts
+      );
+      const group = overview.groups?.find((item) => item.metric === metric);
+      if (!group) throw new NotFoundException(`Unknown metric group: ${metric}`);
+      return {
+        date,
+        metric,
+        label: group.label,
+        value: group.series.find((point) => point.date === date)?.value || 0,
+        byChannel: group.byChannel.map((channel) => ({
+          integrationId: channel.integrationId,
+          name: channel.name,
+          identifier: channel.identifier,
+          picture: channel.picture,
+          value: channel.series.find((point) => point.date === date)?.value || 0,
+        })),
+        posts: [],
+      };
+    }
     return this.detailService.getDayDetail(org, date, metric, integrationIds, opts);
   }
 
@@ -315,8 +415,8 @@ export class AnalyticsService {
     return this.insightsService.getBestTimeAnalyticsContext(orgId);
   }
 
-  async getRecommendations(org: Organization) {
-    return this.insightsService.getRecommendations(org);
+  async getRecommendations(org: Organization, tz?: string) {
+    return this.insightsService.getRecommendations(org, tz);
   }
 
   async getBestTimeData(orgId: string, integrationIds?: string[], tz?: string) {
@@ -852,6 +952,14 @@ export class AnalyticsService {
         canNotify: boolean;
         integrationName: string;
         topPostTitle?: string;
+        rule?: {
+          comparator: string;
+          threshold: number;
+          direction: string;
+          value: number;
+          baseline: number;
+          deviation: number;
+        };
       };
       const pending: Pending[] = [];
 
@@ -1053,6 +1161,14 @@ export class AnalyticsService {
             if (!evaluated) continue;
 
             firedRuleIds.add(rule.id);
+            const notificationRule = {
+              comparator: rule.comparator,
+              threshold: rule.threshold,
+              direction: rule.direction,
+              value: evaluated.value,
+              baseline: evaluated.baseline,
+              deviation: evaluated.deviation,
+            };
 
             // R4.3: a detector row may already be pending for the SAME
             // @@unique([integrationId, metric, date]) key. Pushing a second row
@@ -1069,6 +1185,7 @@ export class AnalyticsService {
             if (existing) {
               existing.row.ruleId = rule.id;
               existing.canNotify = true;
+              existing.rule = notificationRule;
               continue;
             }
 
@@ -1088,6 +1205,7 @@ export class AnalyticsService {
               canNotify: true,
               integrationName:
                 intById.get(g.integrationId)?.name || 'a channel',
+              rule: notificationRule,
             });
           }
         }
@@ -1169,6 +1287,7 @@ export class AnalyticsService {
             deviation: p.row.deviation,
             integrationId: p.row.integrationId,
             topPostTitle: p.topPostTitle,
+            rule: p.rule,
           });
         } catch (err) {
           this.logger.warn('notifyAnalyticsAnomaly failed', {

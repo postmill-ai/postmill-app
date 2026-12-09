@@ -144,6 +144,37 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
   });
 });
 
+describe('LayoutContext afterRequest — payment required', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockResolvedValue(false);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('leaves the original response body readable after dismissing the payment prompt', async () => {
+    const body = { message: 'Your plan has reached its brand kit limit.' };
+    const response = new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      body.message,
+      'Move to billing',
+      'Payment Required'
+    );
+    await expect(response.json()).resolves.toEqual(body);
+  });
+});
+
 describe('LayoutContext afterRequest — no workspace', () => {
   beforeEach(() => {
     render(

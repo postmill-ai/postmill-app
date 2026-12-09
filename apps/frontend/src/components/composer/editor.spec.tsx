@@ -8,16 +8,50 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorWrapper } from './editor';
+import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
+
+const { deleteDialogMock } = vi.hoisted(() => ({
+  deleteDialogMock: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
+  deleteDialog: deleteDialogMock,
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () =>
-    (key: string, fallback?: string, params?: Record<string, string | number>) =>
-      Object.entries(params || {}).reduce(
-        (text, [name, value]) =>
-          text.replaceAll(`{{${name}}}`, String(value)),
-        fallback || key
-      ),
+    (
+      key: string,
+      fallback?: string,
+      params?: {
+        text?: string;
+        interpolation?: { escapeValue?: boolean };
+        [name: string]: unknown;
+      }
+    ) => {
+      let text = fallback || key;
+      const escape = params?.interpolation?.escapeValue !== false;
+      for (const [name, value] of Object.entries(params || {})) {
+        if (name === 'interpolation') continue;
+        let replacement = String(value);
+        if (name === 'text' && escape) {
+          replacement = replacement.replace(
+            /[&<>"']/g,
+            (char) =>
+              ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;',
+              })[char]!
+          );
+        }
+        text = text.replaceAll(`{{${name}}}`, replacement);
+      }
+      return text;
+    },
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),
@@ -123,5 +157,209 @@ describe('EditorWrapper inherited channel content', () => {
     expect(
       screen.queryByRole('button', { name: 'Customize for Dribbble' })
     ).toBeNull();
+  });
+});
+
+const channel = {
+  id: 'channel-1',
+  identifier: 'facebook',
+  name: 'Test channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
+const values = [
+  { id: 'main', content: '<p>Main post</p>', delay: 0, media: [] },
+  {
+    id: 'follow-up',
+    content: '<p>Follow-up text</p>',
+    delay: 0,
+    media: [],
+  },
+  { id: 'other', content: '<p>Other row</p>', delay: 0, media: [] },
+];
+
+const currentValues = () => {
+  const state = useLaunchStore.getState();
+  return state.current === 'global'
+    ? state.global
+    : state.internal[0].integrationValue;
+};
+
+const renderEditor = (
+  postComment: PostComment,
+  followUpContent = '<p>Follow-up text</p>'
+) => {
+  const state = useLaunchStore.getState();
+  const nextValues = values.map((item, index) =>
+    index === 1 ? { ...item, content: followUpContent } : item
+  );
+  state.reset();
+  useLaunchStore.setState({
+    comments: true,
+    current: postComment === PostComment.ALL ? 'global' : channel.id,
+    editor: 'normal',
+    global: postComment === PostComment.ALL ? nextValues : [],
+    integrations: [channel],
+    internal:
+      postComment === PostComment.ALL
+        ? []
+        : [{ integration: channel, integrationValue: nextValues }],
+    loaded: true,
+    postComment,
+    selectedIntegrations: [{ integration: channel, settings: {} }],
+  });
+
+  return render(<EditorWrapper totalPosts={nextValues.length} value="" />);
+};
+
+const followUpTrash = (tooltip: string) => {
+  const icon = document.querySelector(`[data-tooltip-content="${tooltip}"]`);
+  expect(icon).not.toBeNull();
+  return icon!;
+};
+
+describe('EditorWrapper follow-up deletion', () => {
+  beforeEach(() => {
+    deleteDialogMock.mockReset();
+    deleteDialogMock.mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it.each([
+    {
+      postComment: PostComment.COMMENT,
+      title: 'Delete this comment?',
+      action: 'Delete comment',
+    },
+    {
+      postComment: PostComment.POST,
+      title: 'Delete this post from the thread?',
+      action: 'Delete post from thread',
+    },
+    {
+      postComment: PostComment.ALL,
+      title: 'Delete this comment or post?',
+      action: 'Delete comment or post',
+    },
+  ])(
+    'uses $title for the selected follow-up and cancellation preserves every row',
+    async ({ postComment, title, action }) => {
+      renderEditor(postComment);
+
+      fireEvent.click(followUpTrash(action));
+
+      await waitFor(() => {
+        expect(deleteDialogMock).toHaveBeenCalledWith(
+          '"Follow-up text"\n\nThe main post stays.',
+          action,
+          title,
+          'Cancel',
+        );
+      });
+      expect(currentValues().map((item) => item.content)).toEqual(
+        values.map((item) => item.content),
+      );
+    },
+  );
+
+  it('renders apostrophes and ampersands without HTML entities', async () => {
+    renderEditor(
+      PostComment.COMMENT,
+      "<p>Don't miss it & more</p>"
+    );
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        '"Don\'t miss it & more"\n\nThe main post stays.',
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
+  it('omits the quote for an empty follow-up', async () => {
+    renderEditor(PostComment.COMMENT, '<p>   </p>');
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        'The main post stays.',
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
+  it('truncates long follow-up quotes with an ellipsis', async () => {
+    renderEditor(PostComment.COMMENT, `<p>${'a'.repeat(200)}</p>`);
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        `"${'a'.repeat(160)}…"\n\nThe main post stays.`,
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
+  it('keeps an emoji whole when truncating a long follow-up quote', async () => {
+    renderEditor(
+      PostComment.COMMENT,
+      `<p>${'a'.repeat(159)}😀 more text</p>`
+    );
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        `"${'a'.repeat(159)}😀…"\n\nThe main post stays.`,
+        'Delete comment',
+        'Delete this comment?',
+        'Cancel'
+      );
+    });
+  });
+
+  it('keeps the existing main-post dialog and tooltip', async () => {
+    renderEditor(PostComment.COMMENT);
+
+    fireEvent.click(followUpTrash('Delete Post'));
+
+    await waitFor(() => {
+      expect(deleteDialogMock).toHaveBeenCalledWith(
+        'Are you sure you want to delete this post?',
+        'Yes, delete it!',
+        undefined,
+        undefined,
+      );
+    });
+    expect(currentValues()).toHaveLength(3);
+  });
+
+  it('confirms deletion of only the selected follow-up', async () => {
+    deleteDialogMock.mockResolvedValue(true);
+    renderEditor(PostComment.COMMENT);
+
+    fireEvent.click(followUpTrash('Delete comment'));
+
+    await waitFor(() => {
+      expect(currentValues().map((item) => item.content)).toEqual([
+        '<p>Main post</p>',
+        '<p>Other row</p>',
+      ]);
+    });
   });
 });
