@@ -36,12 +36,28 @@ export type SocialFetchPorts = {
 
 let _ports: SocialFetchPorts | null = null;
 
+type ImageDimensions = { width: number; height: number };
+
+const IMAGE_DIMENSIONS_TTL_MS = 5 * 60 * 1000;
+const IMAGE_DIMENSIONS_CACHE_SIZE = 100;
+const imageDimensionsCache = new Map<
+  string,
+  { value: ImageDimensions; expiresAt: number }
+>();
+const imageDimensionsPending = new Map<string, Promise<ImageDimensions>>();
+
+function clearImageDimensionsCache(): void {
+  imageDimensionsCache.clear();
+  imageDimensionsPending.clear();
+}
+
 /**
  * Inject the security/runtime primitives used by SocialAbstract.fetch. Called
  * once at bootstrap from a `@postmill-ai/nestjs-libraries` module so the VPN als and
  * inngest error classes remain single-instance. Idempotent.
  */
 export function setSocialFetchPorts(p: SocialFetchPorts): void {
+  clearImageDimensionsCache();
   _ports = p;
 }
 
@@ -202,20 +218,51 @@ export abstract class SocialAbstract {
     return true;
   }
 
-  /** Reads the pixel dimensions of an image via sharp (works for http or local paths). */
+  /** Reads pixel dimensions, with bounded caching and in-flight deduplication by resolved path. */
   protected async getImageDimensions(
     path: string
-  ): Promise<{ width: number; height: number }> {
+  ): Promise<ImageDimensions> {
     // Stored media paths are relative (e.g. "uploads/x.png"); resolve them to a
     // fetchable URL the same way posts.service.updateMedia does.
     const url =
       path?.indexOf('http') === -1
         ? `${process.env.FRONTEND_URL}/${path}`
         : path;
-    const { width = 0, height = 0 } = await _ports!.sharp(
-      await _ports!.readOrFetch(url)
-    ).metadata();
-    return { width, height };
+    const cached = imageDimensionsCache.get(url);
+    if (cached && cached.expiresAt > Date.now()) {
+      imageDimensionsCache.delete(url);
+      imageDimensionsCache.set(url, cached);
+      return cached.value;
+    }
+    if (cached) {
+      imageDimensionsCache.delete(url);
+    }
+    const pending = imageDimensionsPending.get(url);
+    if (pending) {
+      return pending;
+    }
+
+    const request = (async () => {
+      const { width = 0, height = 0 } = await _ports!.sharp(
+        await _ports!.readOrFetch(url)
+      ).metadata();
+      const value = { width, height };
+      imageDimensionsCache.set(url, {
+        value,
+        expiresAt: Date.now() + IMAGE_DIMENSIONS_TTL_MS,
+      });
+      if (imageDimensionsCache.size > IMAGE_DIMENSIONS_CACHE_SIZE) {
+        const oldest = imageDimensionsCache.keys().next().value;
+        if (oldest) {
+          imageDimensionsCache.delete(oldest);
+        }
+      }
+      return value;
+    })().finally(() => {
+      imageDimensionsPending.delete(url);
+    });
+    imageDimensionsPending.set(url, request);
+    return request;
   }
 
   public async mention(
