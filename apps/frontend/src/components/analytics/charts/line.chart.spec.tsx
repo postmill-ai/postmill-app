@@ -131,4 +131,24 @@ describe('LineChart', () => {
 
     expect(lastConfig().options.scales.y.ticks.precision).toBeUndefined();
   });
+
+  it('uses integer ticks for counts and preserves decimal ticks for rates', () => {
+    const { rerender } = render(
+      <LineChart series={[{ date: '2026-06-01', value: 0.2 }]} format="count" />
+    );
+    expect(lastConfig().options.scales.y.ticks.precision).toBe(0);
+    expect(lastConfig().options.scales.y.ticks.callback(0.2)).toBe('0');
+    rerender(<LineChart series={[{ date: '2026-06-01', value: 0.2 }]} format="percent" />);
+    expect(lastConfig().options.scales.y.ticks.precision).toBeUndefined();
+  });
+
+  it('formats tick and tooltip dates while retaining ISO data labels', () => {
+    render(<LineChart series={[{ date: '2026-06-01', value: 1 }]} />);
+    const config = lastConfig();
+    expect(config.data.labels).toEqual(['2026-06-01']);
+    expect(config.options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-06-01' }])).toBe(
+      'Jun 1, 2026'
+    );
+  });
 });
