@@ -45,7 +45,7 @@ export const CalendarItem: FC<{
   display: 'day' | 'week' | 'month';
   showTime?: boolean;
   post: Post & {
-    integration: Integration;
+    integration: Integration | null;
     color?: string | null;
     campaignColor?: string | null;
     tags: {
@@ -113,6 +113,7 @@ export const CalendarItem: FC<{
     { label: t('preview_post', 'Preview Post'), onClick: preview },
   ];
   const analyticsHidden =
+    !post.integration ||
     (post.integration.providerIdentifier === 'x' && disableXAnalytics) ||
     !post.releaseId;
   if (!analyticsHidden) {
@@ -266,7 +267,7 @@ export const CalendarItem: FC<{
               data-tooltip-content={statusDot.tip}
             />
           )}
-          {showTime && (
+          {showTime && post.publishDate && (
             <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
               {newDayjs(post.publishDate)
                 .local()
@@ -305,18 +306,20 @@ export const CalendarItem: FC<{
             <img
               alt=""
               className="w-[18px] h-[18px] rounded-full"
-              src={post.integration.picture! || '/no-picture.jpg'}
+              src={post.integration?.picture || '/no-picture.jpg'}
             />
-            <Image
-              alt=""
-              className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
-              src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
-              width={9}
-              height={9}
-            />
+            {post.integration?.providerIdentifier && (
+              <Image
+                alt=""
+                className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
+                src={`/icons/platforms/${post.integration.providerIdentifier}.png`}
+                width={9}
+                height={9}
+              />
+            )}
           </div>
           <div className="shrink-0 max-w-[55%] truncate text-[10px] font-semibold leading-[12px]">
-            {post.integration.name}
+            {post.integration?.name || t('no_channel', 'No channel')}
           </div>
           {handle && (
             <div className="flex-1 min-w-0 truncate text-[9px] leading-[12px] text-textColor/60">

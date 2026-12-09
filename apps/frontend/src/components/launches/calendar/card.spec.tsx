@@ -295,6 +295,18 @@ describe('CalendarItem card layout (C2)', () => {
       }
     );
 
+    it('renders a channel-less draft without an undefined platform icon', () => {
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'DRAFT' })}
+          post={basePost({ state: 'DRAFT', integration: null })}
+        />
+      );
+
+      expect(screen.getByText('No channel')).toBeTruthy();
+      expect(container.querySelector('img[src*="undefined"]')).toBeNull();
+    });
+
     it('does not add draft decoration to a scheduled post', () => {
       const { container } = render(
         <CalendarItem

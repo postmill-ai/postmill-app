@@ -405,18 +405,29 @@ export class PostsService {
     organization: string,
     replaceDraft: boolean = false
   ): Promise<CreatePostDto> {
-    if (!body?.posts?.every((p) => p?.integration?.id)) {
+    if (
+      body.type !== 'draft' &&
+      !body?.posts?.every((p) => p?.integration?.id)
+    ) {
       throw new BadRequestException('All posts must have an integration id');
     }
 
     const mappedValues = {
       ...body,
-      type: replaceDraft ? 'schedule' : body?.type,
+      type: replaceDraft && body.type !== 'draft' ? 'schedule' : body?.type,
       posts: await Promise.all(
         body?.posts?.map(async (post) => {
+          if (body.type === 'draft' && !post.integration?.id) {
+            return {
+              ...post,
+              type: 'draft',
+              settings: post.settings || {},
+            };
+          }
+
           const integration = await this._integrationService.getIntegrationById(
             organization,
-            post.integration.id
+            post.integration!.id
           );
 
           if (!integration) {
@@ -426,7 +437,7 @@ export class PostsService {
           }
 
           return {
-            type: replaceDraft ? 'schedule' : body?.type,
+            type: replaceDraft && body.type !== 'draft' ? 'schedule' : body?.type,
             ...post,
             settings: {
               // Strip settings keys the provider does not support (shared composer
@@ -498,6 +509,12 @@ export class PostsService {
       await this.enrichPostsWithLatestStats(orgId, posts);
     }
     return minifyPosts({ posts });
+  }
+
+  async getUndatedDrafts(orgId: string) {
+    return minifyPosts({
+      posts: await this._postRepository.getUndatedDrafts(orgId),
+    });
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto, userId?: string) {
@@ -625,7 +642,7 @@ export class PostsService {
     return {
       type: 'draft' as const,
       shortLink: false,
-      date: rootPost.publishDate.toISOString(),
+      date: rootPost.publishDate?.toISOString(),
       tags:
         rootPost.tags?.map((t: any) => ({
           value: t.tag.id,
@@ -899,19 +916,15 @@ export class PostsService {
   }
 
   async startWorkflow(
-    providerIdentifier: string,
+    providerIdentifier: string | undefined,
     postId: string,
     orgId: string,
     state: State,
     providerVersion?: string
   ) {
-    const provider =
-      this._integrationManager.getSocialIntegrationUnchecked(
-        providerIdentifier,
-        providerVersion ?? undefined
-      );
-    const taskQueue = providerIdentifier.split('-')[0].toLowerCase();
-    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
+    if (!providerIdentifier && state !== 'DRAFT') {
+      throw new BadRequestException('A channel is required before publishing');
+    }
 
     try {
       if (isInngestEnabled()) {
@@ -933,6 +946,14 @@ export class PostsService {
     if (state === 'DRAFT') {
       return;
     }
+
+    const provider =
+      this._integrationManager.getSocialIntegrationUnchecked(
+        providerIdentifier!,
+        providerVersion ?? undefined
+      );
+    const taskQueue = providerIdentifier!.split('-')[0].toLowerCase();
+    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
 
     try {
       if (isInngestEnabled()) {
@@ -986,7 +1007,8 @@ export class PostsService {
   async validatePosts(
     orgId: string,
     posts: Array<{
-      integration: { id: string };
+      type?: string;
+      integration?: { id: string };
       value?: Array<{
         content?: string;
         image?: Array<{ path: string; thumbnail?: string }>;
@@ -996,9 +1018,27 @@ export class PostsService {
   ) {
     return Promise.all(
       (posts || []).map(async (post) => {
+        if (post.type === 'draft' && !post.integration?.id) {
+          const emptyContent = (post.value || []).some((a) => {
+            const strip = stripHtmlValidation('normal', a.content || '', true);
+            return strip.length === 0 && (a.image || []).length === 0;
+          });
+          return {
+            id: '',
+            identifier: 'draft',
+            name: 'Draft',
+            valid: true,
+            settingsError: '',
+            errors: true as const,
+            emptyContent,
+            tooLong: false,
+            maximumCharacters: 1000000,
+          };
+        }
+
         const integration = await this._integrationService.getIntegrationById(
           orgId,
-          post?.integration?.id
+          post.integration!.id
         );
 
         if (!integration) {
@@ -1161,11 +1201,14 @@ export class PostsService {
   ): Promise<any[]> {
     const postList = [];
     for (const post of body.posts) {
+      const channellessDraft = body.type === 'draft' && !post.integration?.id;
       const providerIdentifier = (post.settings as any)?.__type;
-      const provider = await this._integrationManager.getSocialIntegration(
-        providerIdentifier,
-        orgId
-      );
+      const provider = channellessDraft
+        ? undefined
+        : await this._integrationManager.getSocialIntegration(
+            providerIdentifier,
+            orgId
+          );
       const removeLinks = !!provider?.stripLinks?.();
 
       let messages = (post.value || []).map((p) => p.content);
@@ -1178,7 +1221,7 @@ export class PostsService {
       );
       // No point shortlinking links on platforms that strip them out anyway
       const updateContent =
-        !body.shortLink || removeLinks
+        channellessDraft || !body.shortLink || removeLinks
           ? messages
           : await this._shortLinkService.convertTextToShortLinks(
               orgId,
@@ -1207,7 +1250,7 @@ export class PostsService {
         return [] as any[];
       }
 
-      if (body.type !== 'update') {
+      if (body.type !== 'update' && !channellessDraft) {
         this.startWorkflow(
           (post.settings as any)?.__type,
           posts[0].id,
@@ -1229,7 +1272,7 @@ export class PostsService {
 
       postList.push({
         postId: posts[0].id,
-        integration: post.integration.id,
+        integration: post.integration?.id ?? null,
       });
     }
 
@@ -1429,6 +1472,13 @@ export class PostsService {
       throw new BadRequestException('Post not found');
     }
 
+    if (
+      status === 'schedule' &&
+      (!getPostById.publishDate || !getPostById.integration)
+    ) {
+      throw new BadRequestException('A channel and date are required before scheduling');
+    }
+
     // A campaign draft may only be promoted to the schedule once it has been
     // approved — mirrors the `promoteDrafts` gate so this route can't bypass it.
     if (
@@ -1444,11 +1494,11 @@ export class PostsService {
 
     try {
       await this.startWorkflow(
-        getPostById.integration.providerIdentifier,
+        getPostById.integration?.providerIdentifier,
         getPostById.id,
         orgId,
         state,
-        getPostById.integration.providerVersion ?? undefined
+        getPostById.integration?.providerVersion ?? undefined
       );
     } catch (err) {
       Logger.warn(
@@ -1600,10 +1650,12 @@ export class PostsService {
 
     return {
       type: 'draft',
-      date: post.publishDate ? new Date(post.publishDate).toISOString() : new Date().toISOString(),
+      date: post.publishDate ? new Date(post.publishDate).toISOString() : undefined,
       posts: [
         {
-          integration: { id: post.integration?.id || post.integrationId },
+          ...(post.integration?.id || post.integrationId
+            ? { integration: { id: post.integration?.id || post.integrationId } }
+            : {}),
           value: values,
           settings,
         },
@@ -1639,6 +1691,10 @@ export class PostsService {
       );
     }
 
+    if (getPostById.state !== 'DRAFT' && !getPostById.integration) {
+      throw new BadRequestException('A channel is required before scheduling');
+    }
+
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
     const newDate = await this._postRepository
@@ -1666,11 +1722,11 @@ export class PostsService {
     if (action === 'schedule') {
       try {
         await this.startWorkflow(
-          getPostById.integration.providerIdentifier,
+          getPostById.integration?.providerIdentifier,
           getPostById.id,
           orgId,
           getPostById.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
-          getPostById.integration.providerVersion ?? undefined
+          getPostById.integration?.providerVersion ?? undefined
         );
       } catch (err) {
         Logger.warn(

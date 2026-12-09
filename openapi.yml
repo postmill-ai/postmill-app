@@ -3060,6 +3060,19 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/drafts/undated:
+    get:
+      operationId: PostsController_getUndatedDrafts
+      parameters: []
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Posts
   /posts/{id}:
     get:
       operationId: PostsController_getPost
@@ -11778,7 +11791,6 @@ components:
           type: object
           description: Per-provider settings (poll, first comment, etc.).
       required:
-        - integration
         - value
     CreatePostDto:
       type: object
@@ -11811,7 +11823,7 @@ components:
           description: Repeat interval in days, if recurring.
         date:
           type: string
-          description: Publish date (ISO 8601).
+          description: Publish date (ISO 8601). Optional only for drafts.
           example: 2026-02-01T12:00:00.000Z
         tags:
           description: Tags to attach.
@@ -11828,7 +11840,6 @@ components:
       required:
         - type
         - shortLink
-        - date
         - tags
         - posts
     PromoteDraftsDto:
@@ -11997,8 +12008,6 @@ components:
           type: string
         settings:
           type: object
-      required:
-        - integration
     ValidatePostsDto:
       type: object
       properties:

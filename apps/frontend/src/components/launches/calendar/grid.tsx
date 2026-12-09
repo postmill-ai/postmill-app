@@ -84,6 +84,7 @@ const CalendarColumn: FC<{
   const {
     integrations,
     posts,
+    undatedPosts,
     changeDate,
     display,
     reloadCalendarView,
@@ -155,17 +156,19 @@ const CalendarColumn: FC<{
     drop: async (item: any) => {
       if (isBeforeNow) return;
 
-      const post = posts.find((p) => p.id === item.id);
+      const post =
+        posts.find((p) => p.id === item.id) ||
+        undatedPosts.find((p) => p.id === item.id);
+
 
       // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
       // dragged post's original time-of-day instead of snapping to end-of-day.
       let targetDate = getDate;
       if (display === 'month' && post) {
-        const orig = newDayjs(post.publishDate);
-        targetDate = getDate
-          .startOf('day')
-          .hour(orig.hour())
-          .minute(orig.minute());
+        const orig = post.publishDate ? newDayjs(post.publishDate) : null;
+        targetDate = orig
+          ? getDate.startOf('day').hour(orig.hour()).minute(orig.minute())
+          : getDate.startOf('day').hour(9).minute(0);
       }
 
       let action: 'schedule' | 'update' = 'schedule';
@@ -273,6 +276,14 @@ const CalendarColumn: FC<{
           reloadCalendarView();
           return;
         }
+        if (item.undated) {
+          toaster.show(
+            t('draft_date_added', 'Draft date set to {{date}}', {
+              date: newDayjs(targetDate).local().format('MMM D, YYYY HH:mm'),
+            }),
+            'success'
+          );
+        }
         if (item.interval || action === 'schedule') {
           reloadCalendarView();
         }
@@ -289,7 +300,7 @@ const CalendarColumn: FC<{
     collect: (monitor) => ({
       canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
+  }), [posts, undatedPosts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {

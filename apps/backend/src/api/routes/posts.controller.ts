@@ -248,6 +248,11 @@ export class PostsController {
     return { page: Math.min(parsed, 1000) };
   }
 
+  @Get('/drafts/undated')
+  getUndatedDrafts(@GetOrgFromRequest() org: Organization) {
+    return this._postsService.getUndatedDrafts(org.id);
+  }
+
   @Get('/:id')
   getPost(
     @GetOrgFromRequest() org: Organization,
