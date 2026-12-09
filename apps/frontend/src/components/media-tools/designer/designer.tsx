@@ -28,7 +28,7 @@ import { LayersPanel } from './panels/layers-panel';
 import { HistoryPanel } from './panels/history-panel';
 import { VersionsPanel, SaveVersionDialog } from './panels/versions-panel';
 import { TemplateFillPanel } from './panels/template-fill-panel';
-import { LayersFooter } from './panels/layers-footer';
+import { LayersActions } from './panels/layers-actions';
 import { usePixelOps } from './use-pixel-ops';
 import { FloatingPanel } from './floating-panel';
 import { useFloatingPanelState } from './use-floating-panel-state';
@@ -1911,13 +1911,16 @@ const DesignerContent: FC<
               <DesignerCanvas
                 store={store}
                 mobileSheetOpen={mobileWorkspaceSheetOpen}
-                aiAvailable={aiActive}
                 onMobileSheetDismiss={closeMobileSheets}
                 dockedWorkspaceOpen={!mobileLayout && !inspectorCollapsed}
                 showSafeZones={showSafeZones}
                 showRulers={showRulers}
                 safeZonePreset={safeZonePreset}
                 touchpadMode={touchpadMode}
+                // `useAiActive` returns undefined while loading; the rail treats
+                // that as unavailable, so the shortcut gate must too — otherwise
+                // W can activate a tool the rail is hiding.
+                aiAvailable={aiActive === true}
                 onAddImage={onOpenMedia}
                 onInsertMedia={insertMedia}
                 sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
@@ -1998,7 +2001,7 @@ const DesignerContent: FC<
               open={mobileLayout && layersPanel.state.open}
               title={translate('panel_layers', 'Layers')}
               onClose={() => layersPanel.setOpen(false)}
-              footer={<LayersFooter store={store as any} />}
+              header={<LayersActions store={store as any} />}
             >
               <LayersPanel
                 store={store as any}

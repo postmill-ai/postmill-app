@@ -71,8 +71,9 @@ export interface DesignerActionCtx {
   aiActive: boolean;
   // Per-operation media-tool availability (the single status signal). Optimistic/fail-open:
   // returns true while loading or on a status outage, so a hiccup never greys every tool.
-  // Undefined ctx → treat as available. detect-subject deliberately stays on `aiActive`
-  // (it is AI-vision with a non-fatal center fallback, not a media-provider operation).
+  // Undefined ctx → treat as available. Operations that are pure AI-vision rather than
+  // media-provider calls (e.g. subject detection) are not gated here; they live in the
+  // Inspector AI Tools panel and gate on `aiActive` directly.
   mediaOperationAvailable?: (operation: string) => boolean;
   /**
    * Availability by TOOL category (text-to-video, text-to-music, …). A separate
@@ -399,6 +400,10 @@ export const useDesignerActions = (
       { id: 'paste', label: 'Paste', menu: 'edit', group: 'clip', shortcut: '⌘V', keywords: ['paste'], enabled: () => !isVideoDoc() && store.getState().clipboard.length > 0, run: () => store.getState().paste() },
       { id: 'duplicate', label: 'Duplicate', menu: 'edit', group: 'clip', shortcut: '⌘J', keywords: ['duplicate'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.duplicateElements(st.selectedIds); } },
       { id: 'delete', label: 'Delete', menu: 'edit', group: 'clip', keywords: ['delete', 'remove'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.removeElements([...st.selectedIds]); } },
+      { id: 'select-all-layers', label: 'Select All Layers', menu: 'edit', group: 'layers', shortcut: '⌥⌘A', keywords: ['select all', 'select all layers'], enabled: () => !isVideoDoc(), run: () => selectAllLayers(store) },
+      { id: 'select-deselect-layers', label: 'Deselect Layers', menu: 'edit', group: 'layers', keywords: ['deselect', 'deselect layers'], enabled: () => live().hasSelection, run: () => deselectAllLayers(store) },
+      { id: 'opt-format-only', label: 'Edit Format Only', menu: 'edit', group: 'options', keywords: ['format only', 'all formats'], checked: () => store.getState().editFormatOnly, run: () => { const st = store.getState(); st.setEditFormatOnly(!st.editFormatOnly); } },
+      { id: 'opt-brand', label: 'Brand Enforcement', menu: 'edit', group: 'options', keywords: ['brand'], checked: () => store.getState().brandEnforcement, run: () => { const st = store.getState(); st.setBrandEnforcement(!st.brandEnforcement); } },
       { id: 'fill', label: 'Fill…', menu: 'edit', group: 'pixels', shortcut: '⇧F5', keywords: ['fill', 'color', 'pattern'], enabled: () => ctx.canEditPixels(), run: () => ctx.onFill() },
       { id: 'stroke', label: 'Stroke…', menu: 'edit', group: 'pixels', keywords: ['stroke', 'outline', 'border'], enabled: () => ctx.canEditPixels(), run: () => ctx.onStroke() },
 

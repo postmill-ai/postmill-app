@@ -4309,6 +4309,14 @@ describe('pending tools', () => {
     expect(store.getState().lastToolPerGroup.crop).toBe('crop');
   });
 
+  it('does not activate Perspective Crop directly or retain it as last used', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('crop');
+    store.getState().setActiveTool('crop-perspective');
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+
   it('keeps rail memory separate from shortcut group memory for overlapping ids', () => {
     const store = createDesignerStore();
     store.getState().setActiveTool('artboard');

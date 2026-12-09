@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MobileQuickActions, MobileToolsDialog, MobileToolsSheet, MobileWorkspaceSheet } from './mobile-designer-tools';
 import { createDesignerStore, type VideoOutput } from './designer.store';
+import { railMemoryKey } from './tools';
 
 const imageElement = {
   id: 'image-1', type: 'image' as const, x: 0, y: 0, width: 100, height: 100,
@@ -110,6 +111,27 @@ describe('MobileToolsSheet', () => {
     expect(onSelect).toHaveBeenCalledWith('type-horizontal');
     fireEvent.click(screen.getByRole('button', { name: 'Brand', exact: true }));
     expect(onOpenBrand).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to a working tool when Perspective Crop was remembered', () => {
+    render(
+      <MobileToolsSheet
+        activeTool="move"
+        lastToolPerGroup={{ [railMemoryKey('select')]: 'crop-perspective' }}
+        aiAvailable
+        onSelect={vi.fn()}
+        activeToolOptions={{}}
+        onToolOptionChange={vi.fn()}
+        onOpenBrand={vi.fn()}
+      />
+    );
+    // The remembered pending tool is skipped, so the group keeps its first
+    // working member as the collapsed choice.
+    expect(screen.getByRole('button', { name: 'Rectangular Marquee', exact: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show Select tools', exact: true }));
+    const pending = screen.getByRole('button', { name: /Perspective Crop/ });
+    expect(pending.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: /^Crop\b/ }).hasAttribute('disabled')).toBe(false);
   });
 
   it('exposes non-default members with their own shortcuts and hints', () => {

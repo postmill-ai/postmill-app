@@ -302,10 +302,12 @@ const railGroup = (id: string, toolIds: string[]): DesignerRailGroup => ({
 
 export const RAIL_GROUPS: DesignerRailGroup[] = [
   railGroup('move', ['move', 'artboard', 'path-select', 'direct-select']),
+  // Crop shares the Select flyout so it stays reachable on mobile (where the
+  // selection toolbar is hidden) while KAN-22 keeps it off the top-level rail.
   railGroup('select', [
     'marquee-rect', 'marquee-ellipse', 'marquee-row', 'marquee-column',
     'lasso-polygonal', 'lasso-magnetic', 'lasso-free', 'lasso-brush',
-    'object-select', 'quick-select',
+    'object-select', 'quick-select', 'crop', 'crop-perspective',
   ]),
   railGroup('type', ['type-horizontal', 'type-vertical']),
   railGroup('shape', ['shape-rect', 'shape-ellipse', 'shape-triangle', 'shape-polygon', 'shape-star', 'shape-line', 'shape-custom']),
@@ -330,6 +332,10 @@ export const groupOfTool = (toolId: string): DesignerToolGroup | undefined => {
  * A bare letter selects the group's last-used tool (falling back to its first);
  * Shift+letter advances to the next tool in the group, wrapping — Photoshop's
  * cycling behaviour. Returns null when the key isn't a tool shortcut.
+ *
+ * AI-only tools (requiresAi) are skipped when the org has no active AI
+ * provider — the same gate the rail and mobile sheet apply, so a shortcut can
+ * never activate a tool the UI hides.
  */
 export const resolveToolShortcut = (
   key: string,
@@ -342,7 +348,7 @@ export const resolveToolShortcut = (
   const group = TOOL_GROUPS.find((g) => g.shortcut === letter);
   if (!group) return null;
 
-  const tools = group.tools.filter((tool) => !tool.pending && (aiAvailable || !tool.requiresAi));
+  const tools = group.tools.filter((tool) => !tool.pending && (!tool.requiresAi || aiAvailable));
   if (!tools.length) return null;
 
   if (!shiftKey) {

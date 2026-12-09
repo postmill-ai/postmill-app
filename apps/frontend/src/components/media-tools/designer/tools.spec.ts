@@ -24,7 +24,10 @@ describe('tool registry', () => {
     ]);
     expect(railGroupOfTool('dodge')?.id).toBe('retouch');
     expect(groupOfTool('dodge')?.shortcut).toBe('o');
-    expect(railGroupOfTool('crop')).toBeUndefined();
+    // Crop keeps its legacy shortcut and flyout/mobile home under Select, but
+    // no longer takes a top-level rail slot.
+    expect(railGroupOfTool('crop')?.id).toBe('select');
+    expect(groupOfTool('crop')?.shortcut).toBe('c');
     expect(railGroupOfTool('gradient')).toBeUndefined();
   });
 
@@ -126,6 +129,25 @@ describe('resolveToolShortcut', () => {
 
   it('ignores a remembered tool that no longer belongs to the group', () => {
     expect(resolveToolShortcut('b', false, 'move', { brush: 'nonsense' })).toBe('brush');
+  });
+
+  it('skips AI-only tools when no AI provider is available', () => {
+    // select-object's default is object-select (requiresAi); without AI the
+    // shortcut must fall through to Quick Selection, like the rail does.
+    expect(resolveToolShortcut('w', false, 'move', noMemory, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', true, 'move', noMemory, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', true, 'quick-select', noMemory, false)).toBe('quick-select');
+  });
+
+  it('falls back when the remembered tool is AI-only and AI is unavailable', () => {
+    expect(resolveToolShortcut('w', false, 'move', { 'select-object': 'object-select' }, false)).toBe(
+      'quick-select'
+    );
+  });
+
+  it('still resolves AI-only tools when AI is available', () => {
+    expect(resolveToolShortcut('w', false, 'move', noMemory)).toBe('object-select');
+    expect(resolveToolShortcut('w', false, 'move', noMemory, true)).toBe('object-select');
   });
 
   it('skips pending tools when restoring or cycling', () => {

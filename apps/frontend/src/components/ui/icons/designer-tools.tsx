@@ -371,6 +371,13 @@ export const NewLayerIcon = toolIcon(
     <path d="M10 7v6M7 10h6" />
   </>
 );
+export const ImageLayerIcon = toolIcon(
+  <>
+    <rect x="3" y="4" width="14" height="12" rx="1.2" />
+    <circle cx="7.2" cy="8" r="1.2" />
+    <path d="m4.5 14 3.4-3.2 2.5 2 2.3-2.1 2.8 3.3" />
+  </>
+);
 export const DeleteLayerIcon = toolIcon(
   <>
     <path d="M3.8 5.8h12.4" />

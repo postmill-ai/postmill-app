@@ -277,6 +277,7 @@ type MobileWorkspaceSheetProps = {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  header?: ReactNode;
   footer?: ReactNode;
   snap?: MobileSheetSnap;
   onSnapChange?: (snap: MobileSheetSnap) => void;
@@ -287,6 +288,7 @@ const MobileWorkspaceSheetContent: FC<MobileWorkspaceSheetProps> = ({
   title,
   onClose,
   children,
+  header,
   footer,
   snap: controlledSnap,
   onSnapChange,
@@ -301,6 +303,7 @@ const MobileWorkspaceSheetContent: FC<MobileWorkspaceSheetProps> = ({
       className={`absolute inset-x-0 bottom-0 z-30 hidden max-h-full min-h-0 shrink-0 flex-col rounded-t-xl border-t border-studioBorder bg-newBgColorInner shadow-xl mobile:flex ${snap === 'half' ? 'h-[32dvh]' : 'h-[65dvh]'}`}
     >
       <MobileSheetHeader title={title} snap={snap} onSnapChange={setSnap} onClose={onClose} />
+      {header && <div className="shrink-0">{header}</div>}
       <div className="min-h-0 flex-1 overflow-y-auto p-3">{children}</div>
       {footer}
     </section>
