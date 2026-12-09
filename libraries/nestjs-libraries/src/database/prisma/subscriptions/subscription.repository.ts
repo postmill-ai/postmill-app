@@ -299,11 +299,6 @@ export class SubscriptionRepository {
     });
   }
 
-  // Rows whose scheduled end has passed — the expiry cron tears these down for
-  // providers that cannot keep a cancelled subscription alive until period end.
-  // Only providers without period-end cancel keep a row past `cancelAt`; Stripe
-  // (its own teardown webhook) and manual grants are excluded so they can never
-  // crowd out rows that genuinely need the cron.
   // Stripe rows whose scheduled end passed without the `customer.subscription.deleted`
   // webhook that is supposed to tear them down. Observability only — never mutated here.
   async findStaleStripeCancellations(before: Date, sampleLimit = 10) {
@@ -399,6 +394,11 @@ export class SubscriptionRepository {
     });
   }
 
+  // Rows whose scheduled end has passed — the expiry cron tears these down for
+  // providers that cannot keep a cancelled subscription alive until period end.
+  // Only providers without period-end cancel keep a row past `cancelAt`; Stripe
+  // (its own teardown webhook) and manual grants are excluded so they can never
+  // crowd out rows that genuinely need the cron.
   // Rows that can never be torn down (org with no paymentId, a provider whose
   // keys were removed, a vendor outage) would otherwise stay in this set
   // forever: with the oldest-200 cap ordered by cancelAt, 200 stuck rows
