@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -68,6 +69,12 @@ export function SetupWizard() {
     isOpen: guideOpen,
     setStep: setGuideStep,
   } = useSetupGuide();
+  const user = useUser();
+  useEffect(() => {
+    if (user?.setupCompleted) {
+      router.replace('/dashboard');
+    }
+  }, [user?.setupCompleted, router]);
 
   // Setup configures org-level providers (owner/admin only). A member who lands here directly
   // can't complete the required LLM step (AI-config endpoints 403) — send them to the app
@@ -220,10 +227,13 @@ export function SetupWizard() {
 
   const ActiveStepComponent = STEP_COMPONENTS[currentStepId];
   // Wait for the roles/me resolution: gating on `!isResolved` used to flash the
-  // link to non-owner admins while permissions loaded, then snatch it away.
-  // Super admins get the same treatment as owners — both here and in StepImport.
+  // link to members while permissions loaded, then snatch it away. Match
+  // StepImport's import policy: the destination organization's actual owners
+  // and admins only. Do not use `permissions.isOwner`, which also includes
+  // platform super admins without an owner/admin membership.
   const canImport =
-    permissions.isResolved && (permissions.isOwner || permissions.isSuperAdmin);
+    permissions.isResolved &&
+    (permissions.role === 'owner' || permissions.role === 'admin');
 
   return (
     <div className="flex flex-col h-full">
@@ -274,20 +284,19 @@ export function SetupWizard() {
         </div>
       )}
 
-      <div className="shrink-0 min-h-[64px] px-[24px] py-[10px] border-t border-newBorder flex items-center justify-between gap-[16px] bg-newBgColor mobile:flex-col mobile:items-stretch">
-        <div className="flex items-center gap-[20px] mobile:justify-between">
+      <div className="shrink-0 h-[64px] px-[24px] border-t border-newBorder flex items-center justify-between bg-primary mobile:h-auto mobile:flex-col mobile:items-stretch mobile:gap-[8px] mobile:py-[8px]">
+        <div className="flex items-center gap-[20px] mobile:flex-col mobile:items-stretch mobile:gap-[8px]">
           <Button
             type="button"
             onClick={handleBack}
             disabled={currentStep === 0 || advancing || finishing}
-            className="bg-transparent! border border-newTableBorder text-textColor!"
+            className="bg-transparent! border border-newTableBorder text-textColor mobile:self-start"
           >
             {t('back', 'Back')}
           </Button>
-
         </div>
 
-        <div className="flex items-center justify-end gap-[12px] mobile:flex-wrap">
+        <div className="flex items-center gap-[12px] mobile:justify-end">
           {currentStepId === 'llm' && (
             <span className="text-[12px] text-newTableText me-[4px]">
               {t('setup_next_extras', 'Next: Extras (optional)')}

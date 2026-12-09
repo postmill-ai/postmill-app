@@ -87,7 +87,7 @@ describe('StepExtras', () => {
 
   it('still expands a section when storage writes are blocked', () => {
     const setItem = vi
-      .spyOn(window.sessionStorage, 'setItem')
+      .spyOn(Object.getPrototypeOf(window.sessionStorage), 'setItem')
       .mockImplementation(() => {
         throw new DOMException('blocked', 'SecurityError');
       });

@@ -29,8 +29,8 @@ export function SetupStepper({
 
   const stateFor = (index: number) => {
     if (index === currentStep) return 'active';
-    if (completedSteps.has(index)) return 'complete';
     if (skippedSteps.has(index)) return 'skipped';
+    if (completedSteps.has(index)) return 'complete';
     return 'upcoming';
   };
 

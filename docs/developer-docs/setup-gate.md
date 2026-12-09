@@ -29,7 +29,7 @@ An unfinished member remains on the dashboard. `DashboardComponent` shows `setup
 - `POST /settings/setup/complete` (auth + org-scoped + `@RequirePermission('settings', 'update')`, no billing gate) calls `OrganizationService.completeSetup(orgId)`. A member cannot mark setup done for the whole organization.
 - `OrganizationService.completeSetup` rejects the call with a 400 if the organization has no active LLM provider.
 - `OrgAiSettingsService.upsert` auto-activates the first saved LLM provider when no active provider exists, so the wizard's AI step can proceed after a single save.
-- `/org-portability/import-uploads` (`OrgImportController`, `@RequirePermission('organization', 'manage')`; `OrgImportService` additionally requires an organization **owner**) backs the Import panel: `POST /` creates an upload job, `PUT /:id/chunks` appends base64 chunks of at most 8 MiB at an explicit `offset`, `POST /:id/validate` and `POST /:id/commit` take the archive passphrase, and `GET /:id` is polled for status. Imports are refused once `setupCompletedAt` is set or when the destination organization already holds data. Validation and import run in the `org-portability-import` Inngest function; the import transaction sets `setupCompletedAt` itself.
+- `/org-portability/import-uploads` (`OrgImportController`, `@RequirePermission('organization', 'update')`; `OrgImportService` additionally requires an actual organization **owner** or **admin** role) backs the Import panel: `POST /` creates an upload job, `PUT /:id/chunks` appends base64 chunks of at most 8 MiB at an explicit `offset`, `POST /:id/validate` and `POST /:id/commit` take the archive passphrase, and `GET /:id` is polled for status. Imports are refused once `setupCompletedAt` is set or when the destination organization already holds data. Validation and import run in the `org-portability-import` Inngest function; the import transaction sets `setupCompletedAt` itself.
 
 ## Wizard steps
 
@@ -40,7 +40,7 @@ The wizard has four stable step IDs. Only `llm` is required; the other steps and
 3. `llm` — **Turn on AI** (required). Configure and activate an AI provider (Settings → AI).
 4. `extras` — **Extras (optional)**. Lazy collapsible sections for AI media, Content packs, Storage, Short links and VPN.
 
-Import is an owner-only modal linked from the welcome header, not a step. It accepts a `postmill.org-export` archive plus its passphrase of at least 12 characters; a completed import marks setup complete and redirects to the dashboard.
+Import is an owner/admin-only modal linked from the welcome header, not a step. It accepts a `postmill.org-export` archive plus its passphrase of at least 12 characters; a completed import marks setup complete and redirects to the dashboard.
 
 The active stable step ID is stored in `sessionStorage['setup:step']` for OAuth full-page round-trips. Legacy numeric positions are migrated to the corresponding new step.
 

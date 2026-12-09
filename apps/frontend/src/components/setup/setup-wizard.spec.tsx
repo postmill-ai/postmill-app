@@ -15,7 +15,11 @@ const mockOpenModal = vi.fn();
 let summaryData: any = { aiProviderActive: false };
 let permissionsData: any = null;
 let permissionsError = false;
+let setupCompleted = false;
 
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
+  useUser: () => ({ setupCompleted }),
+}));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
 }));
@@ -76,6 +80,7 @@ describe('SetupWizard', () => {
     summaryData = { aiProviderActive: false };
     permissionsData = null;
     permissionsError = false;
+    setupCompleted = false;
     window.sessionStorage.clear();
   });
 
@@ -264,6 +269,13 @@ describe('SetupWizard', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' }));
   });
 
+  it('redirects a completed organization away from the one-time wizard', async () => {
+    setupCompleted = true;
+    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    renderWizard();
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
+  });
+
   it('does not offer completion before Extras or without an active provider', () => {
     summaryData = { aiProviderActive: true };
     const { unmount } = renderWizard();
@@ -284,16 +296,16 @@ describe('SetupWizard', () => {
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ id: 'setup-import' }));
   });
 
-  it('hides Import from an admin who is not the owner', () => {
+  it('shows Import to an organization admin', () => {
     permissionsData = { role: 'admin', permissions: [], isSuperAdmin: false };
     renderWizard();
-    expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
   });
 
-  it('shows Import to a resolved super admin who is not the owner', () => {
-    permissionsData = { role: 'admin', permissions: [], isSuperAdmin: true };
+  it('hides Import from a platform super admin without an owner/admin membership', () => {
+    permissionsData = { role: null, permissions: [], isSuperAdmin: true };
     renderWizard();
-    expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
   });
 
   it('hides Import while permissions are still resolving', () => {

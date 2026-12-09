@@ -4,7 +4,7 @@ export interface KPI {
   format: 'number' | 'percent' | 'currency' | 'time';
   total: number;
   previousTotal: number;
-  percentageChange: number;
+  percentageChange: number | null;
   sparkline: { date: string; value: number }[];
 }
 
@@ -27,7 +27,7 @@ export interface ChannelKPI {
   name: string;
   identifier: string;
   picture: string;
-  kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number }[];
+  kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number | null }[];
   value?: number;
   // Per-channel derived metrics (6.2). Present only when the backend can compute
   // at least one; each field may still be null when its denominator is 0.
@@ -50,6 +50,10 @@ export interface OverviewResponse {
   // Present only under a campaign filter (1.3/1.6): metrics derive from post
   // snapshots only, so the UI labels them "post metrics only".
   scope?: 'campaign-posts';
+  refresh?: {
+    fallbackUsed: boolean;
+    failed: boolean;
+  };
 }
 
 export interface ChannelDetailResponse {
@@ -63,6 +67,7 @@ export interface Post {
   content: string;
   integration: { id: string; name: string; identifier: string; picture: string };
   publishedAt: string;
+  publishedEarlier?: boolean;
   metrics: Record<string, number>;
 }
 
@@ -80,17 +85,31 @@ export interface PostDetail {
   series: Record<string, SeriesPoint[]>;
 }
 
+export interface MetricDrillPost {
+  postId: string;
+  content: string;
+  integrationId: string;
+  publishedAt: string;
+  value: number;
+}
+
+export interface MetricMover {
+  integrationId: string;
+  name: string;
+  percentageChange: number | null;
+}
+
 export interface MetricDetailResponse {
   metric: string;
   label: string;
   format: 'number' | 'percent' | 'currency' | 'time';
   total: number;
-  previousTotal: number;
-  percentageChange: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
   series: SeriesPoint[];
   byChannel: ChannelKPI[];
-  topPosts: Post[];
-  movers: { up: { integrationId: string; name: string; change: number }[]; down: { integrationId: string; name: string; change: number }[] };
+  topPosts: MetricDrillPost[];
+  movers: { up: MetricMover[]; down: MetricMover[] };
 }
 
 export interface DayDetailResponse {
@@ -115,7 +134,7 @@ export interface ChannelMetricResponse {
   format: 'count' | 'percent' | 'currency';
   total: number;
   previousTotal: number;
-  percentageChange: number;
+  percentageChange: number | null;
   series: SeriesPoint[];
   topPosts: Post[];
   byDay: { date: string; value: number }[];
