@@ -57,6 +57,10 @@ export interface AnalyticsOverviewResponse {
   // PostAnalyticsSnapshot joined through Post.campaignId; channel-level
   // AnalyticsSnapshot metrics (followers, page views) are excluded.
   scope?: 'campaign-posts';
+  refresh?: {
+    fallbackUsed: boolean;
+    failed: boolean;
+  };
 }
 
 export interface AnalyticsMetricDetailResponse {

@@ -42,7 +42,7 @@ const slotTool = (
   lastToolPerGroup: Record<string, string>,
   aiAvailable: boolean
 ): DesignerTool => {
-  const tools = visibleTools(group, aiAvailable);
+  const tools = visibleTools(group, aiAvailable).filter((tool) => !tool.pending);
   const remembered = tools.find((t) => t.id === lastToolPerGroup[group.id]);
   return remembered || tools[0] || group.tools[0];
 };
@@ -199,7 +199,15 @@ export const ToolRail = React.memo(function ToolRail({
                       type="button"
                       role="menuitem"
                       onClick={() => pick(tool.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-start transition-colors ${
+                      disabled={tool.pending}
+                      data-tooltip-id={tool.pending ? 'tooltip' : undefined}
+                      data-tooltip-content={tool.pending
+                        ? t('tool_pending_hint', '{{tool}} is not available yet', {
+                            tool: t(tool.labelKey, tool.label),
+                            interpolation: { escapeValue: false },
+                          })
+                        : undefined}
+                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-start transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                         tool.id === activeTool
                           ? 'bg-designerAccent/20 text-btnPrimaryAccent'
                           : 'text-textColor hover:bg-studioBorder/30'

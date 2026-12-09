@@ -110,7 +110,8 @@ export const MobileToolsSheet: FC<MobileToolsSheetProps> = ({ activeTool, lastTo
         {TOOL_GROUPS.map((group) => {
           const tools = group.tools.filter((tool) => !tool.requiresAi || aiAvailable);
           if (!tools.length) return null;
-          const shown = tools.find((tool) => tool.id === lastToolPerGroup[group.id]) || tools[0];
+          const available = tools.filter((tool) => !tool.pending);
+          const shown = available.find((tool) => tool.id === lastToolPerGroup[group.id]) || available[0];
           const Icon = shown.icon;
           return (
             <button

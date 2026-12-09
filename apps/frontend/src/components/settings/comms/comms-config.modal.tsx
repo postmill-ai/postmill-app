@@ -352,6 +352,9 @@ const CommsConfigFormInner: FC<{
   const handleRemove = useCallback(async () => {
     const approved = await decision.open({
       description: t('comms_remove_confirm', 'Remove this provider and its user links?'),
+      approveLabel: t('remove', 'Remove'),
+      cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     setBusy(true);
@@ -465,6 +468,9 @@ const CommsConfigFormInner: FC<{
     async (link: CommsLink) => {
       const approved = await decision.open({
         description: t('comms_link_delete_confirm', 'Remove this link?'),
+        approveLabel: t('remove', 'Remove'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!approved) return;
       return linkAction(`/settings/comms/links/${link.id}`, { method: 'DELETE' });

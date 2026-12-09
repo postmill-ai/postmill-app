@@ -144,7 +144,8 @@ const galleryDesigns = [
 
 const galleryTemplates = [
   ...Array.from({ length: 25 }, (_, index) => ({
-    id: `gallery-template-${index + 1}`, name: `Gallery template ${String(index + 1).padStart(2, '0')}`,
+    id: `gallery-template-${index + 1}`,
+    name: index === 0 ? 'Christmas party invitation' : `Gallery template ${String(index + 1).padStart(2, '0')}`,
     category: 'Social', isSystem: false, folderId: null, brandProfileId: null,
     doc: { mode: 'image' }, thumbnail: PNG_DATA_URL, createdAt: new Date(Date.UTC(2026, 0, 25 - index)).toISOString(),
   })),
@@ -173,6 +174,11 @@ async function installMocks(
       url: `${process.env.E2E_BASE || 'http://localhost:4201'}/`,
     }]);
   }
+  // The release guided tour auto-starts on the Designer start screen and
+  // covers the template grid; these cases exercise the editor, not the tour.
+  await page.addInitScript(() => {
+    localStorage.setItem('guided_tours_v1:e2e-user', JSON.stringify({ disabled: true, seen: [] }));
+  });
   const state = {
     doc: structuredClone(doc),
     videoDoc: null as any,
@@ -573,6 +579,18 @@ async function openDesigner(page: Page) {
   await page.goto(`/media/designer?designId=${DESIGN_ID}`);
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX', { timeout: 60_000 });
   await expect(page.locator('.konva-stage').first()).toBeVisible({ timeout: 60_000 });
+}
+
+type WorkspaceTabName = 'Inspector' | 'Layers' | 'Elements' | 'Brand' | 'AI';
+
+async function selectWorkspaceTab(page: Page, name: WorkspaceTabName) {
+  const tab = page.getByRole('tab', { name, exact: true });
+  if (await tab.isVisible()) {
+    await tab.click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Workspace panels', exact: true }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name, exact: true }).click();
 }
 
 async function editText(page: Page) {
@@ -1689,7 +1707,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await page.getByRole('textbox', { name: 'Design name' }).click();
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
 
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('region', { name: 'Text Effects', exact: true });
   for (const name of ['Arc', 'Wave', 'Circle', 'Drop shadow']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
@@ -1705,7 +1723,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await expect.poll(() => state.doc.outputs[0].children[0].textShadow).toBeDefined();
   await selectBodyCopy(page);
 
-  const heading = page.getByRole('button', { name: /H Heading 1/ });
+  const heading = page.getByRole('button', { name: 'Heading 1', exact: true });
   await heading.hover();
   await expect(page.getByRole('spinbutton', { name: 'Size', exact: true })).toHaveValue('32');
   await page.waitForTimeout(2300);
@@ -1759,6 +1777,105 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   const download = await downloadEvent;
   expect(download.suggestedFilename()).toMatch(/\.png$/);
   expect(await download.failure()).toBeNull();
+});
+
+test('text formatting tiles preserve highlighted runs and clear multiple effects with one Undo', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  const colorInput = page.getByLabel('Text color', { exact: true });
+  await colorInput.dispatchEvent('mousedown');
+  await colorInput.evaluate((input: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '#00ff00');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return JSON.stringify(text.richText);
+  }).toContain('"text":"world","fill":"rgb(0, 255, 0)"');
+
+  const heading2 = page.getByRole('button', { name: 'Heading 2', exact: true });
+  await heading2.click();
+  await expect(heading2).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontSize).toBe(18);
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  const pairingHeading = page.getByRole('button', { name: 'Apply Editorial heading', exact: true });
+  await expect(pairingHeading.locator('span').nth(1)).toHaveCSS('font-family', '"Playfair Display"');
+  await pairingHeading.click();
+  await expect(pairingHeading).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontFamily).toBe('Playfair Display');
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).fill('12');
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).blur();
+  await expect.poll(() => state.doc.outputs[0].children[0].paragraphSpacing).toBe(12);
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  const circle = page.getByRole('button', { name: 'Circle', exact: true });
+  const gradient = page.getByRole('button', { name: 'Gradient', exact: true });
+  const outline = page.getByRole('button', { name: 'Outline', exact: true });
+  const shadow = page.getByRole('button', { name: 'Drop shadow', exact: true });
+  for (const effect of [wave, gradient, outline, shadow]) await effect.click();
+  for (const effect of [wave, gradient, outline, shadow]) {
+    await expect(effect).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return !!(text.textPath?.includes(' Q ') && text.fillGradient && text.textStroke && text.textShadow);
+  }).toBe(true);
+
+  await circle.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'false');
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].textPath).toContain(' A ');
+
+  const beforeClear = structuredClone(state.doc.outputs[0].children[0]);
+  await page.getByRole('button', { name: 'Clear effects', exact: true }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return text.curve === 0 && text.textPath === undefined && text.fillGradient === undefined &&
+      text.textStroke === undefined && text.textShadow === undefined && text.styles === undefined;
+  }).toBe(true);
+  const cleared = state.doc.outputs[0].children[0];
+  expect(cleared.textPath).toBeUndefined();
+  expect(cleared.curve).toBe(0);
+  expect(cleared.fillGradient).toBeUndefined();
+  expect(cleared.textStroke).toBeUndefined();
+  expect(cleared.textShadow).toBeUndefined();
+  expect(cleared.styles).toBeUndefined();
+  expect(cleared.text).toBe('Hello world');
+  expect(cleared.fill).toBe('#111111');
+  expect(cleared.richText).toEqual(beforeClear.richText);
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children[0]).toEqual(beforeClear);
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await editBodyCopyWithPointer(page);
+  await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 });
 
 test('text effect bounds stay aligned through drag, resize, undo, and reopen', async ({ page }) => {
@@ -1912,10 +2029,10 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   await page.getByRole('tab', { name: 'Layers', exact: true }).click();
   await expect(page.locator('[data-workspace-panel="layers"]')).toBeVisible();
   await expect(page.locator('[data-workspace-panel="brand"]')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Brand', exact: true }).click();
+  await selectWorkspaceTab(page, 'Brand');
   await expect(page.locator('[data-workspace-panel="brand"]')).toBeVisible();
   await expect(page.locator('[data-workspace-panel="layers"]')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
   await expect(page.locator('[data-workspace-panel="brand"]')).toHaveCount(0);
 
@@ -1928,7 +2045,7 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   const dark = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.evaluate(() => {
     document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
-    document.body.classList.add('light');
+    document.documentElement.classList.add('light');
   });
   const light = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(light).not.toBe(dark);
@@ -1940,13 +2057,72 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   });
   expect(Math.abs(rtl.panelLeft - rtl.parentLeft)).toBeLessThan(2);
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   const expand = page.getByRole('button', { name: 'Expand properties panel', exact: true });
   await expect(expand).toHaveClass(/rounded-s-md/);
   const arrowRotation = await expand.locator('span').evaluate((element) =>
     getComputedStyle(element).rotate
   );
   expect(arrowRotation).toBe('180deg');
+});
+
+test('desktop workspace overflow stays mouse reachable at 1280px and 1440px', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+
+  const tabNames: WorkspaceTabName[] = ['Inspector', 'Layers', 'Elements', 'Brand', 'AI'];
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const name of ['Brand', 'AI', 'Elements', 'Inspector'] as const) {
+      await selectWorkspaceTab(page, name);
+      await expect(page.locator(`[data-workspace-panel="${name.toLowerCase()}"]`)).toBeVisible();
+      const inlineNames = name === 'Brand' || name === 'AI'
+        ? ['Inspector', 'Layers', name]
+        : ['Inspector', 'Layers', 'Elements'];
+      for (const tabName of tabNames) {
+        const tab = page.getByRole('tab', { name: tabName, exact: true });
+        if (!inlineNames.includes(tabName)) {
+          await expect(tab).toBeHidden();
+          continue;
+        }
+        await expect(tab).toBeVisible();
+        await expect(tab).toHaveAttribute('aria-selected', String(tabName === name));
+        const geometry = await tab.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const track = element.closest('[data-slot="tabs-track"]')!.getBoundingClientRect();
+          return {
+            fits: bounds.left >= track.left - 1 && bounds.right <= track.right + 1,
+            left: bounds.left,
+            right: bounds.right,
+            trackLeft: track.left,
+            trackRight: track.right,
+          };
+        });
+        expect(geometry.fits, `${width}px ${tabName}: ${JSON.stringify(geometry)}`).toBe(true);
+      }
+    }
+
+    await selectWorkspaceTab(page, 'Elements');
+    const elements = page.locator('[data-workspace-panel="elements"]');
+    const assetTypes = elements.getByRole('tablist', { name: 'Asset types' });
+    for (const category of ['Photos', 'Videos', 'Vectors', 'Icons', 'Stickers', 'Audio']) {
+      await expect(assetTypes.getByRole('tab', { name: category, exact: true })).toBeVisible();
+    }
+    expect(await assetTypes.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const rowTops = await assetTypes.getByRole('tab').evaluateAll((tabs) =>
+      tabs.map((tab) => Math.round(tab.getBoundingClientRect().top))
+    );
+    expect(new Set(rowTops).size).toBeGreaterThan(1);
+  }
+
+  const hide = page.getByRole('button', { name: 'Hide panel', exact: true });
+  await expect(hide).toHaveAttribute('data-tooltip-content', 'Hide panel');
+  await hide.hover();
+  await expect(page.locator('#tooltip')).toContainText('Hide panel');
+  await expect(page.locator('#tooltip')).toBeVisible();
+  await hide.click();
+  await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
+  await expect(page.locator('[data-workspace-panel="elements"]')).toBeVisible();
 });
 
 test('Layers selection stays sticky and desktop workspace preferences survive reload', async ({ page }) => {
@@ -1968,14 +2144,14 @@ test('Layers selection stays sticky and desktop workspace preferences survive re
   await expect(page.locator('[data-workspace-panel="layers"]')).toBeVisible();
   await expect.poll(() => state.doc.outputs[0].children[0].name).toBe('Renamed body copy');
 
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem('designer-workspace-panel-e2e-org') || '{}').activeTab
   )).toBe('ai');
   await page.reload();
   await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem('designer-workspace-panel-e2e-org') || '{}').collapsed
   )).toBe(true);
@@ -1988,17 +2164,17 @@ test('Layers selection stays sticky and desktop workspace preferences survive re
 test('AI results survive tab and collapse changes without another request', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await page.getByPlaceholder('Describe the image...').fill('A non-paid mocked result');
   await page.getByRole('button', { name: 'Generate', exact: true }).click();
   await expect(page.getByAltText('Paid generation result')).toBeVisible();
   expect(state.generationCalls).toBe(1);
 
-  await page.getByRole('tab', { name: 'Brand', exact: true }).click();
+  await selectWorkspaceTab(page, 'Brand');
   await expect(page.getByAltText('Paid generation result')).toBeHidden();
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await expect(page.getByAltText('Paid generation result')).toBeVisible();
   expect(state.generationCalls).toBe(1);
 });
@@ -2516,7 +2692,7 @@ test('context menus scroll to reachable element and canvas actions on a short vi
   await page.setViewportSize({ width: 1100, height: 520 });
   const state = await installMocks(page, contextMenuDoc);
   await openDesigner(page);
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await fitContextMenuCanvas(page);
 
   const point = await contextMenuCanvasPoint(page, 320, 320);
@@ -2563,7 +2739,7 @@ test('Pathfinder flyout stays visible and keyboard accessible after a viewport r
   await page.setViewportSize({ width: 1100, height: 600 });
   const state = await installMocks(page, contextMenuDoc);
   await openDesigner(page);
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await fitContextMenuCanvas(page);
   await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
   await page.getByRole('menuitem', { name: 'All Layers', exact: false }).click();
@@ -2611,7 +2787,7 @@ test('clip context menu duplicates the intended clip without changing another tr
   await page.setViewportSize({ width: 1100, height: 600 });
   const state = await installMocks(page, initialVideoDoc);
   await openDesigner(page);
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('button', { name: 'Collapse timeline', exact: true }).click();
   await fitContextMenuCanvas(page);
 
@@ -2772,6 +2948,19 @@ test('mobile inspector sheet shares the task tabs and remembers them', async ({ 
 
   await page.getByRole('tab', { name: 'Text', exact: true }).click();
   await expect(page.getByText('Text Styles', { exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'UPPERCASE', exact: true })).toBeVisible();
+  const formatting = page.getByRole('region', { name: 'Text formatting', exact: true });
+  const widths = await formatting.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.client + 1);
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Paragraph space', exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  await wave.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeEnabled();
+  await page.getByRole('tab', { name: 'Text', exact: true }).click();
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
@@ -3199,6 +3388,44 @@ async function openTemplateGallery(page: Page) {
   return page.getByRole('dialog', { name: 'Browse templates', exact: true });
 }
 
+async function openTemplateBulkCreate(page: Page) {
+  const card = page.locator('[data-template-id="template-1"]');
+  await card.getByRole('button', { name: 'More actions for Catalog Template', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Bulk Create from this template', exact: true }).click();
+}
+
+async function expectCompactTemplateCard(card: Locator, withBulkAction: boolean) {
+  await card.hover();
+  const thumbnail = card.locator(':scope > div').first();
+  const preview = card.getByRole('button', { name: 'Preview Christmas party invitation', exact: true });
+  const actions = preview.locator('..');
+  await expect(actions).toHaveCSS('opacity', '1');
+  const thumbnailBox = await thumbnail.boundingBox();
+  const actionsBox = await actions.boundingBox();
+  expect(thumbnailBox).not.toBeNull();
+  expect(actionsBox).not.toBeNull();
+  expect(actionsBox!.height / thumbnailBox!.height).toBeLessThanOrEqual(0.3);
+
+  const controls = [
+    card.getByRole('button', { name: 'Apply template Christmas party invitation', exact: true }),
+    preview,
+    ...(withBulkAction ? [card.getByRole('button', { name: 'More actions for Christmas party invitation', exact: true })] : []),
+  ];
+  for (const control of controls) {
+    await expect(control).toBeVisible();
+    const box = await control.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(thumbnailBox!.x);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(thumbnailBox!.x + thumbnailBox!.width + 1);
+    expect(box!.y).toBeGreaterThanOrEqual(thumbnailBox!.y);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(thumbnailBox!.y + thumbnailBox!.height + 1);
+  }
+
+  const title = card.getByText('Christmas party invitation', { exact: true });
+  await expect.poll(() => title.evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
+  await expect(title).not.toHaveAttribute('data-tooltip-content', 'Christmas party invitation');
+}
+
 type DesignerStartSource = 'New Photo' | 'Template' | 'Recent Design';
 type DesignerReturnControl = 'top bar' | 'Designer nav';
 
@@ -3217,10 +3444,10 @@ async function openDesignerStartSource(page: Page, source: DesignerStartSource) 
 
   if (source === 'Template') {
     await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
-    await dialog.getByRole('button', { name: 'Apply template Gallery template 01', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery template 01');
+    await dialog.getByRole('button', { name: 'Apply template Christmas party invitation', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Christmas party invitation');
     await expect(dialog).toHaveCount(0);
-    return 'Gallery template 01';
+    return 'Christmas party invitation';
   }
 
   await dialog.getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
@@ -3363,6 +3590,14 @@ test('Browse Templates filters canonical categories and records Apply for recent
   expect(await galleryColumnCount(list)).toBe(5);
   await expect(dialog.getByRole('button', { name: 'No folder', exact: true })).toBeVisible();
 
+  const christmasCard = list.locator('[data-template-id="gallery-template-1"]');
+  await expectCompactTemplateCard(christmasCard, true);
+  await dialog.getByRole('button', { name: 'Size S', exact: true }).click();
+  await expectCompactTemplateCard(christmasCard, true);
+  await dialog.getByRole('button', { name: 'Size L', exact: true }).click();
+  await expectCompactTemplateCard(christmasCard, true);
+  await dialog.getByRole('button', { name: 'Size M', exact: true }).click();
+
   await dialog.locator('button[data-overflow-slot="inline"]').filter({ hasText: /^IG Post$/ }).click();
   await expect.poll(() => state.templateRequests.some((request) => request.includes('category=ig-post'))).toBe(true);
   await dialog.locator('button[data-overflow-slot="inline"]').filter({ hasText: /^All$/ }).click();
@@ -3389,6 +3624,48 @@ test('Browse Templates filters canonical categories and records Apply for recent
   await expect(list.getByRole('listitem').first()).toContainText('Unloaded launch');
 });
 
+test('Start-screen Templates keep compact cards without a bulk card menu', async ({ page }) => {
+  await installMocks(page);
+  await page.goto('/media/designer');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
+  const list = dialog.getByRole('list');
+  await expect(list.getByRole('listitem')).toHaveCount(24);
+  const card = list.locator('[data-template-id="gallery-template-1"]');
+
+  await expectCompactTemplateCard(card, false);
+  await dialog.getByRole('button', { name: 'Size S', exact: true }).click();
+  await expectCompactTemplateCard(card, false);
+  await dialog.getByRole('button', { name: 'Size L', exact: true }).click();
+  await expectCompactTemplateCard(card, false);
+  await expect(card.getByRole('button', { name: 'More actions for Christmas party invitation', exact: true })).toHaveCount(0);
+});
+
+test('Template card actions remain visible without hover on touch devices', async ({ browser }) => {
+  const context = await browser.newContext({
+    baseURL: process.env.E2E_BASE || 'http://localhost:4201',
+    ignoreHTTPSErrors: true,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 1200, height: 900 },
+  });
+  try {
+    const page = await context.newPage();
+    await installMocks(page);
+    await page.goto('/media/designer');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Templates', exact: true }).tap();
+    const preview = dialog.getByRole('button', { name: 'Preview Christmas party invitation', exact: true });
+    await expect(preview).toBeVisible();
+    expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+    await expect(preview.locator('..')).toHaveCSS('opacity', '1');
+    await preview.tap();
+    await expect(page.getByRole('dialog', { name: 'Christmas party invitation', exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {
   const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
   await openDesigner(page);
@@ -3410,7 +3687,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
   await page.getByRole('button', { name: 'Close', exact: true }).click();
 
   await page.getByRole('button', { name: 'Browse templates', exact: true }).click();
-  await page.locator('[data-template-id="template-1"]').getByRole('button', { name: 'Bulk Create from this template' }).click();
+  await openTemplateBulkCreate(page);
   const dialog = page.getByRole('dialog', { name: 'Bulk Create' });
   await expect(dialog).toContainText('Source: Catalog Template');
   await dialog.locator('input[type="file"]').setInputFiles({
@@ -3462,7 +3739,7 @@ test('Bulk Create from an image template works over an unrelated video canvas', 
   await openDesigner(page);
 
   await page.getByRole('button', { name: 'Browse templates', exact: true }).click();
-  await page.locator('[data-template-id="template-1"]').getByRole('button', { name: 'Bulk Create from this template' }).click();
+  await openTemplateBulkCreate(page);
 
   await expect(page.getByRole('dialog', { name: 'Bulk Create' })).toContainText('Source: Catalog Template');
   await expect(page.getByText('Bulk Create is available for image designs.')).toHaveCount(0);
@@ -3475,7 +3752,7 @@ test('Start dialog Bulk Create keeps the selected template in the editor after c
 
   await page.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Templates', exact: true }).click();
-  await page.locator('[data-template-id="template-1"]').getByRole('button', { name: 'Bulk Create from this template' }).click();
+  await openTemplateBulkCreate(page);
 
   const dialog = page.getByRole('dialog', { name: 'Bulk Create' });
   await expect(dialog).toContainText('Source: Catalog Template');
@@ -3573,6 +3850,31 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
   });
 });
 
+
+test('floating selection Delete remains clickable beside the docked workspace', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="drop-target"]').click();
+  const deleteAction = page.getByRole('button', { name: 'Delete', exact: true }).first();
+  await expect(deleteAction).toBeVisible();
+  const firstPanelTab = page.getByRole('tab').first();
+  await expect(firstPanelTab).toBeVisible();
+
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await page.evaluate(() => { document.dir = 'rtl'; });
+  await expect(deleteAction).toBeVisible();
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await deleteAction.click();
+
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveCount(0);
+  await expect(page.locator('[data-element-id="body-copy"]')).toBeVisible();
+});
+
 test('selection toolbar stays inside the available canvas beside the desktop panel', async ({ page }) => {
   await installMocks(page);
   await openDesigner(page);
@@ -3590,7 +3892,7 @@ test('selection toolbar stays inside the available canvas beside the desktop pan
   expect(toolbarBox.x + toolbarBox.width).toBeLessThanOrEqual(panelBox.x);
   expect(Math.abs((toolbarBox.x + toolbarBox.width / 2) - (canvasBox.x + canvasBox.width / 2))).toBeLessThanOrEqual(2);
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await expect(panel).toBeHidden();
   const collapsedToolbar = await toolbar.boundingBox();
   const collapsedCanvas = await canvas.boundingBox();

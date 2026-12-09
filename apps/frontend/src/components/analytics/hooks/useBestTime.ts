@@ -4,6 +4,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useCallback } from 'react';
 import { createFetchError } from '../utils';
+import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 export type BestTimeConfidence = 'high' | 'medium' | 'low' | 'none';
 
@@ -29,6 +30,7 @@ export interface BestTimeSlot {
 export interface BestTimeResponse {
   heatmap: BestTimeEntry[];
   bestSlots: BestTimeSlot[];
+  tz: string | null;
 }
 
 interface BestTimeLabel {
@@ -52,18 +54,8 @@ const HOUR_LABELS: BestTimeLabel[] = Array.from({ length: 24 }, (_, i) => {
   return { key: `hour_label_${fallback}`, fallback };
 });
 
-// The browser IANA timezone — post dates are stored UTC, so bucketing must
-// happen in the viewer's zone or "today's" heatmap is silently UTC-shifted (6.4).
-function browserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
 /**
- * Best-time heatmap data (6.4). Always sends the browser `tz`. `integration`
+ * Best-time heatmap data (6.4). Always sends the user's IANA timezone. `integration`
  * (single, optional) scopes to one channel via the heatmap's channel select;
  * `integrations` (the active dashboard filter) is sent when no single channel
  * is chosen.
@@ -71,7 +63,7 @@ function browserTimezone(): string {
 export const useBestTime = (integrations?: string[], integration?: string) => {
   const fetch = useFetch();
   const params = new URLSearchParams();
-  params.set('tz', browserTimezone());
+  params.set('tz', getTimezone());
   if (integration) {
     params.set('integration', integration);
   } else if (integrations?.length) {
