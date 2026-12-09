@@ -10,6 +10,10 @@ import clsx from 'clsx';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { BarChart } from '@postmill-ai/frontend/components/analytics/charts/bar.chart';
 import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-labels';
+import {
+  campaignGoalLabel,
+  formatGoalValue,
+} from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
 
 const stripHtml = (html?: string | null): string =>
@@ -396,9 +400,9 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
             {report.goals.map((goal, idx) => (
               <div key={`${goal.metric}-${goal.target}-${idx}`} className="flex flex-col gap-[6px]">
                 <div className="flex items-center justify-between text-[13px]">
-                  <span className="text-textColor capitalize">{metricLabelT(goal.metric, t)}</span>
+                  <span className="text-textColor">{campaignGoalLabel(goal.metric, t)}</span>
                   <span className="text-newTableText">
-                    {formatNumber(goal.current)} / {formatNumber(goal.target)} ({goal.pct}%)
+                    {formatGoalValue(goal.metric, goal.current)} / {formatGoalValue(goal.metric, goal.target)} ({goal.pct}%)
                   </span>
                 </div>
                 <div className="h-[8px] bg-newBgColor border border-newTableBorder rounded-[4px] overflow-hidden">

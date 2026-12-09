@@ -1,0 +1,122 @@
+import React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(localizedFormat);
+dayjs.extend(utc);
+
+const calendarState = {
+  pauseStatus: null as any,
+  reloadCalendarView: vi.fn(),
+  reloadPauseStatus: vi.fn(),
+};
+const permissionState = { isResolved: true, hasPermission: vi.fn(() => true) };
+const fetchMock = vi.fn();
+const decisionOpen = vi.fn();
+const openModal = vi.fn();
+const toastShow = vi.fn();
+
+vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
+  useCalendar: () => calendarState,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => permissionState,
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => fetchMock,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useDecisionModal: () => ({ open: decisionOpen }),
+  useModals: () => ({ openModal }),
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: toastShow }),
+}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback: string, params?: Record<string, unknown>) =>
+    Object.entries(params || {}).reduce(
+      (text, [name, value]) => text.replace(`{{${name}}}`, String(value)),
+      fallback
+    ),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (...args: any[]) => dayjs(...args).local(),
+}));
+
+import { PauseBanner, PauseHeaderAction } from './post-pause';
+
+describe('post pause controls', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    calendarState.pauseStatus = null;
+    permissionState.hasPermission.mockReturnValue(true);
+    decisionOpen.mockResolvedValue(true);
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) });
+  });
+
+  it('hides the action from members without posts:manage', () => {
+    permissionState.hasPermission.mockReturnValue(false);
+    calendarState.pauseStatus = { paused: false };
+
+    const { container } = render(<PauseHeaderAction />);
+
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('confirms with live counts and pauses through the API', async () => {
+    calendarState.pauseStatus = {
+      paused: false,
+      organizationName: 'Sunny Bakery',
+      scheduledCount: 6,
+      channelCount: 4,
+    };
+
+    render(<PauseHeaderAction />);
+    fireEvent.click(screen.getByRole('button', { name: /pause all posts/i }));
+
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalled());
+    expect(decisionOpen.mock.calls[0][0].title).toBe('Pause all 6 scheduled posts?');
+    expect(decisionOpen.mock.calls[0][0].approveDanger).toBe(true);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/posts/pause', { method: 'POST' })
+    );
+    expect(calendarState.reloadPauseStatus).toHaveBeenCalled();
+  });
+
+  it('shows the persistent banner and opens missed posts after resume', async () => {
+    calendarState.pauseStatus = {
+      paused: true,
+      pausedAt: '2026-06-10T12:00:00.000Z',
+      pausedByName: 'Joanna',
+      scheduledCount: 6,
+    };
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        missedPosts: [
+          {
+            id: 'post-1',
+            kind: 'post',
+            content: 'Held post',
+            publishDate: '2026-06-10T11:00:00.000Z',
+            integration: { name: 'Main', providerIdentifier: 'x' },
+          },
+        ],
+      }),
+    });
+
+    render(<PauseBanner />);
+    expect(screen.getByText(/All posts are paused since/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume posting' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/posts/resume', { method: 'POST' })
+    );
+    expect(openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Missed while paused' })
+    );
+  });
+});

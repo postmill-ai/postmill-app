@@ -16,6 +16,7 @@ export class CampaignsRepository {
       take,
       skip,
       include: {
+        brand: { select: { id: true, name: true } },
         _count: { select: { posts: true } },
         // Distinct channels the campaign publishes to — lets the analytics
         // campaign filter scope by channel without an extra request per campaign.
@@ -27,7 +28,10 @@ export class CampaignsRepository {
   findById(id: string, organizationId: string) {
     return this._prisma.campaign.findFirst({
       where: { id, organizationId, deletedAt: null },
-      include: { _count: { select: { posts: true } } },
+      include: {
+        brand: { select: { id: true, name: true } },
+        _count: { select: { posts: true } },
+      },
     });
   }
 
@@ -61,6 +65,7 @@ export class CampaignsRepository {
     startDate?: Date;
     endDate?: Date;
     createdById?: string;
+    brandId?: string;
     goals?: any;
     utmEnabled?: boolean;
     client?: string;
@@ -80,6 +85,7 @@ export class CampaignsRepository {
       startDate?: Date | null;
       endDate?: Date | null;
       archived?: boolean;
+      brandId?: string | null;
       goals?: any;
       shareToken?: string;
       shareEnabled?: boolean;
@@ -161,6 +167,24 @@ export class CampaignsRepository {
     }, {} as Record<string, number>);
   }
 
+  getPublishedPostCount(
+    id: string,
+    organizationId: string,
+    from: Date,
+    to: Date,
+  ) {
+    return this._prisma.post.count({
+      where: {
+        campaignId: id,
+        organizationId,
+        state: State.PUBLISHED,
+        publishDate: { gte: from, lte: to },
+        deletedAt: null,
+        parentPostId: null,
+      },
+    });
+  }
+
   async getUpcomingQueuePosts(id: string, organizationId: string, limit = 5) {
     return this._prisma.post.findMany({
       where: {
@@ -197,7 +221,12 @@ export class CampaignsRepository {
     });
   }
 
-  async getCampaignClickTotal(id: string, organizationId: string): Promise<number> {
+  async getCampaignClickTotal(
+    id: string,
+    organizationId: string,
+    from?: Date,
+    to?: Date,
+  ): Promise<number> {
     // ShortLink stores postId without a Prisma relation, so resolve ids in two
     // indexed steps rather than loading all org short links into memory.
     const campaignPosts = await this._prisma.post.findMany({
@@ -224,6 +253,7 @@ export class CampaignsRepository {
       where: {
         organizationId,
         shortLinkId: { in: links.map((l) => l.id) },
+        ...(from && to ? { date: { gte: from, lte: to } } : {}),
       },
       _sum: { clicks: true },
     });
@@ -243,6 +273,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         name: true,
+        startDate: true,
         endDate: true,
         goals: true,
       },
@@ -260,6 +291,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         campaignId: true,
+        integrationId: true,
         state: true,
         lastViews: true,
         lastLikes: true,

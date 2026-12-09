@@ -4,27 +4,28 @@ import React, { Fragment, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useCalendar } from './context';
 import { CalendarItem } from './card';
+import { CalendarCardModel, groupCalendarPosts } from './model';
 import dayjs from 'dayjs';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { usePostActions } from './helpers';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { PostsEmptyState } from './posts-empty-state';
 
 export const ListView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts, listState } = useCalendar();
-  const emptyMessage =
-    listState === 'scheduled'
-      ? t('no_upcoming_posts', 'No upcoming posts scheduled')
-      : listState === 'draft'
-      ? t('no_draft_posts', 'No draft posts')
-      : listState === 'published'
-      ? t('no_published_posts', 'No published posts')
-      : t('no_posts', 'No posts');
+  const {
+    integrations,
+    platformNames,
+    campaigns,
+    loading,
+    posts,
+    timezone,
+  } = useCalendar();
 
-  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer } = usePostActions();
+  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
   // The list renders the same date-range window as the calendar. Both the state
   // filter (Scheduled/Draft/Published) and engagement filter are already applied
@@ -32,15 +33,19 @@ export const ListView = () => {
   const groupedPosts = useMemo(() => {
     const groups: { [key: string]: any[] } = {};
     posts.forEach((post) => {
-      // newDayjs renders in the user's timezone, so days group by the user's local date.
-      const dateKey = newDayjs(post.publishDate).format('YYYY-MM-DD');
+      const dateKey = newDayjs(post.publishDate, timezone).format('YYYY-MM-DD');
       if (!groups[dateKey]) {
         groups[dateKey] = [];
       }
       groups[dateKey].push(post);
     });
-    return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-  }, [posts]);
+    return Object.entries(groups)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([dateKey, datePosts]) =>
+          [dateKey, groupCalendarPosts(datePosts)] as [string, CalendarCardModel[]]
+      );
+  }, [posts, timezone]);
 
   // Client-side pagination over the current window: one week (7 days) of dates
   // per page. Does not touch the window/filters — a month window just spans
@@ -66,33 +71,43 @@ export const ListView = () => {
               {t('loading', 'Loading')}
             </div>
           ) : posts.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-textColor text-[16px]">
-              {emptyMessage}
+            <div className="flex-1 flex items-center justify-center p-[16px]">
+              <PostsEmptyState />
             </div>
           ) : (
-            pageGroups.map(([dateKey, datePosts]) => (
+            pageGroups.map(([dateKey, dateCards]) => (
               <Fragment key={dateKey}>
                 <div className="text-start px-[10px] text-[14px] min-h-[21px] text-textColor font-[600] mt-[10px] mb-[6px]">
-                  {newDayjs(dateKey).format(isUSCitizen() ? 'dddd, MMMM D, YYYY' : 'dddd, D MMMM YYYY')}
+                  {newDayjs(dateKey, timezone).format('dddd')},{' '}
+                  {formatDisplayDate(newDayjs(dateKey, timezone))}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-[10px] mb-[20px] px-[10px] items-start">
-                  {datePosts.map((post) => (
+                  {dateCards.map((card) => (
                     <CalendarItem
-                      key={post.id}
+                      key={card.key}
                       display="day"
                       isBeforeNow={false}
-                      date={newDayjs(post.publishDate)}
-                      state={post.state}
-                      statistics={openStatistics(post.id)}
-                      missingRelease={openMissingRelease(post.id)}
-                      editPost={editPost(post, false)}
-                      duplicatePost={editPost(post, true)}
-                      copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                      openPostDetail={openPostDetail(post)}
-                      changeColor={changeColor(post)}
-                      post={post}
+                      date={newDayjs(card.post.publishDate, timezone)}
+                      state={card.post.state}
+                      statistics={openStatistics(card.post.id)}
+                      missingRelease={openMissingRelease(card.post.id)}
+                      editPost={editPost(card.post, false)}
+                      duplicatePost={editPost(card.post, true)}
+                      copyDebugJson={user?.isSuperAdmin ? copyDebugJson(card.post) : undefined}
+                      openPostDetail={openPostDetail(card.post)}
+                      changeColor={changeColor(card.post)}
+                      post={card.post}
+                      card={card}
+                      campaignName={
+                        campaigns.find(
+                          (campaign) => campaign.id === card.post.campaignId
+                        )?.name
+                      }
+                      platformNames={platformNames}
                       integrations={integrations}
-                      deletePost={deletePost(post)}
+                      deletePost={deletePost(card.post)}
+                      retryPost={() => retryPost(card.post.id)}
+                      reconnectChannel={() => reconnectChannel(card.post.integration)}
                       showTime={true}
                     />
                   ))}

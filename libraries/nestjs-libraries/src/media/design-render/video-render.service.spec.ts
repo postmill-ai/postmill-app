@@ -157,6 +157,7 @@ describe('VideoRenderService', () => {
     const result = await service.enqueueRender(orgId, {
       composition,
       bitrateKbps: 4000,
+      sourceDesignName: 'Summer Launch',
     });
 
     expect(result.id).toBe('job-1');
@@ -174,6 +175,12 @@ describe('VideoRenderService', () => {
       'EX',
       24 * 60 * 60,
     );
+    const payloadCall = vi.mocked(ioRedis.set).mock.calls.find(
+      (call) => call[0] === 'video-render:payload:job-1',
+    );
+    expect(JSON.parse(payloadCall![1] as string)).toMatchObject({
+      sourceDesignName: 'Summer Launch',
+    });
   });
 
   it('validates an org-owned image poster and stores it with the selected frame', async () => {
@@ -263,13 +270,14 @@ describe('VideoRenderService', () => {
     encoder.cleanup(tmpDir);
   });
 
-  it('processes a pending job and completes it with the rendered artifact', async () => {
+  it('processes a pending job and names the rendered artifact after the design and output', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(
       JSON.stringify({
         organizationId: orgId,
         composition,
         bitrateKbps: 4000,
+        sourceDesignName: 'Instagram Post · Nov 18',
       }),
     );
 
@@ -329,10 +337,15 @@ describe('VideoRenderService', () => {
         durationSeconds: 3,
         fps: 30,
         provider: 'chromium-ffmpeg',
+        source: 'designer',
+        sourceDesignName: 'Instagram Post · Nov 18',
       }),
       expect.any(Buffer),
       undefined,
-      { poster: { customPath: undefined, timestamp: 0 } },
+      {
+        baseName: 'Instagram Post Nov 18 - Reel',
+        poster: { customPath: undefined, timestamp: 0 },
+      },
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
       orgId,
