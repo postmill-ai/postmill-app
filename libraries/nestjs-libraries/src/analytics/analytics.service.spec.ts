@@ -953,6 +953,89 @@ describe('AnalyticsService', () => {
       expect(r.posts).toHaveLength(1);
       expect(r.posts[0].postId).toBe('p2');
     });
+    it('marks only pre-window posts as published earlier', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshots as any).mockResolvedValue([
+        { postId: 'earlier', metric: 'views', value: 25, date: d(2024, 1, 2) },
+      ]);
+      (analyticsRepository.findPosts as any).mockResolvedValue([
+        { ...mkPost('earlier'), publishDate: new Date('2023-12-31T12:00:00Z') },
+        mkPost('current'),
+      ]);
+      (analyticsRepository.countPosts as any).mockResolvedValue(2);
+
+      const r = await service.getPosts(mockOrg as any, from, to, ['i1']);
+
+      expect(r.posts).toHaveLength(2);
+      expect(r.posts[0]).toMatchObject({
+        postId: 'earlier',
+        publishedEarlier: true,
+        metrics: { views: 25 },
+      });
+      expect(r.posts[1]).toMatchObject({
+        postId: 'current',
+        publishedEarlier: false,
+      });
+    });
+
+    it('uses America/Los_Angeles day boundaries and includes a 21:00 local post', async () => {
+      const latePost = {
+        ...mkPost('late'),
+        publishDate: new Date('2024-01-08T05:00:00Z'),
+      };
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshots as any).mockResolvedValue([]);
+      (analyticsRepository.findPosts as any).mockResolvedValue([latePost]);
+      (analyticsRepository.countPosts as any).mockResolvedValue(1);
+
+      const r = await service.getPosts(
+        mockOrg as any,
+        '2024-01-07',
+        '2024-01-07',
+        ['i1'],
+        undefined,
+        undefined,
+        1,
+        25,
+        { timezone: 'America/Los_Angeles' }
+      );
+
+      const args = (analyticsRepository.findPosts as any).mock.calls[0];
+      expect(args[2].toISOString()).toBe('2024-01-07T08:00:00.000Z');
+      expect(args[3].toISOString()).toBe('2024-01-08T07:59:59.999Z');
+      expect(args[6].toISOString()).toBe('2024-01-07T00:00:00.000Z');
+      expect(args[7].toISOString()).toBe('2024-01-07T23:59:59.999Z');
+      expect(r.posts[0]).toMatchObject({
+        postId: 'late',
+        publishedEarlier: false,
+      });
+    });
+
+    it.each([undefined, 'Invalid/Zone'])(
+      'falls back to UTC boundaries when timezone is %s',
+      async (timezone) => {
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+        (analyticsRepository.getPostSnapshots as any).mockResolvedValue([]);
+        (analyticsRepository.findPosts as any).mockResolvedValue([]);
+        (analyticsRepository.countPosts as any).mockResolvedValue(0);
+
+        await service.getPosts(
+          mockOrg as any,
+          from,
+          to,
+          ['i1'],
+          undefined,
+          undefined,
+          1,
+          25,
+          { timezone }
+        );
+
+        const args = (analyticsRepository.findPosts as any).mock.calls[0];
+        expect(args[2].toISOString()).toBe('2024-01-01T00:00:00.000Z');
+        expect(args[3].toISOString()).toBe('2024-01-03T23:59:59.999Z');
+      }
+    );
   });
 
   describe('getPostDetail', () => {

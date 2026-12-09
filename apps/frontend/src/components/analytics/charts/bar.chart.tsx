@@ -97,7 +97,8 @@ export const BarChart: FC<BarChartProps> = ({
               ...(countFormat && horizontal ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
-              maxRotation: 0,
+              autoSkip: false,
+              maxRotation: 45,
               callback(value) {
                 if (!horizontal) return labels[Number(value)] || value;
                 const v = Number(value);

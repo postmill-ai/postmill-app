@@ -19,6 +19,7 @@ import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
 import { createHash } from 'crypto';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import {
@@ -50,6 +51,7 @@ import {
 } from './analytics-groups';
 
 dayjs.extend(utc);
+dayjs.extend(timezone);
 
 interface OverviewGroupActivity {
   followerBaselines: Record<string, number>;
@@ -739,6 +741,15 @@ export class AnalyticsOverviewService {
     };
   }
 
+  private isValidTimezone(timezone: string): boolean {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async getPosts(
     org: Organization,
     from: string,
@@ -748,12 +759,18 @@ export class AnalyticsOverviewService {
     dir?: string,
     page?: number,
     limit?: number,
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; timezone?: string } = {}
   ) {
     const campaignIds = opts.campaignIds ?? [];
     const scoped = campaignIds.length > 0;
-    const fromDate = dayjs(from).startOf('day').toDate();
-    const toDate = dayjs(to).endOf('day').toDate();
+    const timeZone =
+      opts.timezone && this.isValidTimezone(opts.timezone)
+        ? opts.timezone
+        : 'UTC';
+    const fromDate = dayjs.tz(from, timeZone).startOf('day').toDate();
+    const toDate = dayjs.tz(to, timeZone).endOf('day').toDate();
+    const snapshotFromDate = dayjs.utc(from).startOf('day').toDate();
+    const snapshotToDate = dayjs.utc(to).endOf('day').toDate();
 
     const dbIntegrations = await this.getIntegrations(org.id, integrationIds);
     const ids = dbIntegrations.map((i) => i.id);
@@ -767,11 +784,16 @@ export class AnalyticsOverviewService {
       ? await this.analyticsRepository.getPostSnapshotsByCampaigns(
           org.id,
           campaignIds,
-          fromDate,
-          toDate,
+          snapshotFromDate,
+          snapshotToDate,
           filterIds
         )
-      : await this.getPostSnapshots(org.id, ids, fromDate, toDate);
+      : await this.getPostSnapshots(
+          org.id,
+          ids,
+          snapshotFromDate,
+          snapshotToDate
+        );
 
     // Post-snapshot values are cumulative lifetime LEVELS (R1.2), so a post's
     // per-metric number is its LAST level in the window — never the sum of its
@@ -795,7 +817,9 @@ export class AnalyticsOverviewService {
           fromDate,
           toDate,
           hasValidSort ? undefined : (p - 1) * l,
-          hasValidSort ? undefined : l
+          hasValidSort ? undefined : l,
+          snapshotFromDate,
+          snapshotToDate
         )
       : await this.analyticsRepository.findPosts(
           org.id,
@@ -803,7 +827,9 @@ export class AnalyticsOverviewService {
           fromDate,
           toDate,
           hasValidSort ? undefined : (p - 1) * l,
-          hasValidSort ? undefined : l
+          hasValidSort ? undefined : l,
+          snapshotFromDate,
+          snapshotToDate
         );
 
     const enriched = posts.map((p) => {
@@ -818,6 +844,7 @@ export class AnalyticsOverviewService {
           picture: p.integration.picture,
         },
         publishedAt: p.publishDate.toISOString(),
+        publishedEarlier: p.publishDate < fromDate,
         metrics,
       };
     });
@@ -831,8 +858,22 @@ export class AnalyticsOverviewService {
     }
 
     const total = scoped
-      ? await this.analyticsRepository.countPostsByCampaigns(org.id, campaignIds, fromDate, toDate)
-      : await this.analyticsRepository.countPosts(org.id, ids, fromDate, toDate);
+      ? await this.analyticsRepository.countPostsByCampaigns(
+          org.id,
+          campaignIds,
+          fromDate,
+          toDate,
+          snapshotFromDate,
+          snapshotToDate
+        )
+      : await this.analyticsRepository.countPosts(
+          org.id,
+          ids,
+          fromDate,
+          toDate,
+          snapshotFromDate,
+          snapshotToDate
+        );
 
     const paginated = hasValidSort
       ? enriched.slice((p - 1) * l, p * l)

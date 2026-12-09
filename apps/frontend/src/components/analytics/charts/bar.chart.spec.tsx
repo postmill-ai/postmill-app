@@ -43,4 +43,18 @@ describe('BarChart', () => {
     render(<BarChart labels={['A']} values={[0.2]} format="percent" horizontal />);
     expect(lastConfig().options.scales.x.ticks.precision).toBeUndefined();
   });
+
+  it('keeps every channel label and permits rotation in narrow containers', () => {
+    render(
+      <BarChart
+        labels={['Instagram', 'Facebook', 'LinkedIn']}
+        values={[10, 20, 30]}
+      />
+    );
+
+    const config = lastConfig();
+    expect(config.data.labels).toEqual(['Instagram', 'Facebook', 'LinkedIn']);
+    expect(config.options.scales.x.ticks.autoSkip).toBe(false);
+    expect(config.options.scales.x.ticks.maxRotation).toBe(45);
+  });
 });

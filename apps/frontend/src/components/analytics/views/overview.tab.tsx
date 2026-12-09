@@ -288,6 +288,16 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     <div className="space-y-[16px]">
       <AnomalyOverviewStrip />
 
+      {data.scope !== 'campaign-posts' && (
+        <p className="text-[13px] text-newTableText">
+          {t(
+            'analytics_overview_channel_activity_note',
+            'Totals cover all activity on connected channels, including posts made outside Postmill.'
+          )}
+        </p>
+      )}
+
+      {/* 7.5 — "Explain this period" is only rendered when AI is configured. */}
       {aiActive === true && (
         <div className="flex justify-end">
           <button
