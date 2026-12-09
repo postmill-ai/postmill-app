@@ -21,6 +21,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { getStorage } from '@postmill-ai/frontend/lib/safe-storage';
 import { TemplatesPanel } from './panels/templates-panel';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { LayersPanel } from './panels/layers-panel';
@@ -62,6 +63,8 @@ import {
 import { HistoryIcon, VersionsIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import { useMediaPicker } from '../use-media-picker';
 import { StartDialog } from './start-dialog';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
@@ -99,6 +102,7 @@ interface DesignerProps {
   closeModal?: () => void;
   width?: number;
   height?: number;
+  initialTool?: 'crop';
   initialAsset?: {
     url: string;
     thumbUrl?: string;
@@ -226,6 +230,7 @@ const DesignerContent: FC<
   closeModal,
   width,
   height,
+  initialTool,
   initialAsset,
   initialAssets,
   initialCaptionVideo,
@@ -274,6 +279,24 @@ const DesignerContent: FC<
       !designId &&
       !(width && height)
   );
+  const [startReview, setStartReview] = useState(false);
+  const closeStartAfterReview = useRef(false);
+  const prepareDesignerTourReplay = useCallback(() => {
+    closeStartAfterReview.current = !showStart;
+    setStartReview(true);
+    setShowStart(true);
+  }, [showStart]);
+  const closeDesignerTourReplay = useCallback(() => {
+    if (closeStartAfterReview.current) setShowStart(false);
+    closeStartAfterReview.current = false;
+    setStartReview(false);
+  }, []);
+  useGuidedTourRegistration({
+    definition: DESIGNER_START_TOUR,
+    enabled: showStart && !startReview,
+    prepareReplay: prepareDesignerTourReplay,
+    onReplayClose: closeDesignerTourReplay,
+  });
   const [designLoadError, setDesignLoadError] = useState(false);
   const aiActive = useAiActive();
   // Per-operation media-tool availability gates the AI generation actions (remove-bg,
@@ -310,14 +333,14 @@ const DesignerContent: FC<
   useEffect(() => {
     setWorkspacePreferenceReady(false);
     if (mobileLayout || isMobileDesignerViewport()) return;
-    const preference = readDesktopWorkspacePreference(localStorage, user?.orgId);
+    const preference = readDesktopWorkspacePreference(getStorage('local'), user?.orgId);
     setWorkspaceTab(preference.activeTab);
     setInspectorCollapsed(preference.collapsed);
     setWorkspacePreferenceReady(true);
   }, [mobileLayout, user?.orgId]);
   useEffect(() => {
     if (!workspacePreferenceReady || mobileLayout) return;
-    writeDesktopWorkspacePreference(localStorage, user?.orgId, {
+    writeDesktopWorkspacePreference(getStorage('local'), user?.orgId, {
       activeTab: workspaceTab,
       collapsed: inspectorCollapsed,
     });
@@ -903,8 +926,11 @@ const DesignerContent: FC<
         hidden: false,
         src: imgUrl,
       });
+      if (initialTool === 'crop') {
+        store.getState().setActiveTool('crop');
+      }
     }
-  }, [initialAssets, initialAsset, store]);
+  }, [initialAssets, initialAsset, initialTool, store]);
 
   // Caption handoff (Deepgram studio): open a video project — the source clip on a video
   // track + a caption track pre-built from the word timings. Loads the video's metadata
@@ -1004,6 +1030,9 @@ const DesignerContent: FC<
       // user sees is exactly what the native confirm() showed (message only).
       return decision.open({
         description: translate('discard_unsaved_changes_confirm', 'Discard unsaved changes? Your current design will be replaced.'),
+        approveLabel: translate('discard_changes', 'Discard changes'),
+        cancelLabel: translate('cancel', 'Cancel'),
+        approveDanger: true,
       });
     }
     return true;
@@ -1195,7 +1224,7 @@ const DesignerContent: FC<
     for (const outline of data.elements) {
       store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
     }
-    store.getState().removeElements([el.id], { notify: false, scope: 'current' });
+    store.getState().removeElements([el.id], { includeLocked: true, notify: false, scope: 'current' });
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
@@ -1452,7 +1481,12 @@ const DesignerContent: FC<
           return;
         }
         const msg = translate('convert_to_image_mode_confirm', 'Convert to image mode? All video tracks and clips will be lost.');
-        if (await decision.open({ description: msg })) st.setMode('image');
+        if (await decision.open({
+          description: msg,
+          approveLabel: translate('designer_action_convert_mode_convert_to_image_mode', 'Convert to Image Mode'),
+          cancelLabel: translate('cancel', 'Cancel'),
+          approveDanger: true,
+        })) st.setMode('image');
       },
       onToggleShare: handleShare,
       onSelectAll: pixelOps.onSelectAll,
@@ -1899,6 +1933,7 @@ const DesignerContent: FC<
               <DesignerCanvas
                 store={store}
                 mobileSheetOpen={mobileWorkspaceSheetOpen}
+                dockedWorkspaceOpen={!mobileLayout && !inspectorCollapsed}
                 showSafeZones={showSafeZones}
                 showRulers={showRulers}
                 safeZonePreset={safeZonePreset}
@@ -1913,6 +1948,7 @@ const DesignerContent: FC<
                 onAiRemoveBg={ctx.onAiRemoveBg}
                 onAiUpscale={ctx.onAiUpscale}
                 onAiInpaint={ctx.onAiInpaint}
+                panelOpen={!mobileLayout && !inspectorCollapsed}
               />
               <CollaborationCursors
                 connectedCount={connectedCount}
@@ -2036,7 +2072,10 @@ const DesignerContent: FC<
           onImportSuccess={syncDesignLocation}
           onBulkCreate={openBulkCreate}
           initialBatchId={initialBatchId}
-          onDone={() => setShowStart(false)}
+          onDone={() => {
+            setStartReview(false);
+            setShowStart(false);
+          }}
         />
       )}
       {mediaPicker.element}

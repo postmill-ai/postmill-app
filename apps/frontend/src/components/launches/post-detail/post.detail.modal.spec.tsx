@@ -1,10 +1,24 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
+  isUSCitizen: () => false,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (...args: any[]) => dayjs(...args),
+}));
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
 const mockCloseAllFn = vi.fn();
+const mockRetryPost = vi.fn();
+const mockReconnectChannel = vi.fn();
 
 vi.hoisted(() => {
   const values = new Map<string, string>();
@@ -55,6 +69,23 @@ vi.mock('@postmill-ai/helpers/utils/strip.html.validation', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: mockCloseAllFn }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.post.recovery', () => ({
+  usePostRecovery: () => ({
+    retryPost: mockRetryPost,
+    reconnectChannel: mockReconnectChannel,
+    retryingPostId: null,
+    reconnectingChannelId: null,
+  }),
+}));
+
+vi.mock('./post.metadata', () => ({
+  PostMetadataEditor: () => <div data-testid="post-metadata-editor" />,
+}));
+
+vi.mock('./post.notes', () => ({
+  PostNotes: () => <div data-testid="post-notes" />,
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
@@ -255,7 +286,7 @@ describe('PostDetailModal', () => {
   it('renders the integration name in the header band', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
-    expect(screen.getByText('Twitter')).toBeTruthy();
+    expect(screen.getAllByText('Twitter').length).toBeGreaterThan(0);
   });
 
   it('renders post content through the preview pane', () => {
@@ -361,7 +392,7 @@ describe('PostDetailModal', () => {
       stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByLabelText('Post actions'));
-      fireEvent.click(screen.getByText('Open on platform'));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'View on {{platform}}' }));
       expect(openMock).toHaveBeenCalledWith(
         'https://twitter.com/status/123',
         '_blank',
@@ -372,28 +403,100 @@ describe('PostDetailModal', () => {
     }
   });
 
-  it('does not show "Open on platform" when releaseURL is "missing"', () => {
+  it('does not show "View on {{platform}}" when releaseURL is "missing"', () => {
     const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseURL: 'missing' }] });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
-    expect(screen.queryByText('Open on platform')).toBeNull();
+    expect(screen.queryByText('View on {{platform}}')).toBeNull();
   });
 
-  it('does not show "Open on platform" when releaseURL is absent', () => {
+  it('does not show "View on {{platform}}" when releaseURL is absent', () => {
     const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseURL: undefined }] });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
-    expect(screen.queryByText('Open on platform')).toBeNull();
+    expect(screen.queryByText('View on {{platform}}')).toBeNull();
   });
 
   // 4.6d — release URL with a non-http(s) scheme must not become a link.
-  it('does not show "Open on platform" when releaseURL has a javascript: scheme', () => {
+  it('does not show "View on {{platform}}" when releaseURL has a javascript: scheme', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], releaseURL: 'javascript:alert(1)' }],
     });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
-    expect(screen.queryByText('Open on platform')).toBeNull();
+    expect(screen.queryByText('View on {{platform}}')).toBeNull();
+  });
+
+  it('locks published delivery fields while exposing metadata, notes, and primary duplication', () => {
+    const onDuplicate = vi.fn();
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          analyticsUpdatedAt: '2024-01-16T09:00:00.000Z',
+          tags: [{ tag: { id: 'tag-1', name: 'Launch' } }],
+        },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal
+        postId="post-1"
+        onEdit={vi.fn()}
+        onDuplicate={onDuplicate}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Posted · locked')).toBeTruthy();
+    expect(screen.getByText('When')).toBeTruthy();
+    expect(screen.getByText('Channel')).toBeTruthy();
+    expect(screen.getByText('Media')).toBeTruthy();
+    expect(screen.getByText('Results so far')).toBeTruthy();
+    expect(screen.getByText('Updated {{date}}')).toBeTruthy();
+    expect(screen.getByTestId('post-metadata-editor')).toBeTruthy();
+    expect(screen.getByTestId('post-notes')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate as new post' }));
+    expect(onDuplicate).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes full editing and uses Postmill-only removal wording for published posts', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal postId="post-1" onEdit={vi.fn()} onDelete={vi.fn()} />
+    );
+    fireEvent.click(screen.getByLabelText('Post actions'));
+
+    expect(screen.queryByText('Edit Post')).toBeNull();
+    expect(screen.getByText('Remove from Postmill only')).toBeTruthy();
+  });
+
+  it('retries and reconnects a failed post from details', async () => {
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          state: 'ERROR',
+          error: 'Channel disconnected',
+          integration: {
+            id: 'int-1',
+            name: 'Twitter',
+            providerIdentifier: 'twitter',
+            refreshNeeded: true,
+          },
+        },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mockRetryPost).toHaveBeenCalledWith('post-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(mockReconnectChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'int-1', refreshNeeded: true })
+    );
   });
 
   it('renders KPI strip with metric labels and totals', () => {
@@ -753,7 +856,7 @@ describe('PostDetailModal', () => {
 
     it('renders the campaign name when the post belongs to a campaign', () => {
       stubData({
-        postData: detailsPost({ campaignId: 'camp-1' }),
+        postData: detailsPost({ campaignId: 'camp-1', state: 'QUEUE' }),
         campaignData: { id: 'camp-1', name: 'Winter Drop Launch' },
         analyticsData: baseAnalyticsData(),
       });
