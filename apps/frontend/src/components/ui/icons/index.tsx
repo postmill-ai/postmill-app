@@ -126,6 +126,30 @@ export const ChevronUpIcon: FC<IconProps> = ({
   </svg>
 );
 
+export const ArrowUpRightIcon: FC<IconProps> = ({
+  size = 16,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 20 20"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <path
+      d="M6 14L14 6M6 6H14V14"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 // Close/X Icon
 export const CloseIcon: FC<IconProps> = ({
   size = 20,

@@ -29,6 +29,7 @@ import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/ke
 export interface OverflowTabItem {
   key: string;
   label: ReactNode;
+  ariaLabel?: string;
   /** Stable tab id, used by a tabpanel's aria-labelledby. */
   id?: string;
   /** Associated tabpanel id. */
@@ -128,8 +129,8 @@ const toMenuItems = (
 ): KebabMenuItem[] =>
   items.flatMap((item, i) => {
     const entry: KebabMenuItem = item.href
-      ? { label: item.label, href: item.href }
-      : { label: item.label, onClick: () => select(item) };
+      ? { label: item.label, ariaLabel: item.ariaLabel, href: item.href }
+      : { label: item.label, ariaLabel: item.ariaLabel, onClick: () => select(item) };
     const startsSection = !!item.section && item.section !== items[i - 1]?.section;
     return startsSection ? [{ header: item.section }, entry] : [entry];
   });
@@ -277,7 +278,14 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     const slot = { 'data-overflow-slot': hideOnOverflow ? 'desktop-only' : 'inline' };
 
     return item.href ? (
-      <Link key={item.key} href={item.href} className={cls} {...a11y} {...slot}>
+      <Link
+        key={item.key}
+        href={item.href}
+        aria-label={item.ariaLabel}
+        className={cls}
+        {...a11y}
+        {...slot}
+      >
         {inner}
       </Link>
     ) : (
@@ -288,6 +296,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           else tabRefs.current.delete(item.key);
         }}
         type="button"
+        aria-label={item.ariaLabel}
         onClick={() => select(item)}
         onKeyDown={semantics === 'tabs' ? (event) => onTabKeyDown(event, item) : undefined}
         tabIndex={semantics === 'tabs' ? (item.key === tabbableKey ? 0 : -1) : undefined}
