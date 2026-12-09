@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, KeyboardEvent } from 'react';
+import { FC, KeyboardEvent, ReactNode } from 'react';
 import { KPI, formatCompactNumber } from '../utils';
 import { useCountUp } from '../hooks/useCountUp';
 import { AreaChart } from '../charts/area.chart';
@@ -23,12 +23,14 @@ interface StatTileProps {
   value?: string;
   /** Accent colour (a chart-palette token). */
   accent?: string;
+  /** Optional content below the metric, such as campaign goal progress. */
+  footer?: ReactNode;
   onClick?: () => void;
 }
 
-export const StatTile: FC<StatTileProps> = ({ kpi, label, value, accent, onClick }) => {
+export const StatTile: FC<StatTileProps> = ({ kpi, label, value, accent, footer, onClick }) => {
   if (kpi) {
-    return <RichTile kpi={kpi} color={accent ?? `var(--chart-1, ${ACCENT})`} onClick={onClick} />;
+    return <RichTile kpi={kpi} color={accent ?? `var(--chart-1, ${ACCENT})`} footer={footer} onClick={onClick} />;
   }
   return (
     <div
@@ -57,18 +59,20 @@ export const StatTile: FC<StatTileProps> = ({ kpi, label, value, accent, onClick
       >
         {value}
       </span>
+      {footer && <div className="relative">{footer}</div>}
     </div>
   );
 };
 
-const RichTile: FC<{ kpi: KPI; color: string; onClick?: () => void }> = ({
+const RichTile: FC<{ kpi: KPI; color: string; footer?: ReactNode; onClick?: () => void }> = ({
   kpi,
   color,
+  footer,
   onClick,
 }) => {
   const t = useT();
   const animatedTotal = useCountUp(kpi.total, 800, true);
-  const isPositive = kpi.percentageChange >= 0;
+  const isPositive = (kpi.percentageChange ?? 0) >= 0;
 
   // Tiles can be as narrow as ~95px on the dashboard (kpi is lg:col-span-4 of
   // 12), where a grouped "1,234,567" is ~170px and gets truncated to "1,2…".
@@ -136,28 +140,38 @@ const RichTile: FC<{ kpi: KPI; color: string; onClick?: () => void }> = ({
         <span className="text-[13px] mobile:text-[11px] font-medium text-newTableText uppercase tracking-wide truncate">
           {kpi.label}
         </span>
-        {kpi.percentageChange !== 0 && (
-          <div
-            className={`flex items-center gap-[4px] text-[13px] mobile:text-[11px] font-medium shrink-0 ${
-              isPositive
-                ? 'text-(--positive,#32d583)'
-                : 'text-(--negative,#f97066)'
-            }`}
+        {kpi.percentageChange == null ? (
+          <span
+            className="text-[13px] mobile:text-[11px] font-medium text-newTableText shrink-0"
+            title={t('comparison_unavailable', 'Comparison unavailable')}
+            aria-label={t('comparison_unavailable', 'Comparison unavailable')}
           >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 12 12"
-              fill="none"
-              className={isPositive ? '' : 'rotate-180'}
+            —
+          </span>
+        ) : (
+          kpi.percentageChange !== 0 && (
+            <div
+              className={`flex items-center gap-[4px] text-[13px] mobile:text-[11px] font-medium shrink-0 ${
+                isPositive
+                  ? 'text-(--positive,#32d583)'
+                  : 'text-(--negative,#f97066)'
+              }`}
             >
-              <path d="M6 2.5L10 7.5H2L6 2.5Z" fill="currentColor" />
-            </svg>
-            <span className="tabular-nums">
-              {Math.abs(kpi.percentageChange).toFixed(1)}
-              {kpi.format === 'percent' ? 'pp' : '%'}
-            </span>
-          </div>
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 12 12"
+                fill="none"
+                className={isPositive ? '' : 'rotate-180'}
+              >
+                <path d="M6 2.5L10 7.5H2L6 2.5Z" fill="currentColor" />
+              </svg>
+              <span className="tabular-nums">
+                {Math.abs(kpi.percentageChange).toFixed(1)}
+                {kpi.format === 'percent' ? 'pp' : '%'}
+              </span>
+            </div>
+          )
         )}
       </div>
       <div className="px-[16px] mobile:px-[12px]">
@@ -180,7 +194,11 @@ const RichTile: FC<{ kpi: KPI; color: string; onClick?: () => void }> = ({
           </div>
         </div>
       )}
-      <div className="px-[16px] pb-[14px] mobile:pb-[10px]" />
+      {footer ? (
+        <div className="px-[16px] pb-[14px] mobile:px-[12px] mobile:pb-[10px]">{footer}</div>
+      ) : (
+        <div className="px-[16px] pb-[14px] mobile:pb-[10px]" />
+      )}
     </div>
   );
 };

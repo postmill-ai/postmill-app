@@ -70,14 +70,16 @@ export const GradientEditor: FC<{
     [gradient, onChange]
   );
 
-  const setStop = (
-    index: number,
-    next: Partial<(typeof stops)[number]>,
-    commit = false
-  ) => {
-    patch({ stops: stops.map((s, i) => (i === index ? { ...s, ...next } : s)) });
-    if (commit) onCommit?.();
+  // Discrete edits (add/remove stop, type switch, stop colour) are not part of
+  // a drag/slider gesture: write silently, then commit one history entry —
+  // otherwise Undo skips them and they fold into the next commit.
+  const commitPatch = (next: Partial<DesignerGradient>) => {
+    patch(next);
+    onCommit?.();
   };
+
+  const setStop = (index: number, next: Partial<(typeof stops)[number]>) =>
+    patch({ stops: stops.map((s, i) => (i === index ? { ...s, ...next } : s)) });
 
   const addStop = () => {
     // New stop in the widest gap, coloured by interpolating its neighbours —
@@ -93,15 +95,13 @@ export const GradientEditor: FC<{
       }
     }
     const before = [...sorted].reverse().find((s) => s.offset <= at) || sorted[0];
-    patch({ stops: [...stops, { offset: at, color: before.color }] });
-    onCommit?.();
+    commitPatch({ stops: [...stops, { offset: at, color: before.color }] });
   };
 
   const removeStop = (index: number) => {
     // Two is the floor: one stop is a flat fill wearing a gradient's clothes.
     if (stops.length <= 2) return;
-    patch({ stops: stops.filter((_, i) => i !== index) });
-    onCommit?.();
+    commitPatch({ stops: stops.filter((_, i) => i !== index) });
   };
 
   const offsetFromEvent = (clientX: number): number => {
@@ -162,10 +162,7 @@ export const GradientEditor: FC<{
             { value: 'linear', label: t('designer_linear', 'Linear') },
             { value: 'radial', label: t('designer_radial', 'Radial') },
           ]}
-          onChange={(v) => {
-            patch({ type: v as 'linear' | 'radial' });
-            onCommit?.();
-          }}
+          onChange={(v) => commitPatch({ type: v as 'linear' | 'radial' })}
         />
         <button
           type="button"
@@ -183,7 +180,11 @@ export const GradientEditor: FC<{
               <ColorSwatch
                 label={t('designer_gradient_stop', 'Gradient stop {{n}}', { n: i + 1 })}
                 value={stop.color}
-                onChange={(hex) => setStop(i, { color: hex }, true)}
+                onChange={(hex) =>
+                  commitPatch({
+                    stops: stops.map((s, j) => (j === i ? { ...s, color: hex } : s)),
+                  })
+                }
                 brandColors={brandColors}
                 brandEnforcement={brandEnforcement}
               />
