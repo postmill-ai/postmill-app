@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "{{target}}의 리치 텍스트 대비를 시각적으로 검토해야 합니다",
   "designer_preflight_unassessed_text_measurement": "{{target}}의 텍스트 맞춤을 측정할 수 없습니다",
   "designer_preflight_unassessed_geometry": "{{target}}의 안전 영역 형상을 평가할 수 없습니다",
-  "feature_not_available_on_plan": "이 기능은 현재 요금제에서 사용할 수 없습니다. 업그레이드하여 잠금을 해제하세요."
+  "feature_not_available_on_plan": "이 기능은 현재 요금제에서 사용할 수 없습니다. 업그레이드하여 잠금을 해제하세요.",
+  "delay_hours_value_one": "{{count}}시간",
+  "delay_hours_value_other": "{{count}}시간",
+  "delay_minutes_value_one": "{{count}}분",
+  "delay_minutes_value_other": "{{count}}분",
+  "delay_after": "{{label}} 후",
+  "right_after": "바로 후",
+  "custom_delay_option": "사용자 지정…",
+  "custom_delay_invalid": "0보다 큰 정수를 입력하세요.",
+  "custom_delay_maximum": "최대 지연 시간은 24시간(1440분)입니다.",
+  "custom_delay_label": "사용자 지정 지연",
+  "delay_unit": "지연 단위",
+  "hours": "시간",
+  "custom_delay_limit_hint": "최대 24시간(1440분)까지.",
+  "set_delay": "지연 설정",
+  "comment_estimated_post_time": "게시물 이후 {{delay}}인 {{time}}쯤 게시됩니다",
+  "comments_not_posted_to_platforms": "{{platforms}}에는 게시되지 않습니다. 이 플랫폼은 Postmill의 댓글을 지원하지 않습니다."
 }

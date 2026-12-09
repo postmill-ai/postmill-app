@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "Kontrast muss für Rich Text auf {{target}} visuell geprüft werden",
   "designer_preflight_unassessed_text_measurement": "Textanpassung konnte auf {{target}} nicht gemessen werden",
   "designer_preflight_unassessed_geometry": "Sicherheitsbereich-Geometrie konnte auf {{target}} nicht bewertet werden",
-  "feature_not_available_on_plan": "Diese Funktion ist in Ihrem Tarif nicht verfügbar — führen Sie ein Upgrade durch, um sie freizuschalten."
+  "feature_not_available_on_plan": "Diese Funktion ist in Ihrem Tarif nicht verfügbar — führen Sie ein Upgrade durch, um sie freizuschalten.",
+  "delay_hours_value_one": "{{count}} Std.",
+  "delay_hours_value_other": "{{count}} Std.",
+  "delay_minutes_value_one": "{{count}} Min.",
+  "delay_minutes_value_other": "{{count}} Min.",
+  "delay_after": "{{label}} später",
+  "right_after": "Direkt danach",
+  "custom_delay_option": "Benutzerdefiniert…",
+  "custom_delay_invalid": "Geben Sie eine ganze Zahl größer als 0 ein.",
+  "custom_delay_maximum": "Die maximale Verzögerung beträgt 24 Stunden (1440 Minuten).",
+  "custom_delay_label": "Benutzerdefinierte Verzögerung",
+  "delay_unit": "Verzögerungseinheit",
+  "hours": "Stunden",
+  "custom_delay_limit_hint": "Bis zu 24 Stunden (1440 Minuten).",
+  "set_delay": "Verzögerung festlegen",
+  "comment_estimated_post_time": "Wird gegen {{time}} gepostet, {{delay}} nach dem Beitrag",
+  "comments_not_posted_to_platforms": "Nicht gepostet auf {{platforms}}: Diese Plattformen akzeptieren keine Kommentare von Postmill"
 }

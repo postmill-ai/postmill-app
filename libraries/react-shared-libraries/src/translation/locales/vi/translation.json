@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "Độ tương phản cần được xem xét trực quan cho văn bản định dạng trên {{target}}",
   "designer_preflight_unassessed_text_measurement": "Không thể đo độ vừa vặn của văn bản trên {{target}}",
   "designer_preflight_unassessed_geometry": "Không thể đánh giá hình học vùng an toàn trên {{target}}",
-  "feature_not_available_on_plan": "Tính năng này không có trong gói của bạn — nâng cấp để mở khóa."
+  "feature_not_available_on_plan": "Tính năng này không có trong gói của bạn — nâng cấp để mở khóa.",
+  "delay_hours_value_one": "{{count}} giờ",
+  "delay_hours_value_other": "{{count}} giờ",
+  "delay_minutes_value_one": "{{count}} phút",
+  "delay_minutes_value_other": "{{count}} phút",
+  "delay_after": "{{label}} sau",
+  "right_after": "Ngay sau",
+  "custom_delay_option": "Tùy chỉnh…",
+  "custom_delay_invalid": "Nhập một số nguyên lớn hơn 0.",
+  "custom_delay_maximum": "Độ trễ tối đa là 24 giờ (1440 phút).",
+  "custom_delay_label": "Độ trễ tùy chỉnh",
+  "delay_unit": "Đơn vị độ trễ",
+  "hours": "Giờ",
+  "custom_delay_limit_hint": "Tối đa 24 giờ (1440 phút).",
+  "set_delay": "Đặt độ trễ",
+  "comment_estimated_post_time": "Đăng khoảng {{time}}, {{delay}} sau bài viết",
+  "comments_not_posted_to_platforms": "Không đăng lên {{platforms}}: các nền tảng này không nhận bình luận từ Postmill"
 }

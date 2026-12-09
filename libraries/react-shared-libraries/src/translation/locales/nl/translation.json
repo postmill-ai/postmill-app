@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "Contrast moet visueel worden gecontroleerd voor rich text op {{target}}",
   "designer_preflight_unassessed_text_measurement": "Tekstpassing kon niet worden gemeten op {{target}}",
   "designer_preflight_unassessed_geometry": "Geometrie van de veilige zone kon niet worden beoordeeld op {{target}}",
-  "feature_not_available_on_plan": "Deze functie is niet beschikbaar in je abonnement — upgrade om deze te ontgrendelen."
+  "feature_not_available_on_plan": "Deze functie is niet beschikbaar in je abonnement — upgrade om deze te ontgrendelen.",
+  "delay_hours_value_one": "{{count}} uur",
+  "delay_hours_value_other": "{{count}} uur",
+  "delay_minutes_value_one": "{{count}} minuut",
+  "delay_minutes_value_other": "{{count}} minuten",
+  "delay_after": "{{label}} later",
+  "right_after": "Direct daarna",
+  "custom_delay_option": "Aangepast…",
+  "custom_delay_invalid": "Voer een geheel getal groter dan 0 in.",
+  "custom_delay_maximum": "De maximale vertraging is 24 uur (1440 minuten).",
+  "custom_delay_label": "Aangepaste vertraging",
+  "delay_unit": "Vertragingseenheid",
+  "hours": "Uren",
+  "custom_delay_limit_hint": "Tot 24 uur (1440 minuten).",
+  "set_delay": "Vertraging instellen",
+  "comment_estimated_post_time": "Wordt rond {{time}} geplaatst, {{delay}} na de post",
+  "comments_not_posted_to_platforms": "Niet geplaatst op {{platforms}}: deze platforms accepteren geen reacties van Postmill"
 }

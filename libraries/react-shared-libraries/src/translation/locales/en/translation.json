@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "Contrast needs visual review for rich text on {{target}}",
   "designer_preflight_unassessed_text_measurement": "Text fit could not be measured on {{target}}",
   "designer_preflight_unassessed_geometry": "Safe-zone geometry could not be assessed on {{target}}",
-  "feature_not_available_on_plan": "This feature is not available on your plan — upgrade to unlock it."
+  "feature_not_available_on_plan": "This feature is not available on your plan — upgrade to unlock it.",
+  "delay_hours_value_one": "{{count}} hr",
+  "delay_hours_value_other": "{{count}} hr",
+  "delay_minutes_value_one": "{{count}} min",
+  "delay_minutes_value_other": "{{count}} min",
+  "delay_after": "{{label}} after",
+  "right_after": "Right after",
+  "custom_delay_option": "Custom…",
+  "custom_delay_invalid": "Enter a whole number greater than 0.",
+  "custom_delay_maximum": "Maximum delay is 24 hours (1440 minutes).",
+  "custom_delay_label": "Custom delay",
+  "delay_unit": "Delay unit",
+  "hours": "Hours",
+  "custom_delay_limit_hint": "Up to 24 hours (1440 minutes).",
+  "set_delay": "Set delay",
+  "comment_estimated_post_time": "Posts at about {{time}}, {{delay}} after the post",
+  "comments_not_posted_to_platforms": "Not posted to {{platforms}}: these platforms do not accept comments from Postmill"
 }

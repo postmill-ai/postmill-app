@@ -5730,5 +5730,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "O contraste precisa de revisão visual para texto rico em {{target}}",
   "designer_preflight_unassessed_text_measurement": "Não foi possível medir o ajuste do texto em {{target}}",
   "designer_preflight_unassessed_geometry": "Não foi possível avaliar a geometria da zona segura em {{target}}",
-  "feature_not_available_on_plan": "Este recurso não está disponível no seu plano — faça upgrade para desbloqueá-lo."
+  "feature_not_available_on_plan": "Este recurso não está disponível no seu plano — faça upgrade para desbloqueá-lo.",
+  "delay_hours_value_one": "{{count}} hora",
+  "delay_hours_value_other": "{{count}} horas",
+  "delay_minutes_value_one": "{{count}} minuto",
+  "delay_minutes_value_other": "{{count}} minutos",
+  "delay_after": "{{label}} depois",
+  "right_after": "Logo depois",
+  "custom_delay_option": "Personalizado…",
+  "custom_delay_invalid": "Introduza um número inteiro maior que 0.",
+  "custom_delay_maximum": "O atraso máximo é de 24 horas (1440 minutos).",
+  "custom_delay_label": "Atraso personalizado",
+  "delay_unit": "Unidade de atraso",
+  "hours": "Horas",
+  "custom_delay_limit_hint": "Até 24 horas (1440 minutos).",
+  "set_delay": "Definir atraso",
+  "comment_estimated_post_time": "Publicado por volta das {{time}}, {{delay}} após a publicação",
+  "comments_not_posted_to_platforms": "Não publicado em {{platforms}}: estas plataformas não aceitam comentários do Postmill"
 }

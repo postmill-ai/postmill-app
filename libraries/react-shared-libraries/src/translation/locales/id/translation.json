@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "Kontras perlu ditinjau secara visual untuk teks kaya pada {{target}}",
   "designer_preflight_unassessed_text_measurement": "Kesesuaian teks tidak dapat diukur pada {{target}}",
   "designer_preflight_unassessed_geometry": "Geometri zona aman tidak dapat dinilai pada {{target}}",
-  "feature_not_available_on_plan": "Fitur ini tidak tersedia dalam paket Anda — tingkatkan paket untuk membukanya."
+  "feature_not_available_on_plan": "Fitur ini tidak tersedia dalam paket Anda — tingkatkan paket untuk membukanya.",
+  "delay_hours_value_one": "{{count}} jam",
+  "delay_hours_value_other": "{{count}} jam",
+  "delay_minutes_value_one": "{{count}} mnt",
+  "delay_minutes_value_other": "{{count}} mnt",
+  "delay_after": "{{label}} setelahnya",
+  "right_after": "Langsung setelahnya",
+  "custom_delay_option": "Kustom…",
+  "custom_delay_invalid": "Masukkan bilangan bulat lebih dari 0.",
+  "custom_delay_maximum": "Penundaan maksimum adalah 24 jam (1440 menit).",
+  "custom_delay_label": "Penundaan kustom",
+  "delay_unit": "Satuan penundaan",
+  "hours": "Jam",
+  "custom_delay_limit_hint": "Hingga 24 jam (1440 menit).",
+  "set_delay": "Atur penundaan",
+  "comment_estimated_post_time": "Diposting sekitar {{time}}, {{delay}} setelah postingan",
+  "comments_not_posted_to_platforms": "Tidak diposting ke {{platforms}}: platform ini tidak menerima komentar dari Postmill"
 }

@@ -83,6 +83,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
@@ -236,6 +237,14 @@ export const EditorWrapper: FC<{
 
     return global;
   }, [internal, global]);
+
+  const unsupportedCommentPlatforms = useMemo(
+    () =>
+      getUnsupportedScheduledCommentPlatforms(
+        selectedIntegration.map((selected) => selected.integration)
+      ),
+    [selectedIntegration]
+  );
 
   const setValue = useCallback(
     (value: string[]) => {
@@ -590,6 +599,17 @@ export const EditorWrapper: FC<{
               </div>
             )}
           </div>
+          {index > 0 &&
+            current === 'global' &&
+            unsupportedCommentPlatforms.length > 0 && (
+              <p className="-mt-[12px] px-[12px] text-[12px] leading-[18px] text-newTableText">
+                {t(
+                  'comments_not_posted_to_platforms',
+                  'Not posted to {{platforms}}: these platforms do not accept comments from Postmill',
+                  { platforms: unsupportedCommentPlatforms.join(', ') }
+                )}
+              </p>
+            )}
         </div>
       ))}
       </div>

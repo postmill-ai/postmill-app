@@ -5729,5 +5729,21 @@
   "designer_preflight_unassessed_contrast_rich_text": "{{target}} üzerinde zengin metin için kontrast görsel olarak incelenmeli",
   "designer_preflight_unassessed_text_measurement": "{{target}} üzerinde metin sığdırma ölçülemedi",
   "designer_preflight_unassessed_geometry": "{{target}} üzerinde güvenli alan geometrisi değerlendirilemedi",
-  "feature_not_available_on_plan": "Bu özellik planınızda kullanılamıyor — açmak için yükseltin."
+  "feature_not_available_on_plan": "Bu özellik planınızda kullanılamıyor — açmak için yükseltin.",
+  "delay_hours_value_one": "{{count}} saat",
+  "delay_hours_value_other": "{{count}} saat",
+  "delay_minutes_value_one": "{{count}} dk",
+  "delay_minutes_value_other": "{{count}} dk",
+  "delay_after": "{{label}} sonra",
+  "right_after": "Hemen sonra",
+  "custom_delay_option": "Özel…",
+  "custom_delay_invalid": "0'dan büyük bir tam sayı girin.",
+  "custom_delay_maximum": "Maksimum gecikme 24 saattir (1440 dakika).",
+  "custom_delay_label": "Özel gecikme",
+  "delay_unit": "Gecikme birimi",
+  "hours": "Saat",
+  "custom_delay_limit_hint": "24 saate kadar (1440 dakika).",
+  "set_delay": "Gecikmeyi ayarla",
+  "comment_estimated_post_time": "Gönderiden {{delay}} sonra, yaklaşık {{time}} civarında yayınlanır",
+  "comments_not_posted_to_platforms": "{{platforms}} üzerinde yayınlanmaz: bu platformlar Postmill'den yorum kabul etmez"
 }
