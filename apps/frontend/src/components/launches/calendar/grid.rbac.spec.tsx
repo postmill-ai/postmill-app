@@ -36,6 +36,8 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: () => null })
 vi.mock('./context', () => ({
   useCalendar: () => ({
     integrations: [{ id: 'channel-1', identifier: 'x' }],
+    campaigns: [],
+    platformNames: {},
     posts: [{ id: 'post-1', state: 'QUEUE', publishDate: dayjs().add(1, 'day').toISOString() }],
     changeDate: mockChangeDate,
     display: 'day',
@@ -48,7 +50,9 @@ vi.mock('./context', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => vi.fn(),
+    editTags: () => vi.fn(),
     deletePost: () => vi.fn(),
+    deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
     openStatistics: () => undefined,
     openMissingRelease: () => undefined,
