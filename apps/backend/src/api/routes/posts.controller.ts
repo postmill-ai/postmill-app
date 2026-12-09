@@ -39,6 +39,7 @@ import { SetPostColorDto } from '@postmill-ai/nestjs-libraries/dtos/posts/set.po
 import { ShortlinkActiveDto } from '@postmill-ai/nestjs-libraries/dtos/posts/shortlink-active.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { ChangePostDateDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change-post-date.dto';
+import { UpdatePostMetadataDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-post-metadata.dto';
 import { Throttle } from '@nestjs/throttler';
 import {
   AuthorizationActions,
@@ -248,6 +249,11 @@ export class PostsController {
     return { page: Math.min(parsed, 1000) };
   }
 
+  @Get('/drafts/undated')
+  getUndatedDrafts(@GetOrgFromRequest() org: Organization) {
+    return this._postsService.getUndatedDrafts(org.id);
+  }
+
   @Get('/:id')
   getPost(
     @GetOrgFromRequest() org: Organization,
@@ -357,6 +363,16 @@ export class PostsController {
     @Body() body: SetPostColorDto
   ) {
     return this._postsService.setGroupColor(org.id, group, body.color || null);
+  }
+
+  @Put('/:id/metadata')
+  @RequirePermission('posts', 'update')
+  updatePostMetadata(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: UpdatePostMetadataDto
+  ) {
+    return this._postsService.updatePostMetadata(org.id, id, body);
   }
 
   @Put('/:id/date')
