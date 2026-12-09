@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, KeyboardEvent } from 'react';
+import { FC, KeyboardEvent, ReactNode } from 'react';
 import { KPI, formatCompactNumber } from '../utils';
 import { useCountUp } from '../hooks/useCountUp';
 import { AreaChart } from '../charts/area.chart';
@@ -23,12 +23,14 @@ interface StatTileProps {
   value?: string;
   /** Accent colour (a chart-palette token). */
   accent?: string;
+  /** Optional content below the metric, such as campaign goal progress. */
+  footer?: ReactNode;
   onClick?: () => void;
 }
 
-export const StatTile: FC<StatTileProps> = ({ kpi, label, value, accent, onClick }) => {
+export const StatTile: FC<StatTileProps> = ({ kpi, label, value, accent, footer, onClick }) => {
   if (kpi) {
-    return <RichTile kpi={kpi} color={accent ?? `var(--chart-1, ${ACCENT})`} onClick={onClick} />;
+    return <RichTile kpi={kpi} color={accent ?? `var(--chart-1, ${ACCENT})`} footer={footer} onClick={onClick} />;
   }
   return (
     <div
@@ -57,13 +59,15 @@ export const StatTile: FC<StatTileProps> = ({ kpi, label, value, accent, onClick
       >
         {value}
       </span>
+      {footer && <div className="relative">{footer}</div>}
     </div>
   );
 };
 
-const RichTile: FC<{ kpi: KPI; color: string; onClick?: () => void }> = ({
+const RichTile: FC<{ kpi: KPI; color: string; footer?: ReactNode; onClick?: () => void }> = ({
   kpi,
   color,
+  footer,
   onClick,
 }) => {
   const t = useT();
@@ -180,7 +184,11 @@ const RichTile: FC<{ kpi: KPI; color: string; onClick?: () => void }> = ({
           </div>
         </div>
       )}
-      <div className="px-[16px] pb-[14px] mobile:pb-[10px]" />
+      {footer ? (
+        <div className="px-[16px] pb-[14px] mobile:px-[12px] mobile:pb-[10px]">{footer}</div>
+      ) : (
+        <div className="px-[16px] pb-[14px] mobile:pb-[10px]" />
+      )}
     </div>
   );
 };
