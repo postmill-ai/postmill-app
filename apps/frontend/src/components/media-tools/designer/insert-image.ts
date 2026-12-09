@@ -61,6 +61,8 @@ export const addImageElementFromMedia = (store: Store, item: MediaImageItem): vo
       name: sanitizeMediaLayerName(item.name),
       naturalWidth: natW,
       naturalHeight: natH,
+      fitMode: 'cover' as const,
+      focalPoint: { x: 0.5, y: 0.5 },
     };
     state.addElement({
       ...element,

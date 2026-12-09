@@ -6,6 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
 import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
+import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 import { addImageClipToTimeline, addMediaToTimeline, timelineMediaTypeForPick } from './add-media-to-timeline';
 import { addImageElementFromMedia, type MediaPoint } from './insert-image';
 import { sanitizeMediaLayerName } from './panels/layer-presentation';
@@ -16,7 +17,7 @@ export type InsertDesignerMedia = (
   kind: DesignerMediaKind,
   item: MediaSelectorItem,
   at?: MediaPoint
-) => Promise<void>;
+) => Promise<boolean>;
 
 type Store = ReturnType<typeof createDesignerStore>;
 
@@ -33,9 +34,13 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
         resolved = await importStockMedia(item);
       } catch (error) {
         toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
-        return;
+        return false;
       }
     }
+
+    const recordUsage = async () => {
+      if (resolved.fileId) await recordFileUsage(fetch, resolved.fileId, 'insert');
+    };
 
     const timelineType = timelineMediaTypeForPick(kind, resolved.type);
     if (store.getState().doc.mode !== 'video' && (timelineType === 'video' || timelineType === 'audio')) {
@@ -43,13 +48,14 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
         addImageElementFromMedia(store, {
           ...resolved, url: resolved.thumbnail, width: undefined, height: undefined, at,
         });
-      } else {
-        toaster.show(
-          t('designer_media_requires_video_design', 'This media requires a video design. Your image design has not been changed.'),
-          'warning'
-        );
+        await recordUsage();
+        return true;
       }
-      return;
+      toaster.show(
+        t('designer_media_requires_video_design', 'This media requires a video design. Your image design has not been changed.'),
+        'warning'
+      );
+      return false;
     }
 
     if (timelineType === 'video' || timelineType === 'audio') {
@@ -63,20 +69,23 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
           sticker: kind === 'sticker',
           at,
         });
-        if (landed?.probeFailed) {
+        if (!landed) return false;
+        if (landed.probeFailed) {
           toaster.show(
             t('couldnt_read_video_metadata', "Couldn't read the video's metadata — placed with a default duration"),
             'warning'
           );
         }
+        await recordUsage();
+        return true;
       } catch {
         toaster.show(t('couldnt_add_to_timeline', "Couldn't add that to the timeline"), 'warning');
+        return false;
       }
-      return;
     }
 
     if (store.getState().doc.mode === 'video') {
-      addImageClipToTimeline(store, {
+      const landed = addImageClipToTimeline(store, {
         url: resolved.url,
         fileId: resolved.fileId,
         width: resolved.width,
@@ -84,7 +93,9 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
         square: kind === 'icon',
         at,
       });
-      return;
+      if (!landed) return false;
+      await recordUsage();
+      return true;
     }
 
     if (kind === 'icon') {
@@ -96,7 +107,7 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
         : null;
       if (!icon?.body) {
         toaster.show(t('couldnt_add_icon', "Couldn't add that icon"), 'warning');
-        return;
+        return false;
       }
       const state = store.getState();
       const active = state.doc.outputs[state.currentOutput];
@@ -117,9 +128,12 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
         viewBox: icon.viewBox,
         fill: '#2B5CD3',
       } as never);
-      return;
+      await recordUsage();
+      return true;
     }
 
     addImageElementFromMedia(store, { ...resolved, at });
+    await recordUsage();
+    return true;
   }, [fetch, importStockMedia, store, t, toaster]);
 };

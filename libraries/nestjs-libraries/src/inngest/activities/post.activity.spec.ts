@@ -154,6 +154,7 @@ describe('slimPost via getPostsList (2.5)', () => {
         id: 'p1',
         parentPostId: null,
         content: 'hi',
+        createdAt: new Date('2026-07-01T00:00:00.000Z'),
         integration: {
           id: 'int-1',
           organizationId: 'org-1',
@@ -176,6 +177,7 @@ describe('slimPost via getPostsList (2.5)', () => {
     // non-secret fields preserved
     expect(post.integration.id).toBe('int-1');
     expect(post.integration.providerIdentifier).toBe('x');
+    expect(post.createdAt).toEqual(new Date('2026-07-01T00:00:00.000Z'));
   });
 });
 

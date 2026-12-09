@@ -38,6 +38,8 @@ describe('addImageElementFromMedia', () => {
     expect(el.x).toBe((1080 - 864) / 2);
     expect(el.naturalWidth).toBe(3000);
     expect(el.naturalHeight).toBe(2000);
+    expect(el.fitMode).toBe('cover');
+    expect(el.focalPoint).toEqual({ x: 0.5, y: 0.5 });
     // Known dims never trigger a probe.
     expect(probeImageNaturalSize).not.toHaveBeenCalled();
   });
