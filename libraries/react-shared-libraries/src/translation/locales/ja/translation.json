@@ -831,6 +831,7 @@
   "billing_downgrade_on": "{{date}}にダウングレード",
   "billing_enter_your_code": "コードを入力してください",
   "billing_grow_fast_with_postmill_play_video": "Postmillで急成長する(動画を再生)",
+  "billing_contact_question": "請求についてご質問がありますか？{{email}} までメールでお問い合わせください",
   "billing_manage_subscription_and_plan": "サブスクリプションとプランを管理する",
   "billing_payment_method_required": "お支払い方法が必要です",
   "billing_postmill_tutorial": "Postmillチュートリアル",

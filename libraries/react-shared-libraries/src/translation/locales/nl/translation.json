@@ -831,6 +831,7 @@
   "billing_downgrade_on": "Downgrade op {{date}}",
   "billing_enter_your_code": "Voer je code in",
   "billing_grow_fast_with_postmill_play_video": "Groei snel met Postmill (speel de video af)",
+  "billing_contact_question": "Vragen over je factuur? Stuur een e-mail naar {{email}}",
   "billing_manage_subscription_and_plan": "Beheer je abonnement en pakket",
   "billing_payment_method_required": "Betaalmethode vereist",
   "billing_postmill_tutorial": "Postmill-tutorial",

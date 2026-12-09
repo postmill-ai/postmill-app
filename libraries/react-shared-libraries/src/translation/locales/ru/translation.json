@@ -831,6 +831,7 @@
   "billing_downgrade_on": "Понижение плана {{date}}",
   "billing_enter_your_code": "Введите ваш код",
   "billing_grow_fast_with_postmill_play_video": "Быстрый рост с Postmill (посмотреть видео)",
+  "billing_contact_question": "Есть вопросы по счёту? Напишите на {{email}}",
   "billing_manage_subscription_and_plan": "Управляйте подпиской и планом",
   "billing_payment_method_required": "Требуется способ оплаты",
   "billing_postmill_tutorial": "Обучающее видео Postmill",

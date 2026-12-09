@@ -831,6 +831,7 @@
   "billing_downgrade_on": "{{date}}에 다운그레이드",
   "billing_enter_your_code": "코드를 입력하세요",
   "billing_grow_fast_with_postmill_play_video": "Postmill로 빠르게 성장하기 (동영상 재생)",
+  "billing_contact_question": "결제 관련 질문이 있으신가요? {{email}}로 이메일을 보내주세요",
   "billing_manage_subscription_and_plan": "구독 및 요금제 관리",
   "billing_payment_method_required": "결제 수단 필요",
   "billing_postmill_tutorial": "Postmill 튜토리얼",

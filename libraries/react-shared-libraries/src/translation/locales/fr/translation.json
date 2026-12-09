@@ -831,6 +831,7 @@
   "billing_downgrade_on": "Rétrogradation le {{date}}",
   "billing_enter_your_code": "Entrez votre code",
   "billing_grow_fast_with_postmill_play_video": "Développez-vous rapidement avec Postmill (voir la vidéo)",
+  "billing_contact_question": "Des questions sur votre facture ? Écrivez à {{email}}",
   "billing_manage_subscription_and_plan": "Gérez votre abonnement et votre forfait",
   "billing_payment_method_required": "Mode de paiement requis",
   "billing_postmill_tutorial": "Tutoriel Postmill",

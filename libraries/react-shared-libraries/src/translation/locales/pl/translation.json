@@ -833,6 +833,7 @@
   "billing_downgrade_on": "Zmiana na niższy plan {{date}}",
   "billing_enter_your_code": "Wpisz kod",
   "billing_grow_fast_with_postmill_play_video": "Rozwijaj się szybko z Postmill (obejrzyj film)",
+  "billing_contact_question": "Masz pytania o rachunek? Napisz do {{email}}",
   "billing_manage_subscription_and_plan": "Zarządzaj subskrypcją i planem",
   "billing_payment_method_required": "Wymagana metoda płatności",
   "billing_postmill_tutorial": "Samouczek Postmill",
