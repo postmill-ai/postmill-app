@@ -111,6 +111,22 @@ describe('MobileToolsSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Brand', exact: true }));
     expect(onOpenBrand).toHaveBeenCalledOnce();
   });
+
+  it('falls back to working Crop when Perspective Crop was remembered', () => {
+    render(
+      <MobileToolsSheet
+        activeTool="move"
+        lastToolPerGroup={{ crop: 'crop-perspective' }}
+        aiAvailable
+        onSelect={vi.fn()}
+        activeToolOptions={{}}
+        onToolOptionChange={vi.fn()}
+        onOpenBrand={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Crop', exact: true })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Perspective Crop', exact: true })).toBeNull();
+  });
 });
 
 describe('MobileToolsDialog', () => {

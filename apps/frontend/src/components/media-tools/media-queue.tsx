@@ -244,7 +244,7 @@ export const MediaQueuePanel: React.FC = () => {
   return (
     <section className="flex flex-col gap-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-[10px]">
-        <h2 className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText">
+        <h2 className="eyebrow-label">
           {t('media_queue_title', 'Render queue')}
           {active > 0 && (
             <span className="ms-[8px] inline-flex items-center gap-[5px] rounded-full bg-amber-500/10 px-[8px] py-[2px] text-[10px] font-[600] normal-case tracking-normal text-amber-600">

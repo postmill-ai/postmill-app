@@ -120,7 +120,8 @@ Both delegate to `OrgPortabilityService`; all Prisma access stays in `OrgPortabi
 The archive implementation is split into `org-portability.crypto.ts` (scrypt/AES-GCM/HMAC),
 `org-portability.archive.ts` (fflate-to-file streaming), and `org-portability.types.ts`
 (format version, exclusions and configurable byte limits). Do not change the unrelated GDPR
-`DataExportService`. `OrgImportController` handles owner-only setup imports; `OrgImportService`
+`DataExportService`. `OrgImportController` handles owner/admin setup imports (`organization:update`
+plus an actual owner/admin membership); `OrgImportService`
 validates and stages archives and processes them through `org/portability.import`, while all Prisma
 writes (including user creation and job completion) stay transaction-scoped in `OrgImportRepository`.
 The archive domain inventory is shared by export and import in `org-portability.domains.ts`.
@@ -228,7 +229,8 @@ Invariants:
   posts with that `Post.brandId` and skip unowned media. Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
-  chunks; template associations use `SetNull`. `GET /media/design-templates?scope=org` excludes
+  chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
+  same org-scoped summary query with soft-deleted templates excluded. `GET /media/design-templates?scope=org` excludes
   system templates from both results and count while retaining brand-first SQL ordering. Designer gallery
   query/sort/folder/category parameters use the same scoped list/count predicates; recent ordering joins only
   the current user and organization through `DesignerRecentOpen`, never shared template rows. Brand Studio

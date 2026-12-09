@@ -14,6 +14,13 @@ interface BarChartProps {
   onBarClick?: (index: number) => void;
 }
 
+const formatAxisTick = (value: string | number) => {
+  const v = Number(value);
+  if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
+  if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
+  return v.toLocaleString();
+};
+
 export const BarChart: FC<BarChartProps> = ({
   labels,
   values,
@@ -78,12 +85,8 @@ export const BarChart: FC<BarChartProps> = ({
               color: tableText,
               font: { size: 12 },
               maxTicksLimit: 6,
-              callback(value) {
-                const v = Number(value);
-                if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
-                if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
-                return v.toLocaleString();
-              },
+              precision: !horizontal && format === 'number' ? 0 : undefined,
+              callback: formatAxisTick,
             },
           },
           x: {
@@ -92,7 +95,14 @@ export const BarChart: FC<BarChartProps> = ({
             ticks: {
               color: tableText,
               font: { size: 12 },
-              maxRotation: 0,
+              autoSkip: false,
+              maxRotation: 45,
+              ...(horizontal
+                ? {
+                    precision: format === 'number' ? 0 : undefined,
+                    callback: formatAxisTick,
+                  }
+                : {}),
             },
           },
         },

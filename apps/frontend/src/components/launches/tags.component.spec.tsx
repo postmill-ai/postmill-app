@@ -50,8 +50,14 @@ vi.mock('@postmill-ai/react/form/color.picker', () => ({
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, onClick }: any) => (
-    <button onClick={onClick}>{children}</button>
+  Button: ({ children, onClick, secondary, danger }: any) => (
+    <button
+      onClick={onClick}
+      data-secondary={secondary ? 'true' : undefined}
+      data-danger={danger ? 'true' : undefined}
+    >
+      {children}
+    </button>
   ),
 }));
 
@@ -86,7 +92,7 @@ describe('TagsComponentInner — create keeps prior toggles (3.6)', () => {
     );
 
     // Open the dropdown (empty state label doubles as the toggle).
-    fireEvent.click(screen.getAllByText('Add New Tag')[0]);
+    fireEvent.click(screen.getAllByText('Add tag')[0]);
 
     // Toggle A then B.
     fireEvent.click(screen.getByText('A'));
@@ -102,10 +108,11 @@ describe('TagsComponentInner — create keeps prior toggles (3.6)', () => {
       },
     });
 
-    // Trigger the create flow (bottom "Add New Tag" button).
-    fireEvent.click(screen.getByText('Add New Tag'));
+    // Trigger the create flow (bottom "Create new tag" button).
+    fireEvent.click(screen.getByText('Create new tag'));
 
     await waitFor(() => expect(modalConfig).not.toBeNull());
+    expect(modalConfig.title).toBe('New tag');
 
     // Drive the real create modal to resolve with a "C" tag name.
     render(modalConfig.children(() => {}));
@@ -126,6 +133,28 @@ describe('TagsComponentInner — create keeps prior toggles (3.6)', () => {
         },
       });
     });
+  });
+
+  it('uses secondary cancel and destructive delete variants', async () => {
+    render(
+      <TagsComponentInner
+        name="tags"
+        label="Tags"
+        initial={[]}
+        allTags={{ tags: [A] }}
+        mutate={vi.fn()}
+        onChange={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Add tag'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete tag' }));
+    await waitFor(() => expect(modalConfig).not.toBeNull());
+
+    render(modalConfig.children(vi.fn()));
+
+    expect(screen.getByText('Cancel').getAttribute('data-secondary')).toBe('true');
+    expect(screen.getByText('Delete').getAttribute('data-danger')).toBe('true');
   });
 });
 
