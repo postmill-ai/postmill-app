@@ -1,5 +1,5 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
 import { addBrandLogo } from './brand-actions';
@@ -117,6 +117,28 @@ describe('BrandPanel visual role persistence', () => {
   });
 });
 
+
+describe('BrandPanel referenced files', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    swrData.results = [{ id: 'f1', path: '/old-logo.png', name: 'Old logo' }];
+    fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ results: swrData.results }) });
+  });
+
+  it('loads saved files by id and inserts a logo outside the first Files page', async () => {
+    const store = createDesignerStore();
+    render(<BrandPanel store={store} />);
+
+    const call = swrMock.mock.calls.find(([key]) => String(key).startsWith('brand-files-'));
+    expect(call).toBeDefined();
+    expect(call![0]).toContain('f1,f2');
+    await call![1]();
+    expect(fetchMock).toHaveBeenCalledWith('/files/by-ids?ids=f1%2Cf2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Old logo' }));
+    expect(addBrandLogo).toHaveBeenCalledWith(store, expect.objectContaining({ id: 'f1', path: '/old-logo.png' }));
+  });
+});
 
 describe('BrandPanel stickers', () => {
   beforeEach(() => {

@@ -112,6 +112,7 @@ import {
 } from './canvas-snap';
 import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
+import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
 import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
@@ -185,6 +186,8 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  /** Tools requiring AI are unreachable when the org has no active AI provider. */
+  aiAvailable?: boolean;
   onMobileSheetDismiss?: () => void;
   dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
@@ -217,6 +220,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  aiAvailable = true,
   onMobileSheetDismiss,
   dockedWorkspaceOpen = false,
   onAddImage,
@@ -373,6 +377,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     fetchFn: fetch,
   });
   const isVideo = doc.mode === 'video';
+  const groupOutlines = useMemo(
+    () => isVideo ? [] : selectedGroupOutlines(pageOutput?.children || [], selectedIds),
+    [isVideo, pageOutput?.children, selectedIds]
+  );
   // If the edit target disappears mid-edit (output switch, undo, a collab doc
   // replace), the overlay unmounts without a blur and editingTextId would
   // leak: the keyboard handler short-circuits on it and the Konva text node
@@ -710,7 +718,8 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         e.key,
         e.shiftKey,
         store.getState().activeTool,
-        store.getState().lastToolPerGroup
+        store.getState().lastToolPerGroup,
+        aiAvailable
       );
       if (next) {
         e.preventDefault();
@@ -729,7 +738,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
     // Read tool state through getState() so switching tools doesn't re-bind the
     // window listener on every keystroke.
-  }, [isVideo, editingTextId, store]);
+  }, [isVideo, editingTextId, store, aiAvailable]);
 
   // Keep the window key handler's view of the draft current without re-binding
   // the listener on every anchor. Writing the ref in an effect rather than
@@ -2704,6 +2713,21 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               onCancel={cancelCrop}
             />
           )}
+
+          {groupOutlines.map((outline) => (
+            <Rect
+              key={outline.groupId}
+              name="group-selection-outline"
+              x={outline.x - 4 / zoom}
+              y={outline.y - 4 / zoom}
+              width={outline.width + 8 / zoom}
+              height={outline.height + 8 / zoom}
+              stroke="#2B5CD3"
+              strokeWidth={1.5 / zoom}
+              dash={[2 / zoom, 3 / zoom]}
+              listening={false}
+            />
+          ))}
 
           {/* Transform handles belong to the Move tool. Other tools keep the
               selection but hide the handles, so a stray anchor can't swallow a
