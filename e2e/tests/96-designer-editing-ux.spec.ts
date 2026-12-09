@@ -359,11 +359,24 @@ async function installMocks(
         categories: [{ key: 'social', label: 'Social' }, { key: 'ig-post', label: 'IG Post' }], unfiledCount: galleryTemplates.length,
       });
     }
-    if (method === 'GET' && /^\/media\/designs\/gallery-design-/.test(pathname)) {
+    if (method === 'GET' && /^\/media\/designs\/gallery-design-[^/]+$/.test(pathname)) {
       const id = pathname.split('/').pop()!;
       state.recentDesignIds = [id, ...state.recentDesignIds.filter((entry) => entry !== id)];
       const design = [...state.createdDesigns, ...galleryDesigns].find((entry) => entry.id === id)!;
       return json(route, { id, name: design.name, doc: design.doc || initialDoc });
+    }
+    if (method === 'PUT' && pathname === '/media/designs/gallery-design-created') {
+      const body = request.postDataJSON() as { name?: string; doc?: any };
+      const design = state.createdDesigns.find((entry) => entry.id === 'gallery-design-created');
+      if (design) {
+        if (body.name) design.name = body.name;
+        if (body.doc) {
+          design.doc = body.doc;
+          state.doc = body.doc;
+          state.saveDocs.push(body.doc);
+        }
+      }
+      return json(route, { id: 'gallery-design-created', name: design?.name, doc: design?.doc });
     }
     if (method === 'GET' && /^\/media\/design-templates\/gallery-template-/.test(pathname)) {
       const id = pathname.split('/').pop()!;
@@ -482,10 +495,12 @@ async function installMocks(
         folder: state.designFolder, updatedAt: new Date().toISOString(),
       });
     }
-    if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
+    const versionPath = pathname === `/media/designs/${DESIGN_ID}/versions` ||
+      pathname === '/media/designs/gallery-design-created/versions';
+    if (method === 'GET' && versionPath) {
       return json(route, state.versions.map(({ doc: _doc, ...metadata }) => metadata));
     }
-    if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
+    if (method === 'POST' && versionPath) {
       if (state.failNextVersionCreate) {
         state.failNextVersionCreate = false;
         return json(route, { message: 'Mock version create failure' }, 500);
@@ -506,7 +521,9 @@ async function installMocks(
       const { doc: _doc, ...metadata } = savedVersion;
       return json(route, metadata, 201);
     }
-    const restoreMatch = pathname.match(new RegExp(`^/media/designs/${DESIGN_ID}/versions/([^/]+)/restore$`));
+    const restoreMatch = pathname.match(new RegExp(
+      `^/media/designs/(?:${DESIGN_ID}|gallery-design-created)/versions/([^/]+)/restore$`
+    ));
     if (method === 'POST' && restoreMatch) {
       const versionId = restoreMatch[1];
       const selected = state.versions.find((item) => item.id === versionId);
@@ -2520,7 +2537,8 @@ test('mobile Layers keeps its actions and row controls available while the list 
   const layersMenuItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
   await layersMenuItem.focus();
   await layersMenuItem.press('Enter');
-  const panel = page.getByRole('dialog', { name: 'Layers', exact: true });
+  // MobileWorkspaceSheet renders a named section, which exposes the region role.
+  const panel = page.getByRole('region', { name: 'Layers', exact: true });
   const actions = panel.locator('[data-layers-actions]');
   await expect(actions).toBeVisible();
   const panelBox = await panel.boundingBox();
@@ -4354,6 +4372,9 @@ test('History names Inspector edits and tracks Current and Saved entries', async
 });
 
 test('VersionsPanel saves a first version, reports errors, and restores with one saved undo entry', async ({ page }) => {
+  // History/Versions live under the maxMedia breakpoint (max-width: 1400px);
+  // use a desktop width so the top-bar control is available.
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page);
   await page.goto('/media/designer');
   await page.getByRole('button', { name: /New Photo Image design/ }).click();
@@ -4410,7 +4431,8 @@ test('VersionsPanel saves a first version, reports errors, and restores with one
   await page.getByRole('button', { name: /^Undo \(/ }).click();
   await expect(restored).toContainText('Saved');
   await expect(restored).not.toContainText('Current');
-  await expect(page.getByText('Unsaved', { exact: true })).toBeVisible();
+  // Undo returns to the pre-restore shape, which was already saved.
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
   await page.getByRole('button', { name: /^Redo \(/ }).click();
   await expect(restored).toContainText('Current');
   await expect(restored).toContainText('Saved');
