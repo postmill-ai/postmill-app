@@ -1,15 +1,20 @@
 import { render, screen, renderHook } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let mockIsGeneral = true;
 let mockBillingEnabled = false;
 let mockPathname = '/dashboard';
+let mockIsLifetime = false;
+// The Billing label is translated per locale; non-English names differ from 'Billing'.
+let mockBillingLabel = 'Billing';
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({ isGeneral: mockIsGeneral, billingEnabled: mockBillingEnabled }),
 }));
 
-const mockT = vi.fn((_key: string, fallback?: string) => fallback ?? _key);
+const mockT = vi.fn((_key: string, fallback?: string) =>
+  _key === 'billing' ? mockBillingLabel : fallback ?? _key
+);
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
@@ -21,6 +26,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
     orgId: 'test-org',
     role: 'USER',
     tier: 'PRO',
+    isLifetime: mockIsLifetime,
   }),
   ContextWrapper: ({ children }: any) => children,
 }));
@@ -124,6 +130,36 @@ describe('TopMenu', () => {
     });
   });
 
+  describe('Inbox permission gating', () => {
+    beforeEach(() => {
+      mockIsGeneral = true;
+      mockPermissions = {
+        isLoaded: true,
+        isResolved: true,
+        role: 'member',
+        isSuperAdmin: false,
+        isOwner: false,
+        isAdmin: false,
+        hasPermission: () => true,
+        refresh: vi.fn(),
+      };
+    });
+
+    it('hides Inbox when comments:read is denied', () => {
+      mockPermissions.hasPermission = (resource) => resource !== 'comments';
+      render(<TopMenu />);
+      expect(screen.queryByTitle('Inbox')).toBeNull();
+    });
+
+    it('keeps Inbox visible while permissions load', () => {
+      mockPermissions.isResolved = false;
+      mockPermissions.isLoaded = false;
+      mockPermissions.hasPermission = () => false;
+      render(<TopMenu />);
+      expect(screen.getByTitle('Inbox')).toBeDefined();
+    });
+  });
+
   describe('Inbox navigation', () => {
     beforeEach(() => {
       mockIsGeneral = true;
@@ -178,5 +214,43 @@ describe('TopMenu', () => {
       const homeLink = screen.getByTitle('Home');
       expect(homeLink.className).toContain('bg-boxFocused');
     });
+  });
+
+  describe('Billing lifetime link', () => {
+    afterEach(() => {
+      mockIsLifetime = false;
+      mockBillingLabel = 'Billing';
+    });
+
+    it('links a localized Billing row to the lifetime page for lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = true;
+      mockBillingLabel = 'Abrechnung';
+      render(<TopMenu />);
+
+      // The label swap still uses the translated lifetime name; the href must not
+      // depend on the localized Billing label.
+      expect(screen.getByTitle('Lifetime').getAttribute('href')).toBe(
+        '/billing/lifetime'
+      );
+      expect(screen.queryByTitle('Abrechnung')).toBeNull();
+    });
+  });
+});
+
+
+describe('Campaigns navigation icon', () => {
+  it('is distinct from the Files folder icon', () => {
+    const { result } = renderHook(() => useMenuItem());
+    const campaigns = result.current.firstMenu.find((item) => item.path === '/campaigns');
+    const files = result.current.firstMenu.find((item) => item.path === '/files');
+
+    const campaignsIcon = render(<>{campaigns?.icon}</>);
+    const filesIcon = render(<>{files?.icon}</>);
+
+    expect(campaignsIcon.container.innerHTML).not.toBe(filesIcon.container.innerHTML);
+    expect(campaignsIcon.container.querySelector('path')?.getAttribute('d')).toContain(
+      'm3 11 18-5v12'
+    );
   });
 });

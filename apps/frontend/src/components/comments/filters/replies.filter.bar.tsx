@@ -18,6 +18,9 @@ interface RepliesFilterBarProps {
   campaigns: { id: string; name: string }[];
   selectedCampaigns: string[];
   onCampaignsChange: (ids: string[]) => void;
+  brands: { id: string; name: string }[];
+  selectedBrands: string[];
+  onBrandsChange: (ids: string[]) => void;
   teamMembers: TeamMemberItem[];
   assigneeId?: string;
   onAssigneeChange: (id?: string) => void;
@@ -56,6 +59,9 @@ export const RepliesFilterBar: FC<RepliesFilterBarProps> = ({
   campaigns,
   selectedCampaigns,
   onCampaignsChange,
+  brands,
+  selectedBrands,
+  onBrandsChange,
   teamMembers,
   assigneeId,
   onAssigneeChange,
@@ -131,6 +137,14 @@ export const RepliesFilterBar: FC<RepliesFilterBarProps> = ({
           : t('n_campaigns', '{{count}} campaigns', { count: selectedCampaigns.length });
       list.push({ key: 'campaigns', label, onClear: () => onCampaignsChange([]) });
     }
+    if (selectedBrands.length) {
+      const label =
+        selectedBrands.length === 1
+          ? brands.find((b) => b.id === selectedBrands[0])?.name ||
+            t('one_brand', '1 brand')
+          : t('n_brands', '{{count}} brands', { count: selectedBrands.length });
+      list.push({ key: 'brands', label, onClear: () => onBrandsChange([]) });
+    }
     if (assigneeId) {
       const member = teamMembers.find((m) => m.user.id === assigneeId);
       const label = member?.user.profile?.name || member?.user.email || t('assigned', 'Assigned');
@@ -157,6 +171,8 @@ export const RepliesFilterBar: FC<RepliesFilterBarProps> = ({
     statusOptions,
     selectedChannels,
     selectedCampaigns,
+    selectedBrands,
+    brands,
     assigneeId,
     unreadOnly,
     sentiment,
@@ -169,6 +185,7 @@ export const RepliesFilterBar: FC<RepliesFilterBarProps> = ({
     onStatusChange,
     onChannelsChange,
     onCampaignsChange,
+    onBrandsChange,
     onAssigneeChange,
     onUnreadChange,
     onSentimentChange,
@@ -182,11 +199,12 @@ export const RepliesFilterBar: FC<RepliesFilterBarProps> = ({
     onStatusChange(undefined);
     onChannelsChange([]);
     onCampaignsChange([]);
+    onBrandsChange([]);
     onAssigneeChange(undefined);
     onUnreadChange(false);
     onSentimentChange(undefined);
     onPriorityChange(undefined);
-  }, [onStatusChange, onChannelsChange, onCampaignsChange, onAssigneeChange, onUnreadChange, onSentimentChange, onPriorityChange]);
+  }, [onStatusChange, onChannelsChange, onCampaignsChange, onBrandsChange, onAssigneeChange, onUnreadChange, onSentimentChange, onPriorityChange]);
 
   const drawer = (
     <div
@@ -333,6 +351,38 @@ export const RepliesFilterBar: FC<RepliesFilterBarProps> = ({
                   )
                 }
               />
+            </Section>
+          )}
+
+          {/* Brands — only when the org has brands. */}
+          {brands.length > 0 && (
+            <Section title={t('brands', 'Brands')}>
+              <div className="flex flex-wrap gap-[8px]">
+                {brands.map((brand) => {
+                  const checked = selectedBrands.includes(brand.id);
+                  return (
+                    <button
+                      key={brand.id}
+                      type="button"
+                      onClick={() =>
+                        onBrandsChange(
+                          checked
+                            ? selectedBrands.filter((x) => x !== brand.id)
+                            : [...selectedBrands, brand.id]
+                        )
+                      }
+                      className={clsx(
+                        'px-[12px] py-[6px] text-[13px] font-[500] rounded-[8px] border transition-colors',
+                        checked
+                          ? 'bg-[#2B5CD3] text-white border-[#2B5CD3]'
+                          : 'bg-newBgColorInner text-newTableText border-newTableBorder hover:text-textColor'
+                      )}
+                    >
+                      {brand.name}
+                    </button>
+                  );
+                })}
+              </div>
             </Section>
           )}
 

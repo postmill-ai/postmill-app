@@ -176,6 +176,8 @@ describe('MobileWorkspaceSheet', () => {
     );
     const sheet = screen.getByRole('region', { name: 'Inspector' });
     expect(sheet.className).toContain('h-[32dvh]');
+    expect(sheet.className).toContain('absolute');
+    expect(sheet.className).toContain('max-h-full');
     expect(screen.queryByRole('dialog')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand', exact: true }));
@@ -342,5 +344,28 @@ describe('MobileWorkspaceSheet', () => {
         value: original,
       });
     }
+  });
+
+  it('supports a controlled Inspector snap and a Layers footer', () => {
+    const onSnapChange = vi.fn();
+    render(
+      <MobileWorkspaceSheet
+        open
+        title="Layers"
+        onClose={vi.fn()}
+        snap="expanded"
+        onSnapChange={onSnapChange}
+        footer={<button type="button">Add layer</button>}
+      >
+        <div>Layer list</div>
+      </MobileWorkspaceSheet>
+    );
+
+    const sheet = screen.getByRole('region', { name: 'Layers' });
+    expect(sheet.className).toContain('h-[65dvh]');
+    expect(screen.getByRole('button', { name: 'Add layer' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Half', exact: true }));
+    expect(onSnapChange).toHaveBeenCalledWith('half');
+    expect(sheet.className).toContain('h-[65dvh]');
   });
 });
