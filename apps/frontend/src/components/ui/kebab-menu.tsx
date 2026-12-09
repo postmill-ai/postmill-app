@@ -39,6 +39,8 @@ interface KebabMenuProps {
   size?: number;
   /** Extra classes for the trigger button (e.g. `text-white!` on a coloured bar). */
   triggerClassName?: string;
+  /** Extra data attributes for the trigger button (e.g. preflight focus hooks). */
+  triggerDataAttributes?: Record<string, string | undefined>;
   /**
    * Replaces the kebab icon — e.g. a labelled "New Design" button. `size` and
    * the icon-button styling are skipped, so `triggerClassName` owns the look.
@@ -70,6 +72,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
   size = 28,
   triggerClassName,
   openDirection = 'down',
+  triggerDataAttributes,
   trigger,
 }) => {
   const [open, setOpen] = useState(false);
@@ -147,6 +150,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
+        {...triggerDataAttributes}
         onClick={(e) => {
           cancel(e);
           initialFocus.current = 'first';

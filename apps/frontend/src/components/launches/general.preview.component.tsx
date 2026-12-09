@@ -1,15 +1,15 @@
 'use client';
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import clsx from 'clsx';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
+import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { FC, useCallback } from 'react';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -168,7 +168,7 @@ export const GeneralPreviewComponent: FC<{
                   {!isGlobal ? integration?.display : ''}
                 </div>
               </div>
-              <SafeContent
+              <SocialTextContent
                 className={clsx(
                   'text-wrap whitespace-pre-wrap break-words',
                   'preview'
@@ -185,17 +185,7 @@ export const GeneralPreviewComponent: FC<{
                   )}
                 >
                   {value.images.map((image, index) => (
-                    <a
-                      key={`image_${index}`}
-                      className="flex-1"
-                      href={mediaDir.set(image.path)}
-                      target="_blank"
-                    >
-                      <VideoOrImage
-                        autoplay={true}
-                        src={mediaDir.set(image.path)}
-                      />
-                    </a>
+                    <ComposerMediaPreview key={`image_${index}`} media={image} />
                   ))}
                 </div>
               )}

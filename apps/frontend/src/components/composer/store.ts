@@ -52,6 +52,7 @@ interface StoreState {
   current: string;
   comments: boolean | 'no-media';
   locked: boolean;
+  hide: boolean;
   setLocked: (locked: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
@@ -127,6 +128,7 @@ interface StoreState {
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) => void;
   setTab: (tab: 0 | 1) => void;
+  setHide: (hide: boolean) => void;
   setDate: (date: dayjs.Dayjs) => void;
   setRepeater: (repeater: number) => void;
   setTags: (tags: { label: string; value: string }[]) => void;
@@ -178,6 +180,7 @@ const initialState = {
   isCreateSet: false,
   current: 'global',
   locked: false,
+  hide: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
@@ -666,6 +669,10 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setLocked: (locked: boolean) =>
     set((state) => ({
       locked: locked,
+    })),
+  setHide: (hide: boolean) =>
+    set((state) => ({
+      hide: hide,
     })),
   setDate: (date: dayjs.Dayjs) =>
     set((state) => ({

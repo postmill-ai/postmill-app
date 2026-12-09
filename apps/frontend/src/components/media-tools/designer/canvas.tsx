@@ -113,6 +113,7 @@ import {
 import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
+import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
 /**
  * How much of the viewport a fitted artboard fills, leaving the rest as margin.
@@ -184,6 +185,7 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  onMobileSheetDismiss?: () => void;
   dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
   onInsertMedia?: InsertDesignerMedia;
@@ -215,6 +217,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  onMobileSheetDismiss,
   dockedWorkspaceOpen = false,
   onAddImage,
   onInsertMedia,
@@ -1992,7 +1995,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             target: replacement.target,
             item: stock.item,
           })
-            .then((replaced) => {
+            .then(async (replaced) => {
+              if (replaced && stock.item.fileId) {
+                await recordFileUsage(fetch, stock.item.fileId, 'replace');
+              }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
@@ -2045,9 +2051,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       if (replacementTarget) {
         setUploadingFile(true);
         void uploadDroppedImage(fetch, file)
-          .then((item) => replaceUploadedImageAtDropTarget({
-            fetch, store, target: replacementTarget.target, item,
-          }))
+          .then(async (item) => {
+            const replaced = await replaceUploadedImageAtDropTarget({
+              fetch, store, target: replacementTarget.target, item,
+            });
+            if (replaced && item.fileId) {
+              await recordFileUsage(fetch, item.fileId, 'replace');
+            }
+            return replaced;
+          })
           .then((replaced) => {
             if (!replaced) {
               toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
@@ -2135,6 +2147,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               fitMode: 'cover',
               focalPoint: { x: 0.5, y: 0.5 },
             });
+            void recordFileUsage(fetch, data.id, 'insert');
             setUploadingFile(false);
           };
           img.onerror = () => {
@@ -2159,15 +2172,25 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // fold — matching the server, where drawBackground composites it over the base.
   const bgTexture = bg?.texture ? textureFillProps(bg.texture) : null;
 
+  const dismissMobileSheet = (event: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
+    if (!mobileSheetOpen || !onMobileSheetDismiss) return false;
+    if (event.type === 'mousedown' && (event as React.MouseEvent<HTMLDivElement>).button !== 0) return false;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.konva-stage')) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    onMobileSheetDismiss();
+    return true;
+  };
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       ref={containerRef}
-      className={`${dockedWorkspaceOpen ? 'flex-none' : 'flex-1'} min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container ${mobileSheetOpen ? 'mobile:min-h-0' : 'mobile:min-h-[24dvh]'}`}
+      className="flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container mobile:min-h-0"
       // Space-to-pan always wins over the tool's own cursor, so the transient
       // Hand reads correctly no matter which tool is selected.
       style={{
-        width: dockedWorkspaceOpen ? `calc(100% - ${DOCKED_WORKSPACE_WIDTH}px)` : undefined,
         touchAction: 'none',
         cursor: isPanning
           ? 'grabbing'
@@ -2181,7 +2204,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       role="application"
       aria-label={t('design_canvas', 'Design canvas')}
       onKeyDown={handleKeyDown}
-      onTouchStartCapture={handlePinchStart}
+      onMouseDownCapture={dismissMobileSheet}
+      onTouchStartCapture={(event) => {
+        if (!dismissMobileSheet(event)) handlePinchStart(event);
+      }}
       onTouchMoveCapture={handlePinchMove}
       onTouchEndCapture={handlePinchEnd}
       onTouchCancelCapture={handlePinchEnd}

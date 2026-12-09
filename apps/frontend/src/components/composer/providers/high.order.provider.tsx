@@ -274,26 +274,6 @@ export const withProvider = function <T extends object>(params: {
         errors: dto ? flattenProviderErrors(errors) : [],
       });
     }, [errors, isValid, props.id, setProviderValidation, validationReady]);
-
-    useEffect(() => {
-      const subscription = form.watch(() => bumpSettingsRevision());
-      return () => subscription.unsubscribe();
-    }, [form, bumpSettingsRevision]);
-
-    const fix = useCallback(
-      (field?: string) => {
-        setCurrent(props.id);
-        if (field && field !== 'settings') {
-          setTimeout(() => {
-            form.setFocus(field, { shouldSelect: true });
-          }, 0);
-        }
-      },
-      [form, props.id, setCurrent]
-    );
-    const preview = useCallback(() => {
-      setCurrent(props.id);
-    }, [props.id, setCurrent]);
     const postType = form.watch('post_type') || selectedIntegration.settings?.post_type || 'post';
 
     useEffect(() => {
@@ -319,6 +299,26 @@ export const withProvider = function <T extends object>(params: {
       selectedIntegration.integration.identifier,
       postType,
     ]);
+
+    useEffect(() => {
+      const subscription = form.watch(() => bumpSettingsRevision());
+      return () => subscription.unsubscribe();
+    }, [form, bumpSettingsRevision]);
+
+    const fix = useCallback(
+      (field?: string) => {
+        setCurrent(props.id);
+        if (field && field !== 'settings') {
+          setTimeout(() => {
+            form.setFocus(field, { shouldSelect: true });
+          }, 0);
+        }
+      },
+      [form, props.id, setCurrent]
+    );
+    const preview = useCallback(() => {
+      setCurrent(props.id);
+    }, [props.id, setCurrent]);
 
     useImperativeHandle(
       ref,
@@ -346,6 +346,13 @@ export const withProvider = function <T extends object>(params: {
             fix,
             preview,
           };
+        },
+        getFirstComment: () => String(form.getValues('firstComment') || ''),
+        setFirstComment: (firstComment: string) => {
+          form.setValue('firstComment', firstComment, {
+            shouldDirty: true,
+            shouldTouch: true,
+          });
         },
         getValues: () => {
           return {

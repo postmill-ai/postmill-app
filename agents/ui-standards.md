@@ -136,6 +136,12 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   to PNG server-side (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
+- Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`
+  resolves. `usageAction="replace"` records replacement instead; `usageAction="none"` leaves tracking to
+  a specialized caller such as Designer insertion/drag handling. Callbacks may return `false` for a
+  rejected action or a string array of only the successfully used file IDs for partial batches. Listing,
+  selection highlighting, and previews never count; outbound drags record only after the target accepts
+  the insert/replace.
 - Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline.
 - Designer media pickers may enable outbound metadata drags through `onMediaDragStart`. My Files grid/list and stock tiles emit the same validated payload with `copyMove` negotiation; the picker remains mounted and becomes pointer-transparent only in a macrotask after `dragstart`, so Chromium does not cancel the origin before the canvas can highlight and accept a target. A cancelled drag restores the picker, an accepted copy drop closes it, and drag never also fires click selection. While that outbound gesture routes to the canvas, the transparent picker cannot also be an in-dialog folder target; ordinary folder organization and standalone `/files` drag-to-folder are unchanged.
 
@@ -214,6 +220,7 @@ openModal({
 - **No icon npm package is installed** (verified: no lucide, react-icons, @tabler, @heroicons, react-feather, @phosphor, @iconify in any package.json). Do not add one.
 - Bespoke SVGs live in `apps/frontend/src/components/ui/icons/index.tsx`. Reuse first; add new ones there following the existing shape: `FC<IconProps>` where `IconProps = SVGProps<SVGSVGElement> & { size?: number }`, `stroke="currentColor"` where possible so text-color utilities theme them.
 - Platform/channel icons: static PNGs at `apps/frontend/public/icons/platforms/<identifier>.png` (38 files, e.g. `instagram.png`, `linkedin-page.png`).
+- Connected-account labels: `ChannelIdentity` from `components/shared/channel-identity.tsx` renders the platform logo + `providerName` first, then the account name. Use its compact variant for dense rows and `formatChannelCompactLabel` for Chart.js labels; keep provider identifiers only as routing/filter keys, never as display fallbacks.
 - Provider icons on settings surfaces: `ProviderIcon` (**default export**) from `components/shared/provider-icon.tsx` — `identifier`, `name?`, `size?` (28); inline SVG registry with letter-tile fallback (deterministic color from the identifier hash).
 
 ## Dates & i18n

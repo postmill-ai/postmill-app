@@ -1800,6 +1800,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
         - name: limit
           required: false
           in: query
@@ -1852,6 +1857,85 @@ paths:
               schema:
                 type: object
       summary: Mark inbox comments handled (org-wide)
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies:
+    get:
+      operationId: SocialCommentsController_getSavedReplies
+      parameters:
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+    post:
+      operationId: SocialCommentsController_createSavedReply
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSavedReplyDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies/{id}:
+    put:
+      operationId: SocialCommentsController_updateSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSavedReplyDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+    delete:
+      operationId: SocialCommentsController_deleteSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies/{id}/use:
+    post:
+      operationId: SocialCommentsController_useSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - SocialComments
   /posts/inbox/unread-count:
@@ -2954,7 +3038,21 @@ paths:
   /posts/find-slot:
     get:
       operationId: PostsController_findSlot
-      parameters: []
+      parameters:
+        - name: integrations
+          required: false
+          in: query
+          description: Comma-separated channel IDs whose posting schedules should be used.
+          schema:
+            type: string
+        - name: tz
+          required: false
+          in: query
+          description: IANA time zone used for legacy daytime fallback slots.
+          schema:
+            maxLength: 100
+            example: Asia/Manila
+            type: string
       responses:
         "200":
           description: ""
@@ -2967,6 +3065,11 @@ paths:
         - name: id
           required: true
           in: path
+          schema:
+            type: string
+        - name: tz
+          required: false
+          in: query
           schema:
             type: string
       responses:
@@ -3100,6 +3203,12 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Posts
   /posts/generator/draft:
@@ -3881,6 +3990,8 @@ paths:
               - size
               - type
               - createdAt
+              - lastUsedAt
+              - usageCount
         - name: order
           required: false
           in: query
@@ -4233,6 +4344,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/BulkSaveMediaDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Files
+  /files/{id}/usage:
+    post:
+      operationId: FilesController_recordUsage
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordFileUsageDto"
       responses:
         "201":
           description: ""
@@ -7365,6 +7496,82 @@ paths:
             application/json:
               schema:
                 type: object
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets:
+    get:
+      operationId: BrandsController_listHashtagSets
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    post:
+      operationId: BrandsController_createHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets/{setId}:
+    put:
+      operationId: BrandsController_updateHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    delete:
+      operationId: BrandsController_deleteHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
       tags:
         - Brands
   /brands/{id}:
@@ -10553,12 +10760,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10689,6 +10890,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -10738,6 +10943,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
     delete:
@@ -11623,6 +11832,33 @@ components:
             type: string
       required:
         - commentIds
+    CreateSavedReplyDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+        brandId:
+          type: string
+          nullable: true
+      required:
+        - name
+        - content
+    UpdateSavedReplyDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+        brandId:
+          type: string
+          nullable: true
     ReplyCommentDto:
       type: object
       properties:
@@ -12778,6 +13014,21 @@ components:
             $ref: "#/components/schemas/BulkSaveMediaItemDto"
       required:
         - items
+    RecordFileUsageDto:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - insert
+            - replace
+            - open_in_designer
+        actionId:
+          type: string
+          format: uuid
+      required:
+        - action
+        - actionId
     ImportFromUrlDto:
       type: object
       properties:
@@ -13655,6 +13906,25 @@ components:
     RotateApiKeyDto:
       type: object
       properties: {}
+    HashtagSetDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          example: Launch hashtags
+        hashtags:
+          minItems: 1
+          maxItems: 50
+          example:
+            - launch
+            - product
+          type: array
+          items:
+            type: string
+      required:
+        - name
+        - hashtags
     CreateBrandDto:
       type: object
       properties: {}
@@ -13689,6 +13959,8 @@ components:
           type: string
         sourceTemplateId:
           type: string
+        isUserNamed:
+          type: boolean
       required:
         - name
         - doc
@@ -13724,6 +13996,11 @@ components:
           type: string
         previewFileId:
           type: string
+        folderId:
+          type: string
+          nullable: true
+        isUserNamed:
+          type: boolean
     RegenPreviewsDto:
       type: object
       properties:
