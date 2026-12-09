@@ -294,12 +294,14 @@ test.describe('composer — full UI walkthrough', () => {
       const integrations = [
         {
           ...tiktok,
+          disabled: false,
           id: 'browser-tiktok',
           internalId: 'browser-tiktok',
           name: 'Video account',
         },
         {
           ...tiktok,
+          disabled: false,
           id: 'browser-dribbble',
           internalId: 'browser-dribbble',
           identifier: 'dribbble',
