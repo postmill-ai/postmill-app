@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { normalizeBrandProfile, normalizeBrandProfilePatch } from './brand-kit';
+import { brandReferenceAssets, normalizeBrandProfile, normalizeBrandProfilePatch } from './brand-kit';
 
 describe('Brand Kit normalization', () => {
   it('normalizes current and legacy visual fields without dropping other data', () => {
@@ -102,8 +102,51 @@ describe('Brand Kit normalization', () => {
     });
   });
 
-  it('rejects unknown preferred formats', () => {
+  it('round-trips known preferred formats and rejects custom or unknown ids', () => {
+    expect(normalizeBrandProfilePatch({
+      preferredFormats: [
+        'ig-post',
+        'custom-video',
+        'ig-post',
+        '',
+      ],
+    })).toEqual({
+      preferredFormats: ['ig-post', 'custom-video'],
+    });
+
     expect(() => normalizeBrandProfilePatch({ preferredFormats: ['not-a-format'] }))
       .toThrow(BadRequestException);
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['custom'] }))
+      .toThrow(BadRequestException);
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['ig-post', ' custom '] }))
+      .toThrow(BadRequestException);
+  });
+
+  it('preserves saved legacy ids on update while still rejecting newly unknown ids', () => {
+    const saved = ['legacy-format'];
+
+    expect(normalizeBrandProfilePatch({
+      preferredFormats: ['legacy-format', 'ig-post'],
+    }, saved)).toEqual({
+      preferredFormats: ['legacy-format', 'ig-post'],
+    });
+
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['made-up'] }, saved))
+      .toThrow(BadRequestException);
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['legacy-format', 'made-up'] }, saved))
+      .toThrow(BadRequestException);
+  });
+});
+
+
+describe('brand asset kinds', () => {
+  it('keeps sticker metadata and excludes stickers from AI reference assets', () => {
+    const assets = [
+      { fileId: 'reference-file', url: '/reference.png' },
+      { fileId: 'sticker-file', url: '/sticker.png', kind: 'sticker' as const },
+    ];
+
+    expect(normalizeBrandProfile({ id: 'brand-1', assets }).assets).toEqual(assets);
+    expect(brandReferenceAssets(assets)).toEqual([assets[0]]);
   });
 });

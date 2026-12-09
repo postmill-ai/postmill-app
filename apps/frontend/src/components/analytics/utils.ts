@@ -1,10 +1,13 @@
+import { MIN_BEST_TIME_POSTS } from '@postmill-ai/nestjs-libraries/analytics/analytics-constants';
+import { formatBestTimeHour } from './best-time.utils';
+
 export interface KPI {
   metric: string;
   label: string;
-  format: 'number' | 'percent' | 'currency' | 'time';
+  format: 'number' | 'count' | 'percent' | 'currency' | 'time';
   total: number;
-  previousTotal: number;
-  percentageChange: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
   sparkline: { date: string; value: number }[];
 }
 
@@ -26,8 +29,9 @@ export interface ChannelKPI {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName?: string;
   picture: string;
-  kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number }[];
+  kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number | null }[];
   value?: number;
   // Per-channel derived metrics (6.2). Present only when the backend can compute
   // at least one; each field may still be null when its denominator is 0.
@@ -36,13 +40,40 @@ export interface ChannelKPI {
 
 export interface ByPlatform {
   identifier: string;
+  providerName?: string;
   value: number;
+}
+
+export interface OverviewMetricGroup {
+  metric: string;
+  label: string;
+  definition: string;
+  format: KPI['format'];
+  primary: boolean;
+  sources: string[];
+  total: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
+  series: SeriesPoint[];
+  byChannel: {
+    integrationId: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture: string | null;
+    value: number;
+    previousValue: number | null;
+    percentageChange: number | null;
+    reported: boolean;
+    series: SeriesPoint[];
+  }[];
 }
 
 export interface OverviewResponse {
   range: { from: string; to: string };
   kpis: KPI[];
   series: Record<string, SeriesPoint[]>;
+  groups?: OverviewMetricGroup[];
   byChannel: ChannelKPI[];
   breakdown: { byPlatform: ByPlatform[] };
   // Org-wide derived metrics (6.2) — engagement rate + reach-per-follower.
@@ -50,6 +81,10 @@ export interface OverviewResponse {
   // Present only under a campaign filter (1.3/1.6): metrics derive from post
   // snapshots only, so the UI labels them "post metrics only".
   scope?: 'campaign-posts';
+  refresh?: {
+    fallbackUsed: boolean;
+    failed: boolean;
+  };
 }
 
 export interface ChannelDetailResponse {
@@ -61,8 +96,9 @@ export interface ChannelDetailResponse {
 export interface Post {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
+  publishedEarlier?: boolean;
   metrics: Record<string, number>;
 }
 
@@ -74,10 +110,33 @@ export interface PostsResponse {
 export interface PostDetail {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   metrics: Record<string, number>;
   series: Record<string, SeriesPoint[]>;
+}
+
+export interface MetricDrillPost {
+  postId: string;
+  content: string;
+  integrationId: string;
+  integration?: {
+    id: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture?: string;
+  };
+  publishedAt: string;
+  value: number;
+}
+
+export interface MetricMover {
+  integrationId: string;
+  name: string;
+  identifier?: string;
+  providerName?: string;
+  percentageChange: number | null;
 }
 
 export interface MetricDetailResponse {
@@ -85,19 +144,20 @@ export interface MetricDetailResponse {
   label: string;
   format: 'number' | 'percent' | 'currency' | 'time';
   total: number;
-  previousTotal: number;
-  percentageChange: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
   series: SeriesPoint[];
   byChannel: ChannelKPI[];
-  topPosts: Post[];
-  movers: { up: { integrationId: string; name: string; change: number }[]; down: { integrationId: string; name: string; change: number }[] };
+  topPosts: MetricDrillPost[];
+  movers: { up: MetricMover[]; down: MetricMover[] };
 }
 
 export interface DayDetailResponse {
   date: string;
   metric: string;
+  label?: string;
   value: number;
-  byChannel: { integrationId: string; name: string; identifier: string; picture: string; value: number }[];
+  byChannel: { integrationId: string; name: string; identifier: string; providerName?: string; picture: string; value: number }[];
   posts: Post[];
 }
 
@@ -115,7 +175,7 @@ export interface ChannelMetricResponse {
   format: 'count' | 'percent' | 'currency';
   total: number;
   previousTotal: number;
-  percentageChange: number;
+  percentageChange: number | null;
   series: SeriesPoint[];
   topPosts: Post[];
   byDay: { date: string; value: number }[];
@@ -203,4 +263,70 @@ export function formatCompactNumber(value: number): string {
 
 export function formatPercent(value: number): string {
   return value.toFixed(1) + '%';
+}
+
+export interface BestTimeValue {
+  day: number | null;
+  hour: number | null;
+  tz: string;
+  sampleSize: number;
+}
+
+type AnalyticsTranslate = (
+  key: string,
+  fallback: string,
+  params?: Record<string, unknown>,
+) => string;
+
+export const MIN_BEST_TIME_SAMPLE = MIN_BEST_TIME_POSTS;
+
+const FULL_DAY_LABELS = [
+  { key: 'sunday', fallback: 'Sunday' },
+  { key: 'monday', fallback: 'Monday' },
+  { key: 'tuesday', fallback: 'Tuesday' },
+  { key: 'wednesday', fallback: 'Wednesday' },
+  { key: 'thursday', fallback: 'Thursday' },
+  { key: 'friday', fallback: 'Friday' },
+  { key: 'saturday', fallback: 'Saturday' },
+];
+
+export function formatBestTimeSlot(
+  t: AnalyticsTranslate,
+  slot: Pick<BestTimeValue, 'day' | 'hour'>,
+): string {
+  const day = FULL_DAY_LABELS[slot.day ?? 0] || FULL_DAY_LABELS[0];
+  return t('best_time_slot', '{{day}} · {{time}}', {
+    day: t(day.key, day.fallback),
+    // One time style across the date picker, heatmap, slots, recommendations,
+    // Home and the composer: 12-hour inside the US rule, 24-hour elsewhere.
+    time: formatBestTimeHour(slot.hour ?? 0),
+    interpolation: { escapeValue: false },
+  });
+}
+
+export function hasBestTimeSlot(
+  slot: Pick<BestTimeValue, 'day' | 'hour'>,
+): slot is { day: number; hour: number } {
+  return slot.day !== null && slot.hour !== null;
+}
+
+export function formatBestTimeSample(
+  t: AnalyticsTranslate,
+  count: number,
+): string {
+  return t('best_time_sample', 'Based on {{count}} posts', { count });
+}
+
+export function formatBestTimeZone(
+  t: AnalyticsTranslate,
+  timezone: string,
+): string {
+  return t('best_time_zone', '{{tz}} time', {
+    tz: timezone,
+    interpolation: { escapeValue: false },
+  });
+}
+
+export function hasEnoughBestTimeSample(sampleSize: number): boolean {
+  return sampleSize >= MIN_BEST_TIME_SAMPLE;
 }

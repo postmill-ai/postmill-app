@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createCanvas } from 'canvas';
 import { applyTextReveal } from './text-reveal';
-import { drawVideoText, layoutVideoText } from './video-text-layout';
+import { drawVideoText, layoutVideoText, videoTextLayoutSource } from './video-text-layout';
+import { stripExportsNamespace } from '../design-render/frame-renderer-script';
 
 const tenPx = (text: string) => [...text].length * 10;
 
@@ -44,6 +45,44 @@ describe('drawVideoText', () => {
       drawVideoText(ctx, { text: 'ab', width: 50, height: 10, fontSize: 10, align });
       expect(calls).toEqual([{ text: 'ab', x: expectedX, y: 5 }]);
     }
+  });
+
+  it('draws vertical text one grapheme per line without changing the source', () => {
+    const calls: { text: string; x: number; y: number }[] = [];
+    const ctx = {
+      font: '',
+      fillStyle: '',
+      textBaseline: '',
+      textAlign: '',
+      measureText: (text: string) => ({ width: tenPx(text) }),
+      fillText: (text: string, x: number, y: number) => calls.push({ text, x, y }),
+    };
+    const options = {
+      text: 'A🙂B', textOrientation: 'vertical' as const,
+      width: 20, height: 30, fontSize: 10,
+    };
+    drawVideoText(ctx, options);
+    expect(calls).toEqual([
+      { text: 'A', x: 0, y: 5 },
+      { text: '🙂', x: 0, y: 15 },
+      { text: 'B', x: 0, y: 25 },
+    ]);
+    expect(options.text).toBe('A🙂B');
+  });
+
+  it('keeps vertical orientation in the serialized frame-renderer implementation', () => {
+    const injectedDraw = new Function(
+      `${stripExportsNamespace(videoTextLayoutSource())}\nreturn drawVideoText;`
+    )() as typeof drawVideoText;
+    const calls: string[] = [];
+    injectedDraw({
+      font: '', fillStyle: '', textBaseline: '', textAlign: '',
+      measureText: (text: string) => ({ width: tenPx(text) }),
+      fillText: (text: string) => { calls.push(text); },
+    }, {
+      text: 'AB', textOrientation: 'vertical', width: 20, height: 20, fontSize: 10,
+    });
+    expect(calls).toEqual(['A', 'B']);
   });
 
   it('includes italic and weight in the canvas font shorthand', () => {
