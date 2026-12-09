@@ -6,12 +6,27 @@ import { BrandProfileWrite, pickBrandProfileWrite } from '@postmill-ai/nestjs-li
 export class BrandsRepository {
   constructor(
     private _aiBrandProfile: PrismaRepository<'aIBrandProfile'>,
+    private _brandHashtagSet: PrismaRepository<'brandHashtagSet'>,
   ) {}
 
   getBrands(organizationId: string) {
     return this._aiBrandProfile.model.aIBrandProfile.findMany({
       where: { organizationId },
       orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+    });
+  }
+
+  getBrandSummaries(organizationId: string) {
+    return this._aiBrandProfile.model.aIBrandProfile.findMany({
+      where: { organizationId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      include: {
+        _count: {
+          select: {
+            designTemplates: { where: { deletedAt: null } },
+          },
+        },
+      },
     });
   }
 
@@ -105,6 +120,57 @@ export class BrandsRepository {
       where: { id: brandId, organizationId },
       data: { isDefault: true },
     });
+  }
+
+  listHashtagSets(organizationId: string, brandProfileId: string) {
+    return this._brandHashtagSet.model.brandHashtagSet.findMany({
+      where: { organizationId, brandProfileId },
+      orderBy: [{ name: 'asc' }, { createdAt: 'asc' }],
+    });
+  }
+
+  countHashtagSets(organizationId: string, brandProfileId: string) {
+    return this._brandHashtagSet.model.brandHashtagSet.count({
+      where: { organizationId, brandProfileId },
+    });
+  }
+
+  createHashtagSet(
+    organizationId: string,
+    brandProfileId: string,
+    data: { name: string; hashtags: string[] }
+  ) {
+    return this._brandHashtagSet.model.brandHashtagSet.create({
+      data: { organizationId, brandProfileId, ...data },
+    });
+  }
+
+  async updateHashtagSet(
+    organizationId: string,
+    brandProfileId: string,
+    id: string,
+    data: { name: string; hashtags: string[] }
+  ) {
+    const existing = await this._brandHashtagSet.model.brandHashtagSet.findFirst({
+      where: { id, organizationId, brandProfileId },
+    });
+    if (!existing) return null;
+    return this._brandHashtagSet.model.brandHashtagSet.update({
+      where: { id },
+      data,
+    });
+  }
+
+  async deleteHashtagSet(
+    organizationId: string,
+    brandProfileId: string,
+    id: string
+  ) {
+    const existing = await this._brandHashtagSet.model.brandHashtagSet.findFirst({
+      where: { id, organizationId, brandProfileId },
+    });
+    if (!existing) return null;
+    return this._brandHashtagSet.model.brandHashtagSet.delete({ where: { id } });
   }
 
   private async _brandForFonts(organizationId: string, brandId?: string | null) {

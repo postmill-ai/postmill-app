@@ -14,6 +14,7 @@ import { singleFlight } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
@@ -32,6 +33,7 @@ import {
 import {
   aggregatePostSnapshotTotal,
   aggregateSnapshots,
+  buildFilledDayMap,
   buildPostSnapshotSeries,
   buildPrevMap,
   buildSeries,
@@ -43,9 +45,27 @@ import {
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import {
+  buildMetricGroups,
+  PublishedPostActivity,
+} from './analytics-groups';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
+
+interface OverviewGroupActivity {
+  followerBaselines: Record<string, number>;
+  previousFollowerBaselines: Record<string, number>;
+  publishedPosts: PublishedPostActivity[];
+  previousPublishedPosts: PublishedPostActivity[];
+}
+
+const EMPTY_GROUP_ACTIVITY: OverviewGroupActivity = {
+  followerBaselines: {},
+  previousFollowerBaselines: {},
+  publishedPosts: [],
+  previousPublishedPosts: [],
+};
 
 // Window (days) for a data-health snapshot-coverage read (6.6).
 const HEALTH_WINDOW_DAYS = 7;
@@ -62,6 +82,7 @@ export class AnalyticsOverviewService {
     private postsService: PostsService,
     private _redisService: RedisService,
     private integrationService: IntegrationService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   private async getSnapshots(
@@ -212,8 +233,51 @@ export class AnalyticsOverviewService {
                 }
               }
 
+              const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+              const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+              const prevFromDate = dayjs(prevToDate)
+                .subtract(windowSize, 'day')
+                .startOf('day')
+                .toDate();
+              const [
+                publishedPosts,
+                followerBaselineRows,
+                previousPublishedPosts,
+                previousFollowerBaselineRows,
+              ] = await Promise.all([
+                this.analyticsRepository.getPublishedPostActivity(
+                  org.id, integrationIds, fromDate, toDate
+                ),
+                this.analyticsRepository.getLatestFollowerBaselines(
+                  org.id, integrationIds, fromDate
+                ),
+                compare
+                  ? this.analyticsRepository.getPublishedPostActivity(
+                      org.id, integrationIds, prevFromDate, prevToDate
+                    )
+                  : Promise.resolve([]),
+                compare
+                  ? this.analyticsRepository.getLatestFollowerBaselines(
+                      org.id, integrationIds, prevFromDate
+                    )
+                  : Promise.resolve([]),
+              ]);
+
               result = this.assembleOverview(
-                from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare
+                from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare,
+                undefined,
+                undefined,
+                undefined,
+                {
+                  followerBaselines: Object.fromEntries(
+                    followerBaselineRows.map((row) => [row.integrationId, row.value])
+                  ),
+                  previousFollowerBaselines: Object.fromEntries(
+                    previousFollowerBaselineRows.map((row) => [row.integrationId, row.value])
+                  ),
+                  publishedPosts,
+                  previousPublishedPosts,
+                }
               );
               liveFallback = fallbackIntegrationIds.size > 0;
               if (fallbackIntegrationIds.size > 0 || failedIntegrationIds.size > 0) {
@@ -258,7 +322,8 @@ export class AnalyticsOverviewService {
     compare: boolean,
     scope?: 'campaign-posts',
     baselines?: Map<string, Map<string, number>>,
-    prevBaselines?: Map<string, Map<string, number>>
+    prevBaselines?: Map<string, Map<string, number>>,
+    groupActivity: OverviewGroupActivity = EMPTY_GROUP_ACTIVITY
   ): AnalyticsOverviewResponse {
     // R1.4: under campaign scope the rows are PostAnalyticsSnapshot LEVELS, so
     // totals difference against a per-post baseline (level just before the
@@ -378,6 +443,9 @@ export class AnalyticsOverviewService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         kpis: channelKpis,
         // 6.2 — per-channel engagement rate / reach-per-follower so a small
@@ -489,6 +557,7 @@ export class AnalyticsOverviewService {
         byPlatform: Object.entries(platformBreakup).map(
           ([identifier, value]) => ({
             identifier,
+            providerName: this.integrationManager.getSocialProviderName(identifier),
             value,
           })
         ),
@@ -497,6 +566,41 @@ export class AnalyticsOverviewService {
       derived: derivedOf(snapshots),
       ...(scope ? { scope } : {}),
     };
+
+    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    result.groups = buildMetricGroups({
+      snapshots,
+      previousSnapshots,
+      integrations: dbIntegrations,
+      compare,
+      fromDate,
+      toDate,
+      previousFromDate: prevFromDate,
+      previousToDate: prevToDate,
+      ...groupActivity,
+      totalOf: (rows, metric, previous) =>
+        totalOf(rows, metric, previous ? prevBase : curBaselines),
+      seriesOf: (rows, metric, previous) => {
+        const start = previous ? prevFromDate : fromDate;
+        const end = previous ? prevToDate : toDate;
+        const offset = previous ? windowSize + 1 : 0;
+        if (useLevel) {
+          const base = previous ? prevBase : curBaselines;
+          return Object.entries(
+            buildPostSnapshotSeries(
+              asPost(rows), base.get(metric) ?? EMPTY_BASE, metric, start, end, offset
+            )
+          ).map(([date, value]) => ({ date, value }));
+        }
+        return Object.entries(
+          buildFilledDayMap(rows, metric, start, end, getMetricDef(metric).kind, offset)
+        ).map(([date, value]) => ({ date, value }));
+      },
+    });
 
     return result;
   }
@@ -570,6 +674,23 @@ export class AnalyticsOverviewService {
       );
     }
 
+    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    const [publishedPosts, previousPublishedPosts] = await Promise.all([
+      this.analyticsRepository.getPublishedPostActivity(
+        org.id, filterIds || [], fromDate, toDate, campaignIds
+      ),
+      compare
+        ? this.analyticsRepository.getPublishedPostActivity(
+            org.id, filterIds || [], prevFromDate, prevToDate, campaignIds
+          )
+        : Promise.resolve([]),
+    ]);
+
     return this.assembleOverview(
       from,
       to,
@@ -581,7 +702,12 @@ export class AnalyticsOverviewService {
       compare,
       'campaign-posts',
       baselines,
-      prevBaselines
+      prevBaselines,
+      {
+        ...EMPTY_GROUP_ACTIVITY,
+        publishedPosts,
+        previousPublishedPosts,
+      }
     );
   }
 
@@ -636,6 +762,11 @@ export class AnalyticsOverviewService {
       integrationId,
       name: integration?.name || '',
       identifier: integration?.providerIdentifier || '',
+      providerName: integration?.providerIdentifier
+        ? this.integrationManager.getSocialProviderName(
+            integration.providerIdentifier
+          )
+        : 'Unavailable platform',
       picture: integration?.picture || null,
     };
   }
@@ -740,6 +871,9 @@ export class AnalyticsOverviewService {
           id: p.integration.id,
           name: p.integration.name,
           identifier: p.integration.providerIdentifier,
+          providerName: this.integrationManager.getSocialProviderName(
+            p.integration.providerIdentifier
+          ),
           picture: p.integration.picture,
         },
         publishedAt: p.publishDate.toISOString(),
@@ -847,6 +981,9 @@ export class AnalyticsOverviewService {
         id: post.integration.id,
         name: post.integration.name,
         identifier: post.integration.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          post.integration.providerIdentifier
+        ),
         picture: post.integration.picture,
       },
       publishedAt: post.publishDate.toISOString(),
@@ -964,6 +1101,9 @@ export class AnalyticsOverviewService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         supportsAnalytics,
         lastSnapshotDate: last ? dayjs(last).format('YYYY-MM-DD') : null,

@@ -620,6 +620,19 @@ html[dir='rtl'] [dir='ltr'] {
   color: var(--new-btn-primary);
 }
 
+.ProseMirror .social-text-token,
+.preview-social-text {
+  color: var(--new-btn-primary);
+}
+
+[data-text-style='script'] {
+  font-family: cursive;
+}
+
+[data-text-style='small-caps'] {
+  font-variant-caps: small-caps;
+}
+
 /* Inline AI completion. Rendered as a ProseMirror decoration, so it is never
    part of the document — see ghost-completion.extension.ts. It has to read as
    "not yours yet": dimmed, unselectable, and transparent to pointer events so a

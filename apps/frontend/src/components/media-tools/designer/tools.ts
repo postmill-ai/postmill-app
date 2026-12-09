@@ -111,7 +111,7 @@ export const TOOL_GROUPS: DesignerToolGroup[] = [
     shortcut: 'c',
     tools: [
       tool('crop', 'crop', 'Crop', 'tool_crop', I.CropToolIcon, 'crosshair'),
-      tool('crop-perspective', 'crop', 'Perspective Crop', 'tool_crop_perspective', I.CropPerspectiveIcon, 'crosshair'),
+      tool('crop-perspective', 'crop', 'Perspective Crop', 'tool_crop_perspective', I.CropPerspectiveIcon, 'crosshair', { pending: true }),
     ],
   },
   {
@@ -256,7 +256,7 @@ export const resolveToolShortcut = (
   const group = TOOL_GROUPS.find((g) => g.shortcut === letter);
   if (!group) return null;
 
-  const tools = group.tools.filter((tool) => !tool.requiresAi || aiAvailable);
+  const tools = group.tools.filter((tool) => !tool.pending && (!tool.requiresAi || aiAvailable));
   if (!tools.length) return null;
 
   if (!shiftKey) {

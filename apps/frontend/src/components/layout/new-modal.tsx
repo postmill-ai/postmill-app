@@ -471,6 +471,7 @@ export const DecisionModal: FC<{
         </Button>
         {!onlyApprove && (
           <Button
+            secondary={true}
             onClick={() => {
               resolution(false);
               closeCurrent();
@@ -494,6 +495,7 @@ export const areYouSure = ({
   ) as any,
   approveLabel = i18next.t('yes', 'Yes'),
   cancelLabel = i18next.t('no', 'No'),
+  approveDanger = false,
 } = {}): Promise<boolean> => {
   return new Promise<boolean>((newRes) => {
     decisionModalEmitter.emit('open', {
@@ -501,6 +503,7 @@ export const areYouSure = ({
       description,
       approveLabel,
       cancelLabel,
+      approveDanger,
       newRes,
     });
   });

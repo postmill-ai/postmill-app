@@ -66,6 +66,10 @@ describe('tool registry', () => {
     }
   });
 
+  it('marks unimplemented Perspective Crop as pending', () => {
+    expect(getTool('crop-perspective')?.pending).toBe(true);
+  });
+
   it('uses Sponge, not a second Smudge, in the dodge group', () => {
     const dodge = TOOL_GROUPS.find((g) => g.id === 'dodge')!;
     expect(dodge.tools.map((t) => t.id)).toEqual(['dodge', 'burn', 'sponge']);
@@ -118,6 +122,11 @@ describe('resolveToolShortcut', () => {
   it('still resolves AI-only tools when AI is available', () => {
     expect(resolveToolShortcut('w', false, 'move', noMemory)).toBe('object-select');
     expect(resolveToolShortcut('w', false, 'move', noMemory, true)).toBe('object-select');
+  });
+
+  it('skips pending tools when restoring or cycling', () => {
+    expect(resolveToolShortcut('c', false, 'move', { crop: 'crop-perspective' })).toBe('crop');
+    expect(resolveToolShortcut('c', true, 'crop', noMemory)).toBe('crop');
   });
 
   it('cycles within the group on Shift, wrapping at the end', () => {
