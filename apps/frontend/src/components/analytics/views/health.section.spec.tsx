@@ -43,8 +43,10 @@ describe('HealthSection', () => {
   it('renders the error state with retry', () => {
     const mutate = vi.fn();
     stub({ error: new Error('boom'), mutate });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/Failed to load channel health/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('error');
     expect(screen.getByText('boom')).toBeTruthy();
     fireEvent.click(screen.getByText(/Try again/i));
     expect(mutate).toHaveBeenCalled();
@@ -52,8 +54,10 @@ describe('HealthSection', () => {
 
   it('renders the empty state when no channels', () => {
     stub({ data: [] });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No channels connected/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
   it('renders supported, stale, unsupported and no-snapshot rows', () => {
@@ -91,9 +95,11 @@ describe('HealthSection', () => {
         },
       ],
     });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
 
     // supported + stale row: stale badge, last-snapshot line, coverage %
+    expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getByText('Stale')).toBeTruthy();
     expect(screen.getByText(/Last snapshot 2026-07-01/i)).toBeTruthy();
     expect(screen.getByText('86%')).toBeTruthy();

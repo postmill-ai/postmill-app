@@ -120,6 +120,15 @@ describe('BottomTabBar', () => {
     expect(homeLink.className).toContain('text-btnPrimary');
   });
 
+  it('labels the inbox as Inbox in the More sheet without changing its route', () => {
+    render(<BottomTabBar />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+    expect(screen.getByRole('link', { name: 'Inbox' }).getAttribute('href')).toBe('/replies');
+    expect(screen.queryByRole('link', { name: 'Replies' })).toBeNull();
+  });
+
   it('gets out of the way while a studio is expanded', () => {
     // The Designer and the studios fill the browser window for editing; this
     // fixed bar would sit on top of their footer controls (e.g. the video
