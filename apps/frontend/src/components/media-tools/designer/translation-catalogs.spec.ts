@@ -21,8 +21,18 @@ const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
 const locales = fs.readdirSync(localeRoot);
 
+// Tool-rail / tool-options labels only. Excluded:
+// - tool_crop (added by #619, covered by REVIEW_KEYS)
+// - tool_pending_hint (has its own suite below)
+// - tool_hint_* and tool_opt_*_hint (hint copy added by #645, covered elsewhere)
 const TOOL_LABEL_KEYS = Object.keys(english).filter(
-  (key) => key.startsWith('tool_') && key !== 'tool_pending_hint' && key !== 'tool_crop',
+  (key) =>
+    key.startsWith('tool_') &&
+    key !== 'tool_crop' &&
+    key !== 'tool_pending_hint' &&
+    !key.startsWith('tool_hint_') &&
+    key !== 'tool_opt_gradient_hint' &&
+    key !== 'tool_opt_gradient_target_hint',
 );
 const DESELECT_KEY = 'designer_action_select_deselect_deselect';
 // Locale/key pairs whose correct translation is spelled identically to English
