@@ -285,6 +285,7 @@ describe('organization portability across two deployments', () => {
         encryption,
         designerDoc as any,
         organizations as any,
+        { assertCanAssignRole: async (): Promise<void> => undefined } as any,
         audit as any,
       );
       const upload = await importer.createUpload(destinationOrg.id, destinationOwner.id);
@@ -398,6 +399,7 @@ describe('organization portability across two deployments', () => {
       expect(importedJob.archiveKeyCiphertext).toBeNull();
       expect(importedJob.spoolPath).toBeNull();
       expect(organizations.inviteTeamMember).toHaveBeenCalledTimes(2);
+      expect(importedJob.progress.invitations).toEqual({ sent: 2, skipped: [] });
 
       await importer.processImport(upload.id);
       expect(await destination.integration.count({ where: { organizationId: destinationOrg.id } })).toBe(1);

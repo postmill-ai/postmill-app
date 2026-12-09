@@ -60,14 +60,18 @@ describe('AlertsSection', () => {
 
   it('renders the empty state when there are no alerts', () => {
     stub({ data: [] });
-    render(<AlertsSection />);
+    const onContentStatus = vi.fn();
+    render(<AlertsSection onContentStatus={onContentStatus} />);
     expect(screen.getByText('No alerts')).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
   it('renders the error state with a retry', () => {
     stub({ error: new Error('boom') });
-    render(<AlertsSection />);
+    const onContentStatus = vi.fn();
+    render(<AlertsSection onContentStatus={onContentStatus} />);
     expect(screen.getByText('Failed to load alerts')).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('error');
     expect(screen.getByRole('button', { name: /Try again/i })).toBeTruthy();
   });
 
@@ -78,8 +82,10 @@ describe('AlertsSection', () => {
         row({ id: 'a2', direction: 'drop', metric: 'likes', deviation: -0.6 }),
       ],
     });
-    render(<AlertsSection />);
+    const onContentStatus = vi.fn();
+    render(<AlertsSection onContentStatus={onContentStatus} />);
     expect(screen.getAllByTestId('channel-avatar').length).toBe(2);
+    expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getByText('Impressions')).toBeTruthy();
     expect(screen.getByText('Likes')).toBeTruthy();
     expect(screen.getByText('Spike')).toBeTruthy();
@@ -108,7 +114,7 @@ describe('AlertsSection', () => {
     render(<AlertsSection />);
     const link = screen.getByText('View metric') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe(
-      '/analytics?tab=insights&integrations=int-1&metric=impressions'
+      '/analytics?tab=insights&section=alerts&integrations=int-1&metric=impressions'
     );
   });
 
