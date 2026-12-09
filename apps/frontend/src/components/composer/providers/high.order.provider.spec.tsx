@@ -380,6 +380,16 @@ describe('withProvider selection lifecycle', () => {
       nextDate.toISOString()
     );
   });
+
+  it('writes first comments through the real provider form and sanitized settings', () => {
+    const ref = React.createRef<any>();
+    render(<TestProvider ref={ref} id={channel.id} />);
+
+    act(() => ref.current.setFirstComment('#launch #product'));
+
+    expect(ref.current.getFirstComment()).toBe('#launch #product');
+    expect(ref.current.getValues().settings.firstComment).toBe('#launch #product');
+  });
 });
 
 describe('withProvider inline settings and validation', () => {
