@@ -1,5 +1,6 @@
 'use client';
 import { FC, useCallback, useState } from 'react';
+import clsx from 'clsx';
 import dayjs from 'dayjs';
 import { DatePicker as MantineDatePicker, TimeInput } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
@@ -15,9 +16,17 @@ import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 export const DatePicker: FC<{
   date: dayjs.Dayjs;
   onChange: (day: dayjs.Dayjs) => void;
+  secondaryClose?: boolean;
+  popoverBelow?: boolean;
   showNoDate?: boolean;
 }> = (props) => {
-  const { date, onChange, showNoDate } = props;
+  const {
+    date,
+    onChange,
+    secondaryClose = false,
+    popoverBelow = false,
+    showNoDate,
+  } = props;
   const [open, setOpen] = useState(false);
   const t = useT();
 
@@ -35,11 +44,11 @@ export const DatePicker: FC<{
         newDayjs(
           type === 'time'
             ? date.format('YYYY-MM-DD') + ' ' + value
-            : value + ' ' + date.format('HH:mm:ss')
-        )
+            : value + ' ' + date.format('HH:mm:ss'),
+        ),
       );
     },
-    [date, onChange]
+    [date, onChange],
   );
   return (
     <div
@@ -69,7 +78,12 @@ export const DatePicker: FC<{
         <MantineProvider>
           <div
             onClick={(e) => e.stopPropagation()}
-            className="animate-fadeIn absolute bottom-full mb-[16px] inset-s-[50%] translate-x-[-50%] bg-newBgColorInner border border-newTableBorder text-textColor rounded-[16px] z-300 p-[16px] flex flex-col"
+            className={clsx(
+              'animate-fadeIn absolute bg-newBgColorInner border border-newTableBorder text-textColor rounded-[16px] z-300 p-[16px] flex flex-col',
+              popoverBelow
+                ? 'top-full mt-[8px] inset-s-0 max-w-[calc(100vw-80px)] overflow-auto'
+                : 'bottom-full mb-[16px] inset-s-[50%] translate-x-[-50%]',
+            )}
           >
             <MantineDatePicker
               onChange={(day) => day && changeDate('date')(day)}
@@ -82,7 +96,9 @@ export const DatePicker: FC<{
               }}
             />
             <TimeInput
-              onChange={(event) => changeDate('time')(event.currentTarget.value)}
+              onChange={(event) =>
+                changeDate('time')(event.currentTarget.value)
+              }
               label={t('label_pick_time', 'Pick time')}
               classNames={{
                 label: 'text-textColor py-[12px]',
@@ -91,7 +107,11 @@ export const DatePicker: FC<{
               }}
               defaultValue={date.format('HH:mm')}
             />
-            <Button className="mt-[12px]" onClick={changeShow}>
+            <Button
+              secondary={secondaryClose}
+              className="mt-[12px]"
+              onClick={changeShow}
+            >
               {t('close', 'Close')}
             </Button>
           </div>
