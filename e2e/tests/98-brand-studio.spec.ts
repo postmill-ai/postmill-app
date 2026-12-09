@@ -561,7 +561,7 @@ test('New brand dialog supports keyboard dismissal and narrow card layouts', asy
   const createPicker = page.getByTestId('media-picker');
   await createPicker.getByRole('button').filter({ hasText: 'logo-a.png' }).first().click();
   await expect(dialog.getByRole('img', { name: 'New brand logo preview' })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Add colour', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Add color', exact: true }).click();
   await dialog.getByRole('button', { name: 'Create brand', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
