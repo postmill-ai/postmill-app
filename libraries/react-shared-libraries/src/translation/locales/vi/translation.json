@@ -6269,5 +6269,6 @@
   "hashtags_moved_destination": "Đã thêm vào cài đặt Bình luận đầu tiên cho: {{channels}}",
   "first_comment_overridden_channels": "Chuyển hashtag của các kênh có chú thích được chỉnh sửa riêng trong trình chỉnh sửa của từng kênh.",
   "hashtag_set_name_exists": "Đã tồn tại bộ đã lưu có tên này",
-  "hashtag_set_limit_reached": "Một thương hiệu có thể có tối đa 100 bộ đã lưu"
+  "hashtag_set_limit_reached": "Một thương hiệu có thể có tối đa 100 bộ đã lưu",
+  "designer_bg_result_sizing": "Kích thước kết quả"
 }
