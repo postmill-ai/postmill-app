@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (92 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed, from the `0_init` baseline |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -102,17 +102,18 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 `agents/backend.md`. Connection-pool tuning via env `DATABASE_CONNECTION_LIMIT` /
 `DATABASE_POOL_TIMEOUT` (appended to `DATABASE_URL` by `PrismaService` when set).
 
-## Data model overview (95 models — read `schema.prisma` for ground truth)
+## Data model overview (96 models — read `schema.prisma` for ground truth)
 
 | Domain | Key models |
 |---|---|
+| File library | `File`, `FileFolder`, `FileUsageEvent` |
 | Identity / RBAC / sessions | `User`, `UserProfile`, `Session`, `AppRole`, `Permission`, `AppRolePermission` |
 | Org | `Organization`, `UserOrganization`, `OrgPortabilityJob` |
 | Channels | `Integration`, `OrgProviderConfiguration` |
-| Posts / comments | `Post`, `Comments`, `PostCommentRead`, `Media` |
+| Posts / comments / client sharing | `Post`, `Comments`, `PostCommentRead`, `Media`, `CalendarShare`. `Post.publishDate`/`integrationId` may be null only for `DRAFT`; scheduling and publishing require both. |
 | Designer | `Design`, `DesignBatch`, `DesignVersion`, `DesignShare`, `DesignShareComment`, `DesignTemplate`, `DesignTemplateFolder`, `DesignerRecentOpen`, `AiDesignerSession` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
-| Billing | `Subscription`, `Credits` |
+| Billing | `Subscription`, `SubscriptionCancellationFeedback`, `Credits` |
 | Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue` |
 | Analytics | `AnalyticsSnapshot`, `PostAnalyticsSnapshot`, `AnalyticsAnomaly`, `AnalyticsAlertRule`, `AnalyticsShare` |
 | Webhooks | `Webhooks` |

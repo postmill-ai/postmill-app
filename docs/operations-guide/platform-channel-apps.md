@@ -166,7 +166,7 @@ count. Without this, OAuth fails with **"Insufficient Developer Role"** (or
 Note: this adapter enforces that `FRONTEND_URL` is a public HTTPS origin —
 private/loopback origins are rejected for OAuth redirects.
 
-## X (Twitter)
+## X
 
 1. Open the [X Developer Portal](https://developer.x.com/en/portal/dashboard)
    and create a project + app (or pick an existing one).
