@@ -2,7 +2,15 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+
 import { convertTimeFormatBasedOnLocality } from './calendar/helpers';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
   isUSCitizen: () => true,
@@ -17,6 +25,15 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string) => fallback || key,
   }),
+}));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () =>
+    (key: string, fallback?: string, params?: Record<string, string>) =>
+      (fallback || key).replace(
+        /\{\{(\w+)\}\}/g,
+        (_match, name) => params?.[name] || ''
+      ),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -155,7 +172,8 @@ vi.mock('@postmill-ai/react/form/button', () => ({
   ),
 }));
 
-import { CalendarItem, IconButton } from './calendar';
+import { CalendarColumn, CalendarItem, IconButton } from './calendar';
+import { useCalendar } from './calendar.context';
 
 type CalendarItemProps = React.ComponentProps<typeof CalendarItem>;
 type CalendarItemPost = CalendarItemProps['post'];
@@ -469,6 +487,50 @@ describe('IconButton', () => {
       </IconButton>
     );
     expect(screen.getByRole('button').getAttribute('tabindex')).toBe('0');
+  });
+});
+
+
+describe('CalendarColumn empty-slot creation', () => {
+  const defaultCalendar = useCalendar();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useCalendar).mockReturnValue(defaultCalendar);
+  });
+
+  it('shows the localized slot time and an accurate accessible label', () => {
+    const date = dayjs().add(1, 'day').startOf('hour');
+    render(<CalendarColumn getDate={date} />);
+
+    expect(
+      screen.getByRole('button', {
+        name: `New post at ${date.format('LT')}`,
+      })
+    ).toBeTruthy();
+    expect(screen.getByText(`+ New post · ${date.format('LT')}`)).toBeTruthy();
+  });
+
+  it('does not advertise a fixed time for month view randomized hours', () => {
+    vi.mocked(useCalendar).mockReturnValue({
+      ...defaultCalendar,
+      display: 'month',
+    });
+    const date = dayjs().add(1, 'day').endOf('day');
+    render(<CalendarColumn getDate={date} randomHour />);
+
+    expect(screen.getByRole('button', { name: 'New post' })).toBeTruthy();
+    expect(screen.queryByText(/New post ·/)).toBeNull();
+  });
+
+  it('keeps past hatching without the old CSS text hook', () => {
+    const { container } = render(
+      <CalendarColumn getDate={dayjs().subtract(1, 'day')} />
+    );
+
+    expect(container.querySelector('.repeated-strip')).not.toBeNull();
+    expect(container.querySelector('.col-calendar')).toBeNull();
+    expect(screen.queryByText('Date passed')).toBeNull();
   });
 });
 
