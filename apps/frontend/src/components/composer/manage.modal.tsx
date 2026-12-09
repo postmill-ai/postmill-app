@@ -199,11 +199,34 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const buildPosts = useCallback(
     async (type: SubmitType) => {
+      const group = existingData.group || makeId(10);
+      if (type === 'draft' && selectedIntegrations.length === 0) {
+        return [
+          {
+            group,
+            type: 'draft',
+            settings: colorize({}),
+            value: global.map((value: any) => ({
+              ...(value.id ? { id: value.id } : {}),
+              content: value.content,
+              delay: value.delay || 0,
+              image: (value.media || []).map(
+                ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
+                  id,
+                  path,
+                  alt,
+                  thumbnail,
+                  thumbnailTimestamp,
+                })
+              ),
+            })),
+          },
+        ];
+      }
       if (!ref.current?.getAllValues) {
         return [];
       }
       const allValues = await ref.current.getAllValues();
-      const group = existingData.group || makeId(10);
       return allValues.map((post: any) => ({
         integration: { id: post.id },
         group,
@@ -226,7 +249,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         })),
       }));
     },
-    [colorize, existingData.group]
+    [colorize, existingData.group, global, selectedIntegrations.length]
   );
   const handleChannelPickerOpenChange = useCallback((open: boolean) => {
     if (open) {
@@ -316,7 +339,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       return (
         <div className="flex items-center gap-[10px]">
           <div className="relative">
-            <SettingsIcon size={15} className="text-white" />
+            <SettingsIcon size={15} className="text-textColor" />
           </div>
           <div>{t('settings', 'Settings')}</div>
         </div>
@@ -335,7 +358,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           />
           <SettingsIcon
             size={15}
-            className="text-white absolute inset-e-[-5px] bottom-[-5px]"
+            className="text-textColor absolute inset-e-[-5px] bottom-[-5px]"
           />
         </div>
         <div>
@@ -676,15 +699,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
-        type === 'draft' &&
-        !addEditSets &&
-        !dummy &&
-        !existingData?.posts?.[0]?.publishDate &&
+        (type === 'now' || type === 'schedule') &&
+        existingData.group &&
+        !existingData.posts?.[0]?.publishDate &&
         !dateUserPicked.current &&
         !props.dateExplicit
       ) {
         toaster.show(
-          t('choose_draft_date', 'Choose a date before saving this draft'),
+          t('choose_schedule_date', 'Choose a date before scheduling this draft'),
           'warning'
         );
         setLoading(false);
@@ -866,7 +888,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         shortLink,
         brandId,
         ...(campaignId ? { campaignId } : {}),
-        date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
+        ...(!(
+          type === 'draft' &&
+          !dateUserPicked.current &&
+          !props.dateExplicit &&
+          !existingData?.posts?.[0]?.publishDate
+        )
+          ? { date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss') }
+          : {}),
         posts,
       };
 
@@ -953,6 +982,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runInlinePreflight,
       runPreflight,
       selectedIntegrations,
+      global,
       props.dateExplicit,
       t,
       toaster,
@@ -1023,7 +1053,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       enough for both groups side by side. */}
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
-                      <div className="flex min-w-0">
+                      <div className="flex min-w-0" data-tour="create-post-channels">
                         {existingData.integration && (
                           <PicksSocialsComponent toolTip={true} />
                         )}
@@ -1036,7 +1066,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         type="button"
                         onClick={() =>
                           modal.openModal({
-                            title: t('library', 'Library'),
+                            title: t('templates_and_drafts', 'Templates & drafts'),
                             children: (
                               <ComposerLibraryModal
                                 onLoadDraft={
@@ -1051,7 +1081,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         }
                         className="border border-newTableBorder bg-btnSimple text-textColor rounded-[8px] px-[12px] lg:px-[16px] h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[500] hover:bg-boxHover"
                       >
-                        {t('start_from', 'Start from…')}
+                        {t('templates_and_drafts', 'Templates & drafts')}
                       </button>
                     )}
                     <button
@@ -1115,7 +1145,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         </>
                       )}
                     </div>
-                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
+                    <div
+                      data-tour="create-post-editor"
+                      className="flex-1 flex min-h-[220px] lg:min-h-0"
+                    >
                       {!hide && <EditorWrapper totalPosts={1} value="" />}
                     </div>
                     {preflightData && (
@@ -1145,23 +1178,26 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 )}
               >
                 <div className="flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings">
-                  <div
+                  <button
+                    type="button"
+                    aria-expanded={showSettings}
+                    aria-controls="social-settings"
                     onClick={() => setShowSettings(!showSettings)}
                     className={clsx(
-                      'bg-[#2B5CD3] rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px]',
+                      'bg-newSettings text-textColor border border-newTableBorder rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px] text-start',
                       showSettings ? 'rounded-b-none!' : ''
                     )}
                   >
-                    <div className="flex-1 text-[14px] font-[600] text-white">
+                    <div className="flex-1 text-[14px] font-[600]">
                       {currentIntegrationText}
                     </div>
                     <div>
                       <ChevronDownIcon
                         rotated={showSettings}
-                        className="text-white"
+                        className="text-newTableText"
                       />
                     </div>
-                  </div>
+                  </button>
                   <div
                     className={clsx(
                       !showSettings ? 'hidden' : 'flex-1',
@@ -1183,6 +1219,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             </div>
           </div>
           <div
+            data-tour="create-post-preview"
             className={clsx(
               // flex-1 is load-bearing on mobile: the parent switches to
               // flex-col there, so height becomes the main axis and without a
@@ -1236,10 +1273,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             {!dummy && (
               <button
                 type="button"
-                aria-label={t('post_color', 'Post color')}
+                aria-label={t('color_on_the_calendar', 'Color on the calendar')}
                 onClick={() =>
                   modal.openModal({
-                    title: t('post_color', 'Post color'),
+                    title: t('color_on_the_calendar', 'Color on the calendar'),
                     withCloseButton: true,
                     children: (
                       <ColorPick
@@ -1259,7 +1296,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
                   style={{ backgroundColor: groupColor || DEFAULT_POST_COLOR }}
                 />
-                {t('color', 'Color')}
+                {t('color_on_the_calendar', 'Color on the calendar')}
               </button>
             )}
             {!dummy && (
@@ -1278,8 +1315,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             )}
           </div>
-          <div className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto">
-            {existingData?.integration && (
+          <div
+            data-tour="create-post-schedule"
+            className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto"
+          >
+            {(existingData?.group || existingData?.integration) && (
               <button
                 onClick={deletePost}
                 className="cursor-pointer flex text-[#FF3F3F] gap-[8px] items-center text-[13px] lg:text-[15px] font-[600]"
@@ -1290,14 +1330,20 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 <div>{t('delete_post', 'Delete Post')}</div>
               </button>
             )}
-            <DatePicker onChange={pickDate} date={date} />
+            <DatePicker
+              onChange={pickDate}
+              date={date}
+              showNoDate={
+                !!existingData.group &&
+                !existingData.posts?.[0]?.publishDate &&
+                !dateUserPicked.current
+              }
+            />
             {!addEditSets && (
               <div className="group cursor-pointer relative">
                 <button
                   type="button"
-                  disabled={
-                    selectedIntegrations.length === 0 || loading || locked
-                  }
+                  disabled={loading || locked}
                   className="relative cursor-pointer disabled:cursor-not-allowed px-[12px] lg:px-[20px] h-[36px] lg:h-[44px] bg-btnSimple justify-center items-center flex gap-[6px] rounded-[8px] text-[13px] lg:text-[15px] font-[600]"
                 >
                   {loading && (
@@ -1318,9 +1364,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 <div className="hidden group-hover:flex flex-col absolute bottom-full left-0 mb-[8px] w-[200px] bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] gap-[6px] z-300">
                   <button
                     type="button"
-                    disabled={
-                      selectedIntegrations.length === 0 || loading || locked
-                    }
+                    disabled={loading || locked}
                     onClick={schedule('draft')}
                     className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 h-[40px] rounded-[6px] bg-btnSimple hover:bg-boxHover flex justify-center items-center text-[14px] font-[600]"
                   >
@@ -1374,7 +1418,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       ? t('select_a_channel', 'Select a Channel')
                       : dummy
                       ? t('create_output', 'Create output')
-                      : !existingData?.integration
+                      : !existingData?.group && !existingData?.integration
                       ? t('add_to_calendar', 'Add to Calendar')
                       : existingData?.posts?.[0]?.state === 'DRAFT'
                       ? t('schedule', 'Schedule')

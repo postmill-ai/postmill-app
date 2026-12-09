@@ -45,10 +45,37 @@ export interface MetricSeries {
   granularity?: 'daily' | 'weekly';
 }
 
+export interface AnalyticsMetricGroupChannel {
+  integrationId: string;
+  name: string;
+  identifier: string;
+  picture: string | null;
+  value: number;
+  previousValue: number | null;
+  percentageChange: number | null;
+  reported: boolean;
+  series: MetricSeries[];
+}
+
+export interface AnalyticsMetricGroup {
+  metric: string;
+  label: string;
+  definition: string;
+  format: string;
+  primary: boolean;
+  sources: string[];
+  total: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
+  series: MetricSeries[];
+  byChannel: AnalyticsMetricGroupChannel[];
+}
+
 export interface AnalyticsOverviewResponse {
   range: { from: string; to: string };
   kpis: KpiItem[];
   series: Record<string, MetricSeries[]>;
+  groups?: AnalyticsMetricGroup[];
   byChannel: ByChannelItem[];
   breakdown: { byPlatform: { identifier: string; value: number }[] };
   // 6.2 — org-wide derived ratios (engagement rate, reach-per-follower).
@@ -57,6 +84,10 @@ export interface AnalyticsOverviewResponse {
   // PostAnalyticsSnapshot joined through Post.campaignId; channel-level
   // AnalyticsSnapshot metrics (followers, page views) are excluded.
   scope?: 'campaign-posts';
+  refresh?: {
+    fallbackUsed: boolean;
+    failed: boolean;
+  };
 }
 
 export interface AnalyticsMetricDetailResponse {

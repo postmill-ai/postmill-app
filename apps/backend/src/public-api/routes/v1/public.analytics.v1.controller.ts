@@ -31,6 +31,7 @@ import {
   AnalyticsShareDto,
 } from '@postmill-ai/nestjs-libraries/dtos/analytics/alert-rule.dto';
 import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { isMetricGroup } from '@postmill-ai/nestjs-libraries/analytics/analytics-groups';
 import { Response } from 'express';
 import dayjs from 'dayjs';
 import { WatchlistService } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.service';
@@ -256,8 +257,8 @@ export class PublicAnalyticsV1Controller {
     if (!date || !dayjs(date).isValid()) {
       throw new BadRequestException('date must be a valid date');
     }
-    if (!isKnownMetric(metric)) {
-      throw new BadRequestException('metric must be a known metric');
+    if (!isKnownMetric(metric) && !isMetricGroup(metric)) {
+      throw new BadRequestException('metric must be a known metric or metric group');
     }
     return this._analyticsService.getDayDetail(
       org,
@@ -306,8 +307,9 @@ export class PublicAnalyticsV1Controller {
   @Get('/recommendations')
   async getRecommendations(
     @GetOrgFromRequest() org: Organization,
+    @Query('tz') tz?: string,
   ) {
-    return this._analyticsService.getRecommendations(org);
+    return this._analyticsService.getRecommendations(org, tz);
   }
 
   // ── 6.6: data-health panel ──

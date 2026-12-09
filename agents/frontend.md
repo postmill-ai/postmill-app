@@ -520,7 +520,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   exact earlier behavior; the saved minimum scales with the same geometry rules, both snapshot fields
   clear on restore, and neither is read by renderers. Auto-fit font-size edits change only the authored ceiling. Konva,
   node-canvas, SVG, preflight, previews and Bulk Create consume the shared result; curved/on-path and
-  video/caption layout stay separate.
+  video/caption layout stay separate. Doc v18 adds optional `textOrientation` to static text and video text clips.
+  Vertical Type stores the original editable text plus `vertical`; `text-orientation.ts` supplies the shared
+  grapheme-wise projection used for creation measurement, Konva, node-canvas, SVG, video preview, frame rendering,
+  and preflight. Curved/on-path layouts retain their own geometry. Never persist projected newlines as source text.
 - **Desktop/mobile workspace shares one store and tool registry.** Desktop docks Inspector, Layers,
   Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; the open desktop panel is a
   320px flex item beside `data-designer-canvas-area`, not an overlay above it. That remaining-width
@@ -561,7 +564,14 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   control drafts survive tab switches. Each group is a labeled `tabpanel` linked to its tab's stable
   per-Inspector ID. `CommonInspector` splits geometry/alignment/layer order (Layout)
   from opacity/blend (`styleTab`: Style normally, Effects for text, Adjust for adjustment layers), and the
-  shared `EffectsList` lives on Effects for text and Style elsewhere. Every control keeps exactly one
+  shared `EffectsList` lives on Effects for text and Style elsewhere. Text effect presets use an
+  equal tile grid with per-effect active/toggle state and one atomic Clear effects action; Arc, Wave,
+  Circle and Custom are mutually exclusive path modes, while the other effect channels coexist. Path,
+  shadow and outline detail controls live only on Effects, and Clear effects removes all effect channels
+  without touching rich runs, base formatting, geometry, opacity or blend. Text keeps line/letter spacing
+  visible and folds paragraph space, first-line indent and horizontal scale into a default-closed More
+  spacing section. Style and pairing tiles render their real fonts and highlight exact canvas-scaled
+  base-preset matches without treating rich-run overrides as mismatches. Every control keeps exactly one
   primary home. Active tab and `InspectorSection` collapse state persist per category per org in
   localStorage (`designer-inspector-tabs-<orgId>`), hydrated in a microtask that merges under any earlier
   click; selection changes never write the preference, so they cannot force a tab. Sections collapse
@@ -902,7 +912,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Brand Studio owns every brand.** `/brands` is the editor-facing management surface for voice,
   colors, fonts, logos, reference imagery, preferred formats, associated templates, intro/outro,
   enforcement, and brand-scoped Knowledge; `/settings/ai/brands` only redirects legacy links.
-  `/brands/knowledge` lists/deletes content not assigned to a Brand Kit, including legacy and
+  Its responsive card grid exposes visual completeness and quick counts, and creates/edits logos
+  through `useMediaPicker`; card logo writes preserve semantic roles through `withBrandLogoRoles`.
+  Displayed logo files use deduplicated `/files/by-ids` batches of at most 100, with initials on
+  missing/denied file reads. `/brands/knowledge` lists/deletes content not assigned to a Brand Kit, including legacy and
   org-wide auto-indexed rows, without exposing brand rows. `useBrands` is the single org-aware SWR
   cache. Editors manage kits; members/viewers are read-only. Only super-admins see deployment
   Knowledge settings; org enablement uses `ai-config:update`.
@@ -949,9 +962,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   canvas overflow), measured text-on-text overlap, and primary origins missing from linked outputs.
   Static text uses `fit-text.ts`; video text uses `layoutVideoText`. Identical
   overlapping text is exempt so deliberate layered headlines stay quiet. The format strip derives a
-  non-blocking **Needs a check** marker from text overlap/overflow across every output/page and
-  missing linked elements on page 1, debounced and analyzed off the render path rather than on every
-  drag frame. The affected card's Format actions menu summarizes its findings and offers **Add
+  non-blocking **Needs a check** marker from text overlap/overflow and safe-zone findings across every
+  output/page, plus missing linked elements on page 1, debounced and analyzed off the render path rather
+  than on every drag frame. Safe-zone markers expose the finding on the card, including the specific
+  Profile Photo message on LinkedIn Banner. The affected card's Format actions menu summarizes its findings and offers **Add
   missing elements** when appropriate. That action seeds only absent visible primary origins into
   the selected linked target, preserves every existing target element and its geometry, remaps
   parent/product references, keeps primary-relative z-order, and commits one Undo; frozen and

@@ -6,13 +6,19 @@ import { Integrations } from '@postmill-ai/frontend/components/launches/calendar
 import { createRef, RefObject } from 'react';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { ComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import type { DesignExportedFormatsResponse } from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
+import {
+  applyDesignFormatMatches,
+  designAttachmentKey,
+  designSelectionKey,
+  type DesignMedia,
+} from '@postmill-ai/frontend/components/composer/design-format-matching';
 
 interface Values {
   id: string;
   content: string;
   delay: number;
-  media: ComposerMedia[];
+  media: DesignMedia[];
 }
 
 export interface Internal {
@@ -47,6 +53,12 @@ interface StoreState {
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
   internal: Internal[];
+  designAttachments: Record<string, DesignExportedFormatsResponse>;
+  designManualSelections: Record<string, string>;
+  channelPostTypes: Record<string, string>;
+  setDesignAttachment: (key: string, catalog: DesignExportedFormatsResponse | null) => void;
+  setDesignManualSelection: (attachmentKey: string, integrationId: string, outputId?: string) => void;
+  setChannelPostType: (integrationId: string, postType: string) => void;
   addGlobalValue: (index: number, value: Values[]) => void;
   setGlobalDelay: (index: number, minutes: number) => void;
   setInternalDelay: (
@@ -73,16 +85,16 @@ interface StoreState {
   setGlobalValueText: (index: number, content: string) => void;
   setGlobalValueMedia: (
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => void;
   setInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => void;
   addGlobalValueMedia: (
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => void;
   removeGlobalValueMedia: (index: number, mediaIndex: number) => void;
   setInternalValueText: (
@@ -93,7 +105,7 @@ interface StoreState {
   addInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => void;
   removeInternalValueMedia: (
     integrationId: string,
@@ -120,11 +132,11 @@ interface StoreState {
   appendInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => void;
   appendGlobalValueMedia: (
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => void;
   setPostComment: (postComment: PostComment) => void;
   setActivateExitButton?: (activateExitButton: boolean) => void;
@@ -163,11 +175,34 @@ const initialState = {
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
   internal: [] as Internal[],
+  designAttachments: {} as Record<string, DesignExportedFormatsResponse>,
+  designManualSelections: {} as Record<string, string>,
+  channelPostTypes: {} as Record<string, string>,
   chars: {},
   settingsRevision: 0,
   firstComment: '',
   campaignId: null as string | null,
   brandId: null as string | null,
+};
+
+const pruneDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  global: Values[],
+) => {
+  const validKeys = new Set(
+    global.flatMap((value) =>
+      value.media.map((media) => designAttachmentKey(value.id, media.id))
+    )
+  );
+  const designAttachments = Object.fromEntries(
+    Object.entries(state.designAttachments).filter(([key]) => validKeys.has(key))
+  );
+  const designManualSelections = Object.fromEntries(
+    Object.entries(state.designManualSelections).filter(([key]) =>
+      [...validKeys].some((attachmentKey) => key.startsWith(`${attachmentKey}:`))
+    )
+  );
+  return { designAttachments, designManualSelections };
 };
 
 export const useLaunchStore = create<StoreState>()((set) => ({
@@ -178,6 +213,34 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       current: current,
     })),
+  setDesignAttachment: (key, catalog) =>
+    set((state) => {
+      if (catalog?.design) {
+        if (state.designAttachments[key] === catalog) return {};
+        return { designAttachments: { ...state.designAttachments, [key]: catalog } };
+      }
+      if (!state.designAttachments[key]) return {};
+      const designAttachments = { ...state.designAttachments };
+      delete designAttachments[key];
+      const designManualSelections = Object.fromEntries(
+        Object.entries(state.designManualSelections).filter(
+          ([selectionKey]) => !selectionKey.startsWith(`${key}:`)
+        )
+      );
+      return { designAttachments, designManualSelections };
+    }),
+  setDesignManualSelection: (attachmentKey, integrationId, outputId) =>
+    set((state) => {
+      const key = designSelectionKey(attachmentKey, integrationId);
+      const designManualSelections = { ...state.designManualSelections };
+      if (outputId) designManualSelections[key] = outputId;
+      else delete designManualSelections[key];
+      return { designManualSelections };
+    }),
+  setChannelPostType: (integrationId, postType) =>
+    set((state) => state.channelPostTypes[integrationId] === postType
+      ? {}
+      : { channelPostTypes: { ...state.channelPostTypes, [integrationId]: postType } }),
   addOrRemoveSelectedIntegration: (
     integration: Integrations,
     settings: any
@@ -191,6 +254,13 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         const selectedList = state.selectedIntegrations.filter(
           (s, index) => s.integration.id !== existing.integration.id
         );
+        const designManualSelections = Object.fromEntries(
+          Object.entries(state.designManualSelections).filter(
+            ([key]) => !key.endsWith(`:${existing.integration.id}`)
+          )
+        );
+        const channelPostTypes = { ...state.channelPostTypes };
+        delete channelPostTypes[existing.integration.id];
 
         return {
           ...(existing.integration.id === state.current
@@ -206,6 +276,8 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           internal: state.internal.filter(
             (i) => i.integration.id !== existing.integration.id
           ),
+          designManualSelections,
+          channelPostTypes,
           ...(selectedList.length === 0
             ? {
                 current: 'global',
@@ -307,12 +379,11 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         .map(({ id, ...rest }) => rest);
 
       // Reconstruct with preserved IDs
-      return {
-        global: remainingData.map((data, i) => ({
-          id: ids[i],
-          ...data,
-        })),
-      };
+      const global = remainingData.map((data, i) => ({
+        id: ids[i],
+        ...data,
+      }));
+      return { global, ...pruneDesignState(state, global) };
     }),
   deleteInternalValue: (integrationId: string, index: number) =>
     set((state) => {
@@ -370,7 +441,14 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           ...state.internal,
           {
             integration: integration.integration,
-            integrationValue: state.global.slice(0).map((p) => p),
+            integrationValue: applyDesignFormatMatches(
+              state.global,
+              state.designAttachments,
+              integrationId,
+              integration.integration.identifier,
+              state.channelPostTypes[integrationId] || integration.settings?.post_type,
+              state.designManualSelections,
+            ),
           },
         ],
       };
@@ -463,7 +541,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) => {
     return set((state) => ({
       internal: state.internal.map((item) =>
@@ -478,29 +556,31 @@ export const useLaunchStore = create<StoreState>()((set) => ({
       ),
     }));
   },
-  setGlobalValueMedia: (index: number, media: ComposerMedia[]) =>
-    set((state) => ({
-      global: state.global.map((item, i) =>
+  setGlobalValueMedia: (index: number, media: DesignMedia[]) =>
+    set((state) => {
+      const global = state.global.map((item, i) =>
         i === index ? { ...item, media } : item
-      ),
-    })),
-  addGlobalValueMedia: (index: number, media: ComposerMedia[]) =>
+      );
+      return { global, ...pruneDesignState(state, global) };
+    }),
+  addGlobalValueMedia: (index: number, media: DesignMedia[]) =>
     set((state) => ({
       global: state.global.map((item, i) =>
         i === index ? { ...item, media: [...item.media, ...media] } : item
       ),
     })),
   removeGlobalValueMedia: (index: number, mediaIndex: number) =>
-    set((state) => ({
-      global: state.global.map((item, i) =>
+    set((state) => {
+      const global = state.global.map((item, i) =>
         i === index
           ? {
               ...item,
               media: item.media.filter((_, idx) => idx !== mediaIndex),
             }
           : item
-      ),
-    })),
+      );
+      return { global, ...pruneDesignState(state, global) };
+    }),
   setInternalValueText: (
     integrationId: string,
     index: number,
@@ -522,7 +602,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   addInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) =>
     set((state) => ({
       internal: state.internal.map((item) =>
@@ -608,6 +688,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setGlobalValue: (value: Values[]) =>
     set((state) => ({
       global: value,
+      ...pruneDesignState(state, value),
     })),
   setInternalValue: (integrationId: string, value: Values[]) =>
     set((state) => ({
@@ -624,7 +705,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   appendInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) =>
     set((state) => ({
       internal: state.internal.map((item) =>
@@ -642,7 +723,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     })),
   appendGlobalValueMedia: (
     index: number,
-    media: ComposerMedia[]
+    media: DesignMedia[]
   ) =>
     set((state) => ({
       global: state.global.map((item, i) =>
