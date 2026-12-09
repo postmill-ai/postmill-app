@@ -270,7 +270,7 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_photos_for_query', 'No photos for "{{query}}"', { query: debouncedQuery })
+              ? t('no_photos_for_query', 'No photos for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_photo', 'Find the perfect photo')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">
