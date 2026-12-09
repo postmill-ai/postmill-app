@@ -8,6 +8,7 @@ export interface AddEditModalProps {
   dummy?: boolean;
   autoDate?: boolean;
   date: dayjs.Dayjs;
+  dateExplicit?: boolean;
   integrations: Integrations[];
   allIntegrations?: Integrations[];
   selectedChannels?: string[];

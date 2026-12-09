@@ -123,7 +123,7 @@ export class PostsRepository {
         },
         organizationId: orgId,
         publishDate: {
-          lte: dayjs(date).toDate(),
+          lte: dayjs.utc(date).toDate(),
         },
         deletedAt: null,
         parentPostId: null,
@@ -237,6 +237,7 @@ export class PostsRepository {
         group: true,
         creationMethod: true,
         campaignId: true,
+        campaign: { select: { color: true, deletedAt: true } },
         approvalStatus: true,
         image: true,
         settings: true,
@@ -292,7 +293,7 @@ export class PostsRepository {
     // heading colour from `settings`, then strip the raw `image`/`settings` so the
     // calendar payload stays lean.
     return posts.map((post) => {
-      const { image, settings, ...rest } = post;
+      const { image, settings, campaign, ...rest } = post;
       let color: string | null = null;
       if (settings) {
         try {
@@ -305,6 +306,7 @@ export class PostsRepository {
         ...rest,
         mediaType: this._computeMediaType(image),
         color,
+        campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
         thumb: this._computeThumb(image),
       };
     });
@@ -343,7 +345,7 @@ export class PostsRepository {
   }
 
   // Sets the heading colour on every post in a group (stored in `settings` JSON).
-  // A null/empty colour clears it (reverts to the default primary blue).
+  // A null/empty colour clears the post-specific override.
   async setGroupColor(orgId: string, group: string, color: string | null) {
     const posts = await this._post.model.post.findMany({
       where: { organizationId: orgId, group, deletedAt: null },
@@ -392,8 +394,9 @@ export class PostsRepository {
             },
           };
 
+    // Published and draft lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' ? 'desc' : 'asc';
+      stateFilter === 'published' || stateFilter === 'draft' ? 'desc' : 'asc';
 
     const where = {
       AND: [
@@ -406,9 +409,9 @@ export class PostsRepository {
         },
       ],
       ...stateAndDate,
-      // Published posts were already posted (publishDate in the past), so fetch
-      // all of them; everything else stays upcoming. Ordering handles the rest.
-      ...(stateFilter === 'published'
+      // Drafts and published posts remain visible after their date passes;
+      // queued and combined views stay upcoming. Ordering handles the rest.
+      ...(['published', 'draft'].includes(stateFilter)
         ? {}
         : { publishDate: { gte: dayjs.utc().toDate() } }),
       deletedAt: null as Date | null,
@@ -717,18 +720,31 @@ export class PostsRepository {
     id: string,
     date: string,
     isDraft: boolean,
-    action: 'schedule' | 'update' = 'schedule'
+    action: 'schedule' | 'update' = 'schedule',
+    isPublished = false
   ) {
+    // Defense-in-depth behind PostsService's published-post guard: never move a
+    // PUBLISHED row back to QUEUE or clear its release metadata. A published
+    // post may only have its date changed, even when reached with
+    // action='schedule' (e.g. by a caller that bypasses the service).
+    const reschedule = action === 'schedule' && !isPublished;
+
     return this._post.model.post.update({
       where: {
         organizationId: orgId,
         id,
+        // Keep the atomic not-published predicate for the schedule path so a
+        // post that becomes published or starts publishing between the service
+        // read and this write is refused instead of re-queued.
+        ...(reschedule
+          ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+          : {}),
       },
       data: {
-        publishDate: dayjs(date).toDate(),
+        publishDate: dayjs.utc(date).toDate(),
         // schedule: set state to QUEUE (or DRAFT if it was a draft)
         // update: don't change the state
-        ...(action === 'schedule'
+        ...(reschedule
           ? {
               state: isDraft ? 'DRAFT' : 'QUEUE',
               releaseId: null,
@@ -794,7 +810,7 @@ export class PostsRepository {
 
     for (const value of body.value) {
       const updateData = (type: 'create' | 'update') => ({
-        publishDate: dayjs(date).toDate(),
+        publishDate: dayjs.utc(date).toDate(),
         integration: {
           connect: {
             id: body.integration.id,
@@ -1074,9 +1090,10 @@ export class PostsRepository {
     );
   }
 
-  async getComments(postId: string) {
+  async getComments(orgId: string, postId: string) {
     return this._comments.model.comments.findMany({
       where: {
+        organizationId: orgId,
         postId,
         deletedAt: null,
       },
@@ -1468,6 +1485,11 @@ export class PostsRepository {
         approvalStatus: status,
         approvedById: status === 'approved' ? approvedById : null,
         approvedAt: status === 'approved' ? new Date() : null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
       },
     });
   }

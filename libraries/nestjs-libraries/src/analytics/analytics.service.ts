@@ -23,6 +23,7 @@ import {
   buildSeries,
   buildSparkline,
   computePercentageChange,
+  computeStockGrowth,
   getMetricDef,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
@@ -216,6 +217,34 @@ export class AnalyticsService {
     return this.overviewService.getOverview(org, from, to, integrations, compare, opts);
   }
 
+  async getFollowerGrowth(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    if (integrationIds.length === 0) return 0;
+    const [snapshots, baselineRows] = await Promise.all([
+      this.analyticsRepository.getSnapshotsByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+        to,
+      ),
+      this.analyticsRepository.getLatestSnapshotsBeforeByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+      ),
+    ]);
+    const baselines = new Map(
+      baselineRows.map((row) => [row.integrationId, row.value]),
+    );
+    return computeStockGrowth(snapshots, baselines, integrationIds);
+  }
+
   async getChannel(
     org: Organization,
     integrationId: string,
@@ -235,7 +264,7 @@ export class AnalyticsService {
     dir?: string,
     page?: number,
     limit?: number,
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; timezone?: string } = {}
   ) {
     return this.overviewService.getPosts(
       org, from, to, integrationIds, sort, dir, page, limit, opts
@@ -850,6 +879,14 @@ export class AnalyticsService {
         canNotify: boolean;
         integrationName: string;
         topPostTitle?: string;
+        rule?: {
+          comparator: string;
+          threshold: number;
+          direction: string;
+          value: number;
+          baseline: number;
+          deviation: number;
+        };
       };
       const pending: Pending[] = [];
 
@@ -1051,6 +1088,14 @@ export class AnalyticsService {
             if (!evaluated) continue;
 
             firedRuleIds.add(rule.id);
+            const notificationRule = {
+              comparator: rule.comparator,
+              threshold: rule.threshold,
+              direction: rule.direction,
+              value: evaluated.value,
+              baseline: evaluated.baseline,
+              deviation: evaluated.deviation,
+            };
 
             // R4.3: a detector row may already be pending for the SAME
             // @@unique([integrationId, metric, date]) key. Pushing a second row
@@ -1067,6 +1112,7 @@ export class AnalyticsService {
             if (existing) {
               existing.row.ruleId = rule.id;
               existing.canNotify = true;
+              existing.rule = notificationRule;
               continue;
             }
 
@@ -1086,6 +1132,7 @@ export class AnalyticsService {
               canNotify: true,
               integrationName:
                 intById.get(g.integrationId)?.name || 'a channel',
+              rule: notificationRule,
             });
           }
         }
@@ -1167,6 +1214,7 @@ export class AnalyticsService {
             deviation: p.row.deviation,
             integrationId: p.row.integrationId,
             topPostTitle: p.topPostTitle,
+            rule: p.rule,
           });
         } catch (err) {
           this.logger.warn('notifyAnalyticsAnomaly failed', {

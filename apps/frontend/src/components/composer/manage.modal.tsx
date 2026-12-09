@@ -31,6 +31,7 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { capitalize } from 'lodash';
 import { CopilotChat } from '@copilotkit/react-ui';
+import { Input as AssistantInput } from '@postmill-ai/frontend/components/agents/agent.input';
 import { createPortal } from 'react-dom';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { DummyCodeComponent } from '@postmill-ai/frontend/components/composer/dummy.code.component';
@@ -60,6 +61,7 @@ import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { BestTimePicker } from '@postmill-ai/frontend/components/launches/helpers/best-time.picker';
 import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/helpers/use.default.post.date';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -90,6 +92,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const modal = useModals();
   const router = useRouter();
   const [showSettings, setShowSettings] = useState(false);
+  const [channelPickerOpen, setChannelPickerOpen] = useState(false);
+  const socialContentRef = useRef<HTMLDivElement>(null);
+  const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
   const [pendingScheduleType, setPendingScheduleType] = useState<'draft' | 'now' | 'schedule' | 'update' | null>(null);
@@ -204,6 +209,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     },
     [setDate]
   );
+
+  const handleChannelPickerOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      channelPickerScrollTop.current = socialContentRef.current?.scrollTop ?? 0;
+    }
+    setChannelPickerOpen(open);
+  }, []);
+
+  useEffect(() => {
+    if (!channelPickerOpen && socialContentRef.current) {
+      socialContentRef.current.scrollTop = channelPickerScrollTop.current;
+    }
+  }, [channelPickerOpen]);
 
   useEffect(() => {
     if (hide) {
@@ -380,15 +398,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       value: post.values.map((value: any) => ({
         content: value.content,
         delay: value.delay || 0,
-        image: (value?.media || []).map(
-          ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-            id,
-            path,
-            alt,
-            thumbnail,
-            thumbnailTimestamp,
-          })
-        ),
+        image: (value?.media || []).map(serializeComposerMedia),
       })),
     }));
 
@@ -460,6 +470,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+      if (
+        type === 'draft' &&
+        !addEditSets &&
+        !dummy &&
+        !existingData?.posts?.[0]?.publishDate &&
+        !dateUserPicked.current &&
+        !props.dateExplicit
+      ) {
+        toaster.show(
+          t('choose_draft_date', 'Choose a date before saving this draft'),
+          'warning'
+        );
+        setLoading(false);
+        return;
+      }
       if (
         (type === 'now' || type === 'schedule') &&
         (existingData?.posts?.[0]?.state === 'PUBLISHED' ||
@@ -537,11 +562,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             ...(value.id ? { id: value.id } : {}),
             content: value.content,
             delay: value.delay || 0,
-            image: (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id, path, alt, thumbnail, thumbnailTimestamp,
-              })
-            ) || [],
+            image: (value?.media || []).map(serializeComposerMedia) || [],
           })),
         }));
 
@@ -587,16 +608,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           ...(value.id ? { id: value.id } : {}),
           content: value.content,
           delay: value.delay || 0,
-          image:
-            (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id,
-                path,
-                alt,
-                thumbnail,
-                thumbnailTimestamp,
-              })
-            ) || [],
+          image: (value?.media || []).map(serializeComposerMedia) || [],
         })),
       }));
 
@@ -780,6 +792,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       mutate,
       runPreflight,
       selectedIntegrations,
+      props.dateExplicit,
       t,
       toaster,
     ]
@@ -836,6 +849,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               >
                 <div
                   id="social-content"
+                  ref={socialContentRef}
                   className="gap-[12px] md:gap-[32px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] ps-[20px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
                 >
                   {/* Two groups, reordered below 2xl: the destination pickers
@@ -849,7 +863,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
                       <div className="flex min-w-0">
-                        <PicksSocialsComponent toolTip={true} />
+                        {existingData.integration && (
+                          <PicksSocialsComponent toolTip={true} />
+                        )}
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
                     </div>
@@ -920,7 +936,24 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
-                    <div>{!existingData.integration && <SelectCurrent />}</div>
+                    <div className="relative">
+                      {!existingData.integration && (
+                        <>
+                          <SelectCurrent
+                            onEditChannels={() =>
+                              handleChannelPickerOpenChange(true)
+                            }
+                          />
+                          <PicksSocialsComponent
+                            toolTip={true}
+                            open={channelPickerOpen}
+                            onOpenChange={handleChannelPickerOpenChange}
+                            hideTrigger
+                            forcePanel
+                          />
+                        </>
+                      )}
+                    </div>
                     <div className="flex-1 flex min-h-[220px] lg:min-h-0">
                       {!hide && <EditorWrapper totalPosts={1} value="" />}
                     </div>
@@ -1253,16 +1286,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               >
                 <CopilotChat
                   className="h-full"
+                  Input={AssistantInput}
                   instructions={`
-You are an assistant that help the user to schedule their social media posts,
-Here are the things you can do:
-- Add a new comment / post to the list of posts
-- Delete a comment / post from the list of posts
-- Add content to the comment / post
-- Activate or deactivate the comment / post
+You are an assistant that helps the user refine and schedule social media posts.
+Use the setPosts action with the complete ordered array of post content strings when applying requested text changes. Keep unrelated post content unchanged.
 
-Post content can be added using the addPostContentFor{num} function.
-After using the addPostFor{num} it will create a new addPostContentFor{num+ 1} function.
+"Current content of posts" contains post text in order. "Attached media metadata for each post" contains the matching 1-based postNumber and its attached media. Use available file names, media types, dimensions, duration, alt text, descriptions, source design names, and post text to inform your suggestions. Never claim that you have watched a video, listened to audio, or seen on-screen text or pixels.
+
+When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes.
 `}
                   labels={{
                     title: t('your_assistant', 'Your Assistant'),
