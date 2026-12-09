@@ -4125,6 +4125,7 @@
   "inspector_panel_label": "检查器",
   "canvas_panel_label": "画布",
   "collapse_panel": "收起面板",
+  "hide_panel": "隐藏面板",
   "designer_workspace_tabs": "工作区面板",
   "designer_submenu_workspace": "工作区",
   "designer_increase_font_size": "增大字体",

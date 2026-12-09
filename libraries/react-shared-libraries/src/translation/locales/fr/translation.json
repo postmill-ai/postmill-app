@@ -4125,6 +4125,7 @@
   "inspector_panel_label": "Inspecteur",
   "canvas_panel_label": "Canevas",
   "collapse_panel": "Réduire le panneau",
+  "hide_panel": "Masquer le panneau",
   "designer_workspace_tabs": "Panneaux de l’espace de travail",
   "designer_submenu_workspace": "Espace de travail",
   "designer_increase_font_size": "Augmenter la taille de police",

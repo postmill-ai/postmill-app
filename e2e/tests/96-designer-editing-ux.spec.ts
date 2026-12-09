@@ -575,6 +575,18 @@ async function openDesigner(page: Page) {
   await expect(page.locator('.konva-stage').first()).toBeVisible({ timeout: 60_000 });
 }
 
+type WorkspaceTabName = 'Inspector' | 'Layers' | 'Elements' | 'Brand' | 'AI';
+
+async function selectWorkspaceTab(page: Page, name: WorkspaceTabName) {
+  const tab = page.getByRole('tab', { name, exact: true });
+  if (await tab.isVisible()) {
+    await tab.click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Workspace panels', exact: true }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name, exact: true }).click();
+}
+
 async function editText(page: Page) {
   const stage = page.locator('.konva-stage').first();
   const box = await stage.boundingBox();
@@ -1912,10 +1924,10 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   await page.getByRole('tab', { name: 'Layers', exact: true }).click();
   await expect(page.locator('[data-workspace-panel="layers"]')).toBeVisible();
   await expect(page.locator('[data-workspace-panel="brand"]')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Brand', exact: true }).click();
+  await selectWorkspaceTab(page, 'Brand');
   await expect(page.locator('[data-workspace-panel="brand"]')).toBeVisible();
   await expect(page.locator('[data-workspace-panel="layers"]')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
   await expect(page.locator('[data-workspace-panel="brand"]')).toHaveCount(0);
 
@@ -1940,13 +1952,72 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   });
   expect(Math.abs(rtl.panelLeft - rtl.parentLeft)).toBeLessThan(2);
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   const expand = page.getByRole('button', { name: 'Expand properties panel', exact: true });
   await expect(expand).toHaveClass(/rounded-s-md/);
   const arrowRotation = await expand.locator('span').evaluate((element) =>
     getComputedStyle(element).rotate
   );
   expect(arrowRotation).toBe('180deg');
+});
+
+test('desktop workspace overflow stays mouse reachable at 1280px and 1440px', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+
+  const tabNames: WorkspaceTabName[] = ['Inspector', 'Layers', 'Elements', 'Brand', 'AI'];
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const name of ['Brand', 'AI', 'Elements', 'Inspector'] as const) {
+      await selectWorkspaceTab(page, name);
+      await expect(page.locator(`[data-workspace-panel="${name.toLowerCase()}"]`)).toBeVisible();
+      const inlineNames = name === 'Brand' || name === 'AI'
+        ? ['Inspector', 'Layers', name]
+        : ['Inspector', 'Layers', 'Elements'];
+      for (const tabName of tabNames) {
+        const tab = page.getByRole('tab', { name: tabName, exact: true });
+        if (!inlineNames.includes(tabName)) {
+          await expect(tab).toBeHidden();
+          continue;
+        }
+        await expect(tab).toBeVisible();
+        await expect(tab).toHaveAttribute('aria-selected', String(tabName === name));
+        const geometry = await tab.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const track = element.closest('[data-slot="tabs-track"]')!.getBoundingClientRect();
+          return {
+            fits: bounds.left >= track.left - 1 && bounds.right <= track.right + 1,
+            left: bounds.left,
+            right: bounds.right,
+            trackLeft: track.left,
+            trackRight: track.right,
+          };
+        });
+        expect(geometry.fits, `${width}px ${tabName}: ${JSON.stringify(geometry)}`).toBe(true);
+      }
+    }
+
+    await selectWorkspaceTab(page, 'Elements');
+    const elements = page.locator('[data-workspace-panel="elements"]');
+    const assetTypes = elements.getByRole('tablist', { name: 'Asset types' });
+    for (const category of ['Photos', 'Videos', 'Vectors', 'Icons', 'Stickers', 'Audio']) {
+      await expect(assetTypes.getByRole('tab', { name: category, exact: true })).toBeVisible();
+    }
+    expect(await assetTypes.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const rowTops = await assetTypes.getByRole('tab').evaluateAll((tabs) =>
+      tabs.map((tab) => Math.round(tab.getBoundingClientRect().top))
+    );
+    expect(new Set(rowTops).size).toBeGreaterThan(1);
+  }
+
+  const hide = page.getByRole('button', { name: 'Hide panel', exact: true });
+  await expect(hide).toHaveAttribute('data-tooltip-content', 'Hide panel');
+  await hide.hover();
+  await expect(page.locator('#tooltip')).toContainText('Hide panel');
+  await expect(page.locator('#tooltip')).toBeVisible();
+  await hide.click();
+  await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
+  await expect(page.locator('[data-workspace-panel="elements"]')).toBeVisible();
 });
 
 test('Layers selection stays sticky and desktop workspace preferences survive reload', async ({ page }) => {
@@ -1968,14 +2039,14 @@ test('Layers selection stays sticky and desktop workspace preferences survive re
   await expect(page.locator('[data-workspace-panel="layers"]')).toBeVisible();
   await expect.poll(() => state.doc.outputs[0].children[0].name).toBe('Renamed body copy');
 
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem('designer-workspace-panel-e2e-org') || '{}').activeTab
   )).toBe('ai');
   await page.reload();
   await expect(page.locator('[data-workspace-panel="ai"]')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem('designer-workspace-panel-e2e-org') || '{}').collapsed
   )).toBe(true);
@@ -1988,17 +2059,17 @@ test('Layers selection stays sticky and desktop workspace preferences survive re
 test('AI results survive tab and collapse changes without another request', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await page.getByPlaceholder('Describe the image...').fill('A non-paid mocked result');
   await page.getByRole('button', { name: 'Generate', exact: true }).click();
   await expect(page.getByAltText('Paid generation result')).toBeVisible();
   expect(state.generationCalls).toBe(1);
 
-  await page.getByRole('tab', { name: 'Brand', exact: true }).click();
+  await selectWorkspaceTab(page, 'Brand');
   await expect(page.getByAltText('Paid generation result')).toBeHidden();
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
-  await page.getByRole('tab', { name: 'AI', exact: true }).click();
+  await selectWorkspaceTab(page, 'AI');
   await expect(page.getByAltText('Paid generation result')).toBeVisible();
   expect(state.generationCalls).toBe(1);
 });
@@ -2407,7 +2478,7 @@ test('context menus scroll to reachable element and canvas actions on a short vi
   await page.setViewportSize({ width: 1100, height: 520 });
   const state = await installMocks(page, contextMenuDoc);
   await openDesigner(page);
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await fitContextMenuCanvas(page);
 
   const point = await contextMenuCanvasPoint(page, 320, 320);
@@ -2454,7 +2525,7 @@ test('Pathfinder flyout stays visible and keyboard accessible after a viewport r
   await page.setViewportSize({ width: 1100, height: 600 });
   const state = await installMocks(page, contextMenuDoc);
   await openDesigner(page);
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await fitContextMenuCanvas(page);
   await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
   await page.getByRole('menuitem', { name: 'All Layers', exact: false }).click();
@@ -2502,7 +2573,7 @@ test('clip context menu duplicates the intended clip without changing another tr
   await page.setViewportSize({ width: 1100, height: 600 });
   const state = await installMocks(page, initialVideoDoc);
   await openDesigner(page);
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('button', { name: 'Collapse timeline', exact: true }).click();
   await fitContextMenuCanvas(page);
 

@@ -4125,6 +4125,7 @@
   "inspector_panel_label": "Inspector",
   "canvas_panel_label": "Lienzo",
   "collapse_panel": "Contraer panel",
+  "hide_panel": "Ocultar panel",
   "designer_workspace_tabs": "Paneles del espacio de trabajo",
   "designer_submenu_workspace": "Espacio de trabajo",
   "designer_increase_font_size": "Aumentar tamaño de fuente",

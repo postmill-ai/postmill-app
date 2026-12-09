@@ -4133,6 +4133,7 @@
   "inspector_panel_label": "المُفتش",
   "canvas_panel_label": "اللوحة",
   "collapse_panel": "طي اللوحة",
+  "hide_panel": "إخفاء اللوحة",
   "designer_workspace_tabs": "لوحات مساحة العمل",
   "designer_submenu_workspace": "مساحة العمل",
   "designer_increase_font_size": "زيادة حجم الخط",

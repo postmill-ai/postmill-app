@@ -4129,6 +4129,7 @@
   "inspector_panel_label": "Инспектор",
   "canvas_panel_label": "Холст",
   "collapse_panel": "Свернуть панель",
+  "hide_panel": "Скрыть панель",
   "designer_workspace_tabs": "Панели рабочей области",
   "designer_submenu_workspace": "Рабочая область",
   "designer_increase_font_size": "Увеличить размер шрифта",

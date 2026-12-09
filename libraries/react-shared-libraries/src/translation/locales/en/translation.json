@@ -4144,6 +4144,7 @@
   "inspector_panel_label": "Inspector",
   "canvas_panel_label": "Canvas",
   "collapse_panel": "Collapse panel",
+  "hide_panel": "Hide panel",
   "designer_workspace_tabs": "Workspace panels",
   "designer_submenu_workspace": "Workspace",
   "designer_increase_font_size": "Increase font size",
