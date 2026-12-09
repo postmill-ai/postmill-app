@@ -22,12 +22,14 @@ import { ExportButton } from './export.button';
 import { ShareButton } from './share.button';
 import { CampaignBand } from './charts/line.chart';
 import { InsightsTab } from './views/insights.tab';
+import { InsightsSection } from './views/insights.types';
 import { WatchlistTab } from './views/watchlist.tab';
 import { ShortlinksTab } from './views/shortlinks.tab';
 import { UsageTab } from './views/usage.tab';
 import { PostAnalyticsDrawer } from './post-analytics.drawer';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 function getDefaultFrom(): string {
   return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
@@ -72,13 +74,16 @@ export const AnalyticsDashboard: FC = () => {
   const to = searchParams.get('to') || getDefaultTo();
   const compare = searchParams.get('compare') !== 'false';
   const rawTab = searchParams.get('tab') || 'overview';
-  // Legacy compat: old ?tab=best-time|recommendations deep-links now resolve to
-  // the Insights tab, scrolled to the matching section (2.10).
+  // Legacy deep-links select the corresponding Insights panel. Older anomaly
+  // notifications omitted section, but their metric identifies the Alerts view.
   const legacyInsights = rawTab === 'best-time' || rawTab === 'recommendations';
   const tab = (legacyInsights ? 'insights' : rawTab) as DrillState['tab'];
+  const requestedInsightsSection = searchParams.get('section');
+  const legacyNotificationInsights =
+    rawTab === 'insights' && !requestedInsightsSection && !!searchParams.get('metric');
   const insightsSection = legacyInsights
     ? rawTab
-    : searchParams.get('section') || undefined;
+    : requestedInsightsSection || (legacyNotificationInsights ? 'alerts' : undefined);
   const drillMetric = searchParams.get('metric') || undefined;
   const focusIntegration = searchParams.get('focusIntegration') || undefined;
   const focusDate = searchParams.get('focusDate') || undefined;
@@ -102,6 +107,7 @@ export const AnalyticsDashboard: FC = () => {
         integrationId: i.id,
         name: i.name,
         identifier: i.identifier,
+        providerName: i.providerName,
         picture: i.picture,
       })),
     [integrations]
@@ -183,6 +189,7 @@ export const AnalyticsDashboard: FC = () => {
           dir: (searchParams.get('dir') as 'asc' | 'desc') || 'desc',
           page: +(searchParams.get('page') || 1),
           limit: 25,
+          tz: getTimezone(),
           campaigns: selectedCampaigns,
         }
       : undefined
@@ -240,6 +247,13 @@ export const AnalyticsDashboard: FC = () => {
     [updateParams]
   );
 
+  const handleInsightsSectionChange = useCallback(
+    (section: InsightsSection) => {
+      updateParams({ tab: 'insights', section });
+    },
+    [updateParams]
+  );
+
   const handleSelectMetric = useCallback(
     (metric: string) => {
       updateParams({ metric: metric || undefined });
@@ -255,14 +269,15 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const handleSelectDate = useCallback(
-    (date: string) => {
+    (date: string, metric?: string) => {
       if (date) {
-        // The day drill needs a metric — a chart point click only carries the
-        // date, so default to the chart's displayed metric (the first KPI) or
-        // the drawer would never open while the URL still gained ?focusDate.
         updateParams({
           focusDate: date,
-          metric: drillMetric || overviewData?.kpis?.[0]?.metric,
+          metric:
+            metric ||
+            drillMetric ||
+            overviewData?.groups?.find((group) => group.primary)?.metric ||
+            overviewData?.kpis?.[0]?.metric,
         });
         return;
       }
@@ -473,6 +488,7 @@ export const AnalyticsDashboard: FC = () => {
               <InsightsTab
                 integrations={activeIntegrations}
                 section={insightsSection}
+                onSectionChange={handleInsightsSectionChange}
               />
             </ErrorBoundary>
           )}
@@ -502,6 +518,7 @@ export const AnalyticsDashboard: FC = () => {
                 limit={25}
                 sort={searchParams.get('sort') || 'publishedAt'}
                 dir={(searchParams.get('dir') as 'asc' | 'desc') || 'desc'}
+                overviewHasActivity={overviewData?.kpis.some((kpi) => kpi.total > 0)}
                 onPageChange={handlePageChange}
                 onSortChange={handleSortChange}
               />

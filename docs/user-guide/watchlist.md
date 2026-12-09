@@ -24,7 +24,7 @@ watchlist tracking.
 1. Navigate to the **Analytics** dashboard (`/analytics`).
 2. Open the **Watchlist** tab (or use the `/public/v1/analytics/watchlist` API).
 3. Fill in the form and click **Add**:
-   - **Provider**: Select X/Twitter, Instagram, TikTok, or YouTube.
+   - **Provider**: Select X, Instagram, TikTok, or YouTube.
    - **Handle**: Enter the account's public handle (with or without the `@` prefix).
    - **Display Name (optional)**: A friendly label for the account in your dashboard.
 

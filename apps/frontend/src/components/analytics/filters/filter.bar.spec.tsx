@@ -4,7 +4,10 @@ import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (k: string, fallback?: string) => fallback || k,
+  useT:
+    () =>
+    (k: string, fallback?: string, vars?: Record<string, unknown>) =>
+      (fallback || k).replace(/\{\{(\w+)\}\}/g, (_m, key) => String(vars?.[key] ?? '')),
 }));
 
 vi.mock(
@@ -54,5 +57,19 @@ describe('AnalyticsFilterBar', () => {
 
     // The real Mantine calendar grid actually mounted (drawer portals to body).
     expect(document.body.querySelector('table')).toBeTruthy();
+  });
+
+  it('always shows the current range and the previous range when comparing', () => {
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-01"
+        to="2026-11-20"
+        compare={true}
+      />
+    );
+    expect(view.getAllByText('Nov 1 – Nov 20, 2026').length).toBeGreaterThan(0);
+    expect(view.getByText('vs Oct 12 – Oct 31, 2026')).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Filter' })).toBeTruthy();
   });
 });
