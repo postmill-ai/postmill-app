@@ -1083,6 +1083,7 @@ export class PostsService {
         postNow: true,
         repeat: true,
         scheduledAt,
+        occurrenceDate: scheduledAt,
       },
       id: `post_${postId}_resume_${uuidv4()}`,
     });
