@@ -9,6 +9,8 @@ export type InngestEvents = {
       taskQueue: string;
       maxConcurrentJob: number;
       postNow?: boolean;
+      repeat?: boolean;
+      occurrenceDate?: string;
     };
   };
   'post/cancel': {
