@@ -359,6 +359,7 @@ export const CommentCard: FC<CommentCardProps> = ({
             postId={postId}
             replyToCommentId={comment.id}
             integrationName={integration.name}
+            postContent={comment.post?.content || ''}
             parentCommentText={comment.content}
             onClose={() => setReplying(false)}
             onSubmitted={() => {

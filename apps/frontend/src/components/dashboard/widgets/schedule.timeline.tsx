@@ -1,12 +1,17 @@
 'use client';
 
-import { FC, useMemo } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { Button } from '@postmill-ai/react/form/button';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+} from '@postmill-ai/frontend/components/ui/icons';
 
 interface UpcomingPost {
   id: string;
@@ -38,6 +43,48 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
   const t = useT();
   const router = useRouter();
   const { data: schedule, isLoading } = useSchedule(7);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollBounds, setScrollBounds] = useState({ previous: false, next: false });
+
+  const updateScrollBounds = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const offset = Math.abs(element.scrollLeft);
+    const maxOffset = Math.max(0, element.scrollWidth - element.clientWidth);
+    setScrollBounds({
+      previous: offset > 1,
+      next: offset < maxOffset - 1,
+    });
+  }, []);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !schedule?.days.length) return;
+
+    updateScrollBounds();
+    element.addEventListener('scroll', updateScrollBounds, { passive: true });
+    window.addEventListener('resize', updateScrollBounds);
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(updateScrollBounds);
+    observer?.observe(element);
+
+    return () => {
+      element.removeEventListener('scroll', updateScrollBounds);
+      window.removeEventListener('resize', updateScrollBounds);
+      observer?.disconnect();
+    };
+  }, [schedule?.days.length, updateScrollBounds]);
+
+  const scrollTimeline = useCallback((direction: -1 | 1) => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const rtl = getComputedStyle(element).direction === 'rtl';
+    element.scrollBy({
+      left: direction * element.clientWidth * 0.8 * (rtl ? -1 : 1),
+    });
+  }, []);
 
   const postsByDay = useMemo(() => {
     const map = new Map<string, UpcomingPost[]>();
@@ -64,54 +111,99 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
   }
 
   return (
-    <div className="flex gap-[8px] overflow-x-auto pb-[8px]">
-      {schedule.days.map((day) => {
-        const isGap = schedule.gaps.includes(day.date);
-        const dayPosts = postsByDay.get(day.date) ?? [];
-        const label = dayjs(day.date).format(t('schedule_day_abbrev_format', 'ddd'));
-        const dateNum = dayjs(day.date).format(t('schedule_day_number_format', 'D'));
-        return (
+    <div>
+      <div className="relative">
+        <div
+          ref={scrollRef}
+          role="region"
+          aria-label={t('schedule_timeline_region', 'Upcoming schedule')}
+          className="flex gap-[8px] overflow-x-auto pb-[8px] rounded-[4px] focus-visible:ring-2 ring-btnPrimary/40 outline-hidden"
+        >
+          {schedule.days.map((day) => {
+            const isGap = schedule.gaps.includes(day.date);
+            const dayPosts = postsByDay.get(day.date) ?? [];
+            const label = dayjs(day.date).format(t('schedule_day_abbrev_format', 'ddd'));
+            const dateNum = dayjs(day.date).format(t('schedule_day_number_format', 'D'));
+            return (
+              <div
+                key={day.date}
+                className={`shrink-0 w-[120px] mobile:w-[100px] rounded-[10px] border p-[10px] flex flex-col gap-[8px] ${
+                  isGap ? 'border-amber-500/40 bg-amber-500/5' : 'border-newTableBorder bg-newTableHeader'
+                }`}
+              >
+                <div className="flex items-baseline justify-between">
+                  <span className="text-[12px] font-medium text-textColor">{label}</span>
+                  <span className="text-[16px] font-semibold text-textColor">{dateNum}</span>
+                </div>
+                <div className="text-[24px] font-semibold text-textColor leading-none">
+                  {day.count}
+                </div>
+                <div className="text-[11px] text-newTableText">
+                  {day.count === 1 ? t('post_lower', 'post') : t('posts_lower', 'posts')}
+                </div>
+
+                <div className="flex flex-col gap-[6px] min-h-[44px]">
+                  {dayPosts.slice(0, 2).map((post) => (
+                    // The chip holds a real post id, so it opens that post.
+                    <button
+                      key={post.id}
+                      type="button"
+                      onClick={() => router.push(`/posts?post=${post.id}`)}
+                      className="flex items-center gap-[6px] text-[11px] text-newTableText hover:text-textColor transition-colors text-start w-full min-w-0"
+                      title={post.content ?? undefined}
+                    >
+                      <ChannelAvatar
+                        identifier={post.providerIdentifier ?? undefined}
+                        name={post.channelName ?? undefined}
+                        size={16}
+                      />
+                      <span className="truncate">{post.content || t('untitled', 'Untitled')}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {isGap && <ComposerFillButton date={day.date} />}
+              </div>
+            );
+          })}
+        </div>
+        {scrollBounds.previous && (
           <div
-            key={day.date}
-            className={`shrink-0 w-[120px] mobile:w-[100px] rounded-[10px] border p-[10px] flex flex-col gap-[8px] ${
-              isGap ? 'border-amber-500/40 bg-amber-500/5' : 'border-newTableBorder bg-newTableHeader'
-            }`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 w-[28px] bg-gradient-to-r from-newBgColorInner to-transparent rtl:-scale-x-100"
+          />
+        )}
+        {scrollBounds.next && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 end-0 w-[28px] bg-gradient-to-l from-newBgColorInner to-transparent rtl:-scale-x-100"
+          />
+        )}
+      </div>
+      {(scrollBounds.previous || scrollBounds.next) && (
+        <div className="mt-[4px] flex items-center justify-end gap-[6px]">
+          <Button
+            secondary
+            disabled={!scrollBounds.previous}
+            onClick={() => scrollTimeline(-1)}
+            aria-label={t('previous_days', 'Previous days')}
+            className="h-[32px] w-[32px] shrink-0 px-0"
+            innerClassName="flex-none"
           >
-            <div className="flex items-baseline justify-between">
-              <span className="text-[12px] font-medium text-textColor">{label}</span>
-              <span className="text-[16px] font-semibold text-textColor">{dateNum}</span>
-            </div>
-            <div className="text-[24px] font-semibold text-textColor leading-none">
-              {day.count}
-            </div>
-            <div className="text-[11px] text-newTableText">
-              {day.count === 1 ? t('post_lower', 'post') : t('posts_lower', 'posts')}
-            </div>
-
-            <div className="flex flex-col gap-[6px] min-h-[44px]">
-              {dayPosts.slice(0, 2).map((post) => (
-                // The chip holds a real post id, so it opens that post.
-                <button
-                  key={post.id}
-                  type="button"
-                  onClick={() => router.push(`/posts?post=${post.id}`)}
-                  className="flex items-center gap-[6px] text-[11px] text-newTableText hover:text-textColor transition-colors text-start w-full min-w-0"
-                  title={post.content ?? undefined}
-                >
-                  <ChannelAvatar
-                    identifier={post.providerIdentifier ?? undefined}
-                    name={post.channelName ?? undefined}
-                    size={16}
-                  />
-                  <span className="truncate">{post.content || t('untitled', 'Untitled')}</span>
-                </button>
-              ))}
-            </div>
-
-            {isGap && <ComposerFillButton date={day.date} />}
-          </div>
-        );
-      })}
+            <ChevronLeftIcon size={16} />
+          </Button>
+          <Button
+            secondary
+            disabled={!scrollBounds.next}
+            onClick={() => scrollTimeline(1)}
+            aria-label={t('next_days', 'Next days')}
+            className="h-[32px] w-[32px] shrink-0 px-0"
+            innerClassName="flex-none"
+          >
+            <ChevronRightIcon size={16} />
+          </Button>
+        </div>
+      )}
     </div>
   );
 };
