@@ -32,7 +32,9 @@ const TOOL_LABEL_KEYS = Object.keys(english).filter(
     key !== 'tool_pending_hint' &&
     !key.startsWith('tool_hint_') &&
     key !== 'tool_opt_gradient_hint' &&
-    key !== 'tool_opt_gradient_target_hint',
+    key !== 'tool_opt_gradient_target_hint' &&
+    // Agent chat's tool-call label, not a Designer tool.
+    key !== 'tool_call',
 );
 const DESELECT_KEY = 'designer_action_select_deselect_deselect';
 // Locale/key pairs whose correct translation is spelled identically to English
