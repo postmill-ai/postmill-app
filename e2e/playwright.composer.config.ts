@@ -21,9 +21,12 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://localhost:4200',
+    baseURL: process.env.E2E_BASE || 'http://localhost:4200',
     ignoreHTTPSErrors: true,
     storageState: '.auth/admin.json',
+    launchOptions: {
+      executablePath: process.env.CHROME_PATH,
+    },
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
