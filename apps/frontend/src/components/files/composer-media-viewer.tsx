@@ -41,7 +41,7 @@ export const ComposerMediaViewer: FC<{
   items: ComposerMediaItem[];
   initialIndex: number;
   onChange: (items: ComposerMediaItem[]) => void;
-  onRemove: (id: string) => void;
+  onRemove: (index: number) => void;
   onOpenDesigner: (
     media: ComposerMediaItem,
     initialTool?: 'crop'
@@ -96,8 +96,8 @@ export const ComposerMediaViewer: FC<{
             onClose={closeSettings}
             onSelect={(selectedValue: any) => {
               commit(
-                items.map((item) =>
-                  item.id === current.id
+                items.map((item, index) =>
+                  index === currentIndex
                     ? normalizeComposerMedia({
                         ...item,
                         ...selectedValue,
@@ -117,7 +117,7 @@ export const ComposerMediaViewer: FC<{
         }, 0);
       }
     },
-    [commit, current, items, modals, t]
+    [commit, current, currentIndex, items, modals, t]
   );
 
   const replacementPicker = useMediaPicker({
@@ -127,8 +127,8 @@ export const ComposerMediaViewer: FC<{
     onSelect: (item: MediaSelectorItem) => {
       if (!item.fileId) return;
       commit(
-        items.map((existing) =>
-          existing.id === current.id
+        items.map((existing, index) =>
+          index === currentIndex
             ? normalizeComposerMedia({
                 id: item.fileId!,
                 path: item.url,
@@ -291,7 +291,7 @@ export const ComposerMediaViewer: FC<{
         <Button secondary onClick={() => openSettings(false)}>
           {t('media_settings', 'Media Settings')}
         </Button>
-        <Button danger onClick={() => onRemove(current.id)}>
+        <Button danger onClick={() => onRemove(currentIndex)}>
           {t('remove', 'Remove')}
         </Button>
       </div>
@@ -310,7 +310,7 @@ export const ComposerMediaViewer: FC<{
           return (
             <button
               type="button"
-              key={item.id}
+              key={`${item.id}-${index}`}
               onClick={() => selectMedia(index)}
               aria-label={t(
                 photoOnly ? 'view_photo_number' : 'view_media_number',

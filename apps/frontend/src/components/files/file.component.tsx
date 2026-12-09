@@ -432,19 +432,19 @@ export const MultiFileComponent: FC<{
   );
 
   const removeMedia = useCallback(
-    (id: string) => {
+    (index: number) => {
       const media = currentValue.current || [];
-      const index = media.findIndex((item) => item.id === id);
-      if (index < 0) return;
+      const item = media[index];
+      if (!item) return;
       if (undoTimer.current) clearTimeout(undoTimer.current);
       setRemovedMedia({
-        item: media[index],
+        item,
         index,
         photoOnly: media.every(
-          (item) => composerMediaType(item.path) === 'image'
+          (mediaItem) => composerMediaType(mediaItem.path) === 'image'
         ),
       });
-      updateMedia(media.filter((item) => item.id !== id));
+      updateMedia(media.filter((_, mediaIndex) => mediaIndex !== index));
       undoTimer.current = setTimeout(() => setRemovedMedia(null), 6000);
     },
     [updateMedia]
@@ -454,10 +454,8 @@ export const MultiFileComponent: FC<{
     if (!removedMedia) return;
     if (undoTimer.current) clearTimeout(undoTimer.current);
     const next = [...(currentValue.current || [])];
-    if (!next.some((item) => item.id === removedMedia.item.id)) {
-      next.splice(Math.min(removedMedia.index, next.length), 0, removedMedia.item);
-      updateMedia(next);
-    }
+    next.splice(Math.min(removedMedia.index, next.length), 0, removedMedia.item);
+    updateMedia(next);
     setRemovedMedia(null);
   }, [removedMedia, updateMedia]);
 
@@ -485,8 +483,8 @@ export const MultiFileComponent: FC<{
   );
 
   const openMediaSettings = useCallback(
-    (id: string, focusAlt = false) => {
-      const media = (currentValue.current || []).find((item) => item.id === id);
+    (index: number, focusAlt = false) => {
+      const media = (currentValue.current || [])[index];
       if (!media) return;
       modals.openModal({
         title: t('media_settings', 'Media Settings'),
@@ -496,8 +494,8 @@ export const MultiFileComponent: FC<{
             onClose={close}
             onSelect={(selectedValue: any) => {
               updateMedia(
-                (currentValue.current || []).map((item) =>
-                  item.id === id
+                (currentValue.current || []).map((item, mediaIndex) =>
+                  mediaIndex === index
                     ? normalizeComposerMedia({
                         ...item,
                         ...selectedValue,
@@ -548,9 +546,9 @@ export const MultiFileComponent: FC<{
             items={items}
             initialIndex={index}
             onChange={updateMedia}
-            onRemove={(id) => {
+            onRemove={(mediaIndex) => {
               close();
-              removeMedia(id);
+              removeMedia(mediaIndex);
             }}
             onOpenDesigner={openDesigner}
             close={close}
@@ -629,7 +627,7 @@ export const MultiFileComponent: FC<{
             >
               {value.map((media, index) => (
                 <div
-                  key={media.id}
+                  key={`${media.id}-${index}`}
                   data-media-index={index}
                   className="group/media relative h-[72px] w-[72px] rounded-[7px] border-2 border-newTableBorder transition-all [&.sortable-ghost]:border-dashed [&.sortable-ghost]:bg-newSettings"
                 >
@@ -690,7 +688,7 @@ export const MultiFileComponent: FC<{
                       { number: index + 1 }
                     )}
                     data-composer-media-remove
-                    onClick={() => removeMedia(media.id)}
+                    onClick={() => removeMedia(index)}
                     className="absolute inset-e-[-9px] top-[-9px] z-20 opacity-0 group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                   />
                   <KebabMenu
@@ -716,8 +714,8 @@ export const MultiFileComponent: FC<{
                         ? [{ label: t('make_it_the_cover', 'Make it the cover'), onClick: () => moveMedia(index, 0) }]
                         : []),
                       { label: t('edit_in_designer', 'Edit in Designer'), onClick: () => openDesigner(media) },
-                      { label: t('media_settings', 'Media Settings'), onClick: () => openMediaSettings(media.id) },
-                      { label: t('remove', 'Remove'), onClick: () => removeMedia(media.id), danger: true },
+                      { label: t('media_settings', 'Media Settings'), onClick: () => openMediaSettings(index) },
+                      { label: t('remove', 'Remove'), onClick: () => removeMedia(index), danger: true },
                     ]}
                   />
                 </div>
