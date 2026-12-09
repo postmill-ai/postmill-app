@@ -295,6 +295,18 @@ describe('CalendarItem card layout (C2)', () => {
       }
     );
 
+    it('renders a channel-less draft without an undefined platform icon', () => {
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'DRAFT' })}
+          post={basePost({ state: 'DRAFT', integration: null })}
+        />
+      );
+
+      expect(screen.getByText('No channel')).toBeTruthy();
+      expect(container.querySelector('img[src*="undefined"]')).toBeNull();
+    });
+
     it('does not add draft decoration to a scheduled post', () => {
       const { container } = render(
         <CalendarItem
@@ -347,6 +359,45 @@ describe('CalendarItem card layout (C2)', () => {
       const content = screen.getByText('Hello card content');
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
+    });
+  });
+
+  describe('heading colour precedence', () => {
+    const tags = [
+      { tag: { id: 'tag-1', name: 'Launch', color: '#30a46c' } },
+    ] as CalendarItemPost['tags'];
+
+    const renderedHeaderColor = (post: CalendarItemPost) => {
+      const { container } = render(
+        <CalendarItem {...baseProps()} post={post} />
+      );
+      const status = container.querySelector('[data-tooltip-content="Published"]');
+      return (status!.parentElement!.parentElement as HTMLElement).style
+        .backgroundColor;
+    };
+
+    it('keeps the post colour ahead of campaign and tag colours', () => {
+      expect(
+        renderedHeaderColor(
+          basePost({
+            color: '#e5484d',
+            campaignColor: '#0091ff',
+            tags,
+          })
+        )
+      ).toBe('rgb(229, 72, 77)');
+    });
+
+    it('uses the campaign colour ahead of the first tag colour', () => {
+      expect(
+        renderedHeaderColor(basePost({ campaignColor: '#0091ff', tags }))
+      ).toBe('rgb(0, 145, 255)');
+    });
+
+    it('falls back to the first tag colour when post and campaign colours are absent', () => {
+      expect(renderedHeaderColor(basePost({ tags }))).toBe(
+        'rgb(48, 164, 108)'
+      );
     });
   });
 });

@@ -20,6 +20,13 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { usePostActions } from './helpers';
 import { CalendarItem } from './card';
 import { Button } from '@postmill-ai/react/form/button';
+import { isInHourRange } from './hour-date';
+
+const startOfHourInstant = (date: dayjs.Dayjs) =>
+  date.valueOf() -
+  date.minute() * 60_000 -
+  date.second() * 1_000 -
+  date.millisecond();
 
 export const SetSelectionModal: FC<{
   sets: any[];
@@ -66,16 +73,18 @@ export const SetSelectionModal: FC<{
 
 const CalendarColumn: FC<{
   getDate: dayjs.Dayjs;
+  getEndDate?: dayjs.Dayjs;
   randomHour?: boolean;
 }> = memo((props) => {
   const t = useT();
 
-  const { getDate, randomHour } = props;
+  const { getDate, getEndDate, randomHour } = props;
   const [now, setNow] = useState(() => newDayjs());
   const user = useUser();
   const {
     integrations,
     posts,
+    undatedPosts,
     changeDate,
     display,
     reloadCalendarView,
@@ -96,12 +105,14 @@ const CalendarColumn: FC<{
           ? pList.format('YYYY-MM-DD HH:mm') ===
             getDate.format('YYYY-MM-DD HH:mm')
           : display === 'week'
-          ? pList.isSameOrAfter(getDate.startOf('hour')) &&
-            pList.isBefore(getDate.endOf('hour'))
+          ? isInHourRange(post.publishDate, {
+              start: getDate,
+              end: getEndDate ?? getDate.endOf('hour'),
+            })
           : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
       return check;
     });
-  }, [posts, display, getDate]);
+  }, [posts, display, getDate, getEndDate]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
     setShowAll(true);
@@ -116,10 +127,13 @@ const CalendarColumn: FC<{
     return postList.slice(0, 3);
   }, [postList, showAll]);
 
-  const isBeforeNow = useMemo(() => {
-    const originalUtc = getDate.startOf('hour');
-    return originalUtc.startOf('hour').isBefore(now.startOf('hour').utc());
-  }, [getDate, now]);
+  const isBeforeNow = useMemo(
+    // dayjs's zoned startOf/isBefore re-read the runtime zone's fields, so on a
+    // DST transition day they land an hour off when the runtime zone differs
+    // from the calendar zone. Truncate each instant to its own hour numerically.
+    () => startOfHourInstant(getDate) < startOfHourInstant(now),
+    [getDate, now]
+  );
 
   const { start, stop } = useInterval(
     useCallback(() => {
@@ -142,7 +156,21 @@ const CalendarColumn: FC<{
     drop: async (item: any) => {
       if (isBeforeNow) return;
 
-      const post = posts.find((p) => p.id === item.id);
+      const post =
+        posts.find((p) => p.id === item.id) ||
+        undatedPosts.find((p) => p.id === item.id);
+
+
+      // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
+      // dragged post's original time-of-day instead of snapping to end-of-day.
+      let targetDate = getDate;
+      if (display === 'month' && post) {
+        const orig = post.publishDate ? newDayjs(post.publishDate) : null;
+        targetDate = orig
+          ? getDate.startOf('day').hour(orig.hour()).minute(orig.minute())
+          : getDate.startOf('day').hour(9).minute(0);
+      }
+
       let action: 'schedule' | 'update' = 'schedule';
 
       if (
@@ -150,32 +178,46 @@ const CalendarColumn: FC<{
         (post.state === 'PUBLISHED' ||
           (post.state === 'QUEUE' && newDayjs().isAfter(newDayjs(post.publishDate))))
       ) {
-        const whatToDo = await new Promise<'schedule' | 'update' | 'cancel'>(
-          (resolve) => {
-            modal.openModal({
-              title: t('what_do_you_want_to_do', 'What do you want to do?'),
-              children: (
-                <div className="flex flex-col">
-                  <div className="text-[20px] mb-[20px]">
-                    {t(
-                      'post_already_published_drag',
-                      'This post was already published, what do you want to do?'
-                    )}
+        const isPublished = post.state === 'PUBLISHED';
+        const whatToDo = await new Promise<
+          'schedule' | 'update' | 'duplicate' | 'cancel'
+        >((resolve) => {
+          modal.openModal({
+            title: t('what_do_you_want_to_do', 'What do you want to do?'),
+            children: (
+              <div className="flex flex-col">
+                <div className="text-[20px] mb-[20px]">
+                  {t(
+                    'post_already_published_drag',
+                    'This post was already published, what do you want to do?'
+                  )}
+                </div>
+                <div className="flex w-full gap-[10px]">
+                  <div className="flex-1 flex">
+                    <Button
+                      type="button"
+                      className="flex-1"
+                      onClick={() => {
+                        modal.closeAll();
+                        resolve('update');
+                      }}
+                    >
+                      {t('just_update_post_details', 'Just update the post details')}
+                    </Button>
                   </div>
-                  <div className="flex w-full gap-[10px]">
-                    <div className="flex-1 flex">
+                  <div className="flex-1 flex">
+                    {isPublished ? (
                       <Button
                         type="button"
                         className="flex-1"
                         onClick={() => {
                           modal.closeAll();
-                          resolve('update');
+                          resolve('duplicate');
                         }}
                       >
-                        {t('just_update_post_details', 'Just update the post details')}
+                        {t('duplicate_as_new_post', 'Duplicate as new post')}
                       </Button>
-                    </div>
-                    <div className="flex-1 flex">
+                    ) : (
                       <Button
                         type="button"
                         className="flex-1"
@@ -186,30 +228,23 @@ const CalendarColumn: FC<{
                       >
                         {t('reschedule_post', 'Reschedule the post')}
                       </Button>
-                    </div>
+                    )}
                   </div>
                 </div>
-              ),
-              onClose: () => resolve('cancel'),
-            });
-          }
-        );
+              </div>
+            ),
+            onClose: () => resolve('cancel'),
+          });
+        });
 
         if (whatToDo === 'cancel') {
           return;
         }
+        if (whatToDo === 'duplicate') {
+          await editPost(post, true, targetDate.utc().toISOString())();
+          return;
+        }
         action = whatToDo;
-      }
-
-      // Whole-day cells (month view) render `getDate` at 23:59:59 — preserve the
-      // dragged post's original time-of-day instead of snapping to end-of-day.
-      let targetDate = getDate;
-      if (display === 'month' && post) {
-        const orig = newDayjs(post.publishDate);
-        targetDate = getDate
-          .startOf('day')
-          .hour(orig.hour())
-          .minute(orig.minute());
       }
 
       if (!item.interval) {
@@ -241,6 +276,14 @@ const CalendarColumn: FC<{
           reloadCalendarView();
           return;
         }
+        if (item.undated) {
+          toaster.show(
+            t('draft_date_added', 'Draft date set to {{date}}', {
+              date: newDayjs(targetDate).local().format('MMM D, YYYY HH:mm'),
+            }),
+            'success'
+          );
+        }
         if (item.interval || action === 'schedule') {
           reloadCalendarView();
         }
@@ -257,7 +300,7 @@ const CalendarColumn: FC<{
     collect: (monitor) => ({
       canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView]);
+  }), [posts, undatedPosts, isBeforeNow, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {

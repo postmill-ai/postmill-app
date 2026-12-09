@@ -24,13 +24,13 @@ Only users who can complete the required LLM step stay in the wizard. Once the p
 - `POST /settings/setup/complete` (auth + org-scoped + `@RequirePermission('settings', 'update')`, no billing gate) calls `OrganizationService.completeSetup(orgId)`. A member cannot mark setup done for the whole organization.
 - `OrganizationService.completeSetup` rejects the call with a 400 if the organization has no active LLM provider.
 - `OrgAiSettingsService.upsert` auto-activates the first saved LLM provider when no active provider exists, so the wizard's LLM step can proceed after a single save.
-- `/org-portability/import-uploads` (`OrgImportController`, `@RequirePermission('organization', 'manage')`; `OrgImportService` additionally requires an organization **owner**) backs the Import step: `POST /` creates an upload job, `PUT /:id/chunks` appends base64 chunks of at most 8 MiB at an explicit `offset`, `POST /:id/validate` and `POST /:id/commit` take the archive passphrase, and `GET /:id` is polled for status. Imports are refused once `setupCompletedAt` is set or when the destination organization already holds data. Validation and import run in the `org-portability-import` Inngest function; the import transaction sets `setupCompletedAt` itself.
+- `/org-portability/import-uploads` (`OrgImportController`, `@RequirePermission('organization', 'update')`; `OrgImportService` additionally requires an actual organization **owner** or **admin** role) backs the Import step: `POST /` creates an upload job, `PUT /:id/chunks` appends base64 chunks of at most 8 MiB at an explicit `offset`, `POST /:id/validate` and `POST /:id/commit` take the archive passphrase, and `GET /:id` is polled for status. Imports are refused once `setupCompletedAt` is set or when the destination organization already holds data. Validation and import run in the `org-portability-import` Inngest function; the import transaction sets `setupCompletedAt` itself.
 
 ## Wizard steps
 
 The wizard has eight steps. Only the LLM step is required; the rest can be skipped and configured later in Settings.
 
-1. **Import** — optional, owner-only. Move an existing organization in from a `postmill.org-export` archive (exported by an owner on another instance) plus its passphrase of at least 12 characters. A completed import marks setup complete and redirects to `/dashboard`.
+1. **Import** — optional, owner/admin-only. Move an existing organization in from a `postmill.org-export` archive (exported by an owner on another instance) plus its passphrase of at least 12 characters. A completed import marks setup complete and redirects to `/dashboard`.
 2. **LLM** — required. Configure an AI provider (Settings → AI). The first saved provider is auto-activated.
 3. **AI Media** — optional. Configure media-generation providers.
 4. **Channels** — optional. Connect social channels.

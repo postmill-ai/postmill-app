@@ -129,6 +129,14 @@ export class PostsController {
     }
   }
 
+  @Get('/:id/comments')
+  async getComments(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string
+  ) {
+    return { comments: await this._postsService.getComments(org.id, id) };
+  }
+
   @Post('/:id/comments')
   @RequirePermission('comments', 'create')
   async createComment(
@@ -238,6 +246,11 @@ export class PostsController {
     const parsed = Number.parseInt(page, 10);
     if (Number.isNaN(parsed) || parsed < 1) return { page: 1 };
     return { page: Math.min(parsed, 1000) };
+  }
+
+  @Get('/drafts/undated')
+  getUndatedDrafts(@GetOrgFromRequest() org: Organization) {
+    return this._postsService.getUndatedDrafts(org.id);
   }
 
   @Get('/:id')
