@@ -1,4 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Readable } from 'node:stream';
+
+const h = vi.hoisted(() => ({
+  oauthOptions: [] as any[],
+}));
 
 // Partially mock the kernel so `safeFetch` is a spy while SocialAbstract / the
 // BadBody Proxy / setSocialFetchPorts (all needed to construct + throw) stay real.
@@ -10,8 +15,10 @@ vi.mock('@postmill-ai/provider-kernel', async (orig) => {
 vi.mock('googleapis', () => ({
   google: {
     auth: {
-      OAuth2: vi.fn(function OAuth2Mock() {
+      OAuth2: vi.fn(function OAuth2Mock(options: any) {
+        h.oauthOptions.push(options);
         return {
+          options,
           setCredentials: vi.fn(),
           refreshAccessToken: vi.fn().mockResolvedValue({
             credentials: {
@@ -25,7 +32,18 @@ vi.mock('googleapis', () => ({
               expiry_date: Date.now() + 3600000,
             },
           }),
-          getTokenInfo: vi.fn().mockResolvedValue({ scopes: [] }),
+          getTokenInfo: vi.fn().mockResolvedValue({
+            scopes: [
+              'https://www.googleapis.com/auth/userinfo.profile',
+              'https://www.googleapis.com/auth/userinfo.email',
+              'https://www.googleapis.com/auth/youtube',
+              'https://www.googleapis.com/auth/youtube.force-ssl',
+              'https://www.googleapis.com/auth/youtube.readonly',
+              'https://www.googleapis.com/auth/youtube.upload',
+              'https://www.googleapis.com/auth/youtubepartner',
+              'https://www.googleapis.com/auth/yt-analytics.readonly',
+            ],
+          }),
           generateAuthUrl: vi.fn().mockReturnValue('https://auth.example'),
         };
       }),
@@ -66,6 +84,7 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    h.oauthOptions.length = 0;
     mockInsert.mockReset();
     mockSet.mockReset();
 
@@ -209,5 +228,91 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
     expect(mockInsert).toHaveBeenCalledTimes(1);
     expect(mockSet).not.toHaveBeenCalled();
     expect(result[0].postId).toBe('video-2');
+  });
+
+  it('translates OAuth and identity requests to the raw channel transport', async () => {
+    const provider = new YoutubeProvider();
+    const raw = vi.spyOn(provider as any, 'fetchRaw');
+    const result = await provider.authenticate(
+      { code: 'oauth-code', codeVerifier: 'verifier' },
+      { client_id: 'client-id', client_secret: 'client-secret' }
+    );
+
+    expect(result.accessToken).toBe('access-token');
+    const fetchImpl =
+      h.oauthOptions[0].transporterOptions.fetchImplementation;
+    expect(fetchImpl).toBe((provider as any).googleFetch);
+    expect((google.oauth2 as any).mock.calls[0][0].auth.options).toBe(
+      h.oauthOptions[0]
+    );
+
+    const body = Readable.from(['video-bytes']);
+    const headers = { 'Content-Type': 'video/mp4' };
+    const { signal } = new AbortController();
+    const response = new Response('{"error":"invalid_grant"}', {
+      status: 400,
+    });
+    raw.mockResolvedValue(response);
+
+    await expect(
+      fetchImpl(new URL('https://oauth2.googleapis.com/token'), {
+        method: 'POST',
+        headers,
+        body,
+        signal,
+        agent: { mustNotLeak: true },
+      })
+    ).resolves.toBe(response);
+    expect(raw).toHaveBeenCalledWith(
+      'https://oauth2.googleapis.com/token',
+      { method: 'POST', headers, body, signal, duplex: 'half' },
+      'youtube'
+    );
+  });
+
+  it('uses the controlled transporter for YouTube Data and Analytics clients', async () => {
+    (safeFetch as any).mockResolvedValue(
+      new Response('media-bytes', { status: 200 })
+    );
+    mockInsert.mockResolvedValue({ data: { id: 'video-3' } });
+    const raw = vi
+      .spyOn(YoutubeProvider.prototype as any, 'fetchRaw')
+      .mockResolvedValue(new Response('{"error":"denied"}', { status: 400 }));
+    const provider = new YoutubeProvider();
+
+    await provider.post(
+      'id',
+      'access-token',
+      makePostDetails('https://cdn.example.com/video.mp4')
+    );
+    await provider.analytics('id', 'access-token', 7);
+
+    const apiClients = [
+      ...(google.youtube as any).mock.calls,
+      ...(google.youtubeAnalytics as any).mock.calls,
+    ].map((call) => call[0].auth);
+    expect(apiClients).toHaveLength(2);
+    for (const client of apiClients) {
+      expect(client.options.transporterOptions.fetchImplementation).toEqual(
+        expect.any(Function)
+      );
+    }
+
+    const response = await apiClients[0].options.transporterOptions.fetchImplementation(
+      'https://www.googleapis.com/youtube/v3/videos',
+      { method: 'GET', headers: { Accept: 'application/json' } }
+    );
+    expect(response.status).toBe(400);
+    expect(raw).toHaveBeenCalledWith(
+      'https://www.googleapis.com/youtube/v3/videos',
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        body: undefined,
+        signal: undefined,
+      },
+      'youtube'
+    );
+    raw.mockRestore();
   });
 });
