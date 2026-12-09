@@ -1498,7 +1498,7 @@ describe('DesignService', () => {
       const result = await service.regenPreviews('org-1', { templateIds: ['t2'] });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', []);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['t2']);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['t2'], false);
       expect(repository.updateTemplate).toHaveBeenCalledWith(
         't2', 'org-1', { thumbnailFileId: 'new-file' },
       );
