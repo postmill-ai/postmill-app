@@ -19,6 +19,8 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
   return {
     AnalyticsRepository: class MockAnalyticsRepository {
       getSnapshots = mkMock();
+      getLatestFollowerBaselines = mkMock();
+      getPublishedPostActivity = mkMock();
       getPostSnapshots = mkMock();
       getPostSnapshotsByCampaigns = mkMock();
       getLatestPostSnapshotsBeforeByCampaigns = mkMock();
@@ -150,14 +152,23 @@ describe('AnalyticsService', () => {
       getSocialIntegrationUnchecked: vi.fn((identifier: string) =>
         withAnalytics.includes(identifier) ? { analytics: vi.fn() } : {},
       ),
+      getSocialProviderName: vi.fn((identifier: string) =>
+        ({
+          instagram: 'Instagram',
+          tiktok: 'TikTok',
+          facebook: 'Facebook',
+          discord: 'Discord',
+          x: 'X',
+        })[identifier] || 'Unavailable platform'
+      ),
     } as any;
     integrationService = new IntegrationService();
     postsService = new PostsService();
     shortLinkSettingsService = new OrgShortLinkSettingsService();
     const mockRedisService = { get: vi.fn().mockResolvedValue(null), set: vi.fn().mockResolvedValue('OK'), del: vi.fn().mockResolvedValue(1), exists: vi.fn().mockResolvedValue(0), client: {} };
     const liveFallback = new AnalyticsLiveFallbackService(analyticsRepository, manager, integrationService);
-    const overview = new AnalyticsOverviewService(analyticsRepository, liveFallback, postsService, mockRedisService as any, integrationService);
-    const detail = new AnalyticsDetailService(analyticsRepository, liveFallback);
+    const overview = new AnalyticsOverviewService(analyticsRepository, liveFallback, postsService, mockRedisService as any, integrationService, manager);
+    const detail = new AnalyticsDetailService(analyticsRepository, liveFallback, manager);
     // 7.5: insights now injects AIModelProvider (narration) + the overview
     // service (narrate assembles the overview). Stubbed so the existing
     // best-time / recommendations tests keep exercising the real logic.
@@ -167,7 +178,7 @@ describe('AnalyticsService', () => {
     } as any;
     const insights = new AnalyticsInsightsService(analyticsRepository, aiModelProvider, overview);
     const exportSvc = new AnalyticsExportService();
-    service = new AnalyticsService(analyticsRepository, shortLinkSettingsService, overview, detail, insights, exportSvc, liveFallback);
+    service = new AnalyticsService(analyticsRepository, shortLinkSettingsService, overview, detail, insights, exportSvc, liveFallback, {} as any, {} as any, manager);
   });
 
   // ============ EXISTING TESTS (kept exactly) ============
@@ -625,7 +636,7 @@ describe('AnalyticsService', () => {
       const r = await service.getOverview(mockOrg as any, from, to, ['i1'], false);
       expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 600, previousTotal: null, percentageChange: null });
       expect(r.byChannel[0].integrationId).toBe('i1');
-      expect(r.breakdown.byPlatform[0]).toMatchObject({ identifier: 'instagram', value: 600 });
+      expect(r.breakdown.byPlatform[0]).toMatchObject({ identifier: 'instagram', providerName: 'Instagram', value: 600 });
     });
 
     it('returns compare=true with previous snapshots', async () => {
@@ -1741,6 +1752,99 @@ describe('AnalyticsService', () => {
       (analyticsRepository.sumFlowMetric as any).mockResolvedValue({}); // prev 0 < 100 floor
       const { recommendations: recs } = await service.getRecommendations(mockOrg as any);
       expect(recs.some((r: any) => r.type === 'underperforming')).toBe(false);
+    });
+
+    it('keeps a thin best-time slot unnamed and reports the requested timezone', async () => {
+      seedCurrent(500);
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        {
+          id: 'p1',
+          publishDate: new Date('2024-01-07T20:00:00.000Z'),
+          integrationId: 'i1',
+          lastViews: 10,
+          lastLikes: 0,
+          lastComments: 0,
+        },
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'Asia/Shanghai',
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.title).toBe('Best time to post');
+      expect(recommendation.bestTime).toEqual({
+        day: null,
+        hour: null,
+        tz: 'Asia/Shanghai',
+        sampleSize: 1,
+      });
+    });
+
+    it('reports the full heatmap sample instead of a single thin slot', async () => {
+      seedCurrent(500);
+      const spreadPosts = Array.from({ length: 6 }, (_, hour) => ({
+        id: `spread-${hour}`,
+        publishDate: new Date(Date.UTC(2024, 0, 1, hour)),
+        integrationId: 'i1',
+        lastViews: 10 + hour,
+        lastLikes: 0,
+        lastComments: 0,
+      }));
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue(spreadPosts);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'UTC',
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.title).toBe('Best time to post');
+      expect(recommendation.bestTime).toEqual({
+        day: null,
+        hour: null,
+        tz: 'UTC',
+        sampleSize: 6,
+      });
+    });
+
+    it('names a well-sampled slot when single-post slots have a higher average', async () => {
+      seedCurrent(500);
+      const oneOffPosts = Array.from({ length: 10 }, (_, hour) => ({
+        id: `thin-${hour}`,
+        publishDate: new Date(Date.UTC(2024, 0, 1, hour)),
+        integrationId: 'i1',
+        lastViews: 1000 + hour,
+        lastLikes: 0,
+        lastComments: 0,
+      }));
+      const reliablePosts = Array.from({ length: 12 }, (_, index) => ({
+        id: `reliable-${index}`,
+        publishDate: new Date(Date.UTC(2024, 0, 3, 12)),
+        integrationId: 'i1',
+        lastViews: 10,
+        lastLikes: 0,
+        lastComments: 0,
+      }));
+      (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
+        ...oneOffPosts,
+        ...reliablePosts,
+      ]);
+
+      const { recommendations: recs } = await service.getRecommendations(
+        mockOrg as any,
+        'UTC',
+      );
+      const recommendation = recs.find((r: any) => r.type === 'best_time');
+
+      expect(recommendation.title).toBe('Best time to post: Wednesday at 12:00');
+      expect(recommendation.bestTime).toEqual({
+        day: 3,
+        hour: 12,
+        tz: 'UTC',
+        sampleSize: 22,
+      });
     });
   });
 

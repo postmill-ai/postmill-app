@@ -1,16 +1,19 @@
 'use client';
 
 import { FC } from 'react';
+import { capitalize } from 'lodash';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 
-export type ChannelPlatform = Pick<
+export type ChannelPlatformName = Pick<
   Integrations,
-  'identifier' | 'name' | 'providerName'
+  'identifier' | 'providerName'
 >;
+export type ChannelPlatform = ChannelPlatformName & Pick<Integrations, 'name'>;
 
-export const getChannelPlatformName = (integration: ChannelPlatform) =>
-  integration.providerName?.trim() || integration.identifier;
+export const getChannelPlatformName = (integration: ChannelPlatformName) =>
+  integration.providerName?.trim() ||
+  capitalize(integration.identifier.split('-')[0]);
 
 export const ChannelPlatformLabel: FC<{
   integration: ChannelPlatform;

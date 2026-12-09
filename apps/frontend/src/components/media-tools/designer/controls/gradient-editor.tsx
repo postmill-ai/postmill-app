@@ -50,7 +50,7 @@ export const gradientCss = (g: DesignerGradient): string => {
 export const GradientEditor: FC<{
   value?: DesignerGradient;
   onChange: (next: DesignerGradient) => void;
-  /** Called once when a drag ends, for a single history entry. */
+  /** Called once when a change ends, for a single history entry. */
   onCommit?: () => void;
   brandColors?: string[];
   brandEnforcement?: boolean;
@@ -60,6 +60,10 @@ export const GradientEditor: FC<{
   const stops = gradient.stops;
   const stripRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<number | null>(null);
+  // Set on the first pointer-move of a drag: a plain click (down/up, no move)
+  // changes nothing, so committing it would push an empty history entry —
+  // the same guard Slider keeps with its `changed` ref.
+  const moved = useRef(false);
 
   const patch = useCallback(
     (next: Partial<DesignerGradient>) => onChange({ ...gradient, ...next }),
@@ -109,17 +113,21 @@ export const GradientEditor: FC<{
   const onPointerDown = (index: number) => (e: React.PointerEvent) => {
     e.preventDefault();
     dragging.current = index;
+    moved.current = false;
     trySetPointerCapture(e.target as HTMLElement, e.pointerId);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (dragging.current === null) return;
+    moved.current = true;
     setStop(dragging.current, { offset: offsetFromEvent(e.clientX) });
   };
 
   const endDrag = () => {
     if (dragging.current === null) return;
     dragging.current = null;
+    if (!moved.current) return;
+    moved.current = false;
     onCommit?.();
   };
 
