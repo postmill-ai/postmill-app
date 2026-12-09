@@ -57,7 +57,7 @@ vi.mock('./export-background', async (importOriginal) => ({
 vi.mock('./stage-thumbnail', () => ({ getThumbnailDataUrl: mocks.capture }));
 vi.mock('./textures', () => ({ textureFillProps: mocks.texture }));
 
-import { renderLibraryPreview, renderOutputThumbnail } from './output-thumbnail';
+import { renderDesignLibraryPreview, renderLibraryPreview, renderOutputThumbnail } from './output-thumbnail';
 
 const output = (): DesignerOutput => ({
   id: 'out', formatId: 'custom', name: 'Preview', width: 1600, height: 900,
@@ -201,5 +201,27 @@ describe('output thumbnail render lifecycles', () => {
     expect(mocks.capture.mock.calls[0][1]).toBe(300);
     expect(mocks.roots[0].unmount).toHaveBeenCalledTimes(1);
     expect(document.body.querySelector('div[style*="-100000px"]')).toBeNull();
+  });
+
+  it('renders library documents from output 0 page 1 rather than the active editor output', async () => {
+    const first = output();
+    const second = { ...output(), id: 'second', width: 400, height: 400, children: [] };
+    const pending = renderDesignLibraryPreview({
+      mode: 'image',
+      outputs: [first, second],
+    } as any);
+    await flush();
+
+    await expect(pending).resolves.toBe('data:image/jpeg;base64,preview');
+    expect(mocks.stages[0]).toMatchObject({ width: 1600, height: 900 });
+    expect(mocks.elements[0].elements).toBe(first.children);
+    expect(mocks.capture.mock.calls[0][1]).toBe(300);
+  });
+
+  it('leaves video document previews to the server renderer', async () => {
+    await expect(renderDesignLibraryPreview({
+      mode: 'video', outputs: [{ id: 'video', tracks: [] }],
+    } as any)).resolves.toBeUndefined();
+    expect(mocks.roots).toHaveLength(0);
   });
 });

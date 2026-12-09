@@ -11,7 +11,6 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
 import { StatusPill } from '@postmill-ai/frontend/components/ui/data-table';
 import { PlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -99,7 +98,6 @@ export const CampaignDraftsSection: FC<{
         <div className="relative w-full h-full">
           <CloseModalButton onClick={close} />
           <Composer
-            date={newDayjs()}
             integrations={integrations || []}
             allIntegrations={integrations || []}
             reopenModal={() => undefined}

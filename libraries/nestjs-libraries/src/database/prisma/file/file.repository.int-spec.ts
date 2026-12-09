@@ -172,3 +172,40 @@ describe('FileRepository stable pagination (integration)', () => {
     }
   });
 });
+
+describe('FileRepository source design provenance (integration)', () => {
+  it('persists and returns the export-time name only to the owning organization', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgOne = `design-export-org-one-${suffix}`;
+    const orgTwo = `design-export-org-two-${suffix}`;
+
+    try {
+      await prisma.organization.createMany({
+        data: [{ id: orgOne, name: 'Design export org one' }, { id: orgTwo, name: 'Design export org two' }],
+      });
+      const saved = await repository.saveFile(
+        orgOne,
+        'Summer Launch - Feed.png',
+        '/uploads/summer-launch-feed.png',
+        'Summer Launch - Feed.png',
+        undefined,
+        1000,
+        { source: 'designer', sourceDesignName: 'Summer Launch' },
+      );
+
+      expect(await repository.getByIds(orgOne, [saved.id])).toMatchObject([{
+        id: saved.id,
+        metadata: { source: 'designer', sourceDesignName: 'Summer Launch' },
+      }]);
+      expect(await repository.getByIds(orgTwo, [saved.id])).toEqual([]);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: { in: [orgOne, orgTwo] } } });
+      await prisma.$disconnect();
+    }
+  });
+});
