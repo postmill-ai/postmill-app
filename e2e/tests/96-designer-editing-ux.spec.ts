@@ -230,6 +230,10 @@ async function installMocks(
     createdDesigns: [] as any[],
     designSaveFailures: 0,
   };
+  const updateCreatedDesign = (id: string, patch: Record<string, unknown>) => {
+    const design = state.createdDesigns.find((entry) => entry.id === id);
+    if (design) Object.assign(design, patch);
+  };
   const templateDoc = structuredClone(initialDoc);
   templateDoc.outputs[0].children[1].name = 'Product hero';
   templateDoc.outputs[0].children[1].id = 'template-image-internal';
@@ -359,7 +363,7 @@ async function installMocks(
         categories: [{ key: 'social', label: 'Social' }, { key: 'ig-post', label: 'IG Post' }], unfiledCount: galleryTemplates.length,
       });
     }
-    if (method === 'GET' && /^\/media\/designs\/gallery-design-/.test(pathname)) {
+    if (method === 'GET' && /^\/media\/designs\/gallery-design-[^/]+$/.test(pathname)) {
       const id = pathname.split('/').pop()!;
       state.recentDesignIds = [id, ...state.recentDesignIds.filter((entry) => entry !== id)];
       const design = [...state.createdDesigns, ...galleryDesigns].find((entry) => entry.id === id)!;
@@ -482,10 +486,28 @@ async function installMocks(
         folder: state.designFolder, updatedAt: new Date().toISOString(),
       });
     }
-    if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
+    if (method === 'PUT' && pathname === '/media/designs/gallery-design-created') {
+      const body = request.postDataJSON() as { name?: string; doc?: typeof state.doc };
+      if (body.name !== undefined) state.designName = body.name;
+      if (body.doc) {
+        state.saveDocs.push(body.doc);
+        state.doc = body.doc;
+      }
+      updateCreatedDesign('gallery-design-created', {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.doc ? { doc: body.doc } : {}),
+      });
+      return json(route, {
+        id: 'gallery-design-created', name: state.designName, doc: state.doc,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    const versionsMatch = pathname.match(/^\/media\/designs\/([^/]+)\/versions$/);
+    const versionsDesignId = versionsMatch?.[1];
+    if (method === 'GET' && versionsDesignId && versionsDesignId !== VIDEO_DESIGN_ID) {
       return json(route, state.versions.map(({ doc: _doc, ...metadata }) => metadata));
     }
-    if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
+    if (method === 'POST' && versionsDesignId && versionsDesignId !== VIDEO_DESIGN_ID) {
       if (state.failNextVersionCreate) {
         state.failNextVersionCreate = false;
         return json(route, { message: 'Mock version create failure' }, 500);
@@ -506,9 +528,10 @@ async function installMocks(
       const { doc: _doc, ...metadata } = savedVersion;
       return json(route, metadata, 201);
     }
-    const restoreMatch = pathname.match(new RegExp(`^/media/designs/${DESIGN_ID}/versions/([^/]+)/restore$`));
-    if (method === 'POST' && restoreMatch) {
-      const versionId = restoreMatch[1];
+    const restoreMatch = pathname.match(/^\/media\/designs\/([^/]+)\/versions\/([^/]+)\/restore$/);
+    if (method === 'POST' && restoreMatch && restoreMatch[1] !== VIDEO_DESIGN_ID) {
+      const designId = restoreMatch[1];
+      const versionId = restoreMatch[2];
       const selected = state.versions.find((item) => item.id === versionId);
       if (!selected) return json(route, { message: 'Version not found' }, 404);
       state.restoreCalls.push(versionId);
@@ -523,7 +546,8 @@ async function installMocks(
         doc: structuredClone(state.doc),
       });
       state.doc = structuredClone(selected.doc);
-      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
+      updateCreatedDesign(designId, { doc: state.doc });
+      return json(route, { id: designId, name: state.designName, doc: state.doc });
     }
     if (method === 'POST' && pathname === `/media/designs/${DESIGN_ID}/convert-to-video`) {
       const body = request.postDataJSON() as { pageDurationMs: number };
@@ -2520,7 +2544,7 @@ test('mobile Layers keeps its actions and row controls available while the list 
   const layersMenuItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
   await layersMenuItem.focus();
   await layersMenuItem.press('Enter');
-  const panel = page.getByRole('dialog', { name: 'Layers', exact: true });
+  const panel = page.getByRole('region', { name: 'Layers', exact: true });
   const actions = panel.locator('[data-layers-actions]');
   await expect(actions).toBeVisible();
   const panelBox = await panel.boundingBox();
@@ -4355,6 +4379,9 @@ test('History names Inspector edits and tracks Current and Saved entries', async
 
 test('VersionsPanel saves a first version, reports errors, and restores with one saved undo entry', async ({ page }) => {
   const state = await installMocks(page);
+  // History/Versions live inside maxMedia:hidden (max-width: 1400px), so the
+  // journey needs a desktop viewport where those top-bar controls are visible.
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/media/designer');
   await page.getByRole('button', { name: /New Photo Image design/ }).click();
   await page.getByRole('button', { name: 'Custom size…', exact: true }).click();
@@ -4410,7 +4437,9 @@ test('VersionsPanel saves a first version, reports errors, and restores with one
   await page.getByRole('button', { name: /^Undo \(/ }).click();
   await expect(restored).toContainText('Saved');
   await expect(restored).not.toContainText('Current');
-  await expect(page.getByText('Unsaved', { exact: true })).toBeVisible();
+  // Undoing the restore returns to the last persisted shape edit, so the
+  // saved-history marker clears the dirty state instead of reporting unsaved.
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText(/^Saved/);
   await page.getByRole('button', { name: /^Redo \(/ }).click();
   await expect(restored).toContainText('Current');
   await expect(restored).toContainText('Saved');
