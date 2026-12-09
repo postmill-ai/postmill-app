@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import dayjs from 'dayjs';
@@ -20,7 +21,8 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
 import { extend } from 'dayjs';
 import useCookie from 'react-use-cookie';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { getTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { Brand, useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { expandPosts } from '@postmill-ai/helpers/utils/posts.list.minify';
 import {
@@ -64,6 +66,15 @@ export const CalendarContext = createContext({
   endDate: newDayjs().endOf('isoWeek').format('YYYY-MM-DD'),
   loading: true,
   error: null as any,
+  brands: [] as Brand[],
+  activeBrandId: null as string | null,
+  setActiveBrandId: (id: string) => {
+    /** empty **/
+  },
+  userTimezone: getTimezone(),
+  timezone: getTimezone(),
+  timezoneSaving: false,
+  setTimezone: async (timezone: string | null) => false,
   pauseStatus: null as PostPauseStatus | null,
   reloadPauseStatus: () => {
     /** empty **/
@@ -205,8 +216,14 @@ export interface Integrations {
 }
 
 // Helper function to get start and end dates based on display type
-function getDateRange(display: string, referenceDate?: string) {
-  const date = referenceDate ? newDayjs(referenceDate) : newDayjs();
+function getDateRange(
+  display: string,
+  referenceDate?: string,
+  timezoneName: string = getTimezone()
+) {
+  const date = referenceDate
+    ? newDayjs(referenceDate, timezoneName)
+    : newDayjs(undefined, timezoneName);
 
   switch (display) {
     case 'day':
@@ -237,6 +254,23 @@ export const CalendarWeekProvider: FC<{
   integrations: Integrations[];
 }> = ({ children, integrations }) => {
   const fetch = useFetch();
+  const {
+    data: brandList,
+    isLoading: brandsLoading,
+    mutate: mutateBrands,
+  } = useBrands();
+  const brands = useMemo(() => brandList || [], [brandList]);
+  const [activeBrandId, setActiveBrandId] = useState<string | null>(null);
+  const activeBrand = useMemo(
+    () =>
+      brands.find((brand) => brand.id === activeBrandId) ||
+      brands.find((brand) => brand.isDefault) ||
+      brands[0],
+    [activeBrandId, brands]
+  );
+  const userTimezone = getTimezone();
+  const timezone = activeBrand?.timezone || userTimezone;
+  const [timezoneSaving, setTimezoneSaving] = useState(false);
   const [dateOverrides, setDateOverrides] = useState<Record<string, string>>({});
   const [trendings] = useState<string[]>([]);
   const searchParams = useSearchParams();
@@ -291,20 +325,86 @@ export const CalendarWeekProvider: FC<{
     display,
   });
 
+  const initializedZone = useRef(false);
+  useEffect(() => {
+    if (brandsLoading || initializedZone.current) return;
+    initializedZone.current = true;
+    if (initStartDate && initEndDate) return;
+    const range = getDateRange(
+      display === 'list' ? listRangeMode : display,
+      undefined,
+      timezone
+    );
+    setFilters((current) => ({ ...current, ...range }));
+  }, [brandsLoading, display, initStartDate, initEndDate, listRangeMode, timezone]);
+
+  const setBrandTimezone = useCallback(
+    async (nextTimezone: string | null) => {
+      if (!activeBrand || timezoneSaving) return false;
+      const brandId = activeBrand.id;
+      const previousTimezone = activeBrand.timezone ?? null;
+      setTimezoneSaving(true);
+      await mutateBrands(
+        (current) =>
+          (current || []).map((brand) =>
+            brand.id === brandId ? { ...brand, timezone: nextTimezone } : brand
+          ),
+        { revalidate: false }
+      );
+      try {
+        const res = await fetch(`/brands/${brandId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ timezone: nextTimezone }),
+        });
+        if (!res.ok) throw new Error('failed_to_save_timezone');
+        const updated = (await res.json()) as Brand;
+        await mutateBrands(
+          (current) =>
+            (current || []).map((brand) =>
+              brand.id === brandId ? updated : brand
+            ),
+          { revalidate: false }
+        );
+        return true;
+      } catch {
+        await mutateBrands(
+          (current) =>
+            (current || []).map((brand) =>
+              brand.id === brandId
+                ? { ...brand, timezone: previousTimezone }
+                : brand
+            ),
+          { revalidate: false }
+        );
+        return false;
+      } finally {
+        setTimezoneSaving(false);
+      }
+    },
+    [activeBrand, fetch, mutateBrands, timezoneSaving]
+  );
+
   const params = useMemo(() => {
     return new URLSearchParams({
       display: filters.display,
       startDate: filters.startDate,
       endDate: filters.endDate,
+      timezone,
     }).toString();
-  }, [filters]);
+  }, [filters, timezone]);
 
   // Calendar view data fetcher
   const loadData = useCallback(async () => {
     const modifiedParams = new URLSearchParams({
       display: filters.display,
-      startDate: newDayjs(filters.startDate).startOf('day').utc().format(),
-      endDate: newDayjs(filters.endDate).endOf('day').utc().format(),
+      startDate: newDayjs(filters.startDate, timezone)
+        .startOf('day')
+        .utc()
+        .format(),
+      endDate: newDayjs(filters.endDate, timezone)
+        .endOf('day')
+        .utc()
+        .format(),
     }).toString();
 
     const res = await fetch(`/posts?${modifiedParams}`);
@@ -316,7 +416,7 @@ export const CalendarWeekProvider: FC<{
     }
     const data = await res.json();
     return expandPosts(data);
-  }, [fetch, filters]);
+  }, [fetch, filters, timezone]);
 
   const loadUndatedDrafts = useCallback(async () => {
     const res = await fetch('/posts/drafts/undated');
@@ -763,6 +863,13 @@ export const CalendarWeekProvider: FC<{
         undatedLimitReached: undatedPosts.length >= 100,
         loading,
         error: calendarError,
+        brands,
+        activeBrandId: activeBrand?.id || null,
+        setActiveBrandId,
+        userTimezone,
+        timezone,
+        timezoneSaving,
+        setTimezone: setBrandTimezone,
         integrations,
         setFilters: setFiltersWrapper,
         changeDate,

@@ -209,15 +209,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   );
   const { data: defaultPostDate } = useDefaultPostDate(
     !!props.autoDate,
-    selectedIntegrationIds
+    selectedIntegrationIds,
+    props.timezone
   );
 
   useEffect(() => {
     if (!props.autoDate || !defaultPostDate?.date || dateUserPicked.current) {
       return;
     }
-    setDate(newDayjs(dayjs.utc(defaultPostDate.date)));
-  }, [props.autoDate, defaultPostDate?.date, setDate]);
+    setDate(newDayjs(dayjs.utc(defaultPostDate.date), props.timezone));
+  }, [props.autoDate, props.timezone, defaultPostDate?.date, setDate]);
 
   const pickDate = useCallback(
     (d: dayjs.Dayjs) => {
@@ -1506,6 +1507,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               <DatePicker
                 onChange={pickDate}
                 date={date}
+                timezone={props.timezone}
                 showNoDate={
                   !!existingData.group &&
                   !existingData.posts?.[0]?.publishDate &&
@@ -1518,6 +1520,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 integrationIds={selectedIntegrationIds}
                 onSelect={pickDate}
                 disabled={loading || locked}
+                timezone={props.timezone}
               />
             )}
             {!addEditSets && !dummy && (

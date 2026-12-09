@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createDesignerStore, migrateDoc, MAX_TRACKS, type DesignerDoc, type DesignerOutput, type DesignerStore } from './designer.store';
 import { subscribeToBaseDocument } from './collaboration-doc';
+import { resolveToolShortcut, railMemoryKey } from './tools';
 import { defaultDesignName } from './design-name';
 
 /**
@@ -280,6 +281,32 @@ describe('createDesignerStore', () => {
     store.getState().undo();
     expect(store.getState().doc.outputs[0].children.map((el) => el.id)).toEqual(['text']);
     expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+  });
+
+  it('replaceElements keeps the target position in the layer stack', () => {
+    const store = createDesignerStore();
+    for (const id of ['below', 'target', 'above']) {
+      store.getState().addElement({
+        id, type: 'text', text: id, x: 0, y: 0, width: 80, height: 30,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      } as never);
+    }
+
+    store.getState().replaceElements(
+      ['target'],
+      [
+        { id: 'outline', type: 'shape', shape: 'rect', x: 0, y: 0, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Convert to outlines',
+      { scope: 'current' }
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['below', 'outline', 'above']);
+
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['below', 'target', 'above']);
   });
 
   it('replaceElements keeps linked-output seeding for callers that rely on it', () => {
@@ -4405,12 +4432,36 @@ describe('unique output names', () => {
 });
 
 describe('pending tools', () => {
+  it('tracks visual and legacy groups independently', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('dodge');
+    expect(store.getState().lastToolPerGroup).toMatchObject({ [railMemoryKey('retouch')]: 'dodge', dodge: 'dodge' });
+    store.getState().setActiveTool('blur');
+    expect(store.getState().lastToolPerGroup).toMatchObject({ [railMemoryKey('retouch')]: 'blur', dodge: 'dodge', blur: 'blur' });
+    expect(resolveToolShortcut('o', false, 'blur', store.getState().lastToolPerGroup)).toBe('dodge');
+    store.getState().setActiveTool('crop');
+    store.getState().setActiveTool('crop-perspective');
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+
   it('does not activate Perspective Crop directly or retain it as last used', () => {
     const store = createDesignerStore();
     store.getState().setActiveTool('crop');
     store.getState().setActiveTool('crop-perspective');
     expect(store.getState().activeTool).toBe('crop');
     expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+
+  it('keeps rail memory separate from shortcut group memory for overlapping ids', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('artboard');
+    store.getState().setActiveTool('direct-select');
+    // Direct Selection is in the path-select legacy group, but the rail 'move'
+    // group also contains Move/Artboard/Path Selection/Direct Selection. The V
+    // shortcut must return the last-used tool of the legacy 'move' group
+    // (Artboard), not the rail 'move' group's last-used tool (Direct Selection).
+    expect(resolveToolShortcut('v', false, 'direct-select', store.getState().lastToolPerGroup)).toBe('artboard');
   });
 });
 
@@ -4531,5 +4582,6 @@ describe('scoped element deletion and restoration', () => {
 
     store.getState().setOutputFrozen(1, true);
     expect(store.getState().restoreMissingElements(1)).toBe(0);
+
   });
 });
