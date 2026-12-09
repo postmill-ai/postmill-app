@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import { runDomainConformance } from '../testing/conformance';
+import { SCHEDULED_COMMENT_PROVIDERS } from '../domains/social-capabilities';
 
 /**
  * Universal provider conformance gate (plan B2 + B3).
@@ -90,6 +91,22 @@ describe('H5 — consolidated base classes', () => {
     const Base = baseCtorByName(instance, 'BaseShortLinkAdapter');
     expect(Base, `shortlink/${id}@v1 does not extend BaseShortLinkAdapter`).toBeDefined();
     expect(instance).toBeInstanceOf(Base!);
+  });
+});
+
+describe('scheduled comment capabilities', () => {
+  it('matches the social adapters that implement comment', () => {
+    const socialModules = providerModules.filter(
+      (providerModule) => providerModule.manifest.domain === 'social'
+    );
+
+    for (const providerModule of socialModules) {
+      const capability = providerModule.create(fakeRuntime);
+      expect(
+        SCHEDULED_COMMENT_PROVIDERS.has(providerModule.manifest.providerId),
+        providerModule.manifest.providerId
+      ).toBe(!!capability.comment);
+    }
   });
 });
 
