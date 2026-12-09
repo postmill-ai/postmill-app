@@ -7,6 +7,8 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 export const BrandList = () => {
@@ -16,7 +18,12 @@ export const BrandList = () => {
   const router = useRouter();
   const permissions = usePermissions();
   const canEdit = !permissions.isResolved || permissions.hasPermission('brands', 'update');
-  const { data: brands, isLoading, mutate: refetchBrands } = useBrands();
+  const { data: brands, error, isLoading, mutate: refetchBrands } = useBrands();
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const fetchError = error as FetchError | undefined;
+  const loadError = fetchError?.messageKey
+    ? t(fetchError.messageKey, fetchError.message)
+    : fetchError?.message;
 
   const [newName, setNewName] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -126,6 +133,10 @@ export const BrandList = () => {
       )}
 
       <div className="flex flex-col gap-[8px]">
+        {loadError && !brands?.length ? (
+          <ErrorState message={loadError} onRetry={() => refetchBrands()} />
+        ) : (
+          <>
         {(!brands || brands.length === 0) && (
           <div className="text-newTableText text-[14px] py-[24px] text-center">
             {t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
@@ -199,6 +210,8 @@ export const BrandList = () => {
             </div>
           </div>
         ))}
+          </>
+        )}
       </div>
     </div>
   );
