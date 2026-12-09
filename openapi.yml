@@ -1800,6 +1800,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
         - name: limit
           required: false
           in: query
@@ -1852,6 +1857,85 @@ paths:
               schema:
                 type: object
       summary: Mark inbox comments handled (org-wide)
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies:
+    get:
+      operationId: SocialCommentsController_getSavedReplies
+      parameters:
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+    post:
+      operationId: SocialCommentsController_createSavedReply
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSavedReplyDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies/{id}:
+    put:
+      operationId: SocialCommentsController_updateSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSavedReplyDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+    delete:
+      operationId: SocialCommentsController_deleteSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies/{id}/use:
+    post:
+      operationId: SocialCommentsController_useSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - SocialComments
   /posts/inbox/unread-count:
@@ -11623,6 +11707,33 @@ components:
             type: string
       required:
         - commentIds
+    CreateSavedReplyDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+        brandId:
+          type: string
+          nullable: true
+      required:
+        - name
+        - content
+    UpdateSavedReplyDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+        brandId:
+          type: string
+          nullable: true
     ReplyCommentDto:
       type: object
       properties:
