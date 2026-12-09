@@ -844,6 +844,11 @@ describe('group date changes', () => {
     expect(update.mock.calls[0][0].data.releaseId).toBeNull();
     expect(update.mock.calls[0][0].data.releaseURL).toBeNull();
     expect(update.mock.calls[0][0].data.pausedAt).toBeNull();
+    // Atomic write-time guard: a root claimed by a publish run after the
+    // service read must not be re-queued (P2025 rolls back the transaction).
+    expect(update.mock.calls[0][0].where.state).toEqual({
+      notIn: ['PUBLISHED', 'PUBLISHING'],
+    });
     expect(result.map((post) => post.id)).toEqual(['p1', 'p2']);
   });
 
@@ -890,5 +895,6 @@ describe('group date changes', () => {
       publishDate: new Date('2030-01-01T10:00:00.000Z'),
       pausedAt: null,
     });
+    expect(update.mock.calls[0][0].where.state).toBeUndefined();
   });
 });

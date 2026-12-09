@@ -2,7 +2,7 @@ import type { Integration, Post, Tags } from '@prisma/client';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 export type CalendarPost = Post & {
-  integration: Integration;
+  integration: Integration | null;
   color?: string | null;
   campaignColor?: string | null;
   tags: { tag: Tags }[];

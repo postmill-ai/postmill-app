@@ -1690,6 +1690,27 @@ describe('changeGroupDate', () => {
     expect(postRepository.changeGroupDate).toHaveBeenCalledTimes(2);
   });
 
+  it('returns 400 and starts no workflows when a root is claimed before the write', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue(roots());
+    postRepository.changeGroupDate.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Record not found', {
+        code: 'P2025',
+        clientVersion: '6.5.0',
+      })
+    );
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule')
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'This post is already published or being published; it cannot be rescheduled',
+    });
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('starts no workflows when the group transaction fails', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostRootsByGroup.mockResolvedValue(roots());

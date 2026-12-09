@@ -990,6 +990,13 @@ export class PostsRepository {
             where: {
               organizationId: orgId,
               id: post.id,
+              // Keep the atomic not-published predicate for the schedule path so
+              // a root that is claimed by a publish run between the service read
+              // and this write is refused instead of re-queued. One refusal
+              // rolls back the whole group transaction.
+              ...(action === 'schedule'
+                ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+                : {}),
             },
             data: {
               publishDate: dayjs.utc(date).toDate(),

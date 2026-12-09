@@ -2047,12 +2047,20 @@ export class PostsService {
       throw new BadRequestException('All posts must have an integration id');
     }
 
-    const updated = await this._postRepository.changeGroupDate(
-      orgId,
-      posts,
-      date,
-      action
-    );
+    const updated = await this._postRepository
+      .changeGroupDate(orgId, posts, date, action)
+      .catch((err: unknown) => {
+        if (
+          action === 'schedule' &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2025'
+        ) {
+          throw new BadRequestException(
+            'This post is already published or being published; it cannot be rescheduled'
+          );
+        }
+        throw err;
+      });
 
     if (action === 'schedule') {
       for (const post of posts) {
