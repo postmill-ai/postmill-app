@@ -19,6 +19,9 @@ import {
   type CampaignFilters,
 } from '@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { FilterIcon, TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const PAGE_SIZE = 25;
 
@@ -196,28 +199,29 @@ export const CampaignsPage: FC = () => {
       )}
 
       {!isLoading && campaigns && campaigns.length === 0 && (
-        <div className="flex flex-col items-center justify-center py-[60px] gap-[16px]">
-          <div className="text-[16px] text-newTableText">{t('campaigns_empty', 'No campaigns yet')}</div>
-          <p className="text-[13px] text-newTableText max-w-[400px] text-center">
-            {t('campaigns_empty_hint', 'Campaigns let you group related posts together to track their collective performance and measure the impact of your marketing initiatives.')}
-          </p>
-          <Button onClick={() => openCreateModal()}>{t('create_first_campaign', 'Create your first campaign')}</Button>
-        </div>
+        <EmptyState
+          icon={<TagIcon />}
+          title={t('campaigns_empty', 'No campaigns yet')}
+          description={t('campaigns_empty_hint', 'Campaigns let you group related posts together to track their collective performance and measure the impact of your marketing initiatives.')}
+          action={
+            <EmptyStateAction permission={['posts', 'create']} onClick={() => openCreateModal()}>
+              {t('create_first_campaign', 'Create your first campaign')}
+            </EmptyStateAction>
+          }
+        />
       )}
 
       {!isLoading && campaigns && campaigns.length > 0 && results.length === 0 && (
-        <div className="flex flex-col items-center justify-center py-[48px] gap-[12px]">
-          <div className="text-[15px] text-newTableText">
-            {t('campaigns_no_matches', 'No campaigns match your filters')}
-          </div>
-          <button
-            type="button"
-            onClick={() => { setFilters(DEFAULT_CAMPAIGN_FILTERS); setPage(0); }}
-            className="text-[13px] text-btnPrimaryAccent hover:underline"
-          >
-            {t('clear_filters', 'Clear filters')}
-          </button>
-        </div>
+        <EmptyState
+          icon={<FilterIcon />}
+          title={t('campaigns_no_matches', 'No campaigns match your filters')}
+          description={t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')}
+          action={
+            <EmptyStateAction secondary onClick={() => { setFilters(DEFAULT_CAMPAIGN_FILTERS); setPage(0); }}>
+              {t('clear_filters', 'Clear filters')}
+            </EmptyStateAction>
+          }
+        />
       )}
 
       {!isLoading && campaigns && results.length > 0 && (

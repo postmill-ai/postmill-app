@@ -8,7 +8,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, secondary: _secondary, ...p }: any) => <button {...p}>{children}</button>,
+  Button: ({ children, secondary, ...p }: any) => (
+    <button data-secondary={secondary ? 'true' : 'false'} {...p}>
+      {children}
+    </button>
+  ),
 }));
 
 // jsdom has no matchMedia; Mantine's use-color-scheme media queries need it.
@@ -45,7 +49,7 @@ describe('DatePicker (composer/calendar date editor)', () => {
   it('opens the Mantine date/time popover without a provider crash', () => {
     const onChange = vi.fn();
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={onChange} />
+      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={onChange} />,
     );
 
     const trigger = view.container.querySelector('.cursor-pointer')!;
@@ -85,5 +89,19 @@ describe('DatePicker (composer/calendar date editor)', () => {
     fireEvent.click(view.container.querySelector('.cursor-pointer')!);
     expect(view.container.querySelector('table')).toBeTruthy();
     expect(view.container.querySelector('input[type="time"]')).toBeNull();
+  });
+
+  it('can keep the popover Close action secondary below the trigger', () => {
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00')}
+        onChange={vi.fn()}
+        secondaryClose
+        popoverBelow
+      />,
+    );
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+    expect(view.getByText('Close').getAttribute('data-secondary')).toBe('true');
+    expect(view.container.querySelector('.top-full')).toBeTruthy();
   });
 });

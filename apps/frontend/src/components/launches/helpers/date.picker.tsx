@@ -23,6 +23,8 @@ export const DatePicker: FC<{
   showTimezone?: boolean;
   placeholder?: string;
   className?: string;
+  secondaryClose?: boolean;
+  popoverBelow?: boolean;
   showNoDate?: boolean;
 }> = (props) => {
   const {
@@ -34,6 +36,8 @@ export const DatePicker: FC<{
     showTimezone = true,
     placeholder,
     className,
+    secondaryClose = false,
+    popoverBelow = false,
     showNoDate,
   } = props;
   const [open, setOpen] = useState(false);
@@ -109,7 +113,12 @@ export const DatePicker: FC<{
         <MantineProvider>
           <div
             onClick={(e) => e.stopPropagation()}
-            className="animate-fadeIn absolute bottom-full mb-[16px] inset-s-[50%] translate-x-[-50%] bg-newBgColorInner border border-newTableBorder text-textColor rounded-[16px] z-300 p-[16px] flex flex-col"
+            className={clsx(
+              'animate-fadeIn absolute bg-newBgColorInner border border-newTableBorder text-textColor rounded-[16px] z-300 p-[16px] flex flex-col',
+              popoverBelow
+                ? 'top-full mt-[8px] inset-s-0 max-w-[calc(100vw-80px)] overflow-auto'
+                : 'bottom-full mb-[16px] inset-s-[50%] translate-x-[-50%]'
+            )}
           >
             <MantineDatePicker
               onChange={(day) => day && changeDate('date')(day)}
@@ -133,7 +142,7 @@ export const DatePicker: FC<{
                 defaultValue={date?.format('HH:mm') || '00:00'}
               />
             )}
-            <Button className="mt-[12px]" onClick={changeShow}>
+            <Button secondary={secondaryClose} className="mt-[12px]" onClick={changeShow}>
               {t('close', 'Close')}
             </Button>
           </div>

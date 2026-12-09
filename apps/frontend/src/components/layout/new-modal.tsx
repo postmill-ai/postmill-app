@@ -441,7 +441,7 @@ export const ModalManagerEmitter: FC = () => {
 };
 
 export const DecisionModal: FC<{
-  description: string;
+  description: ReactNode;
   approveLabel: string;
   cancelLabel: string;
   onlyApprove: boolean;
