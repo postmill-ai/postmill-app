@@ -392,4 +392,127 @@ test.describe('composer — full UI walkthrough', () => {
     ).toBeVisible();
     expect(errors).toEqual([]);
   });
+
+  test('fits six caption lines, media, and twelve channels at 1366x768', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.route(/\/integrations\/list(?:\?.*)?$/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const source = body.integrations.find(
+        (integration: any) => integration.identifier === 'x',
+      ) || body.integrations[0];
+      const integrations = Array.from({ length: 12 }, (_, index) => ({
+        ...source,
+        id: `laptop-channel-${index}`,
+        internalId: `laptop-channel-${index}`,
+        identifier: 'x',
+        providerName: 'X',
+        name: `Channel ${index}`,
+      }));
+      await route.fulfill({ response, json: { integrations } });
+    });
+
+    await page.goto('/posts/post');
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    await page.getByRole('button', { name: 'Select all', exact: true }).click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByText('Post To · 12 channels', { exact: true })).toBeVisible();
+
+    const editor = page.locator('[data-composer-content] [contenteditable="true"]').first();
+    await editor.fill('Line one\nLine two\nLine three\nLine four\nLine five\nLine six');
+    await expect(editor).toContainText('Line six');
+
+    await page.getByRole('button', { name: /insert media/i }).first().click();
+    const mediaDialog = page.getByRole('dialog', { name: /select media|insert media/i });
+    await mediaDialog.locator('input[type="file"]').first().setInputFiles(
+      'fixtures/transparent-2x2.png',
+    );
+    await mediaDialog.getByText('transparent-2x2.png', { exact: true }).first().click();
+    await mediaDialog.getByRole('button', { name: 'Confirm (1)', exact: true }).click();
+    const mediaList = page.locator('[data-composer-media-list]').first();
+    await expect(mediaList.locator('[data-composer-media-remove]')).toBeVisible();
+
+    const scroller = page.locator('#social-content');
+    const dimensions = await scroller.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      top: element.getBoundingClientRect().top,
+      bottom: element.getBoundingClientRect().bottom,
+    }));
+    console.log('KAN-84 page at 1366x768', dimensions);
+    expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.clientHeight + 1);
+    const mediaBottom = await mediaList.evaluate((element) =>
+      Math.round(element.getBoundingClientRect().bottom),
+    );
+    expect(mediaBottom).toBeLessThanOrEqual(Math.round(dimensions.bottom));
+
+    const schedule = page.getByRole('button', { name: 'Add to Calendar', exact: true });
+    await expect(schedule).toBeVisible();
+    expect((await schedule.boundingBox())!.y).toBeLessThan(768);
+    const footer = page.locator('[data-composer-footer]');
+    const footerMetrics = await footer.evaluate((element) => ({
+      height: element.getBoundingClientRect().height,
+      childTops: Array.from(element.children).map((child) =>
+        Math.round(child.getBoundingClientRect().top),
+      ),
+    }));
+    expect(footerMetrics.height).toBeLessThanOrEqual(80);
+    expect(new Set(footerMetrics.childTops).size).toBe(1);
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+
+    const preview = page.getByText('Post Preview', { exact: true });
+    const previewTop = (await preview.boundingBox())!.y;
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    expect((await preview.boundingBox())!.y).toBe(previewTop);
+    await expect(schedule).toBeVisible();
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+
+    await page.getByRole('button', { name: 'More channels', exact: true }).click();
+    const channelMenu = page.getByRole('menu');
+    await expect(channelMenu.getByRole('menuitem')).toHaveCount(6);
+    await channelMenu.getByRole('menuitem', { name: 'X · Channel 11', exact: true }).click();
+    const activeTab = page.getByRole('tab', { name: 'X · Channel 11', exact: true });
+    await expect(activeTab).toBeVisible();
+    await expect(activeTab).toHaveAttribute('aria-selected', 'true');
+    await shot(page, 'laptop-1366-composer');
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(schedule).toBeVisible();
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+    expect((await footer.boundingBox())!.height).toBeLessThanOrEqual(80);
+    console.log(
+      'KAN-84 page at 1280x720',
+      await scroller.evaluate((element) => ({
+        clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+      })),
+    );
+  });
+
+  test('keeps the modal composer usable at both laptop heights', async ({ page }) => {
+    await page.goto('/campaigns');
+    await page.waitForLoadState('networkidle');
+    await page.locator('a[href^="/campaigns/"]').first().click();
+    await page.waitForLoadState('networkidle');
+    await page.getByRole('button', { name: /new draft/i }).click();
+
+    for (const viewport of [{ width: 1366, height: 768 }, { width: 1280, height: 720 }]) {
+      await page.setViewportSize(viewport);
+      const scroller = page.locator('#social-content');
+      await expect(scroller).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Select a Channel', exact: true })).toBeVisible();
+      expect((await page.locator('[data-composer-footer]').boundingBox())!.height).toBeLessThanOrEqual(80);
+      console.log(
+        `KAN-84 modal at ${viewport.width}x${viewport.height}`,
+        await scroller.evaluate((element) => ({
+          clientHeight: element.clientHeight,
+          scrollHeight: element.scrollHeight,
+        })),
+      );
+    }
+  });
 });

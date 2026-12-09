@@ -27,6 +27,28 @@ vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
   isInngestEnabled: vi.fn().mockReturnValue(true),
 }));
 
+describe('IntegrationService.getIntegrationsHealth', () => {
+  it('returns every non-deleted channel for the analytics health surface', async () => {
+    const rows = [
+      { id: 'i1', refreshNeeded: false, disabled: false },
+      { id: 'i2', refreshNeeded: false, disabled: true },
+    ];
+    const repository = { getIntegrationsHealth: vi.fn().mockResolvedValue(rows) } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(service.getIntegrationsHealth('org-1')).resolves.toBe(rows);
+    expect(repository.getIntegrationsHealth).toHaveBeenCalledWith('org-1');
+  });
+});
+
 describe('IntegrationService.findFreeDateTime', () => {
   it('returns per-channel parsed schedules for the selected channels', async () => {
     const repository = {
@@ -41,7 +63,7 @@ describe('IntegrationService.findFreeDateTime', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any
+      {} as any,
     );
 
     expect(await service.findFreeDateTime('org-1', ['int-1'])).toEqual([

@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
@@ -33,13 +33,23 @@ Object.defineProperty(window, 'matchMedia', {
 import { DatePicker } from './date.picker';
 
 describe('DatePicker (composer/calendar date editor)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn().mockImplementation((key: string) => key === 'isUS' ? 'US' : 'UTC'),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   // Mantine 9 throws "MantineProvider was not found in component tree" when its
   // components render outside a provider — the app tree has none, so the picker
   // popover carries its own. Opening the editor must not crash the page.
   it('opens the Mantine date/time popover without a provider crash', () => {
     const onChange = vi.fn();
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={onChange} />,
+      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={onChange} />,
     );
 
     const trigger = view.container.querySelector('.cursor-pointer')!;
@@ -51,10 +61,40 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(view.getByText('Close')).toBeTruthy();
   });
 
+  it('uses the shared month-first date and US time display by default', () => {
+    const view = render(
+      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={vi.fn()} />,
+    );
+
+    expect(view.getByText('Aug 28, 2026 03:36 PM')).toBeTruthy();
+  });
+
+  it('supports date-only clearing without a time input', () => {
+    const onClear = vi.fn();
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00')}
+        onChange={vi.fn()}
+        onClear={onClear}
+        showTime={false}
+        allowPast
+        showTimezone={false}
+      />,
+    );
+
+    expect(view.getByText('Aug 28, 2026')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Clear' }));
+    expect(onClear).toHaveBeenCalledOnce();
+
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+    expect(view.container.querySelector('table')).toBeTruthy();
+    expect(view.container.querySelector('input[type="time"]')).toBeNull();
+  });
+
   it('can keep the popover Close action secondary below the trigger', () => {
     const view = render(
       <DatePicker
-        date={dayjs('2026-08-28T15:36:00Z')}
+        date={dayjs('2026-08-28T15:36:00')}
         onChange={vi.fn()}
         secondaryClose
         popoverBelow

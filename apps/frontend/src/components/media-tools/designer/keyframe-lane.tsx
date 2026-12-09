@@ -132,7 +132,7 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
         setTimeout(() => {
           justDraggedRef.current = false;
         }, 0);
-        store.getState().pushHistory(t('designer_retime_keyframe', 'Retime keyframe'));
+        store.getState().pushHistory('retime_keyframe');
       }
       setDrag(null);
     };
