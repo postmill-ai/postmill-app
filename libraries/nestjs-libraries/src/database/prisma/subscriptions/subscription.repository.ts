@@ -300,7 +300,10 @@ export class SubscriptionRepository {
   }
 
   // Stripe rows whose scheduled end passed without the `customer.subscription.deleted`
-  // webhook that is supposed to tear them down. Observability only — never mutated here.
+  // webhook that is supposed to tear them down. This query never mutates: the caller
+  // stamps the sampled rows. The capped sample orders never-checked rows first, then
+  // oldest-checked, so a block of persistently stale Stripe rows cannot starve newer
+  // ones from the log.
   async findStaleStripeCancellations(before: Date, sampleLimit = 10) {
     const where = { provider: 'stripe', cancelAt: { lt: before }, deletedAt: null, isLifetime: false };
     const [count, sample] = await Promise.all([
@@ -308,7 +311,7 @@ export class SubscriptionRepository {
       this._subscription.model.subscription.findMany({
         where,
         select: { id: true, organizationId: true, cancelAt: true },
-        orderBy: { cancelAt: 'asc' },
+        orderBy: [{ staleStripeCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
         take: sampleLimit,
       }),
     ]);
@@ -391,6 +394,13 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
       data: schedule,
+    });
+  }
+
+  markStaleStripeChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { staleStripeCheckedAt: checkedAt },
     });
   }
 

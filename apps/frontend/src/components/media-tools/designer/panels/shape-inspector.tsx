@@ -15,6 +15,7 @@ import { FillSection } from './fill-section';
 import { CornerRadiusControl } from './corner-radius-control';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { activateGradientTool } from '../gradient-draft';
 
 interface ShapeInspectorProps {
   element: DesignerElement;
@@ -76,6 +77,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
           element={element}
           set={set}
           onCommit={() => store.getState().pushHistory()}
+          onDraw={() => activateGradientTool(store, element)}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />

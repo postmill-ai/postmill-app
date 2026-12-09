@@ -206,11 +206,37 @@ describe('BrandsController', () => {
       await expect(pipe.transform(body, metadata)).resolves.toEqual(body);
     });
 
+    it('accepts sticker assets and legacy reference assets', async () => {
+      const body = {
+        assets: [
+          { fileId: 'reference-file', url: '/reference.png', caption: 'Reference' },
+          { fileId: 'sticker-file', url: '/sticker.png', caption: 'Sticker', kind: 'sticker' },
+        ],
+      };
+      await expect(pipe.transform(body, metadata)).resolves.toEqual(body);
+    });
+
     it('rejects malformed roles and unknown entry keys', async () => {
       await expect(pipe.transform({ palette: [{ hex: '#222222', role: 'other' }] }, metadata))
         .rejects.toMatchObject({ status: 400 });
       await expect(pipe.transform({ logoFileIds: [{ fileId: 'logo', role: 'main', unexpected: true }] }, metadata))
         .rejects.toMatchObject({ status: 400 });
+    });
+  });
+
+  describe('timezone DTO validation', () => {
+    const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+    const metadata = { type: 'body' as const, metatype: UpdateBrandDto };
+
+    it.each(['Australia/Sydney', 'Asia/Manila', null])(
+      'accepts %s as a brand calendar timezone',
+      async (timezone) => {
+        await expect(pipe.transform({ timezone }, metadata)).resolves.toEqual({ timezone });
+      }
+    );
+
+    it('rejects an invalid IANA timezone', async () => {
+      await expect(pipe.transform({ timezone: 'Sydney/Client' }, metadata)).rejects.toMatchObject({ status: 400 });
     });
   });
 
