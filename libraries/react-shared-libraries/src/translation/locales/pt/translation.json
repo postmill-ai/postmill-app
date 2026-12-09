@@ -6233,5 +6233,6 @@
   "comment_inbox.handled_by": "Tratado por",
   "comment_inbox.a_teammate": "um membro da equipe",
   "unavailable_platform": "Plataforma indisponível",
-  "unnamed_channel": "Canal sem nome"
+  "unnamed_channel": "Canal sem nome",
+  "channel_settings": "Configurações"
 }

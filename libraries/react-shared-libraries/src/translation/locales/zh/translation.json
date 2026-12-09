@@ -6229,5 +6229,6 @@
   "comment_inbox.handled_by": "处理人",
   "comment_inbox.a_teammate": "一位团队成员",
   "unavailable_platform": "平台不可用",
-  "unnamed_channel": "未命名频道"
+  "unnamed_channel": "未命名频道",
+  "channel_settings": "设置"
 }

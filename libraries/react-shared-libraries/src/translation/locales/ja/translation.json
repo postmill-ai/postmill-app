@@ -6229,5 +6229,6 @@
   "comment_inbox.handled_by": "対応者",
   "comment_inbox.a_teammate": "チームメンバー",
   "unavailable_platform": "利用できないプラットフォーム",
-  "unnamed_channel": "名前のないチャンネル"
+  "unnamed_channel": "名前のないチャンネル",
+  "channel_settings": "設定"
 }

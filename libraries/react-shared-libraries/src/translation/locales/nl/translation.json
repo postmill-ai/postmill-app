@@ -6229,5 +6229,6 @@
   "comment_inbox.handled_by": "Afgehandeld door",
   "comment_inbox.a_teammate": "een teamlid",
   "unavailable_platform": "Platform niet beschikbaar",
-  "unnamed_channel": "Kanaal zonder naam"
+  "unnamed_channel": "Kanaal zonder naam",
+  "channel_settings": "Instellingen"
 }

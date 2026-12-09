@@ -6319,5 +6319,6 @@
   "comment_inbox.handled_by": "Obsłużone przez",
   "comment_inbox.a_teammate": "członek zespołu",
   "unavailable_platform": "Platforma niedostępna",
-  "unnamed_channel": "Kanał bez nazwy"
+  "unnamed_channel": "Kanał bez nazwy",
+  "channel_settings": "Ustawienia"
 }

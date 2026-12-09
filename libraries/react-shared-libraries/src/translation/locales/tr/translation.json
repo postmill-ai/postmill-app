@@ -6229,5 +6229,6 @@
   "comment_inbox.handled_by": "İşleyen",
   "comment_inbox.a_teammate": "bir ekip üyesi",
   "unavailable_platform": "Platform kullanılamıyor",
-  "unnamed_channel": "Adsız kanal"
+  "unnamed_channel": "Adsız kanal",
+  "channel_settings": "Ayarlar"
 }

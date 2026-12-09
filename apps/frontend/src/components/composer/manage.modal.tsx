@@ -837,9 +837,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
-      const providerNameById = (id: string) =>
-        integrationById(id)?.integration.providerName ||
-        t('unavailable_platform', 'Unavailable platform');
+      const platformForValidation = (item: any) => {
+        const integration = integrationById(item.id)?.integration;
+        return getChannelPlatformName(integration?.identifier ? integration : item);
+      };
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -865,7 +866,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
         for (const item of notEnoughChars) {
           toaster.show(
-            `${providerNameById(item.id)} (${item.name}):` +
+            `${platformForValidation(item)} (${item.name}):` +
               ' ' +
               t(
                 'post_needs_content_or_image',
@@ -882,7 +883,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           for (const item of checkAllValid) {
             if (item.valid === false) {
               toaster.show(
-                `${providerNameById(item.id)} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.settingsError ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`,
@@ -895,7 +896,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
             if (item.errors !== true) {
               toaster.show(
-                `${providerNameById(item.id)} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.errors
                 }`,
                 'warning'
@@ -910,7 +911,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 t(
                   'post_name_identifier_too_long',
                   '{{name}} ({{identifier}}) post is too long, please fix it',
-                  { name: item.name, identifier: providerNameById(item.id) }
+                  {
+                    name: platformForValidation(item),
+                    identifier: item.name,
+                  }
                 ),
                 'warning'
               );
