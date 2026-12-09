@@ -226,8 +226,6 @@ export class RagController {
       embeddingDimension: rag.embeddingDimension || 1536,
       chunkSize: rag.chunkSize || 500,
       chunkOverlap: rag.chunkOverlap || 100,
-      autoIndex: !!rag.autoIndex,
-      autoIndexSources: Array.isArray(rag.autoIndexSources) ? rag.autoIndexSources : [],
     };
   }
 
@@ -269,8 +267,6 @@ export class RagController {
       embeddingDimension?: number;
       chunkSize?: number;
       chunkOverlap?: number;
-      autoIndex?: boolean;
-      autoIndexSources?: string[];
     },
   ) {
     this._assertSuperAdmin(user);
@@ -300,15 +296,14 @@ export class RagController {
     if (body.embeddingDimension !== undefined) rag.embeddingDimension = body.embeddingDimension;
     if (body.chunkSize !== undefined) rag.chunkSize = body.chunkSize;
     if (body.chunkOverlap !== undefined) rag.chunkOverlap = body.chunkOverlap;
-    if (body.autoIndex !== undefined) rag.autoIndex = body.autoIndex;
-    if (body.autoIndexSources !== undefined) rag.autoIndexSources = body.autoIndexSources;
 
     // Secrets are merged into the encrypted secretSettings blob — only overwrite a
     // secret when a new value is supplied (the form omits unchanged secrets).
+    // An explicit empty string clears a previously stored secret.
     const secret: Record<string, any> = { ...((settings as any)?.secretSettings || {}) };
-    if (body.qdrantApiKey) secret.qdrantApiKey = body.qdrantApiKey;
-    if (body.pgUrl) secret.pgUrl = body.pgUrl;
-    if (body.pineconeApiKey) secret.pineconeApiKey = body.pineconeApiKey;
+    if (body.qdrantApiKey !== undefined) secret.qdrantApiKey = body.qdrantApiKey;
+    if (body.pgUrl !== undefined) secret.pgUrl = body.pgUrl;
+    if (body.pineconeApiKey !== undefined) secret.pineconeApiKey = body.pineconeApiKey;
 
     await this._aiSettingsService.upsertSystemSettings({
       ragSettings: rag,
