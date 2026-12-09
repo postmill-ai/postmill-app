@@ -248,6 +248,66 @@ describe('createDesignerStore', () => {
       .toEqual(['inst']);
   });
 
+  it('replaceElements with scope current leaves linked formats untouched in one history entry', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'text', type: 'text', text: 'Hi', x: 0, y: 0, width: 80, height: 30,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    const linkedBefore = store.getState().doc.outputs[1];
+    const linkedIds = linkedBefore.children.map((el) => el.id);
+    const baseHistory = store.getState().history.length;
+
+    // Convert to outlines / detach from symbol: local to the edited format.
+    store.getState().replaceElements(
+      ['text'],
+      [
+        { id: 'outline-1', type: 'shape', shape: 'rect', x: 0, y: 0, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'outline-2', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Convert to outlines',
+      { scope: 'current' }
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['outline-1', 'outline-2']);
+    expect(store.getState().doc.outputs[1]).toBe(linkedBefore);
+    expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+    expect(store.getState().history).toHaveLength(baseHistory + 1);
+
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id)).toEqual(['text']);
+    expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+  });
+
+  it('replaceElements keeps linked-output seeding for callers that rely on it', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'inst', type: 'symbol', symbolId: 'def', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+
+    // Edit symbol definition: replacements follow the linked output too.
+    store.getState().replaceElements(
+      [],
+      [
+        { id: 'child-1', type: 'shape', shape: 'rect', x: 1, y: 1, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'child-2', type: 'shape', shape: 'rect', x: 2, y: 2, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Edit symbol definition'
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['inst', 'child-1', 'child-2']);
+    expect(store.getState().doc.outputs[1].children).toHaveLength(3);
+    expect(store.getState().doc.outputs[1].children.slice(1).map((el) => el.type))
+      .toEqual(['shape', 'shape']);
+  });
+
   it('removes a complete group subtree in one undoable edit', () => {
     const store = createDesignerStore();
     for (const element of [

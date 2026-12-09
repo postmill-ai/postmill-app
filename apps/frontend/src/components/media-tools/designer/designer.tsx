@@ -1251,7 +1251,8 @@ const DesignerContent: FC<
     store.getState().replaceElements(
       [el.id],
       data.elements.map((outline) => ({ id: '', ...outline }) as DesignerElement),
-      'Convert to outlines'
+      'Convert to outlines',
+      { scope: 'current' }
     );
   }, [store, fetch, toaster, translate]);
 

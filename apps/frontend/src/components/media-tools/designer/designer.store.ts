@@ -353,8 +353,18 @@ export interface DesignerActions {
   removeElement: (id: string, options?: ElementMutationOptions) => ElementMutationResult;
   removeElements: (ids: string[], options?: ElementMutationOptions) => ElementMutationResult;
   restoreMissingElements: (outputIndex: number) => number;
-  /** Atomically swap target elements for replacements and commit one history entry (replace-in-place actions). */
-  replaceElements: (targetIds: string[], replacements: DesignerElement[], label?: string) => void;
+  /**
+   * Atomically swap target elements for replacements and commit one history
+   * entry (replace-in-place actions). Pass `scope: 'current'` for actions that
+   * must stay local to the active format; the default mirrors `addElement`'s
+   * page-1 linked-output seeding.
+   */
+  replaceElements: (
+    targetIds: string[],
+    replacements: DesignerElement[],
+    label?: string,
+    options?: ElementMutationOptions
+  ) => void;
   applyMagicGrab: (id: string, background: DesignerElement, subject: DesignerElement) => boolean;
   applyMagicGrabClip: (
     target: { outputIndex: number; trackId: string; clipId: string },
@@ -1219,7 +1229,7 @@ export const createDesignerStore = (
         return restored.restored;
       },
 
-      replaceElements: (targetIds, replacements, label) => {
+      replaceElements: (targetIds, replacements, label, options) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         if (!targetIds.length && !replacements.length) return;
         get().clearElementPreview();
@@ -1235,15 +1245,22 @@ export const createDesignerStore = (
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
         const kept = sourceChildren.filter((el) => !remove.has(el.id));
-        sourceChildren.filter((el) => remove.has(el.id)).forEach((el) => disposeElementBuffers(el.id));
+        const removedIds = sourceChildren
+          .filter((el) => remove.has(el.id))
+          .map((el) => el.id);
         // Cross-format seeding is a PAGE-1 behavior (same rule as addElement).
-        if (currentPage > 0 || editFormatOnly) {
-          mutate({
+        // Replace-in-place actions that must stay local to the active format
+        // (detach, convert to outlines) pass `scope: 'current'`.
+        if (currentPage > 0 || options?.scope === 'current' ||
+            (options?.scope !== 'all' && editFormatOnly)) {
+          const accepted = mutate({
             doc: { ...doc, outputs: withActiveChildren([...kept, ...baseEls]) },
             isDirty: true,
             selectedIds: nextSelection,
           });
+          if (!accepted) return;
           get().pushHistory(label);
+          removedIds.forEach(disposeElementBuffers);
           baseEls.forEach((el) => {
             if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentPage);
           });
@@ -1266,8 +1283,10 @@ export const createDesignerStore = (
           });
           return { ...out, children };
         });
-        mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: nextSelection });
+        const accepted = mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: nextSelection });
+        if (!accepted) return;
         get().pushHistory(label);
+        removedIds.forEach(disposeElementBuffers);
         baseEls.forEach((el) => {
           if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, 0, copyIdsByEl.get(el.id));
         });
