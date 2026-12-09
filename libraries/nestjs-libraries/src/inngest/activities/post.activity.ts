@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { Integration, Post, State } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
@@ -77,6 +78,7 @@ export class PostActivity {
 
   constructor(
     private _postService: PostsService,
+    private _organizationService: OrganizationService,
     private _notificationService: NotificationService,
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
@@ -100,6 +102,11 @@ export class PostActivity {
   // (1 = this run won the claim, 0 = a concurrent/stale run already claimed it).
   async claimForPublish(id: string, orgId: string) {
     return this._postsRepository.claimForPublish(id, orgId);
+  }
+
+  async isOrganizationPaused(orgId: string) {
+    const organization = await this._organizationService.getPauseState(orgId);
+    return !!organization?.pausedAt;
   }
 
   // Resolve the per-channel VPN proxy dispatcher (or undefined) for a publish.
