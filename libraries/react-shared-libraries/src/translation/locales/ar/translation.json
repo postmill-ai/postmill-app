@@ -198,6 +198,8 @@
   "connect_telegram": "ربط التليجرام",
   "please_add_the_following_command_in_your_chat": "يرجى إضافة الأمر التالي في الدردشة الخاصة بك:",
   "copy": "نسخ",
+  "add_to_post": "إضافة إلى المنشور",
+  "replace_post_text": "استبدال نص المنشور",
   "settings": "الإعدادات",
   "integrations": "التكاملات",
   "add_integration": "إضافة تكامل",

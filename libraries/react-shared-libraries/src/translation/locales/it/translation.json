@@ -198,6 +198,8 @@
   "connect_telegram": "Collega Telegram",
   "please_add_the_following_command_in_your_chat": "Per favore aggiungi il seguente comando nella tua chat:",
   "copy": "Copia",
+  "add_to_post": "Aggiungi al post",
+  "replace_post_text": "Sostituisci il testo del post",
   "settings": "Impostazioni",
   "integrations": "Integrazioni",
   "add_integration": "Aggiungi integrazione",

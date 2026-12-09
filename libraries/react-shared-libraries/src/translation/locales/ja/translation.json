@@ -198,6 +198,8 @@
   "connect_telegram": "Telegramを接続",
   "please_add_the_following_command_in_your_chat": "チャットに次のコマンドを追加してください：",
   "copy": "コピー",
+  "add_to_post": "投稿に追加",
+  "replace_post_text": "投稿テキストを置き換える",
   "settings": "設定",
   "integrations": "連携",
   "add_integration": "連携を追加",

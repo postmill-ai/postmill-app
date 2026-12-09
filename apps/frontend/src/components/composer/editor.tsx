@@ -27,6 +27,10 @@ import {
   useLaunchStore,
 } from '@postmill-ai/frontend/components/composer/store';
 import { useShallow } from 'zustand/react/shallow';
+import {
+  ContentToolsInsertMode,
+  insertContentToolsResult,
+} from '@postmill-ai/frontend/components/composer/content-tools-insert';
 import { AddPostButton } from '@postmill-ai/frontend/components/composer/add.post.button';
 import {
   ToolbarDropdown,
@@ -782,6 +786,12 @@ export const Editor: FC<{
     [editorInstance]
   );
 
+  const insertFromContentTools = useCallback(
+    (content: string, mode: ContentToolsInsertMode) =>
+      insertContentToolsResult(editorInstance, content, mode),
+    [editorInstance]
+  );
+
   return (
     <Fragment key={editorType}>
       <div className="flex flex-col gap-[20px] flex-1 min-w-0">
@@ -854,6 +864,7 @@ export const Editor: FC<{
                   mediaNotAvailable={num > 0 && comments === 'no-media'}
                   allData={allValues}
                   text={valueWithoutHtml}
+                  onContentToolsInsert={insertFromContentTools}
                   label={t('attachments', 'Attachments')}
                   description=""
                   value={props.pictures}

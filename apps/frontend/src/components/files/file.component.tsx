@@ -193,6 +193,10 @@ export const MultiFileComponent: FC<{
   }[];
   value?: ComposerMedia[];
   text: string;
+  onContentToolsInsert?: (
+    content: string,
+    mode: 'append' | 'replace'
+  ) => boolean;
   name: string;
   error?: any;
   onOpen?: () => void;
@@ -210,6 +214,7 @@ export const MultiFileComponent: FC<{
     name,
     error,
     text,
+    onContentToolsInsert,
     onChange,
     value,
     dummy,
@@ -520,7 +525,10 @@ export const MultiFileComponent: FC<{
                     />
                   </MenuItem>
                   <MenuItem nested label={t('content_tools', 'Content Tools')}>
-                    <AiContentTools />
+                    <AiContentTools
+                      value={text}
+                      onInsert={onContentToolsInsert}
+                    />
                   </MenuItem>
                   <MenuItem nested label={t('best_time', 'Best Time to Post')}>
                     <AiBestTime />

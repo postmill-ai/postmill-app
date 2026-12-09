@@ -201,6 +201,8 @@
   "connect_telegram": "Połącz Telegram",
   "please_add_the_following_command_in_your_chat": "Dodaj następujące polecenie na swoim czacie:",
   "copy": "Kopiuj",
+  "add_to_post": "Dodaj do posta",
+  "replace_post_text": "Zastąp tekst posta",
   "settings": "Ustawienia",
   "integrations": "Integracje",
   "add_integration": "Dodaj integrację",

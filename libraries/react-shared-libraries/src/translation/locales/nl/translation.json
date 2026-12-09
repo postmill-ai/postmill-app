@@ -199,6 +199,8 @@
   "connect_telegram": "Telegram koppelen",
   "please_add_the_following_command_in_your_chat": "Voeg het volgende commando toe in je chat:",
   "copy": "Kopiëren",
+  "add_to_post": "Toevoegen aan bericht",
+  "replace_post_text": "Berichttekst vervangen",
   "settings": "Instellingen",
   "integrations": "Integraties",
   "add_integration": "Integratie toevoegen",
