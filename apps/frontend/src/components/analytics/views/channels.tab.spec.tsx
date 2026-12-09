@@ -15,7 +15,7 @@ const baseProps = {
   compare: false,
   integrations: ['i1', 'i2'],
   channels: [
-    { integrationId: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png' },
+    { integrationId: 'i1', name: 'Twitter', identifier: 'x', picture: '/tw.png' },
     { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', picture: '/li.png' },
   ],
   onSelectChannel: vi.fn(),
@@ -29,7 +29,7 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i1',
       name: 'Twitter',
-      identifier: '@twitter',
+      identifier: 'x',
       picture: '/tw.png',
       kpis: [
         {
@@ -93,7 +93,7 @@ describe('ChannelsTab', () => {
   it('renders channel cards with names and identifiers', () => {
     render(<ChannelsTab {...baseProps} loading={false} data={sampleData} />);
     expect(screen.getByText('Twitter')).toBeTruthy();
-    expect(screen.getByText('@twitter')).toBeTruthy();
+    expect(screen.getByText('x')).toBeTruthy();
     expect(screen.getByText('LinkedIn')).toBeTruthy();
     expect(screen.getByText('linkedin')).toBeTruthy();
   });
@@ -116,5 +116,65 @@ describe('ChannelsTab', () => {
     );
     screen.getByText('Twitter').click();
     expect(onSelectChannel).toHaveBeenCalledWith('i1');
+  });
+
+  it('hides Slack but retains LINE because LINE supports analytics', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+            {
+              integrationId: 'line',
+              name: 'LINE',
+              identifier: 'line',
+              picture: '/line.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getByText('LINE')).toBeTruthy();
+    expect(screen.getByText('line')).toBeTruthy();
+  });
+
+  it('does not open a non-capable channel through a focused deep link', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        focusIntegration="slack"
+        channels={[
+          { integrationId: 'slack', name: 'Slack', identifier: 'slack', picture: '/slack.png' },
+        ]}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getByText('No channel data available')).toBeTruthy();
   });
 });
