@@ -240,18 +240,23 @@ export const groupOfTool = (toolId: string): DesignerToolGroup | undefined => {
  * A bare letter selects the group's last-used tool (falling back to its first);
  * Shift+letter advances to the next tool in the group, wrapping — Photoshop's
  * cycling behaviour. Returns null when the key isn't a tool shortcut.
+ *
+ * AI-only tools (requiresAi) are skipped when the org has no active AI
+ * provider — the same gate the rail and mobile sheet apply, so a shortcut can
+ * never activate a tool the UI hides.
  */
 export const resolveToolShortcut = (
   key: string,
   shiftKey: boolean,
   activeToolId: string,
-  lastToolPerGroup: Record<string, string>
+  lastToolPerGroup: Record<string, string>,
+  aiAvailable = true
 ): string | null => {
   const letter = key.toLowerCase();
   const group = TOOL_GROUPS.find((g) => g.shortcut === letter);
   if (!group) return null;
 
-  const tools = group.tools.filter((tool) => !tool.pending);
+  const tools = group.tools.filter((tool) => !tool.pending && (!tool.requiresAi || aiAvailable));
   if (!tools.length) return null;
 
   if (!shiftKey) {

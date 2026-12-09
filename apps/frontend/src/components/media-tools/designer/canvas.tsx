@@ -186,6 +186,8 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  /** Tools requiring AI are unreachable when the org has no active AI provider. */
+  aiAvailable?: boolean;
   onMobileSheetDismiss?: () => void;
   dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
@@ -218,6 +220,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  aiAvailable = true,
   onMobileSheetDismiss,
   dockedWorkspaceOpen = false,
   onAddImage,
@@ -715,7 +718,8 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         e.key,
         e.shiftKey,
         store.getState().activeTool,
-        store.getState().lastToolPerGroup
+        store.getState().lastToolPerGroup,
+        aiAvailable
       );
       if (next) {
         e.preventDefault();
@@ -734,7 +738,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
     // Read tool state through getState() so switching tools doesn't re-bind the
     // window listener on every keystroke.
-  }, [isVideo, editingTextId, store]);
+  }, [isVideo, editingTextId, store, aiAvailable]);
 
   // Keep the window key handler's view of the draft current without re-binding
   // the listener on every anchor. Writing the ref in an effect rather than

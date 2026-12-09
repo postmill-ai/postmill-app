@@ -1917,6 +1917,10 @@ const DesignerContent: FC<
                 showRulers={showRulers}
                 safeZonePreset={safeZonePreset}
                 touchpadMode={touchpadMode}
+                // `useAiActive` returns undefined while loading; the rail treats
+                // that as unavailable, so the shortcut gate must too — otherwise
+                // W can activate a tool the rail is hiding.
+                aiAvailable={aiActive === true}
                 onAddImage={onOpenMedia}
                 onInsertMedia={insertMedia}
                 sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}

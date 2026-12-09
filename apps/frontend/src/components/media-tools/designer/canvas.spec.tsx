@@ -732,6 +732,37 @@ describe('DesignerCanvas stock drops', () => {
   });
 });
 
+describe('DesignerCanvas tool shortcuts', () => {
+  const renderWithAi = async (aiAvailable?: boolean) => {
+    const store = shapeStore();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <DesignerCanvas store={store} showRulers={false} aiAvailable={aiAvailable} />
+      );
+    });
+    return store;
+  };
+
+  it('does not activate the AI-only Object Selection tool when AI is unavailable', async () => {
+    const store = await renderWithAi(false);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    });
+    expect(store.getState().activeTool).toBe('quick-select');
+  });
+
+  it('still activates Object Selection when AI is available', async () => {
+    const store = await renderWithAi(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    });
+    expect(store.getState().activeTool).toBe('object-select');
+  });
+});
+
 describe('DesignerCanvas safe-zone overlays', () => {
   it('sizes safe-zone labels from the live canvas zoom', async () => {
     const store = shapeStore();
