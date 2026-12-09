@@ -208,6 +208,7 @@ export class VideoRenderService {
       posterUrl?: string;
       posterTimeMs?: number;
       folderId?: string;
+      sourceDesignName?: string;
       templateStoreSubmissionId?: string;
     },
   ) {
@@ -259,6 +260,7 @@ export class VideoRenderService {
       posterUrl: body.posterUrl,
       posterTimeMs: body.posterTimeMs,
       folderId: body.folderId,
+      sourceDesignName: body.sourceDesignName,
       templateStoreSubmissionId: body.templateStoreSubmissionId,
       enqueuedAt: new Date().toISOString(),
     };
@@ -573,6 +575,9 @@ export class VideoRenderService {
         durationSeconds: durationMs / 1000,
         fps,
         provider: 'chromium-ffmpeg',
+        ...(!isInternal && input.sourceDesignName
+          ? { source: 'designer', sourceDesignName: input.sourceDesignName }
+          : {}),
       };
 
       if (!isInternal && input.posterUrl) {

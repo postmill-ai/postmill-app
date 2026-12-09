@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { ValidationPipe } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { BulkCreatePostsDto } from './bulk.create.posts.dto';
@@ -91,6 +92,65 @@ describe('CreatePostDto (tasks 4.1d/4.1e)', () => {
     });
     const errors = await validate(dto);
     expect(errFor(errors, 'posts')?.constraints).toHaveProperty('arrayMaxSize');
+  });
+});
+
+describe('CreatePostDto draft nullability', () => {
+  const value = [{ content: 'Draft text', image: [] }];
+  const body = (type: string, extra: any = {}) => ({
+    type,
+    shortLink: false,
+    tags: [],
+    posts: [{ value }],
+    ...extra,
+  });
+
+  it('accepts a draft without a date or integration', async () => {
+    const dto = plainToInstance(CreatePostDto, body('draft'));
+    expect(await validate(dto)).toHaveLength(0);
+  });
+
+  it.each(['schedule', 'now', 'update'])(
+    'still requires date and integration for %s',
+    async (type) => {
+      const dto = plainToInstance(CreatePostDto, body(type));
+      const errors = await validate(dto);
+      expect(errFor(errors, 'date')).toBeDefined();
+      expect(errFor(errors, 'posts')?.constraints).toHaveProperty(
+        'integrationRequiredUnlessDraft'
+      );
+    }
+  );
+
+  it('survives the global whitelist without a nested type hint', async () => {
+    const pipe = new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    await expect(
+      pipe.transform(body('draft'), {
+        type: 'body',
+        metatype: CreatePostDto,
+      })
+    ).resolves.toMatchObject({ type: 'draft' });
+  });
+
+  it('validates a supplied draft date', async () => {
+    const dto = plainToInstance(
+      CreatePostDto,
+      body('draft', { date: 'not-a-date' })
+    );
+    expect(errFor(await validate(dto), 'date')?.constraints).toHaveProperty(
+      'isDateString'
+    );
+  });
+
+  it('keeps the draft posts array non-empty', async () => {
+    const dto = plainToInstance(CreatePostDto, { ...body('draft'), posts: [] });
+    expect(errFor(await validate(dto), 'posts')?.constraints).toHaveProperty(
+      'arrayMinSize'
+    );
   });
 });
 
