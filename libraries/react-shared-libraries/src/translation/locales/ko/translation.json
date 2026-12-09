@@ -5351,6 +5351,7 @@
   "templates_panel_custom_category": "사용자 지정",
   "templates_panel_ig_post_category": "IG 게시물",
   "templates_panel_preview_template": "{{name}} 미리보기",
+  "templates_panel_more_actions": "{{name}}에 대한 추가 작업",
   "templates_panel_more_formats": "추가 형식",
   "templates_panel_preview_formats": "미리보기 형식",
   "templates_panel_preview_load_failed": "이 템플릿을 불러올 수 없습니다.",

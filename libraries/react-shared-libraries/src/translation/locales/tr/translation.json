@@ -5351,6 +5351,7 @@
   "templates_panel_custom_category": "Özel",
   "templates_panel_ig_post_category": "IG gönderisi",
   "templates_panel_preview_template": "{{name}} önizlemesi",
+  "templates_panel_more_actions": "{{name}} için diğer işlemler",
   "templates_panel_more_formats": "Diğer biçimler",
   "templates_panel_preview_formats": "Önizleme biçimleri",
   "templates_panel_preview_load_failed": "Bu şablon yüklenemedi.",

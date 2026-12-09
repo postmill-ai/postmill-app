@@ -151,6 +151,31 @@ export const CloseIcon: FC<IconProps> = ({
   </svg>
 );
 
+export const EyeIcon: FC<IconProps> = ({
+  size = 20,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <path
+      d="M2.5 12C4.8 7.7 8.2 5.5 12 5.5C15.8 5.5 19.2 7.7 21.5 12C19.2 16.3 15.8 18.5 12 18.5C8.2 18.5 4.8 16.3 2.5 12Z"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.5" />
+  </svg>
+);
+
 // Small Close Icon (10x11 variant)
 export const CloseIconSmall: FC<IconProps> = ({
   size = 10,

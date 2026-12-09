@@ -5415,6 +5415,7 @@
   "templates_panel_custom_category": "Niestandardowy",
   "templates_panel_ig_post_category": "Post IG",
   "templates_panel_preview_template": "Podgląd {{name}}",
+  "templates_panel_more_actions": "Więcej działań dla {{name}}",
   "templates_panel_more_formats": "Więcej formatów",
   "templates_panel_preview_formats": "Formaty podglądu",
   "templates_panel_preview_load_failed": "Nie udało się wczytać tego szablonu.",

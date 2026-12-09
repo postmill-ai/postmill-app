@@ -5352,6 +5352,7 @@
   "templates_panel_custom_category": "Custom",
   "templates_panel_ig_post_category": "IG Post",
   "templates_panel_preview_template": "Preview {{name}}",
+  "templates_panel_more_actions": "More actions for {{name}}",
   "templates_panel_more_formats": "More formats",
   "templates_panel_preview_formats": "Preview formats",
   "templates_panel_preview_load_failed": "Could not load this template.",

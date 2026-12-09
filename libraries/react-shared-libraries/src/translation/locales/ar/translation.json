@@ -5455,6 +5455,7 @@
   "templates_panel_custom_category": "مخصص",
   "templates_panel_ig_post_category": "منشور إنستغرام",
   "templates_panel_preview_template": "معاينة {{name}}",
+  "templates_panel_more_actions": "إجراءات إضافية لـ {{name}}",
   "templates_panel_more_formats": "المزيد من التنسيقات",
   "templates_panel_preview_formats": "تنسيقات المعاينة",
   "templates_panel_preview_load_failed": "تعذّر تحميل هذا القالب.",

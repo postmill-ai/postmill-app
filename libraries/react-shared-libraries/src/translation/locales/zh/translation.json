@@ -5351,6 +5351,7 @@
   "templates_panel_custom_category": "自定义",
   "templates_panel_ig_post_category": "IG 帖子",
   "templates_panel_preview_template": "预览{{name}}",
+  "templates_panel_more_actions": "{{name}} 的更多操作",
   "templates_panel_more_formats": "更多格式",
   "templates_panel_preview_formats": "预览格式",
   "templates_panel_preview_load_failed": "无法加载此模板。",
