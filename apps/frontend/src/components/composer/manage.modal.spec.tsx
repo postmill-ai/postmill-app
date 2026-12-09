@@ -49,9 +49,19 @@ const res = (ok: boolean, status: number, body: any) => ({
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback || _key,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', async () => {
+  const { default: i18next } = await import(
+    '@postmill-ai/react/translation/i18next'
+  );
+  return {
+    useT: () =>
+      (
+        key: string,
+        fallback?: string,
+        params?: Record<string, string | number>
+      ) => i18next.t(key, { defaultValue: fallback, ...params }),
+  };
+});
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => (...args: any[]) => h.fetchImpl(...args),
@@ -309,6 +319,37 @@ describe('ManageModal', () => {
   const postCalls = () =>
     (h.fetchImpl as any).mock.calls.filter((c: any[]) => c[0] === '/posts')
       .length;
+
+  it('shows a literal apostrophe in an account name on the too-long toast', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            ...VALID_OK[0],
+            name: "Rick's page",
+            tooLong: true,
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        "Rick's page (x-provider) post is too long, please fix it",
+        'warning'
+      )
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('&#39;'),
+      'warning'
+    );
+  });
 
   // P0 — POST /posts 400s: every post's settings must carry the `__type`
   // discriminator (the provider identifier) so the server can route settings
