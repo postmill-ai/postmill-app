@@ -79,7 +79,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `autopost-process` | `autopost/process` | `cancelOn: [{ event: 'autopost/cancel', if: 'async.data.id == event.data.id' }]` | Process autopost, `step.sleep('wait-1h','1h')`, re-emit `autopost/process` (self-loop, **no event id** — a constant id would kill recurrence). |
 | `refresh-token` | `integration/refresh-token` | `cancelOn: [{ event: 'integration/refresh-token/cancel', ... }]` | Refresh one integration token; self-chains with `retries` counter in event data, capped at `MAX_REFRESH_RETRIES = 5`; next cycle id `` `refresh_${integrationId}_${randomUUID()}` `` (unique per cycle — a constant id lands in the dedupe store and black-holes the chain). |
 | `streak-tracker` | `streak/start` | `cancelOn: [{ event: 'streak/cancel', if: 'async.data.organizationId == event.data.organizationId' }]` | 22h sleep → streak reminder via `postActivity.notifyStreakReminder` (NotificationService, category `streak`) → 2h sleep → streak end. |
-| `post-publish-${taskQueue}` | `post/publish` with `if: event.data.taskQueue == "${taskQueue}"` | `concurrency: { limit, key: 'event.data.organizationId' }`; `cancelOn: [{ event: 'post/cancel', if: 'async.data.postId == event.data.postId' }]` | One function per unique provider task-queue (base identifier, e.g. `post-publish-instagram`). Limits derived from `providerModules` (`apps/backend/src/providers.generated`) — the most conservative `maxConcurrentJob` wins when variants share a queue. Handles sleep-until-publish, atomic `claimForPublish`, per-channel publishing, plugs, repeat-post re-emission (id `` `post_${post.id}_repeat_${currentIndex}_${post.createdAt.getTime()}` ``). |
+| `post-publish-${taskQueue}` | `post/publish` with `if: event.data.taskQueue == "${taskQueue}"` | `concurrency: { limit, key: 'event.data.organizationId' }`; `cancelOn: [{ event: 'post/cancel', if: 'async.data.postId == event.data.postId' }]` | One function per unique provider task-queue (base identifier, e.g. `post-publish-instagram`). Limits derived from `providerModules` (`apps/backend/src/providers.generated`) — the most conservative `maxConcurrentJob` wins when variants share a queue. Handles sleep-until-publish, atomic `claimForPublish`, per-channel publishing, plugs, repeat-post re-emission (id `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``). |
 
 ## 3. Patterns
 
@@ -190,8 +190,9 @@ store and black-holes every later send (reschedules silently never fire). Real p
     — body in the digest so two distinct same-minute mails (rotated reset tokens) are not collapsed.
   - Digest fan-out: `` `digest:daily:${userId}:${organizationId}:${today}` ``.
   - Per-integration analytics: `` `analytics:channel:${organizationId}:${integration.id}:${today}` ``.
-  - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${post.createdAt.getTime()}` ``
-    (creation timestamp, not `startTime`, so the id is stable across retries/memoization).
+  - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``.
+    The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across
+    retries of that occurrence while preventing different occurrences from deduping each other.
 - **Step ids** (`step.run('<id>', ...)`) must be unique within a function and stable across
   code versions — changing a step id re-runs that step on in-flight resumes.
 
