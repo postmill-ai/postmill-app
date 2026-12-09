@@ -163,4 +163,189 @@ describe('TextFormatPanel auto-fit controls', () => {
     expect(element(store).autoFitMinFontSize).toBe(16);
     expect((minimum as HTMLInputElement).value).toBe('16');
   });
+
+  it('retains a highlighted run when an Inspector select takes focus', async () => {
+    const { store } = await renderPanel();
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    editor.textContent = 'Summer sale this weekend only at our downtown store';
+    document.body.appendChild(editor);
+    editor.focus();
+    expect(document.activeElement).toBe(editor);
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 0);
+    range.setEnd(editor.firstChild!, 6);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    const weight = screen.getByRole('combobox', { name: 'Weight' });
+    weight.focus();
+    selection.removeAllRanges();
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+    fireEvent.change(weight, { target: { value: '700' } });
+
+    expect(element(store).fontWeight).toBeUndefined();
+    expect(element(store).richText).toEqual([
+      { text: 'Summer', fontWeight: 700 },
+      { text: ' sale this weekend only at our downtown store' },
+    ]);
+
+    editor.focus();
+    range.setStart(editor.firstChild!, 2);
+    range.collapse(true);
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+    weight.focus();
+    fireEvent.change(weight, { target: { value: '500' } });
+    expect(element(store).fontWeight).toBe(500);
+    expect(element(store).richText?.every((run) => run.fontWeight === 500)).toBe(true);
+    editor.remove();
+  });
+
+  it('styles the intended slice when the selection crosses a line break', async () => {
+    const { store } = await renderPanel({
+      text: 'ab\ncd',
+      richText: [{ text: 'ab\ncd' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // What runsToHtml emits for the run text 'ab\ncd'.
+    editor.innerHTML = 'ab<br>cd';
+    document.body.appendChild(editor);
+    editor.focus();
+    const cd = editor.childNodes[2] as Text;
+    const range = document.createRange();
+    range.setStart(cd, 0);
+    range.setEnd(cd, 2);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // 'cd' is offsets [3, 5) in run text: 'ab' plus the '\n' the <br> stands
+    // for. Measuring with Range.toString() skipped the break and styled '\nc'.
+    expect(element(store).richText).toEqual([
+      { text: 'ab\n' },
+      { text: 'cd', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
+
+  it('counts the newline a div block adds when Chrome splits lines', async () => {
+    const { store } = await renderPanel({
+      text: 'ab\ncd\nef',
+      richText: [{ text: 'ab\ncd\nef' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // What Enter inside the contenteditable produces in Chrome: a div starts
+    // the rest of the line, and the commit serializer puts the block's '\n'
+    // before its content.
+    editor.innerHTML = 'ab<div>cd</div><div>ef</div>';
+    document.body.appendChild(editor);
+    editor.focus();
+    const ef = editor.querySelectorAll('div')[1].firstChild as Text;
+    const range = document.createRange();
+    range.setStart(ef, 0);
+    range.setEnd(ef, 2);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // 'ef' starts at offset 6 of the serialized 'ab\ncd\nef'. Ignoring the
+    // blocks' newlines measured [4, 6) and styled 'd\n' instead.
+    expect(element(store).richText).toEqual([
+      { text: 'ab\ncd\n' },
+      { text: 'ef', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
+
+  it('styles the intended slice when typing has not been committed yet', async () => {
+    const { store } = await renderPanel({
+      text: 'abcd',
+      richText: [{ text: 'abcd' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // The user typed 'X' after 'ab' during the edit; the store still reads
+    // 'abcd' because typing only commits on blur.
+    editor.textContent = 'abXcd';
+    document.body.appendChild(editor);
+    editor.focus();
+    const textNode = editor.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(textNode, 3);
+    range.setEnd(textNode, 5);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // DOM offsets [3, 5) select 'cd'; applied to the store runs 'abcd' raw
+    // they clamped to [3, 4) and styled only 'd'.
+    expect(element(store).richText).toEqual([
+      { text: 'ab' },
+      { text: 'cd', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
+
+  it('maps a selection on a typed div line back to uncommitted run text', async () => {
+    const { store } = await renderPanel({
+      text: 'abcd',
+      richText: [{ text: 'abcd' }],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    // Chrome split the line on Enter; the serializer puts the block's '\n'
+    // before 'cd', so the editor reads 'ab\ncd' while the store is 'abcd'.
+    editor.innerHTML = 'ab<div>cd</div>';
+    document.body.appendChild(editor);
+    editor.focus();
+    const cd = editor.querySelector('div')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(cd, 0);
+    range.setEnd(cd, 2);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    // 'cd' is [3, 5) in the serialized editor text and [2, 4) in the store.
+    expect(element(store).richText).toEqual([
+      { text: 'ab' },
+      { text: 'cd', fontWeight: 700 },
+    ]);
+    editor.remove();
+  });
 });

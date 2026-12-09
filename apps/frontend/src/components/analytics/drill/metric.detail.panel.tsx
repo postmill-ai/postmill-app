@@ -1,7 +1,7 @@
 'use client';
 
 import { FC } from 'react';
-import { MetricDetailResponse } from '../utils';
+import { MetricDetailResponse, MetricMover } from '../utils';
 import { AreaChart } from '../charts/area.chart';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
@@ -18,13 +18,33 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
   const t = useT();
   if (!data) return null;
 
-  const isPositive = data.percentageChange >= 0;
+  const isPositive = (data.percentageChange ?? 0) >= 0;
 
   const displayTotal = (() => {
     if (data.format === 'percent') return data.total.toFixed(1) + '%';
     if (data.format === 'currency') return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(data.total);
     return new Intl.NumberFormat().format(Math.round(data.total));
   })();
+
+  const renderMovers = (movers: MetricMover[], direction: 'up' | 'down') => (
+    <div>
+      <h4 className={`text-[13px] font-medium mb-[6px] ${direction === 'up' ? 'text-(--positive,#32d583)' : 'text-(--negative,#f97066)'}`}>
+        {direction === 'up'
+          ? t('biggest_movers_up', 'Biggest Movers ↑')
+          : t('biggest_movers_down', 'Biggest Movers ↓')}
+      </h4>
+      {movers.slice(0, 3).map((m) => (
+        <div key={m.integrationId} className="text-[12px] py-[4px] flex justify-between">
+          <span className="truncate">{m.name}</span>
+          <span className="tabular-nums font-medium">
+            {m.percentageChange === null
+              ? '—'
+              : `${direction === 'up' ? '+' : ''}${m.percentageChange.toFixed(1)}%`}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 
   return (
     <Drawer open={open} onClose={onClose} ariaLabel={data.label}>
@@ -47,7 +67,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
         <div className="p-[20px] space-y-[20px]">
           <div className="flex items-baseline gap-[12px]">
             <div className="text-[40px] font-semibold leading-tight tabular-nums">{displayTotal}</div>
-            {data.percentageChange !== 0 && (
+            {data.percentageChange != null && data.percentageChange !== 0 && (
               <div className={`flex items-center gap-[4px] text-[14px] font-medium ${isPositive ? 'text-(--positive,#32d583)' : 'text-(--negative,#f97066)'}`}>
                 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" className={isPositive ? '' : 'rotate-180'}>
                   <path d="M6 2.5L10 7.5H2L6 2.5Z" fill="currentColor" />
@@ -84,38 +104,25 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
             <div>
               <h4 className="text-[13px] font-medium text-newTableText mb-[8px]">{t('top_posts', 'Top Posts')}</h4>
               <div className="space-y-[6px]">
-                {data.topPosts.slice(0, 5).map((post) => (
-                  <div key={post.postId} className="px-[12px] py-[8px] bg-newTableHeader rounded-[8px]">
-                    <div className="text-[13px] truncate">{post.content}</div>
-                    <div className="text-[11px] text-newTableText mt-[4px]">
-                      {post.integration.name} · {new Intl.NumberFormat().format(Math.round(post.metrics[data.metric] || 0))}
+                {data.topPosts.slice(0, 5).map((post) => {
+                  const channel = data.byChannel.find((ch) => ch.integrationId === post.integrationId);
+                  return (
+                    <div key={post.postId} className="px-[12px] py-[8px] bg-newTableHeader rounded-[8px]">
+                      <div className="text-[13px] truncate">{post.content}</div>
+                      <div className="text-[11px] text-newTableText mt-[4px]">
+                        {channel?.name || post.integrationId} · {new Intl.NumberFormat().format(Math.round(post.value))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {data.movers.up.length > 0 && data.movers.down.length > 0 && (
+          {(data.movers.up.length > 0 || data.movers.down.length > 0) && (
             <div className="grid grid-cols-2 gap-[12px]">
-              <div>
-                <h4 className="text-[13px] font-medium text-(--positive,#32d583) mb-[6px]">{t('biggest_movers_up', 'Biggest Movers ↑')}</h4>
-                {data.movers.up.slice(0, 3).map((m) => (
-                  <div key={m.integrationId} className="text-[12px] py-[4px] flex justify-between">
-                    <span className="truncate">{m.name}</span>
-                    <span className="tabular-nums font-medium">+{m.change.toFixed(1)}%</span>
-                  </div>
-                ))}
-              </div>
-              <div>
-                <h4 className="text-[13px] font-medium text-(--negative,#f97066) mb-[6px]">{t('biggest_movers_down', 'Biggest Movers ↓')}</h4>
-                {data.movers.down.slice(0, 3).map((m) => (
-                  <div key={m.integrationId} className="text-[12px] py-[4px] flex justify-between">
-                    <span className="truncate">{m.name}</span>
-                    <span className="tabular-nums font-medium">{m.change.toFixed(1)}%</span>
-                  </div>
-                ))}
-              </div>
+              {data.movers.up.length > 0 && renderMovers(data.movers.up, 'up')}
+              {data.movers.down.length > 0 && renderMovers(data.movers.down, 'down')}
             </div>
           )}
         </div>

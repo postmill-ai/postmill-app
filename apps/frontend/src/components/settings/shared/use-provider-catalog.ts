@@ -43,6 +43,10 @@ export interface ProviderCatalogEntry {
   keysUrl?: string | null;
   /** Manifest flag: the provider offers a usable free tier (badge in the UI). */
   freeTier?: boolean;
+  /** Human-written provider billing guidance, without structured pricing. */
+  costNote?: string | null;
+  /** Short provider-specific setup instructions. */
+  setupSteps?: string[] | null;
   /** Localized one-line provider description (keyed by language code, `en` required). */
   description?: Partial<Record<string, string>>;
 }
