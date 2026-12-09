@@ -5721,5 +5721,13 @@
   "summarize": "📋 Résumer",
   "summarize_failed": "Échec du résumé. Veuillez réessayer.",
   "upgrade_now": "Mettre à niveau maintenant",
-  "write_a_reply": "Écrire une réponse..."
+  "write_a_reply": "Écrire une réponse...",
+  "designer_preflight_safe_zone": "Le texte chevauche {{zone}} sur {{target}}",
+  "designer_preflight_low_contrast": "Contraste faible ({{ratio}}:1) sur {{target}}",
+  "designer_preflight_missing_media": "La source du média est manquante sur {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Le contraste doit être vérifié visuellement sur une image sur {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Le contraste doit être vérifié visuellement sur un dégradé sur {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Le contraste doit être vérifié visuellement pour le texte enrichi sur {{target}}",
+  "designer_preflight_unassessed_text_measurement": "L'ajustement du texte n'a pas pu être mesuré sur {{target}}",
+  "designer_preflight_unassessed_geometry": "La géométrie de la zone de sécurité n'a pas pu être évaluée sur {{target}}"
 }

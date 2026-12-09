@@ -5776,5 +5776,13 @@
   "summarize": "📋 تلخيص",
   "summarize_failed": "فشل التلخيص. أعد المحاولة.",
   "upgrade_now": "ترقية الآن",
-  "write_a_reply": "اكتب ردًا..."
+  "write_a_reply": "اكتب ردًا...",
+  "designer_preflight_safe_zone": "يتداخل النص مع {{zone}} على {{target}}",
+  "designer_preflight_low_contrast": "تباين منخفض ({{ratio}}:1) على {{target}}",
+  "designer_preflight_missing_media": "مصدر الوسائط مفقود على {{target}}",
+  "designer_preflight_unassessed_contrast_image": "يحتاج التباين إلى مراجعة بصرية فوق صورة على {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "يحتاج التباين إلى مراجعة بصرية فوق تدرج على {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "يحتاج التباين إلى مراجعة بصرية للنص الغني على {{target}}",
+  "designer_preflight_unassessed_text_measurement": "تعذر قياس ملاءمة النص على {{target}}",
+  "designer_preflight_unassessed_geometry": "تعذر تقييم هندسة المنطقة الآمنة على {{target}}"
 }

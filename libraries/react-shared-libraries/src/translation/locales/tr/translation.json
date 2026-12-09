@@ -5720,5 +5720,13 @@
   "summarize": "📋 Özetle",
   "summarize_failed": "Özetleme başarısız oldu. Lütfen tekrar deneyin.",
   "upgrade_now": "Şimdi yükselt",
-  "write_a_reply": "Bir yanıt yaz..."
+  "write_a_reply": "Bir yanıt yaz...",
+  "designer_preflight_safe_zone": "Metin {{target}} üzerinde {{zone}} ile çakışıyor",
+  "designer_preflight_low_contrast": "{{target}} üzerinde düşük kontrast ({{ratio}}:1)",
+  "designer_preflight_missing_media": "{{target}} üzerinde medya kaynağı eksik",
+  "designer_preflight_unassessed_contrast_image": "{{target}} üzerinde bir görseldeki kontrast görsel olarak incelenmeli",
+  "designer_preflight_unassessed_contrast_gradient": "{{target}} üzerinde bir gradyandaki kontrast görsel olarak incelenmeli",
+  "designer_preflight_unassessed_contrast_rich_text": "{{target}} üzerinde zengin metin için kontrast görsel olarak incelenmeli",
+  "designer_preflight_unassessed_text_measurement": "{{target}} üzerinde metin sığdırma ölçülemedi",
+  "designer_preflight_unassessed_geometry": "{{target}} üzerinde güvenli alan geometrisi değerlendirilemedi"
 }

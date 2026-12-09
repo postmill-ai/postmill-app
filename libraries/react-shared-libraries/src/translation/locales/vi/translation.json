@@ -5720,5 +5720,13 @@
   "summarize": "📋 Tóm tắt",
   "summarize_failed": "Tóm tắt thất bại. Vui lòng thử lại.",
   "upgrade_now": "Nâng cấp ngay",
-  "write_a_reply": "Viết phản hồi..."
+  "write_a_reply": "Viết phản hồi...",
+  "designer_preflight_safe_zone": "Văn bản chồng lấn với {{zone}} trên {{target}}",
+  "designer_preflight_low_contrast": "Độ tương phản thấp ({{ratio}}:1) trên {{target}}",
+  "designer_preflight_missing_media": "Thiếu nguồn phương tiện trên {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Độ tương phản cần được xem xét trực quan trên hình ảnh trên {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Độ tương phản cần được xem xét trực quan trên gradient trên {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Độ tương phản cần được xem xét trực quan cho văn bản định dạng trên {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Không thể đo độ vừa vặn của văn bản trên {{target}}",
+  "designer_preflight_unassessed_geometry": "Không thể đánh giá hình học vùng an toàn trên {{target}}"
 }

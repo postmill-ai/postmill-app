@@ -5748,5 +5748,13 @@
   "summarize": "📋 Суммировать",
   "summarize_failed": "Не удалось суммировать. Попробуйте ещё раз.",
   "upgrade_now": "Обновить сейчас",
-  "write_a_reply": "Написать ответ..."
+  "write_a_reply": "Написать ответ...",
+  "designer_preflight_safe_zone": "Текст перекрывает {{zone}} на {{target}}",
+  "designer_preflight_low_contrast": "Низкий контраст ({{ratio}}:1) на {{target}}",
+  "designer_preflight_missing_media": "Источник медиа отсутствует на {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Контраст требует визуальной проверки на изображении на {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Контраст требует визуальной проверки на градиенте на {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Контраст требует визуальной проверки для форматированного текста на {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Не удалось измерить подгонку текста на {{target}}",
+  "designer_preflight_unassessed_geometry": "Не удалось оценить геометрию безопасной зоны на {{target}}"
 }

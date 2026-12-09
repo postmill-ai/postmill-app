@@ -5789,5 +5789,13 @@
   "summarize": "📋 Podsumuj",
   "summarize_failed": "Podsumowanie nie powiodło się. Spróbuj ponownie.",
   "upgrade_now": "Zaktualizuj teraz",
-  "write_a_reply": "Napisz odpowiedź..."
+  "write_a_reply": "Napisz odpowiedź...",
+  "designer_preflight_safe_zone": "Tekst nakłada się na {{zone}} w {{target}}",
+  "designer_preflight_low_contrast": "Niski kontrast ({{ratio}}:1) w {{target}}",
+  "designer_preflight_missing_media": "Brak źródła multimediów w {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Kontrast wymaga sprawdzenia wizualnego na obrazie w {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Kontrast wymaga sprawdzenia wizualnego na gradiencie w {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Kontrast wymaga sprawdzenia wizualnego dla tekstu sformatowanego w {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Nie udało się zmierzyć dopasowania tekstu w {{target}}",
+  "designer_preflight_unassessed_geometry": "Nie udało się ocenić geometrii strefy bezpiecznej w {{target}}"
 }

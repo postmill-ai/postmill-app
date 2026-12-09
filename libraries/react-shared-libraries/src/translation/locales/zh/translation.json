@@ -5720,5 +5720,13 @@
   "summarize": "📋 总结",
   "summarize_failed": "总结失败，请重试。",
   "upgrade_now": "立即升级",
-  "write_a_reply": "写一条回复..."
+  "write_a_reply": "写一条回复...",
+  "designer_preflight_safe_zone": "{{target}} 上的文字与{{zone}}重叠",
+  "designer_preflight_low_contrast": "{{target}} 上的对比度过低（{{ratio}}:1）",
+  "designer_preflight_missing_media": "{{target}} 上的媒体源缺失",
+  "designer_preflight_unassessed_contrast_image": "{{target}} 上图像中的对比度需要目视检查",
+  "designer_preflight_unassessed_contrast_gradient": "{{target}} 上渐变中的对比度需要目视检查",
+  "designer_preflight_unassessed_contrast_rich_text": "{{target}} 上富文本的对比度需要目视检查",
+  "designer_preflight_unassessed_text_measurement": "无法测量{{target}} 上的文字适配",
+  "designer_preflight_unassessed_geometry": "无法评估{{target}} 上的安全区域几何形状"
 }

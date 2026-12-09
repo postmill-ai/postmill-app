@@ -5720,5 +5720,13 @@
   "summarize": "📋 요약",
   "summarize_failed": "요약에 실패했습니다. 다시 시도하세요.",
   "upgrade_now": "지금 업그레이드",
-  "write_a_reply": "답글을 작성하세요..."
+  "write_a_reply": "답글을 작성하세요...",
+  "designer_preflight_safe_zone": "{{target}}의 {{zone}}과(와) 텍스트가 겹칩니다",
+  "designer_preflight_low_contrast": "{{target}}의 대비가 낮음({{ratio}}:1)",
+  "designer_preflight_missing_media": "{{target}}의 미디어 소스가 없습니다",
+  "designer_preflight_unassessed_contrast_image": "{{target}}의 이미지 위 대비를 시각적으로 검토해야 합니다",
+  "designer_preflight_unassessed_contrast_gradient": "{{target}}의 그라데이션 위 대비를 시각적으로 검토해야 합니다",
+  "designer_preflight_unassessed_contrast_rich_text": "{{target}}의 리치 텍스트 대비를 시각적으로 검토해야 합니다",
+  "designer_preflight_unassessed_text_measurement": "{{target}}의 텍스트 맞춤을 측정할 수 없습니다",
+  "designer_preflight_unassessed_geometry": "{{target}}의 안전 영역 형상을 평가할 수 없습니다"
 }

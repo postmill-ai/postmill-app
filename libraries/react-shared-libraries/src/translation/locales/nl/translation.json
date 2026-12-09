@@ -5719,5 +5719,13 @@
   "summarize": "📋 Samenvatten",
   "summarize_failed": "Samenvatten mislukt. Probeer het opnieuw.",
   "upgrade_now": "Nu upgraden",
-  "write_a_reply": "Schrijf een reactie..."
+  "write_a_reply": "Schrijf een reactie...",
+  "designer_preflight_safe_zone": "Tekst overlapt {{zone}} op {{target}}",
+  "designer_preflight_low_contrast": "Laag contrast ({{ratio}}:1) op {{target}}",
+  "designer_preflight_missing_media": "Mediabron ontbreekt op {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Contrast moet visueel worden gecontroleerd op een afbeelding op {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Contrast moet visueel worden gecontroleerd op een verloop op {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Contrast moet visueel worden gecontroleerd voor rich text op {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Tekstpassing kon niet worden gemeten op {{target}}",
+  "designer_preflight_unassessed_geometry": "Geometrie van de veilige zone kon niet worden beoordeeld op {{target}}"
 }

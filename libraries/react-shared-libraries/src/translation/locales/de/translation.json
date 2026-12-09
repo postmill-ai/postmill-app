@@ -5720,5 +5720,13 @@
   "summarize": "📋 Zusammenfassen",
   "summarize_failed": "Zusammenfassung fehlgeschlagen. Bitte erneut versuchen.",
   "upgrade_now": "Jetzt upgraden",
-  "write_a_reply": "Eine Antwort schreiben..."
+  "write_a_reply": "Eine Antwort schreiben...",
+  "designer_preflight_safe_zone": "Text überlappt {{zone}} auf {{target}}",
+  "designer_preflight_low_contrast": "Geringer Kontrast ({{ratio}}:1) auf {{target}}",
+  "designer_preflight_missing_media": "Medienquelle fehlt auf {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Kontrast muss über einem Bild auf {{target}} visuell geprüft werden",
+  "designer_preflight_unassessed_contrast_gradient": "Kontrast muss über einem Verlauf auf {{target}} visuell geprüft werden",
+  "designer_preflight_unassessed_contrast_rich_text": "Kontrast muss für Rich Text auf {{target}} visuell geprüft werden",
+  "designer_preflight_unassessed_text_measurement": "Textanpassung konnte auf {{target}} nicht gemessen werden",
+  "designer_preflight_unassessed_geometry": "Sicherheitsbereich-Geometrie konnte auf {{target}} nicht bewertet werden"
 }

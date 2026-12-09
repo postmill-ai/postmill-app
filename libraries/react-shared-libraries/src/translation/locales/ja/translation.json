@@ -5720,5 +5720,13 @@
   "summarize": "📋 要約",
   "summarize_failed": "要約に失敗しました。もう一度お試しください。",
   "upgrade_now": "今すぐアップグレード",
-  "write_a_reply": "返信を書く..."
+  "write_a_reply": "返信を書く...",
+  "designer_preflight_safe_zone": "テキストが{{target}}の{{zone}}と重なっています",
+  "designer_preflight_low_contrast": "{{target}}のコントラストが低すぎます（{{ratio}}:1）",
+  "designer_preflight_missing_media": "{{target}}のメディアソースが見つかりません",
+  "designer_preflight_unassessed_contrast_image": "{{target}}の画像上のコントラストは目視で確認してください",
+  "designer_preflight_unassessed_contrast_gradient": "{{target}}のグラデーション上のコントラストは目視で確認してください",
+  "designer_preflight_unassessed_contrast_rich_text": "{{target}}のリッチテキストのコントラストは目視で確認してください",
+  "designer_preflight_unassessed_text_measurement": "{{target}}のテキストの収まりを測定できませんでした",
+  "designer_preflight_unassessed_geometry": "{{target}}のセーフゾーンの形状を評価できませんでした"
 }

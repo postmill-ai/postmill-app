@@ -5719,5 +5719,13 @@
   "summarize": "📋 Ringkas",
   "summarize_failed": "Ringkasan gagal. Silakan coba lagi.",
   "upgrade_now": "Tingkatkan sekarang",
-  "write_a_reply": "Tulis balasan..."
+  "write_a_reply": "Tulis balasan...",
+  "designer_preflight_safe_zone": "Teks tumpang tindih dengan {{zone}} pada {{target}}",
+  "designer_preflight_low_contrast": "Kontras rendah ({{ratio}}:1) pada {{target}}",
+  "designer_preflight_missing_media": "Sumber media tidak ditemukan pada {{target}}",
+  "designer_preflight_unassessed_contrast_image": "Kontras perlu ditinjau secara visual di atas gambar pada {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "Kontras perlu ditinjau secara visual di atas gradien pada {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "Kontras perlu ditinjau secara visual untuk teks kaya pada {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Kesesuaian teks tidak dapat diukur pada {{target}}",
+  "designer_preflight_unassessed_geometry": "Geometri zona aman tidak dapat dinilai pada {{target}}"
 }

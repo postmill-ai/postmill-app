@@ -5721,5 +5721,13 @@
   "summarize": "📋 Resumir",
   "summarize_failed": "Falha ao resumir. Tente novamente.",
   "upgrade_now": "Fazer upgrade agora",
-  "write_a_reply": "Escreva uma resposta..."
+  "write_a_reply": "Escreva uma resposta...",
+  "designer_preflight_safe_zone": "O texto se sobrepõe a {{zone}} em {{target}}",
+  "designer_preflight_low_contrast": "Contraste baixo ({{ratio}}:1) em {{target}}",
+  "designer_preflight_missing_media": "A origem da mídia está ausente em {{target}}",
+  "designer_preflight_unassessed_contrast_image": "O contraste precisa de revisão visual sobre uma imagem em {{target}}",
+  "designer_preflight_unassessed_contrast_gradient": "O contraste precisa de revisão visual sobre um gradiente em {{target}}",
+  "designer_preflight_unassessed_contrast_rich_text": "O contraste precisa de revisão visual para texto rico em {{target}}",
+  "designer_preflight_unassessed_text_measurement": "Não foi possível medir o ajuste do texto em {{target}}",
+  "designer_preflight_unassessed_geometry": "Não foi possível avaliar a geometria da zona segura em {{target}}"
 }
