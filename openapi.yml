@@ -10389,7 +10389,12 @@ paths:
   /public/v1/analytics/recommendations:
     get:
       operationId: PublicAnalyticsV1Controller_getRecommendations
-      parameters: []
+      parameters:
+        - name: tz
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
