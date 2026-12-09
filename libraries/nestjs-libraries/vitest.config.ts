@@ -14,6 +14,7 @@ export default defineConfig({
       { find: '@postmill-ai/provider-kernel', replacement: path.resolve(__dirname, '../providers/kernel/src') },
       { find: /^@postmill-ai\/provider-([^/]+)\/(.*)$/, replacement: path.resolve(__dirname, '../providers/$1/src/$2') },
       { find: /^@postmill-ai\/provider-([^/]+)$/, replacement: path.resolve(__dirname, '../providers/$1/src') },
+      { find: '@postmill-ai/react', replacement: path.resolve(__dirname, '../react-shared-libraries/src') },
       { find: '@postmill-ai/react-shared-libraries', replacement: path.resolve(__dirname, '../react-shared-libraries/src') },
       { find: /^@postmill-ai\/react-shared-libraries\/(.*)$/, replacement: path.resolve(__dirname, '../react-shared-libraries/src/$1') },
     ],
