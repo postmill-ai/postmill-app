@@ -1,13 +1,15 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useState } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useRouter } from 'next/navigation';
 import { useMediaJobs, MediaJob } from '../hooks/useMediaJobs';
 import { MEDIA_QUEUE_HREF } from '../destinations';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -43,10 +45,66 @@ const statusLabel = (t: TranslateFn, status: string) => {
   }
 };
 
-const isImageOrVideo = (url: string | null) => {
-  if (!url) return false;
+type ArtifactKind = 'image' | 'video';
+
+const artifactKind = (job: MediaJob): ArtifactKind | null => {
+  if (job.fileType === 'image' || job.fileType === 'video') return job.fileType;
+  const url = job.artifactUrl;
+  if (!url) return null;
   const lower = url.toLowerCase();
-  return lower.endsWith('.mp4') || lower.startsWith('data:video') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp') || lower.startsWith('data:image');
+  if (lower.startsWith('data:video')) return 'video';
+  if (lower.startsWith('data:image')) return 'image';
+  const path = lower.split(/[?#]/)[0];
+  if (/\.(mp4|webm|mov|m4v)$/.test(path)) return 'video';
+  if (/\.(jpe?g|png|webp|gif)$/.test(path)) return 'image';
+  return null;
+};
+
+const ArtifactPlaceholder: FC<{ kind: ArtifactKind }> = ({ kind }) => {
+  const t = useT();
+  const label = kind === 'video'
+    ? t('video_artifact', 'Video artifact')
+    : t('image_artifact', 'Image artifact');
+  return (
+    <div
+      role="img"
+      aria-label={label}
+      title={label}
+      className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[6px] border border-newTableBorder bg-newBgColorInner text-newTableText"
+    >
+      {kind === 'video' ? (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="m10 9 5 3-5 3Z" fill="currentColor" stroke="none" />
+        </svg>
+      ) : (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <path d="m21 15-5-5L5 21" />
+        </svg>
+      )}
+    </div>
+  );
+};
+
+const MediaArtifactThumbnail: FC<{ job: MediaJob }> = ({ job }) => {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const kind = artifactKind(job);
+  if (!job.artifactUrl || !kind) return null;
+  if (kind === 'video' || failedSrc === job.artifactUrl) {
+    return <ArtifactPlaceholder kind={kind} />;
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={job.artifactUrl}
+      alt=""
+      role="presentation"
+      onError={() => setFailedSrc(job.artifactUrl)}
+      className="w-[40px] h-[40px] rounded-[6px] object-cover shrink-0"
+    />
+  );
 };
 
 const MediaJobRow: FC<{ job: MediaJob }> = ({ job }) => {
@@ -77,14 +135,7 @@ const MediaJobRow: FC<{ job: MediaJob }> = ({ job }) => {
           </p>
         )}
       </div>
-      {job.artifactUrl && isImageOrVideo(job.artifactUrl) && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={job.artifactUrl}
-          alt=""
-          className="w-[40px] h-[40px] rounded-[6px] object-cover shrink-0"
-        />
-      )}
+      <MediaArtifactThumbnail job={job} />
     </button>
   );
 };
@@ -96,12 +147,15 @@ export const MediaQueueWidget: FC = () => {
   if (isLoading) return <TabSkeleton variant="list" />;
   if (!data?.jobs.length) {
     return (
-      <EmptyState
+      <OnboardingEmptyState
+        panel
+        icon={<MediaIcon />}
         title={t('no_media_jobs_title', 'No media jobs')}
         description={t(
           'no_media_jobs_description',
           'Render jobs from media studios will show here.'
         )}
+        topic="media"
       />
     );
   }

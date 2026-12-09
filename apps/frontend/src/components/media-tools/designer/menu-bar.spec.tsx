@@ -15,14 +15,16 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 const build = () => {
   const saveRun = vi.fn();
+  const backRun = vi.fn();
   const undoRun = vi.fn();
   const actions: DesignerAction[] = [
+    { id: 'back-to-designs', label: 'Back to designs', menu: 'file', run: backRun },
     { id: 'save', label: 'Save', menu: 'file', shortcut: '⌘S', run: saveRun },
     { id: 'export', label: 'Export…', menu: 'file', run: vi.fn() },
     { id: 'undo', label: 'Undo', menu: 'edit', enabled: () => false, run: undoRun },
     { id: 'safe', label: 'Safe Zones', menu: 'view', checked: () => true, run: vi.fn() },
   ];
-  return { actions, saveRun, undoRun };
+  return { actions, saveRun, backRun, undoRun };
 };
 
 describe('MenuBar', () => {
@@ -52,6 +54,15 @@ describe('MenuBar', () => {
     expect(screen.queryByText('Export…')).toBeNull();
   });
 
+  it('activates Back to designs from the File menu', () => {
+    const { actions, backRun } = build();
+    render(<MenuBar actions={actions} />);
+    fireEvent.click(screen.getByText('File'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Back to designs' }));
+    expect(backRun).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('menuitem', { name: 'Save' })).toBeNull();
+  });
+
   it('disables items whose enabled() is false', () => {
     const { actions, undoRun } = build();
     render(<MenuBar actions={actions} />);
@@ -69,6 +80,33 @@ describe('MenuBar', () => {
     const item = screen.getByText('Safe Zones').closest('button')!;
     expect(item.getAttribute('role')).toBe('menuitemcheckbox');
     expect(item.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps the mobile overflow open when the pointer crosses a top-level menu', () => {
+    const layersRun = vi.fn();
+    const actions: DesignerAction[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `insert-${index}`,
+        label: `Insert action ${index}`,
+        menu: 'insert' as const,
+        run: vi.fn(),
+      })),
+      { id: 'layers', label: 'Layers', menu: 'tools' as const, run: layersRun },
+    ];
+    render(<MenuBar actions={actions} visibleOnMobile={0} />);
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'More menus' }));
+    // The overflow sits over the inline menus, so moving the pointer to one of
+    // its items passes over a top-level trigger — the exact path that used to
+    // close the sheet before the click landed.
+    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Insert' }));
+    expect(
+      screen.getByRole('menuitem', { name: 'More menus' }).getAttribute('aria-expanded')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Layers', exact: true }));
+    expect(layersRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menuitem', { name: 'Layers', exact: true })).toBeNull();
   });
 
   it('keeps a tall submenu inside a short viewport', () => {
@@ -122,6 +160,34 @@ describe('MenuBar', () => {
       expect(Number.parseFloat(flyout.style.top) + Number.parseFloat(flyout.style.maxHeight))
         .toBeLessThanOrEqual(720);
       expect(flyout.style.visibility).toBe('visible');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+
+describe('MenuBar shortcut platform labels', () => {
+  it('renders Ctrl instead of Command on Windows/Linux', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+    const { actions } = build();
+    render(<MenuBar actions={actions} />);
+    fireEvent.click(screen.getByText('File'));
+
+    expect(screen.getByText('Ctrl + S')).toBeDefined();
+    expect(screen.queryByText('⌘S')).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('retains the Command symbol on macOS', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const { actions } = build();
+    try {
+      render(<MenuBar actions={actions} />);
+      fireEvent.click(screen.getByText('File'));
+
+      expect(await screen.findByText('⌘S')).toBeDefined();
+      expect(screen.queryByText('Ctrl + S')).toBeNull();
     } finally {
       vi.restoreAllMocks();
     }

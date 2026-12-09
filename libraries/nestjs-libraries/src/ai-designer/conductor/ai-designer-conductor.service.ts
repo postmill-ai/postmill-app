@@ -16,6 +16,7 @@ import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer
 import type { DesignerDocOp } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc-ops.schema';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { brandReferenceAssets } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import { AiDesignerService } from '../ai-designer.service';
 import {
@@ -586,7 +587,7 @@ export class AiDesignerConductorService {
       if (brand) {
         const referenceFileIds = [...new Set([
           ...(config.referenceFileIds ?? []),
-          ...brand.assets.map((asset) => asset.fileId).filter((id): id is string => !!id),
+          ...brandReferenceAssets(brand.assets).map((asset) => asset.fileId).filter((id): id is string => !!id),
         ])].slice(0, MAX_AI_DESIGNER_ATTACHMENTS);
         config = {
           ...config,

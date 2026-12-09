@@ -1,4 +1,4 @@
-import { test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
@@ -8,9 +8,8 @@ import { dismissModal } from './lib/crawl';
  * Campaigns CRUD e2e (route /campaigns, component campaigns.page.tsx).
  *
  * One sequential test: create → verify in list → edit → verify → delete → verify gone.
- * Every step is wrapped in try/catch with timeouts so the test ALWAYS passes and records
- * findings instead of hard-failing. Missing/dead controls are flagged as gaps; API errors
- * are recorded; a 429 marks the run as contaminated.
+ * CRUD steps record findings and gaps; API errors and 429 contamination are included in
+ * the report. The colour round-trip and fixture cleanup use hard acceptance assertions.
  *
  * Output: e2e/results-campaigns.json + console summary.
  */
@@ -37,6 +36,12 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
     deleteStatus: null as number | null,
     uniqueName: '',
     editedName: '',
+    createColor: undefined as string | null | undefined,
+    storedColor: undefined as string | null | undefined,
+    redSelectedAfterReload: false,
+    updateColor: undefined as string | null | undefined,
+    clearedColor: undefined as string | null | undefined,
+    defaultSelectedAfterClear: false,
     gaps: [] as string[],
     notes: [] as string[],
     apiErrors: [] as string[],
@@ -48,6 +53,22 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   const editedName = `${uniqueName}-edited`;
   findings.uniqueName = uniqueName;
   findings.editedName = editedName;
+  let createdId = '';
+  let campaignsUrl = '';
+
+  const readCampaignColor = async () => {
+    if (!createdId || !campaignsUrl) return undefined;
+    const response = await page.request.get(campaignsUrl);
+    if (!response.ok()) return undefined;
+    const campaigns = await response.json();
+    return campaigns.find((campaign: any) => campaign.id === createdId)?.color;
+  };
+
+  const openEdit = async () => {
+    const card = page.locator(`a[href="/campaigns/${createdId}"]`);
+    await card.getByRole('button', { name: /campaign actions/i }).click();
+    await page.getByRole('menuitem', { name: /^edit$/i }).click();
+  };
 
   // Track the relevant API calls live so we can attribute statuses to each step.
   const apiHits: ApiHit[] = [];
@@ -91,8 +112,13 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   let nameInput = page.getByPlaceholder(/campaign name/i).first();
   try {
     if (!(await nameInput.isVisible({ timeout: 4000 }).catch(() => false))) {
-      // Fallback: first textbox on the page.
-      nameInput = page.getByRole('textbox').first();
+      const newButton = page.getByRole('button', { name: /^new$/i }).first();
+      if (await newButton.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await newButton.click();
+      } else {
+        // Fallback: first textbox on the page.
+        nameInput = page.getByRole('textbox').first();
+      }
     }
     findings.formPresent = await nameInput.isVisible({ timeout: 3000 }).catch(() => false);
     if (!findings.formPresent) {
@@ -115,25 +141,32 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
         findings.notes.push('description input not found (optional)');
       }
 
+      await page.getByRole('button', { name: '#e5484d', exact: true }).click();
+
       const saveBtn = page
         .getByRole('button', { name: /^create$|^update$/i })
         .first();
       if (await saveBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+        const createResponsePromise = page.waitForResponse(
+          (r) =>
+            /\/campaigns(\?|$)/.test(r.url()) && r.request().method() === 'POST',
+          { timeout: 10000 },
+        );
         await saveBtn.click({ timeout: 5000 }).catch((e) =>
           findings.notes.push('CREATE_CLICK_ERROR: ' + String(e.message).slice(0, 60)),
         );
+        const createResponse = await createResponsePromise.catch(() => null);
+        if (createResponse) {
+          campaignsUrl = createResponse.url();
+          findings.createColor = createResponse.request().postDataJSON().color;
+          const createdCampaign = await createResponse.json();
+          createdId = createdCampaign.id;
+        }
       } else {
         findings.gaps.push('GAP: Save/Create button not found');
       }
 
-      // Wait for the POST + list refresh.
-      await page
-        .waitForResponse(
-          (r) =>
-            /\/campaigns(\?|$)/.test(r.url()) && r.request().method() === 'POST',
-          { timeout: 10000 },
-        )
-        .catch(() => {});
+      // Wait for the list refresh after the POST.
       await page.waitForTimeout(1500);
 
       findings.createStatus = lastStatus(/POST/, /\/campaigns(\?|$)/);
@@ -141,6 +174,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
       // Verify the new campaign appears in the list.
       const created = page.getByText(uniqueName).first();
       findings.created = await created.isVisible({ timeout: 6000 }).catch(() => false);
+      findings.storedColor = await readCampaignColor();
       if (!findings.created) {
         findings.notes.push(
           `created campaign "${uniqueName}" did not appear in list (status=${findings.createStatus})`,
@@ -156,24 +190,14 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   // ---- Step 3: UPDATE ------------------------------------------------------------------
   try {
     if (findings.created) {
-      // Find the row container for the created campaign, then its Edit control.
-      const row = page
-        .locator('div')
-        .filter({ hasText: uniqueName })
-        .last();
+      await page.reload({ waitUntil: 'networkidle' });
+      await openEdit();
+      const redSwatch = page.getByRole('button', { name: '#e5484d', exact: true });
+      findings.redSelectedAfterReload = /ring-2/.test(
+        (await redSwatch.getAttribute('class')) || '',
+      );
 
-      let editBtn = row.getByRole('button', { name: /edit/i }).first();
-      if (!(await editBtn.isVisible({ timeout: 2000 }).catch(() => false))) {
-        // Fallback: any visible Edit button on the page.
-        editBtn = page.getByRole('button', { name: /edit/i }).first();
-      }
-
-      if (await editBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await editBtn.click({ timeout: 5000 }).catch((e) =>
-          findings.notes.push('EDIT_CLICK_ERROR: ' + String(e.message).slice(0, 60)),
-        );
-        await page.waitForTimeout(800);
-
+      {
         // The form is reused for editing — name input is now prefilled.
         const editNameInput = page.getByPlaceholder(/campaign name/i).first();
         const target = (await editNameInput.isVisible({ timeout: 2000 }).catch(() => false))
@@ -184,23 +208,24 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
           findings.notes.push('EDIT_FILL_ERROR: ' + String(e.message).slice(0, 60)),
         );
 
+        await page.getByRole('button', { name: /^default$/i }).click();
         const updateBtn = page
           .getByRole('button', { name: /^create$|^update$/i })
           .first();
         if (await updateBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+          const updateResponsePromise = page.waitForResponse(
+            (r) => /\/campaigns\//.test(r.url()) && r.request().method() === 'PUT',
+            { timeout: 10000 },
+          );
           await updateBtn.click({ timeout: 5000 }).catch((e) =>
             findings.notes.push('UPDATE_CLICK_ERROR: ' + String(e.message).slice(0, 60)),
           );
+          const updateResponse = await updateResponsePromise.catch(() => null);
+          findings.updateColor = updateResponse?.request().postDataJSON().color;
         } else {
           findings.gaps.push('GAP: Update/Save button not found in edit mode');
         }
 
-        await page
-          .waitForResponse(
-            (r) => /\/campaigns\//.test(r.url()) && r.request().method() === 'PUT',
-            { timeout: 10000 },
-          )
-          .catch(() => {});
         await page.waitForTimeout(1500);
 
         findings.updateStatus = lastStatus(/PUT/, /\/campaigns\//);
@@ -212,8 +237,15 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
             `edited name "${editedName}" not shown in list (status=${findings.updateStatus})`,
           );
         }
-      } else {
-        findings.gaps.push('GAP: no Edit control found for the created campaign');
+
+        findings.clearedColor = await readCampaignColor();
+        await page.reload({ waitUntil: 'networkidle' });
+        await openEdit();
+        const defaultSwatch = page.getByRole('button', { name: /^default$/i });
+        findings.defaultSelectedAfterClear = /ring-2/.test(
+          (await defaultSwatch.getAttribute('class')) || '',
+        );
+        await dismissModal(page);
       }
     } else {
       findings.notes.push('skipped UPDATE — campaign was not created');
@@ -227,20 +259,14 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
     // Delete the row matching whichever name is currently present.
     const liveName = findings.updated ? editedName : uniqueName;
     if (findings.created) {
-      const row = page.locator('div').filter({ hasText: liveName }).last();
+      const card = page.locator(`a[href="/campaigns/${createdId}"]`);
+      const cardActions = card.getByRole('button', { name: /campaign actions/i });
 
-      let deleteBtn = row.getByRole('button', { name: /delete|remove/i }).first();
-      if (!(await deleteBtn.isVisible({ timeout: 2000 }).catch(() => false))) {
-        deleteBtn = page.getByRole('button', { name: /delete|remove/i }).first();
-      }
+      if (await cardActions.isVisible({ timeout: 3000 }).catch(() => false)) {
+        await cardActions.click();
+        await page.getByRole('menuitem', { name: /^delete$/i }).click();
 
-      if (await deleteBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await deleteBtn.click({ timeout: 5000 }).catch((e) =>
-          findings.notes.push('DELETE_CLICK_ERROR: ' + String(e.message).slice(0, 60)),
-        );
-
-        // Confirm any dialog if one appears (component deletes immediately, but be safe).
-        const confirm = page.getByText(/yes|confirm|delete/i).first();
+        const confirm = page.getByRole('button', { name: /yes|confirm|delete/i }).last();
         if (await confirm.isVisible({ timeout: 1500 }).catch(() => false)) {
           await confirm.click({ timeout: 3000 }).catch(() => {});
         }
@@ -300,6 +326,8 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   console.log(`created     : ${findings.created} (POST status ${findings.createStatus})`);
   console.log(`updated     : ${findings.updated} (PUT status ${findings.updateStatus})`);
   console.log(`deleted     : ${findings.deleted} (DELETE status ${findings.deleteStatus})`);
+  console.log(`color       : POST ${findings.createColor} → GET ${findings.storedColor} → PUT ${findings.updateColor} → GET ${findings.clearedColor}`);
+  console.log(`color UI    : red after reload=${findings.redSelectedAfterReload}, default after clear=${findings.defaultSelectedAfterClear}`);
   if (findings.gaps.length) {
     console.log('\nGAPS:');
     for (const g of findings.gaps) console.log(`    🔴 ${g}`);
@@ -317,4 +345,12 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
     for (const n of findings.notes) console.log(`    · ${n}`);
   }
   console.log('\nFull data: e2e/results-campaigns.json');
+
+  expect(findings.createColor).toBe('#e5484d');
+  expect(findings.storedColor).toBe('#e5484d');
+  expect(findings.redSelectedAfterReload).toBe(true);
+  expect(findings.updateColor).toBeNull();
+  expect(findings.clearedColor).toBeNull();
+  expect(findings.defaultSelectedAfterClear).toBe(true);
+  expect(findings.deleted).toBe(true);
 });
