@@ -765,6 +765,37 @@ describe('PostDetailModal', () => {
       expect(screen.getByText(/Jane Doe/)).toBeTruthy();
     });
 
+    it('shows a client approval with the typed name and time', () => {
+      stubData({
+        postData: detailsPost({
+          approvalStatus: 'approved',
+          clientApprovedBy: 'Client Name',
+          clientApprovedAt: '2024-01-14T08:00:00.000Z',
+        }),
+        analyticsData: baseAnalyticsData(),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Approved')).toBeTruthy();
+      expect(screen.getByText(/Client Name/)).toBeTruthy();
+      expect(screen.getByText(/Jan 14, 2024/)).toBeTruthy();
+    });
+
+    it('shows the client requester, time, and change note', () => {
+      stubData({
+        postData: detailsPost({
+          approvalStatus: 'rejected',
+          clientChangesRequestedBy: 'Reviewer Name',
+          clientChangesRequestedAt: '2024-01-14T08:00:00.000Z',
+          clientChangeNote: 'Revise the opening caption',
+        }),
+        analyticsData: baseAnalyticsData(),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Rejected')).toBeTruthy();
+      expect(screen.getByText(/Reviewer Name/)).toBeTruthy();
+      expect(screen.getByText('Revise the opening caption')).toBeTruthy();
+    });
+
     it('renders the recurring row only for interval posts', () => {
       stubData({
         postData: detailsPost({ intervalInDays: 7 }),

@@ -79,6 +79,7 @@ model Organization {
   designVersions       DesignVersion[]
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
+  calendarShares       CalendarShare[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -531,6 +532,11 @@ model Post {
   approvalStatus             String?                   // campaign draft approval: pending|approved|rejected
   approvedById               String?
   approvedAt                 DateTime?
+  clientApprovedBy           String?
+  clientApprovedAt           DateTime?
+  clientChangesRequestedBy   String?
+  clientChangesRequestedAt   DateTime?
+  clientChangeNote           String?
   // User who created the post (composer/campaign paths). Null for system,
   // agent (MCP), API-key, and autopost creations — those surface creationMethod.
   createdById                String?
@@ -1589,6 +1595,7 @@ model AIBrandProfile {
 
   organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts             Post[]
+  calendarShares    CalendarShare[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
 
@@ -1704,6 +1711,12 @@ model AIContentIndex {
   @@index([organizationId, sourceType, sourceId])
   @@index([organizationId, brandProfileId])
   @@index([contentHash])
+}
+
+enum CalendarShareScope {
+  CAMPAIGN
+  BRAND
+  ALL
 }
 
 enum State {
@@ -1839,12 +1852,40 @@ model Campaign {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts          Post[]
   designs        Design[]
+  calendarShares CalendarShare[]
   items          CampaignItem[]
   notes          CampaignNote[]
 
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])
+}
+
+// One revocable client calendar link per campaign, brand, or whole organization.
+// scopeKey is derived by the service and is never included in public responses.
+model CalendarShare {
+  id              String             @id @default(uuid())
+  organizationId  String
+  scope           CalendarShareScope
+  scopeKey        String
+  campaignId      String?
+  brandId         String?
+  token           String             @unique
+  enabled         Boolean            @default(true)
+  approvalsEnabled Boolean           @default(false)
+  expiresAt       DateTime
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaign        Campaign?          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  brand           AIBrandProfile?    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, scopeKey])
+  @@index([organizationId])
+  @@index([expiresAt])
+  @@index([campaignId])
+  @@index([brandId])
 }
 
 // Jira-style internal "Discussion" thread on a campaign: org members post rich-HTML

@@ -163,6 +163,28 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   for the new revision while retaining comments. Organization import regenerates and disables
   DesignShare tokens while retaining feedback.
 
+## Public calendar-share capabilities
+
+- Client calendar URLs carry a `randomBytes(32)` token in `/share/calendar/<token>` and
+  `/public/calendar-share/:token`. One manageable link exists per campaign, brand, or whole
+  organization. Management reads/writes require `posts:update` plus the `CAMPAIGNS` plan entitlement;
+  public routes have no session middleware.
+- Public reads return only an explicit display DTO: scope title, expiry, approval availability, and
+  sanitized post content/media, platform display data, date, state, review state, and opaque
+  share-scoped post references. Never return raw database IDs, organization metadata, credentials,
+  settings, analytics, or integration tokens. Strip URL query strings from stored media/avatar paths.
+- Resolve enabled + unexpired + non-deleted scope targets on every read and review mutation, using a
+  uniform 404 for unknown, disabled, rotated, or expired links. Public reads are limited to 60/minute/IP
+  and review mutations to 10/minute/IP; all return `private, no-store`.
+- Reviewer names cap at 80 characters and change notes at 2,000. Approvals are opt-in per link. Only an
+  in-scope campaign `DRAFT` currently `pending` may transition, using an atomic first-write-wins update.
+  Client approval stores the typed name/time but never schedules or promotes the post. Request changes
+  uses `rejected` and stores the requester/time plus optional note. Internal review transitions clear
+  stale client-review fields.
+- Re-enabling a disabled link rotates its token; settings updates retain it. Rotation does not erase
+  approvals already recorded on posts. Pro+ gates management; existing valid links remain usable until
+  expiry or explicit disable.
+
 ## CSRF
 
 - Required on cookie-authenticated mutating routes. Enforcement: every controller in
