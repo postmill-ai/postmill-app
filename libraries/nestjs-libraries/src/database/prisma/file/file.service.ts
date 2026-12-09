@@ -1,5 +1,6 @@
-import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -104,8 +105,22 @@ export class FileService {
 
   constructor(
     private _fileRepository: FileRepository,
-    private _storageService: StorageService
+    private _storageService: StorageService,
+    @Optional() private _fileUsageRepository?: FileUsageRepository
   ) {}
+
+  async recordUsage(
+    org: string,
+    fileId: string,
+    action: FileUsageAction,
+    actionId: string
+  ) {
+    if (!this._fileUsageRepository) throw new Error('File usage repository is unavailable');
+    const result = await this._fileUsageRepository.record(org, fileId, action, actionId);
+    if (result === 'missing') throw new HttpException('File not found', 404);
+    if (result === 'conflict') throw new HttpException('Action ID was already used for another action', 409);
+    return { success: true, recorded: result === 'recorded' };
+  }
 
   /**
    * Permanently delete a file: remove the underlying storage object, then
@@ -258,6 +273,7 @@ export class FileService {
       outputId?: string;
       formatId?: string;
       pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
     await this._storageService.assertWithinQuota(org, fileSize ?? 0);
@@ -458,16 +474,16 @@ export class FileService {
       throw new HttpException('Folder not found', 404);
     }
     if (!force) {
-      const { files, children } =
+      const { files, designs, children } =
         await this._fileRepository.countFolderActiveContents(org, id);
-      if (files > 0 || children > 0) {
+      if (files > 0 || designs > 0 || children > 0) {
         // BadRequest (not a bare 500) so the message actually reaches the
         // user's toast.
         throw new BadRequestException('Folder is not empty');
       }
     }
-    // force: FKs are ON DELETE SET NULL — the row's files unfile and its child
-    // folders re-parent to root; the files themselves are never deleted.
+    // force: FKs are ON DELETE SET NULL — the row's files/designs unfile and its child
+    // folders re-parent to root; the contents themselves are never deleted.
     return this._fileRepository.deleteFolder(org, id);
   }
 

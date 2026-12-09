@@ -6,7 +6,9 @@ import { Integrations } from '@postmill-ai/frontend/components/launches/calendar
 // ManageModal calls `mutate()` unconditionally and reads a concrete date.
 export interface AddEditModalProps {
   dummy?: boolean;
+  autoDate?: boolean;
   date: dayjs.Dayjs;
+  dateExplicit?: boolean;
   integrations: Integrations[];
   allIntegrations?: Integrations[];
   selectedChannels?: string[];

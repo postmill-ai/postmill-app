@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   pdf: vi.fn(),
   upload: vi.fn(),
   toast: vi.fn(),
+  picks: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -32,7 +33,19 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => {
-  const state = { selectedIntegrations: [] };
+  const state: any = {
+    integrations: [],
+    selectedIntegrations: [],
+    setAllIntegrations: (integrations: any[]) => {
+      state.integrations = integrations;
+    },
+    setSelectedIntegrations: (selected: any[]) => {
+      state.selectedIntegrations = selected.map((item) => ({
+        integration: item.selectedIntegrations,
+        settings: item.settings,
+      }));
+    },
+  };
   return {
     useLaunchStore: Object.assign(
       (selector: (value: typeof state) => unknown) => selector(state),
@@ -41,7 +54,10 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   };
 });
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: (props: any) => {
+    mocks.picks(props);
+    return null;
+  },
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
   default: () => null,
@@ -132,6 +148,7 @@ beforeEach(() => {
   mocks.pdf.mockReset().mockResolvedValue(new Blob(['pdf']));
   mocks.upload.mockReset();
   mocks.toast.mockReset();
+  mocks.picks.mockReset();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   Object.assign(URL, {
     createObjectURL: vi.fn((blob: Blob) => `blob:${blob.size}`),
@@ -162,6 +179,54 @@ describe('ExportDialog previews', () => {
 
     rerender(dialog());
     await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('ExportDialog Create Post channels', () => {
+  it('uses immediate selection for more than four matching channels', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: state.doc.outputs.map((output) => ({
+          ...output,
+          formatId: 'x-post',
+        })),
+      },
+    }));
+    mocks.fetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === '/integrations/list'
+          ? {
+              integrations: Array.from({ length: 5 }, (_, index) => ({
+                id: `channel-${index}`,
+                identifier: 'x',
+                name: `Channel ${index}`,
+                disabled: false,
+                inBetweenSteps: false,
+              })),
+            }
+          : [],
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog
+          store={store}
+          initialAction="create-post"
+          onClose={vi.fn()}
+        />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Channels' }));
+
+    await waitFor(() => expect(mocks.picks).toHaveBeenCalled());
+    expect(mocks.picks).toHaveBeenLastCalledWith({
+      allowedIdentifiers: ['x'],
+      transactional: false,
+    });
   });
 });
 
@@ -310,8 +375,8 @@ describe('ExportDialog static export recovery', () => {
       fireEvent.change(select, { target: { value: 'pdf' } });
     }
     fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export 1 file' }));
     expect(await screen.findByText('Some exports need attention')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
@@ -456,6 +521,63 @@ describe('ExportDialog static export recovery', () => {
 });
 
 
+describe('ExportDialog source design provenance', () => {
+  it('sends a trimmed, bounded design name with static uploads', async () => {
+    const store = makeSingleOutputStore();
+    store.getState().setDesignName(`  ${'D'.repeat(201)}  `);
+    mocks.upload.mockResolvedValue({ id: 'file-a', path: '/files/a.jpg' });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Export 1 file' }));
+
+    expect(await screen.findByText('Saved to /files')).toBeTruthy();
+    const [, formData] = mocks.upload.mock.calls[0];
+    expect(formData.get('sourceDesignName')).toBe('D'.repeat(200));
+  });
+
+  it('sends the design name when enqueueing video renders', async () => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: [{
+          id: 'video-output', formatId: 'custom', name: 'Square', width: 400, height: 400,
+          fps: 30, durationMs: 2000, tracks: [],
+        }],
+      } as any,
+    });
+    mocks.fetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(
+      '/media/designs/render-video',
+      expect.objectContaining({ method: 'POST' }),
+    ));
+    const request = mocks.fetch.mock.calls.find(([url]) => url === '/media/designs/render-video');
+    expect(JSON.parse(request![1].body)).toMatchObject({ sourceDesignName: 'Summer Launch' });
+  });
+});
+
 describe('ExportDialog duplicate output names', () => {
   it('keeps unique basenames unchanged and disambiguates sanitized collisions', () => {
     expect(outputExportFileBases([
@@ -558,5 +680,41 @@ describe('ExportDialog duplicate output names', () => {
       { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '0' },
       { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '1' },
     ]);
+  });
+
+  it('counts every selected page in the export actions', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: [{
+          ...state.doc.outputs[0],
+          pages: [{ id: 'page-two', children: [] }],
+        }],
+      },
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await screen.findByRole('img', { name: 'Output 1' });
+    expect(screen.getByRole('button', { name: 'Export 2 file' })).toBeTruthy();
+  });
+
+  it('counts one combined file when every selected output is a PDF', async () => {
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+    for (const select of screen.getAllByRole('combobox')) {
+      fireEvent.change(select, { target: { value: 'pdf' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    expect(await screen.findByRole('button', { name: 'Next: Export 1 file' })).toBeTruthy();
   });
 });

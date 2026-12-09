@@ -6,7 +6,7 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const PinterestPreview: FC<{
@@ -164,7 +164,7 @@ export const PinterestPreview: FC<{
           />
         )}
       </div>
-      <SafeContent
+      <SocialTextContent
         className="mt-[13px] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />

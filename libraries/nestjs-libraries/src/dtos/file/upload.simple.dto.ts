@@ -40,6 +40,11 @@ export class UploadSimpleBodyDto {
   source?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  sourceDesignName?: string;
+
+  @IsOptional()
   @IsObject()
   // Multipart bodies carry strings only, so the client sends attribution as a
   // JSON string; parse it here and let @IsObject reject a malformed payload.

@@ -7,7 +7,7 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const YoutubePreview: FC<{
@@ -156,7 +156,7 @@ export const YoutubePreview: FC<{
           </div>
         </div>
       </div>
-      <SafeContent
+      <SocialTextContent
         className="bg-youtubeBgAction rounded-[12px] p-[12px] text-[12px] font-[400] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />

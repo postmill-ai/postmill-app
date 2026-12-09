@@ -90,6 +90,6 @@ describe('provider previews with Designer format metadata', () => {
 
     expect(image.className).toContain('object-cover');
     expect(image.className).not.toContain('object-contain');
-    expect(aspectContainer(image)).toBeNull();
+    expect(aspectContainer(image)?.style.aspectRatio).not.toBe(`${width}/${height}`);
   });
 });
