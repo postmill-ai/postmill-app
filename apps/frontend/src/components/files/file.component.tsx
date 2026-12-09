@@ -42,11 +42,11 @@ import {
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
-  CloseCircleIcon,
   DragHandleIcon,
   InsertMediaIcon,
   VerticalDividerIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { useComposerImportFolder } from '@postmill-ai/frontend/components/composer/use-composer-import-folder';
@@ -672,20 +672,18 @@ export const MultiFileComponent: FC<{
                     {t('drop_here', 'Drop here')}
                   </div>
                   <DragHandleIcon className="dragging absolute inset-s-[-9px] top-[-9px] z-20 cursor-move rounded-full bg-newBgColorInner p-[2px] opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100" />
-                  <button
-                    type="button"
-                    onClick={() => removeMedia(media.id)}
-                    aria-label={t(
+                  <RemoveBadge
+                    label={t(
                       photoOnly ? 'remove_photo_number' : 'remove_media_number',
                       photoOnly
                         ? 'Remove photo {{number}}'
                         : 'Remove media {{number}}',
                       { number: index + 1 }
                     )}
-                    className="absolute inset-e-[-9px] top-[-9px] z-20 cursor-pointer rounded-full bg-newBgColorInner opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
-                  >
-                    <CloseCircleIcon />
-                  </button>
+                    data-composer-media-remove
+                    onClick={() => removeMedia(media.id)}
+                    className="absolute inset-e-[-9px] top-[-9px] z-20 opacity-0 group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
+                  />
                   <KebabMenu
                     insideLink
                     ariaLabel={t(
@@ -724,14 +722,11 @@ export const MultiFileComponent: FC<{
               data-composer-pending-media
             >
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-textColor border-t-transparent" />
-              <button
-                type="button"
+              <RemoveBadge
+                label={t('cancel_import', 'Cancel import')}
                 onClick={clearPending(pending.key)}
-                aria-label={t('cancel_import', 'Cancel import')}
-                className="absolute inset-e-[-7px] top-[-7px] z-20 cursor-pointer rounded-full bg-newBgColorInner"
-              >
-                <CloseCircleIcon />
-              </button>
+                className="absolute inset-e-[-7px] top-[-7px] z-20"
+              />
             </div>
           ))}
         </div>
