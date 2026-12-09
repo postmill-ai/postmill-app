@@ -112,7 +112,10 @@ export class DesignRepository {
   findById(orgId: string, id: string) {
     return this._design.model.design.findFirst({
       where: { id, organizationId: orgId, deletedAt: null },
-      include: { batch: { select: { id: true, name: true } } },
+      include: {
+        batch: { select: { id: true, name: true } },
+        folder: { select: { id: true, name: true } },
+      },
     });
   }
 
@@ -188,11 +191,12 @@ export class DesignRepository {
     previewFileId?: string;
     campaignId?: string;
     batchId?: string;
+    isUserNamed?: boolean;
   }) {
     return this._design.model.design.create({ data });
   }
 
-  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null }) {
+  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }) {
     const update = this._design.model.design.update({
       where: { id, organizationId: orgId },
       data,
@@ -439,17 +443,19 @@ export class DesignRepository {
     ) as Promise<Array<{ category: string | null; mode: string }>>;
   }
 
-  // Preview-regen maintenance scan. Org-owned templates plus system templates:
-  // system rows are shared, but the regen only ever ADDS a missing thumbnail
-  // (or re-renders a video-mode one) — it never touches name/category/doc, so
-  // letting any org's maintenance run repair them is safe and fixes the dark
-  // empty tiles every org sees in the Templates tab.
-  findTemplatesForPreviewRegen(orgId: string, ids?: string[]) {
+  // Untargeted scans may backfill missing system thumbnails. Targeted refreshes
+  // stay org-scoped unless the maintenance command explicitly opts system rows in.
+  findTemplatesForPreviewRegen(orgId: string, ids?: string[], includeSystemTemplates = false) {
     return this._designTemplate.model.designTemplate.findMany({
       where: {
         deletedAt: null,
         ...(ids
-          ? { id: { in: ids }, organizationId: orgId }
+          ? {
+              id: { in: ids },
+              ...(includeSystemTemplates
+                ? { OR: [{ organizationId: orgId }, { isSystem: true }] }
+                : { organizationId: orgId }),
+            }
           : { OR: [{ organizationId: orgId }, { isSystem: true }] }),
       },
       select: { id: true, organizationId: true, doc: true, thumbnailFileId: true },

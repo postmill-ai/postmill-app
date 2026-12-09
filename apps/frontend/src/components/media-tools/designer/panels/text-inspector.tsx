@@ -7,6 +7,7 @@ import {
   RESET_TEXT_STYLE,
   TEXT_STYLE_PRESETS,
   TextStylePreset,
+  isTextStyleActive,
   textStyleFontSize,
   textStylePatch,
 } from '../text-styles';
@@ -226,7 +227,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
             state.updateElement(element.id, patch);
             noteAppliedPatch(element, patch);
           }
-          state.pushHistory();
+          state.pushHistory('apply_text_style');
         };
       });
     },
@@ -279,7 +280,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     );
     const primaryIndex = next.findIndex((element: DesignerElement) => element.id === primary.id);
     next.splice(primaryIndex, 0, ...(group ? [group, backdrop] : [backdrop]));
-    state.commitActivePage(next, state.selectedIds, 'Add text backdrop');
+    state.commitActivePage(next, state.selectedIds, 'add_text_backdrop');
   }, [store]);
 
   const handleToggleBackdrop = useCallback(() => {
@@ -309,7 +310,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
           );
       }
     }
-    state.commitActivePage(next, state.selectedIds, 'Remove text backdrop');
+    state.commitActivePage(next, state.selectedIds, 'remove_text_backdrop');
   }, [handleAddBackdrop, store]);
 
   const handleDarkenBackground = useCallback(() => {
@@ -340,7 +341,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     };
     const next = [...children];
     next.splice(children.findIndex((element: DesignerElement) => element.id === selected.id), 0, dimmer);
-    state.commitActivePage(next, state.selectedIds, 'Darken background');
+    state.commitActivePage(next, state.selectedIds, 'darken_background');
   }, [store]);
 
   const openTextColor = useCallback(() => {
@@ -392,6 +393,14 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     body: 'Body',
     caption: 'Captions',
   };
+  const previewFontSize = (preset: TextStylePreset) => {
+    if (preset.category === 'heading') return preset.name === 'Heading 1' ? 22 : 18;
+    if (preset.category === 'subheading') return 16;
+    if (preset.category === 'caption') return 12;
+    return preset.name === 'Body Small' ? 13 : 14;
+  };
+  const presetActive = (preset: TextStylePreset) =>
+    !!out && textElements.every((element) => isTextStyleActive(preset, element, out));
 
   return (
     <div className="flex flex-col gap-5">
@@ -422,33 +431,38 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                     {t(`designer_text_category_${cat}`, categoryLabels[cat])}
                   </div>
                   <div className="flex flex-wrap gap-[6px]">
-                    {presets.map((preset) => (
-                      <button
-                        key={preset.name}
-                        type="button"
-                        onMouseEnter={() => previewPreset(preset)}
-                        onMouseLeave={cancel}
-                        onClick={() => applyPreset(preset)}
-                        className="px-[10px] py-[6px] rounded-[6px] border border-studioBorder bg-newBgColorInner text-left hover:border-designerAccent hover:bg-studioBorder/10 transition-all"
-                        title={`${preset.name}: ${textStyleFontSize(preset, out)}px / ${preset.fontWeight} / ${preset.lineHeight}`}
-                      >
-                        <div className="flex items-center gap-[6px]">
-                          <span className="text-[10px] text-textColor/40 font-medium uppercase tracking-wider w-[20px]">
-                            {cat === 'heading' ? 'H' : cat === 'subheading' ? 'SH' : cat === 'body' ? 'B' : 'C'}
-                          </span>
+                    {presets.map((preset) => {
+                      const active = presetActive(preset);
+                      return (
+                        <button
+                          key={preset.name}
+                          type="button"
+                          aria-pressed={active}
+                          onMouseEnter={() => previewPreset(preset)}
+                          onMouseLeave={cancel}
+                          onClick={() => applyPreset(preset)}
+                          className={`px-[10px] py-[6px] rounded-[6px] border text-left transition-all ${
+                            active
+                              ? 'border-designerAccent bg-designerAccent/10'
+                              : 'border-studioBorder bg-newBgColorInner hover:border-designerAccent hover:bg-studioBorder/10'
+                          }`}
+                          title={`${preset.name}: ${textStyleFontSize(preset, out)}px / ${preset.fontWeight} / ${preset.lineHeight}`}
+                        >
                           <span
-                            className="text-textColor whitespace-nowrap"
+                            className={`whitespace-nowrap ${active ? 'text-btnPrimaryAccent' : 'text-textColor'}`}
                             style={{
                               fontFamily: `"${preset.fontFamily}"`,
-                              fontSize: `${Math.min(preset.fontSize, 18)}px`,
+                              fontSize: `${previewFontSize(preset)}px`,
                               fontWeight: preset.fontWeight,
+                              lineHeight: preset.lineHeight,
+                              letterSpacing: preset.letterSpacing,
                             }}
                           >
                             {preset.name}
                           </span>
-                        </div>
-                      </button>
-                    ))}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -463,30 +477,51 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
               {FONT_PAIRINGS.map((pairing) => (
                 <div
                   key={pairing.name}
-                  className="flex items-center gap-2 rounded-[6px] border border-studioBorder bg-newBgColorInner px-[10px] py-[6px]"
+                  className="rounded-[6px] border border-studioBorder bg-newBgColorInner px-[10px] py-[8px] space-y-2"
                 >
-                  <span className="text-xs text-textColor font-medium">{pairing.name}</span>
-                  <div className="flex-1" />
-                  <button
-                    type="button"
-                    onMouseEnter={() => previewPreset(pairing.heading)}
-                    onMouseLeave={cancel}
-                    onClick={() => applyPreset(pairing.heading)}
-                    className="text-[10px] px-2 py-1 rounded-sm bg-designerAccent/10 hover:bg-designerAccent/20 text-textColor"
-                    title={t('designer_pairing_heading_title', '{{font}} heading', { font: pairing.heading.fontFamily })}
-                  >
-                    H
-                  </button>
-                  <button
-                    type="button"
-                    onMouseEnter={() => previewPreset(pairing.body)}
-                    onMouseLeave={cancel}
-                    onClick={() => applyPreset(pairing.body)}
-                    className="text-[10px] px-2 py-1 rounded-sm bg-designerAccent/10 hover:bg-designerAccent/20 text-textColor"
-                    title={t('designer_pairing_body_title', '{{font}} body', { font: pairing.body.fontFamily })}
-                  >
-                    B
-                  </button>
+                  <div className="text-xs text-textColor font-medium">{pairing.name}</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([
+                      ['heading', pairing.heading],
+                      ['body', pairing.body],
+                    ] as const).map(([role, preset]) => {
+                      const active = presetActive(preset);
+                      return (
+                        <button
+                          key={role}
+                          type="button"
+                          aria-label={t(`designer_pairing_apply_${role}`, `Apply ${pairing.name} ${role}`, { name: pairing.name })}
+                          aria-pressed={active}
+                          onMouseEnter={() => previewPreset(preset)}
+                          onMouseLeave={cancel}
+                          onClick={() => applyPreset(preset)}
+                          className={`min-w-0 rounded-[5px] border px-2 py-1.5 text-left transition-colors ${
+                            active
+                              ? 'border-designerAccent bg-designerAccent/10'
+                              : 'border-transparent bg-designerAccent/5 hover:border-designerAccent hover:bg-designerAccent/10'
+                          }`}
+                        >
+                          <span className="block text-[9px] text-textColor/50">
+                            {t(`designer_text_category_${role}`, role === 'heading' ? 'Heading' : 'Body')}
+                          </span>
+                          <span
+                            className={`block truncate ${active ? 'text-btnPrimaryAccent' : 'text-textColor'}`}
+                            style={{
+                              fontFamily: `"${preset.fontFamily}"`,
+                              fontSize: role === 'heading' ? '16px' : '13px',
+                              fontWeight: preset.fontWeight,
+                              lineHeight: 1.3,
+                            }}
+                          >
+                            {preset.name}
+                          </span>
+                          <span className="block truncate text-[9px] text-textColor/40">
+                            {preset.fontFamily}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
             </div>

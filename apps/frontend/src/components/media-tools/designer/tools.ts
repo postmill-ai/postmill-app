@@ -111,7 +111,7 @@ export const TOOL_GROUPS: DesignerToolGroup[] = [
     shortcut: 'c',
     tools: [
       tool('crop', 'crop', 'Crop', 'tool_crop', I.CropToolIcon, 'crosshair'),
-      tool('crop-perspective', 'crop', 'Perspective Crop', 'tool_crop_perspective', I.CropPerspectiveIcon, 'crosshair'),
+      tool('crop-perspective', 'crop', 'Perspective Crop', 'tool_crop_perspective', I.CropPerspectiveIcon, 'crosshair', { pending: true }),
     ],
   },
   {
@@ -240,26 +240,34 @@ export const groupOfTool = (toolId: string): DesignerToolGroup | undefined => {
  * A bare letter selects the group's last-used tool (falling back to its first);
  * Shift+letter advances to the next tool in the group, wrapping — Photoshop's
  * cycling behaviour. Returns null when the key isn't a tool shortcut.
+ *
+ * AI-only tools (requiresAi) are skipped when the org has no active AI
+ * provider — the same gate the rail and mobile sheet apply, so a shortcut can
+ * never activate a tool the UI hides.
  */
 export const resolveToolShortcut = (
   key: string,
   shiftKey: boolean,
   activeToolId: string,
-  lastToolPerGroup: Record<string, string>
+  lastToolPerGroup: Record<string, string>,
+  aiAvailable = true
 ): string | null => {
   const letter = key.toLowerCase();
   const group = TOOL_GROUPS.find((g) => g.shortcut === letter);
   if (!group) return null;
 
+  const tools = group.tools.filter((tool) => !tool.pending && (!tool.requiresAi || aiAvailable));
+  if (!tools.length) return null;
+
   if (!shiftKey) {
     const remembered = lastToolPerGroup[group.id];
-    const valid = remembered && group.tools.some((t) => t.id === remembered);
-    return valid ? remembered : group.tools[0].id;
+    const valid = remembered && tools.some((t) => t.id === remembered);
+    return valid ? remembered : tools[0].id;
   }
 
   // Shift cycles. If the group isn't already active, start from its first tool
   // rather than jumping into the middle of it.
-  const currentIndex = group.tools.findIndex((t) => t.id === activeToolId);
-  if (currentIndex === -1) return group.tools[0].id;
-  return group.tools[(currentIndex + 1) % group.tools.length].id;
+  const currentIndex = tools.findIndex((t) => t.id === activeToolId);
+  if (currentIndex === -1) return tools[0].id;
+  return tools[(currentIndex + 1) % tools.length].id;
 };

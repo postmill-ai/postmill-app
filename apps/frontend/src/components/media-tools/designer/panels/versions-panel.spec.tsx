@@ -2,13 +2,14 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
-import { VersionsPanel } from './versions-panel';
+import { SaveVersionDialog, VersionsPanel } from './versions-panel';
 import { createDesignerStore } from '../designer.store';
 
 const fetchMock = vi.hoisted(() => vi.fn());
 const openModal = vi.hoisted(() => vi.fn());
 const decisionOpen = vi.hoisted(() => vi.fn());
 const toasterShow = vi.hoisted(() => vi.fn());
+const saveVersion = vi.hoisted(() => vi.fn());
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
@@ -27,15 +28,28 @@ const version = {
   createdAt: '2026-11-08T12:00:00.000Z',
 };
 
-const setup = () => {
+const setup = (designId: string | null = 'design-1') => {
   const store = createDesignerStore();
-  store.setState({ designId: 'design-1' });
+  store.setState({ designId });
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <VersionsPanel store={store} />
+      <VersionsPanel store={store} onSaveVersion={saveVersion} />
     </SWRConfig>
   );
   return store;
+};
+
+const renderDialog = (
+  store: ReturnType<typeof createDesignerStore>,
+  saveDesign: () => Promise<boolean>,
+  close = vi.fn(),
+) => {
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <SaveVersionDialog store={store} onClose={close} saveDesign={saveDesign} />
+    </SWRConfig>
+  );
+  return close;
 };
 
 describe('VersionsPanel', () => {
@@ -63,6 +77,22 @@ describe('VersionsPanel', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/media/designs/design-1/versions');
   });
 
+  it('shows the raw date for unnamed versions instead of escaped HTML entities', async () => {
+    const date = '12/8/2026, 9:00:00 AM';
+    const localeSpy = vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue(date);
+    try {
+      fetchMock.mockResolvedValue({ ok: true, json: async () => [{ ...version, name: null }] });
+      setup();
+
+      const label = await screen.findByText(/^Version /);
+
+      expect(label.textContent).toBe(`Version ${date}`);
+      expect(label.textContent).not.toContain('&#x2F;');
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
+
   it('keeps restore on the confirmation and single-history-entry path', async () => {
     const store = setup();
     await screen.findByRole('button', { name: 'Preview' });
@@ -83,6 +113,14 @@ describe('VersionsPanel', () => {
     expect(decisionOpen).toHaveBeenCalledWith(expect.objectContaining({ title: 'Restore this version?' }));
     expect(store.getState().historyIndex).toBe(before + 1);
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/versions/v1/restore'))).toBe(true);
+    expect(store.getState().savedHistoryIndex).toBe(store.getState().historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+
+    store.getState().undo();
+    expect(store.getState().isDirty).toBe(true);
+    store.getState().redo();
+    expect(store.getState().isDirty).toBe(false);
+    expect(store.getState().historyLabels.at(-1)).toBe('restore_version');
   });
 
   it('restores a differing document over a frozen output with one history entry', async () => {
@@ -104,7 +142,7 @@ describe('VersionsPanel', () => {
 
     await waitFor(() => expect(store.getState().doc.outputs[0].name).toBe('Server restored output'));
     expect(store.getState().historyIndex).toBe(before + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Restore version');
+    expect(store.getState().historyLabels.at(-1)).toBe('restore_version');
     expect(toasterShow).toHaveBeenCalledWith('Version restored', 'success');
   });
 
@@ -132,5 +170,83 @@ describe('VersionsPanel', () => {
     await waitFor(() => expect((dialog.getAllByRole('button', { name: 'Restore' }).at(-1)! as HTMLButtonElement).disabled).toBe(false));
     expect(close).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/versions/v1/restore'))).toBe(approved);
+  });
+
+  it.each([null, 'design-1'])('opens Save version from the panel when designId is %s', async (designId) => {
+    setup(designId);
+    fireEvent.click(await screen.findByRole('button', { name: 'Save version' }));
+    expect(saveVersion).toHaveBeenCalledTimes(1);
+    if (!designId) expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('creates the design before its first named version', async () => {
+    const store = createDesignerStore();
+    const saveDesign = vi.fn(async () => {
+      store.setState({ designId: 'design-new' });
+      return true;
+    });
+    const close = renderDialog(store, saveDesign);
+    fetchMock.mockResolvedValue({ ok: true, json: async () => version });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Version name (optional)' }), {
+      target: { value: 'First milestone' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+
+    await waitFor(() => expect(close).toHaveBeenCalled());
+    expect(saveDesign).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('/media/designs/design-new/versions', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ name: 'First milestone' }),
+    }));
+    expect(toasterShow).toHaveBeenCalledWith('Version saved', 'success');
+  });
+
+  it('does not create a version when the design save fails', async () => {
+    const store = createDesignerStore();
+    const close = renderDialog(store, vi.fn(async () => false));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save version' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(toasterShow).not.toHaveBeenCalledWith('Version saved', 'success');
+  });
+
+  it('keeps the dialog open and reports a version-create failure', async () => {
+    const store = createDesignerStore();
+    store.setState({ designId: 'design-1' });
+    const close = renderDialog(store, vi.fn(async () => true));
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({}) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+
+    await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Failed to save version', 'warning'));
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Version name (optional)' })).not.toBeNull();
+  });
+
+  it('refreshes the panel list after a version is created', async () => {
+    const store = createDesignerStore();
+    store.setState({ designId: 'design-1' });
+    let listRequests = 0;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return Promise.resolve({ ok: true, json: async () => version });
+      listRequests++;
+      return Promise.resolve({ ok: true, json: async () => listRequests === 1 ? [] : [version] });
+    });
+
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <VersionsPanel store={store} onSaveVersion={saveVersion} />
+        <SaveVersionDialog store={store} onClose={vi.fn()} saveDesign={vi.fn(async () => true)} />
+      </SWRConfig>
+    );
+    await screen.findByText('No versions yet. Save a version to keep a named snapshot.');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save version' }).at(-1)!);
+
+    expect(await screen.findByText('Launch candidate')).not.toBeNull();
+    expect(listRequests).toBeGreaterThanOrEqual(2);
   });
 });

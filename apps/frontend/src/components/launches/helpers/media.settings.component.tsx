@@ -318,8 +318,9 @@ export const MediaComponentInner: FC<{
         thumbnailTimestamp?: number;
       }
     | undefined;
+  focusAltText?: boolean;
 }> = (props) => {
-  const { onClose, onSelect, media } = props;
+  const { onClose, onSelect, media, focusAltText = false } = props;
   const setActivateExitButton = useLaunchStore((e) => e.setActivateExitButton);
   const newFetch = useFetch();
   const t = useT();
@@ -335,6 +336,13 @@ export const MediaComponentInner: FC<{
   const [thumbnailTimestamp, setThumbnailTimestamp] = useState<number | null>(
     props.media?.thumbnailTimestamp || null
   );
+  const altTextInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!focusAltText) return;
+    const frame = requestAnimationFrame(() => altTextInputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focusAltText]);
 
   useEffect(() => {
     setActivateExitButton(false);
@@ -423,6 +431,7 @@ export const MediaComponentInner: FC<{
           {t('alt_text_for_accessibility', 'Alt Text (for accessibility)')}
         </label>
         <input
+          ref={altTextInputRef}
           id="media-alt-text"
           type="text"
           value={altText}

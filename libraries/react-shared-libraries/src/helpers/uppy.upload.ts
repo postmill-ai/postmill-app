@@ -47,6 +47,7 @@ export const getUppyUploadPlugin = (
           withCredentials: true,
           formData: true,
           allowedMetaFields: ['folderId'],
+          shouldRetry: (xhr: XMLHttpRequest) => xhr.status === 0 || xhr.status >= 500,
           // XHRUpload bypasses the `useFetch` wrapper, so it never picks up the
           // CSRF header that csrf.middleware requires on cookie-authenticated
           // mutating routes — without this every upload 403s. Must stay a

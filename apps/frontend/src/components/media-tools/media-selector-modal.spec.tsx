@@ -1,12 +1,108 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+
+const { mockUppy, mockUploaderProps, mockDashboardProps, mockLanguage } = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const uppy = {
+    files: [] as any[],
+    listeners,
+    emit: () => listeners.forEach((listener) => listener()),
+    addFile: vi.fn((file: File) => {
+      const id = `uppy-${file.name}`;
+      uppy.files = [
+        ...uppy.files,
+        {
+          id,
+          name: file.name,
+          size: file.size,
+          progress: { percentage: 0 },
+          error: null,
+          data: file,
+        },
+      ];
+      uppy.emit();
+      return id;
+    }),
+    removeFile: vi.fn((id: string) => {
+      uppy.files = uppy.files.filter((file) => file.id !== id);
+      uppy.emit();
+    }),
+    retryUpload: vi.fn((id: string) => {
+      uppy.files = uppy.files.map((file) =>
+        file.id === id ? { ...file, error: null } : file
+      );
+      uppy.emit();
+      return Promise.resolve();
+    }),
+    reset: () => {
+      uppy.files = [];
+      uppy.addFile.mockClear();
+      uppy.removeFile.mockClear();
+      uppy.retryUpload.mockClear();
+      uppy.emit();
+    },
+  };
+  return {
+    mockUppy: uppy,
+    mockUploaderProps: { current: null as any },
+    mockDashboardProps: { current: null as any },
+    mockLanguage: { current: 'en' },
+  };
+});
+
+vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
+  useUppyUploader: (props: any) => {
+    mockUploaderProps.current = props;
+    return mockUppy;
+  },
+}));
+
+vi.mock('@uppy/react', () => ({
+  Dashboard: (props: any) => {
+    mockDashboardProps.current = props;
+    const files = React.useSyncExternalStore(
+      (listener) => {
+        mockUppy.listeners.add(listener);
+        return () => mockUppy.listeners.delete(listener);
+      },
+      () => mockUppy.files
+    );
+    return (
+      <div aria-label="Upload media">
+        <input
+          aria-label="Choose files"
+          type="file"
+          multiple
+          onChange={(event) => {
+            for (const file of Array.from(event.target.files || [])) mockUppy.addFile(file);
+          }}
+        />
+        {files.map((file) => (
+          <div key={file.id}>
+            <span>{file.name}</span>
+            <span>{Math.round(file.size / (1024 * 1024))} MB</span>
+            <progress aria-label={`Progress ${file.name}`} max={100} value={file.progress.percentage} />
+            <button aria-label={`Cancel upload ${file.name}`} onClick={() => mockUppy.removeFile(file.id)} />
+            {file.error && (
+              <>
+                <span role="alert">{file.error}</span>
+                <button aria-label={`Retry upload ${file.name}`} onClick={() => mockUppy.retryUpload(file.id)} />
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  },
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
     vars
       ? Object.entries(vars).reduce((s, [k, v]) => s.replace(`{{${k}}}`, String(v)), fallback)
       : fallback,
+  useTranslationSettings: () => ({ resolvedLanguage: mockLanguage.current }),
 }));
 
 const mockToast = vi.fn();
@@ -48,17 +144,21 @@ vi.mock('./stock-vectors', () => ({ StockVectors: () => <div /> }));
 vi.mock('./stock-stickers', () => ({ StockStickers: () => <div /> }));
 vi.mock('./stock-icons', () => ({ StockIcons: () => <div /> }));
 vi.mock('@postmill-ai/frontend/components/files/file-manager', () => ({
-  FileManager: ({ onSelect, onFileDragStart }: any) => {
+  FileManager: ({ onSelect, onFileDragStart, onFolderChange, refreshKey }: any) => {
     const file = { id: 'file-1', path: '/uploads/a.png', name: 'a.png', type: 'image/png' };
     return (
-      <button
-        data-testid="my-file"
-        draggable={!!onFileDragStart}
-        onClick={() => onSelect([file])}
-        onDragStart={(event) => onFileDragStart?.(file, event)}
-      >
-        pick file
-      </button>
+      <div>
+        <span data-testid="my-files-refresh-key">{refreshKey}</span>
+        <button data-testid="choose-folder" onClick={() => onFolderChange('folder-1')} />
+        <button
+          data-testid="my-file"
+          draggable={!!onFileDragStart}
+          onClick={() => onSelect([file])}
+          onDragStart={(event) => onFileDragStart?.(file, event)}
+        >
+          pick file
+        </button>
+      </div>
     );
   },
 }));
@@ -70,8 +170,25 @@ const noop = () => {};
 beforeEach(() => {
   mockToast.mockClear();
   mockFetch.mockReset();
+  mockFetch.mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      maxBytes: 1024 ** 3,
+      image: { maxBytes: 10 * 1024 ** 2 },
+      video: { maxBytes: 1024 ** 3 },
+      audio: { maxBytes: 50 * 1024 ** 2 },
+      document: { maxBytes: 50 * 1024 ** 2 },
+    }),
+  });
+  mockUploaderProps.current = null;
+  mockDashboardProps.current = null;
+  mockLanguage.current = 'en';
+  mockUppy.reset();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('MediaSelectorModal chrome', () => {
   it('names itself, so the dialog is never anonymous', () => {
@@ -84,6 +201,19 @@ describe('MediaSelectorModal chrome', () => {
     expect(labelledBy).toBeTruthy();
     expect(document.getElementById(labelledBy!)!.textContent).toBe('Select media');
     expect(dialog.getAttribute('aria-label')).toBeNull();
+  });
+
+  it('loads Uppy-owned strings for the active language and keeps custom overrides', () => {
+    mockLanguage.current = 'fr-FR';
+    render(<MediaSelectorModal open onClose={noop} />);
+
+    const locale = mockDashboardProps.current.locale;
+    expect(locale.strings.done).toBe('Terminé');
+    expect(locale.strings.uploading).toBe('Téléversement en cours');
+    expect(locale.strings.filesUploadedOfTotal[0]).toContain('fichier');
+    expect(locale.pluralize(2)).toBe(1);
+    expect(locale.strings.dashboardTitle).toBe('Upload media');
+    expect(locale.strings.dropPasteFiles).toBe('Drop files here or %{browseFiles}');
   });
 
   it('takes a contextual title from the caller', () => {
@@ -112,7 +242,9 @@ describe('MediaSelectorModal chrome', () => {
 });
 
 describe('MediaSelectorModal tabs', () => {
-  const tabNames = () => screen.getAllByRole('tab').map((t) => t.textContent);
+  const tabNames = (slot?: 'inline' | 'desktop-only') =>
+    [...document.querySelectorAll(`[data-overflow-slot${slot ? `="${slot}"` : ''}]`)]
+      .map((tab) => tab.textContent);
 
   it('opens on your own files, not on stock', () => {
     render(<MediaSelectorModal open onClose={noop} />);
@@ -130,7 +262,7 @@ describe('MediaSelectorModal tabs', () => {
     render(
       <MediaSelectorModal open onClose={noop} tabs={['My Files', 'Stock Photos']} />
     );
-    expect(tabNames()).toEqual(['My Files', 'Photos']);
+    expect(tabNames()).toEqual(['My Files', 'Stock Photos']);
   });
 
   it('lets the tab list beat kinds and excludeTabs', () => {
@@ -143,7 +275,7 @@ describe('MediaSelectorModal tabs', () => {
         excludeTabs={['Stock Videos']}
       />
     );
-    expect(tabNames()).toEqual(['Videos']);
+    expect(tabNames()).toEqual(['Stock Videos']);
   });
 
   it('ignores a tab name it does not have', () => {
@@ -157,19 +289,24 @@ describe('MediaSelectorModal tabs', () => {
     expect(tabNames()).toEqual(['My Files']);
   });
 
-  it('labels the stock group once rather than on every tab', () => {
-    render(<MediaSelectorModal open onClose={noop} />);
-    // The whole point of the change: no tab repeats the word.
-    expect(tabNames().some((n) => n?.startsWith('Stock '))).toBe(false);
-    expect(screen.getAllByText('Stock:')).toHaveLength(1);
+  it('uses full stock tab labels without a floating section label', () => {
+    const { container } = render(<MediaSelectorModal open onClose={noop} />);
+
+    expect(tabNames('inline')).toEqual(['My Files', 'Stock Audio', 'Stock Icons']);
+    expect(tabNames('desktop-only')).toEqual([
+      'Stock Photos',
+      'Stock Stickers',
+      'Stock Vectors',
+      'Stock Videos',
+    ]);
+    expect(screen.queryByText('Stock:')).toBeNull();
+    expect(container.querySelector('[data-slot="tabs-section"]')).toBeNull();
   });
 
   it('still leads with My Files when kinds filters the stock tabs away', () => {
     render(<MediaSelectorModal open onClose={noop} kinds={['audio']} />);
 
-    // Audio now has a stock source of its own, so the tab list is My Files
-    // plus Stock: Audio.
-    expect(tabNames()).toEqual(['My Files', 'Audio']);
+    expect(tabNames()).toEqual(['My Files', 'Stock Audio']);
   });
 
   it('drops individual stock tabs via excludeTabs', () => {
@@ -182,13 +319,44 @@ describe('MediaSelectorModal tabs', () => {
       />
     );
 
-    expect(tabNames()).not.toContain('Stickers');
-    expect(tabNames()).not.toContain('Icons');
-    expect(tabNames()).toContain('Photos');
+    expect(tabNames()).not.toContain('Stock Stickers');
+    expect(tabNames()).not.toContain('Stock Icons');
+    expect(tabNames()).toContain('Stock Photos');
   });
 });
 
 describe('MediaSelectorModal selection', () => {
+  it('uses a disabled generic action at zero and counts selected media', () => {
+    render(<MediaSelectorModal open onClose={noop} multiple />);
+
+    const emptyAction = screen.getByRole('button', { name: 'Add selected media' });
+    expect(emptyAction).toHaveProperty('disabled', true);
+    expect(screen.queryByText('Confirm (0)')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('my-file'));
+    const action = screen.getByRole('button', { name: 'Add 1 selected media' });
+    expect(action).toHaveProperty('disabled', false);
+  });
+
+  it('supports context-aware post wording at zero and two selections', () => {
+    render(
+      <MediaSelectorModal
+        open
+        onClose={noop}
+        multiple
+        getConfirmLabel={(count) => count === 0 ? 'Add to post' : `Add ${count} to post`}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Add to post' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByTestId('my-file'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
+    fireEvent.click(screen.getByTestId('stock-photo'));
+
+    expect(screen.getByRole('button', { name: 'Add 2 to post' })).toHaveProperty('disabled', false);
+    expect(screen.queryByText('Confirm (0)')).toBeNull();
+  });
+
   it('hands back a file pick and closes', async () => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
@@ -210,10 +378,220 @@ describe('MediaSelectorModal selection', () => {
     render(<MediaSelectorModal open onClose={noop} multiple onConfirm={onConfirm} />);
 
     fireEvent.click(screen.getByTestId('my-file'));
-    fireEvent.click(screen.getByRole('button', { name: /Confirm/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 1 selected media' }));
 
     await waitFor(() => expect(onConfirm).toHaveBeenCalled());
     expect(onConfirm.mock.calls[0][0]).toHaveLength(1);
+  });
+
+  it('records only after the asynchronous action succeeds', async () => {
+    let finish: (value: boolean) => void = () => {};
+    const onSelect = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    render(<MediaSelectorModal open onClose={noop} onSelect={onSelect} />);
+
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(onSelect).toHaveBeenCalled());
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    finish(true);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(
+      '/files/file-1/usage', expect.objectContaining({ method: 'POST' })
+    ));
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).action).toBe('insert');
+  });
+
+  it('does not record a rejected action and supports replacement semantics', async () => {
+    const rejected = vi.fn().mockResolvedValue(false);
+    const { unmount } = render(<MediaSelectorModal open onClose={noop} onSelect={rejected} />);
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(rejected).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockFetch).not.toHaveBeenCalled();
+    unmount();
+
+    mockFetch.mockReset();
+    render(<MediaSelectorModal open onClose={noop} onSelect={vi.fn()} usageAction="replace" />);
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).action).toBe('replace');
+  });
+
+  it('records only the successful IDs returned by a partial batch', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(['successful-file']);
+    render(<MediaSelectorModal open onClose={noop} multiple onConfirm={onConfirm} />);
+
+    fireEvent.click(screen.getByTestId('my-file'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 1 selected media' }));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(mockFetch.mock.calls[0][0]).toBe('/files/successful-file/usage');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MediaSelectorModal uploads', () => {
+  const uploadFile = (name: string, type = 'video/mp4', size = 1024) => {
+    const file = new File(['content'], name, { type });
+    Object.defineProperty(file, 'size', { value: size });
+    fireEvent.change(screen.getByLabelText('Choose files'), { target: { files: [file] } });
+    return `uppy-${name}`;
+  };
+
+  const savedFile = (id: string, name: string, type = 'image') => ({
+    id,
+    name,
+    originalName: name,
+    path: `/uploads/${name}`,
+    thumbnail: null,
+    alt: null,
+    thumbnailTimestamp: null,
+    fileSize: 1000,
+    type,
+    tags: null,
+    description: null,
+    folderId: null,
+    createdAt: '2026-12-05T00:00:00.000Z',
+  });
+
+  it('shows file name, size and moving progress, and cancels that file', () => {
+    render(<MediaSelectorModal open onClose={noop} />);
+    const id = uploadFile('large.mp4', 'video/mp4', 200 * 1024 ** 2);
+
+    expect(screen.getByText('large.mp4')).toBeTruthy();
+    expect(screen.getByText('200 MB')).toBeTruthy();
+    expect(mockUploaderProps.current.validateBeforeAdd).toBe(true);
+    expect(mockUploaderProps.current.preserveFilesOnError).toBe(true);
+
+    act(() => {
+      mockUppy.files = mockUppy.files.map((file) =>
+        file.id === id ? { ...file, progress: { percentage: 45 } } : file
+      );
+      mockUppy.emit();
+    });
+    expect(screen.getByRole('progressbar', { name: 'Progress large.mp4' }).getAttribute('value')).toBe('45');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel upload large.mp4' }));
+    expect(mockUppy.removeFile).toHaveBeenCalledWith(id);
+    expect(screen.queryByText('large.mp4')).toBeNull();
+  });
+
+  it('refreshes and announces each success when another file fails, then retries only the failure', () => {
+    render(<MediaSelectorModal open onClose={noop} />);
+    const firstId = uploadFile('first.png', 'image/png');
+    const failedId = uploadFile('middle.mp4');
+    const thirdId = uploadFile('third.png', 'image/png');
+
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(savedFile('saved-1', 'first.png'), { id: firstId });
+      mockUploaderProps.current.onFileUploadSuccess(savedFile('saved-3', 'third.png'), { id: thirdId });
+      mockUppy.files = mockUppy.files.map((file) =>
+        file.id === failedId ? { ...file, error: 'Storage is full' } : file
+      );
+      mockUppy.emit();
+      mockUploaderProps.current.onFileUploadError({ id: failedId }, 'Storage is full');
+    });
+
+    expect(screen.getByTestId('my-files-refresh-key').textContent).toBe('2');
+    expect(mockToast).toHaveBeenCalledWith('Uploaded first.png.', 'success');
+    expect(mockToast).toHaveBeenCalledWith('Uploaded third.png.', 'success');
+    expect(screen.getByRole('alert').textContent).toBe('Storage is full');
+    expect(screen.queryByText(/message.*Storage/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry upload middle.mp4' }));
+    expect(mockUppy.retryUpload).toHaveBeenCalledWith(failedId);
+    expect(mockUppy.retryUpload).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(savedFile('saved-2', 'middle.mp4', 'video'), { id: failedId });
+    });
+    expect(screen.getByTestId('my-files-refresh-key').textContent).toBe('3');
+    expect(mockToast).toHaveBeenCalledWith('Uploaded middle.mp4.', 'success');
+  });
+
+  it('keeps the selected folder in the shared uploader', () => {
+    render(<MediaSelectorModal open onClose={noop} />);
+    expect(mockUploaderProps.current.folderId).toBeNull();
+    fireEvent.click(screen.getByTestId('choose-folder'));
+    expect(mockUploaderProps.current.folderId).toBe('folder-1');
+  });
+
+  it('shows processing immediately and replaces it after the asynchronous thumbnail arrives', async () => {
+    let thumbnail: string | null = null;
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ results: [{ ...savedFile('video-1', 'movie.mp4', 'video'), thumbnail }] }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    render(<MediaSelectorModal open onClose={noop} />);
+
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(savedFile('video-1', 'movie.mp4', 'video'), {});
+    });
+    expect(screen.getByText('Processing video…')).toBeTruthy();
+    expect(screen.getByTestId('my-files-refresh-key').textContent).toBe('1');
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=video-1'));
+
+    thumbnail = '/thumbnails/movie.jpg';
+    await waitFor(() => expect(screen.queryByText('Processing video…')).toBeNull(), { timeout: 5000 });
+    expect(screen.getByTestId('my-files-refresh-key').textContent).toBe('2');
+  });
+
+  it('stops thumbnail polling when the picker closes', async () => {
+    vi.useFakeTimers();
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ results: [savedFile('video-1', 'movie.mp4', 'video')] }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    const { rerender } = render(<MediaSelectorModal open onClose={noop} />);
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(savedFile('video-1', 'movie.mp4', 'video'), {});
+    });
+    await act(async () => { await Promise.resolve(); });
+    const calls = mockFetch.mock.calls.filter(([url]) => String(url).startsWith('/files/by-ids')).length;
+
+    rerender(<MediaSelectorModal open={false} onClose={noop} />);
+    await act(async () => {
+      vi.advanceTimersByTime(10000);
+      await Promise.resolve();
+    });
+    expect(mockFetch.mock.calls.filter(([url]) => String(url).startsWith('/files/by-ids')).length).toBe(calls);
+  });
+
+  it('expires processing feedback after a bounded number of thumbnail polls', async () => {
+    vi.useFakeTimers();
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ results: [savedFile('video-1', 'movie.mp4', 'video')] }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    render(<MediaSelectorModal open onClose={noop} />);
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(savedFile('video-1', 'movie.mp4', 'video'), {});
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    for (let attempt = 1; attempt < 15; attempt += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+    }
+
+    expect(mockFetch.mock.calls.filter(([url]) => String(url).startsWith('/files/by-ids'))).toHaveLength(15);
+    expect(screen.queryByText('Processing video…')).toBeNull();
   });
 });
 
@@ -261,7 +639,7 @@ describe('MediaSelectorModal outbound drags', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Photos' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
     fireEvent.dragStart(screen.getByTestId('stock-photo'), {
       dataTransfer: { effectAllowed: 'copy', dropEffect: 'none' },
     });
@@ -303,7 +681,7 @@ describe('MediaSelectorModal requireFile', () => {
       <MediaSelectorModal open onClose={noop} onSelect={onSelect} requireFile importName="logo" />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Photos' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
     fireEvent.click(screen.getByTestId('stock-photo'));
 
     await waitFor(() => expect(onSelect).toHaveBeenCalled());
@@ -323,7 +701,11 @@ describe('MediaSelectorModal requireFile', () => {
     fireEvent.click(screen.getByTestId('my-file'));
 
     await waitFor(() => expect(onSelect).toHaveBeenCalled());
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalledWith('/files/import', expect.anything());
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(
+      '/files/file-1/usage',
+      expect.objectContaining({ method: 'POST' })
+    ));
   });
 
   it('keeps the dialog open and warns when the import fails', async () => {
@@ -332,7 +714,7 @@ describe('MediaSelectorModal requireFile', () => {
     const onClose = vi.fn();
     render(<MediaSelectorModal open onClose={onClose} onSelect={onSelect} requireFile />);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Photos' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
     fireEvent.click(screen.getByTestId('stock-photo'));
 
     await waitFor(() => expect(mockToast).toHaveBeenCalled());

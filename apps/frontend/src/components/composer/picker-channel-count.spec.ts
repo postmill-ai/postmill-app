@@ -32,8 +32,8 @@ describe('selected channel count plurals', () => {
   it.each([
     {
       locale: 'en',
-      counts: [1, 2, 11],
-      expected: ['1 channel', '2 channels', '11 channels'],
+      counts: [1, 2, 5, 11],
+      expected: ['1 channel', '2 channels', '5 channels', '11 channels'],
     },
     {
       locale: 'ru',
