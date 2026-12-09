@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
-import { UpdateWatchlistDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
+import { UpdateWatchlistDto, AnalyticsPostsQueryDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
@@ -20,6 +20,7 @@ vi.mock('@postmill-ai/nestjs-libraries/analytics/analytics.service', () => ({
     getDayDetail = vi.fn();
     getChannelMetric = vi.fn();
     getBestTimeData = vi.fn();
+    getRecommendations = vi.fn();
     exportData = vi.fn();
     getLinksForOrg = vi.fn();
     getAggregatedClicks = vi.fn();
@@ -51,7 +52,6 @@ import {
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import type {
   AnalyticsDateRangeDto,
-  AnalyticsPostsQueryDto,
   AnalyticsExportQueryDto,
 } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
 
@@ -137,6 +137,46 @@ describe('PublicAnalyticsV1Controller', () => {
     await controller.getPosts(mockOrg, dq({ sort: 'impressions', dir: 'desc', page: undefined, limit: undefined }));
 
     expect(service.getPosts).toHaveBeenCalledWith(mockOrg, '2024-01-01', '2024-01-07', [], 'impressions', 'desc', 1, 20, { campaignIds: [] });
+  });
+
+  it('getPosts forwards the caller timezone', async () => {
+    (service.getPosts as any).mockResolvedValue({ posts: [], total: 0 });
+
+    await controller.getPosts(
+      mockOrg,
+      dq({ tz: 'America/Los_Angeles' })
+    );
+
+    expect(service.getPosts).toHaveBeenCalledWith(
+      mockOrg,
+      '2024-01-01',
+      '2024-01-07',
+      [],
+      undefined,
+      'desc',
+      1,
+      20,
+      { campaignIds: [], timezone: 'America/Los_Angeles' }
+    );
+  });
+
+  it('accepts tz in the posts query DTO', async () => {
+    const pipe = new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+
+    await expect(
+      pipe.transform(
+        {
+          from: '2024-01-01',
+          to: '2024-01-07',
+          tz: 'America/Los_Angeles',
+        },
+        { type: 'query', metatype: AnalyticsPostsQueryDto, data: '' }
+      )
+    ).resolves.toMatchObject({ tz: 'America/Los_Angeles' });
   });
 
   it('getMetric delegates correctly', async () => {
@@ -441,6 +481,30 @@ describe('PublicAnalyticsV1Controller', () => {
       (service.getBestTimeData as any).mockResolvedValue({ heatmap: [], bestSlots: [] });
       await controller.getBestTime(mockOrg, 'i1,i2', undefined, undefined);
       expect(service.getBestTimeData).toHaveBeenCalledWith('test-org-id', ['i1', 'i2'], undefined);
+    });
+
+    it('passes the recommendations timezone through', async () => {
+      (service.getRecommendations as any).mockResolvedValue({ recommendations: [] });
+      await controller.getRecommendations(mockOrg, 'Asia/Shanghai');
+      expect(service.getRecommendations).toHaveBeenCalledWith(
+        mockOrg,
+        'Asia/Shanghai',
+      );
+    });
+
+    it('returns the legacy best-time title together with structured data', async () => {
+      const recommendations = [
+        {
+          type: 'best_time',
+          title: 'Best time to post: Wednesday at 12:00',
+          bestTime: { day: 3, hour: 12, tz: 'UTC', sampleSize: 22 },
+        },
+      ];
+      (service.getRecommendations as any).mockResolvedValue({ recommendations });
+
+      const result = await controller.getRecommendations(mockOrg, 'UTC');
+
+      expect(result).toEqual({ recommendations });
     });
   });
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useEffect } from 'react';
 import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAnomalies, AnomalyRow } from '../hooks/useAnomalies';
@@ -9,10 +9,11 @@ import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel
 import { CANONICAL_METRICS, formatCompactNumber, FetchError } from '../utils';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { AlertRulesModal } from './alert-rules.modal';
+import { InsightsContentStatus } from './insights.types';
 
 // Anomaly Alerts surface (4.8). Renders the org's undismissed spike/drop
 // anomalies with a per-row dismiss and — when present — a root-cause post link
-// (4.9). Mounted as the third Insights section (see insights.tab.tsx).
+// (4.9). Mounted only while its Insights panel is selected.
 
 function metricLabel(
   metric: string,
@@ -25,7 +26,7 @@ function metricLabel(
 // Deep-link matching the notification bell's format (4.5): jump to Insights with
 // the offending channel + metric pre-filtered.
 function bellLink(a: AnomalyRow): string {
-  return `/analytics?tab=insights&integrations=${a.integrationId}&metric=${a.metric}`;
+  return `/analytics?tab=insights&section=alerts&integrations=${a.integrationId}&metric=${a.metric}`;
 }
 
 const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = ({
@@ -120,10 +121,21 @@ const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = 
   );
 };
 
-export const AlertsSection: FC = () => {
+interface AlertsSectionProps {
+  onContentStatus?: (status: InsightsContentStatus) => void;
+}
+
+export const AlertsSection: FC<AlertsSectionProps> = ({ onContentStatus }) => {
   const t = useT();
   const modal = useModals();
   const { data, isLoading, error, dismiss, mutate } = useAnomalies();
+  const alerts = data || [];
+  const hasContent = alerts.length > 0;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   // 7.3 — the "Manage rules" modal (user-defined alert rules) is always
   // reachable, independent of whether any anomalies currently exist.
@@ -134,8 +146,6 @@ export const AlertsSection: FC = () => {
       children: <AlertRulesModal />,
     });
   };
-
-  const alerts = data || [];
 
   const body = (() => {
     if (isLoading) return <TabSkeleton variant="list" />;

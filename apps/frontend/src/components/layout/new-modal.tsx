@@ -27,6 +27,7 @@ import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
 
 interface OpenModalInterface {
   title?: any;
+  ariaLabel?: string;
   closeOnClickOutside?: boolean;
   removeLayout?: boolean;
   /** Strip the container padding/gap (and clip to its rounded corners) so the
@@ -211,12 +212,14 @@ export const Component: FC<{
 
   useHotkeys(
     'Escape',
-    () => {
-      if (isLast) {
+    (event) => {
+      if (event.defaultPrevented) return;
+      if (isLast && modal.closeOnEscape !== false) {
         closeModalFunction();
       }
     },
-    [isLast, closeModalFunction]
+    { enableOnFormTags: true, enableOnContentEditable: true },
+    [isLast, closeModalFunction, modal.closeOnEscape]
   );
 
   if (modal.removeLayout) {
@@ -226,6 +229,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         style={{ zIndex }}
         className={clsx(
@@ -267,6 +271,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         onClick={closeModalFunction}
         style={{ zIndex }}
@@ -453,7 +458,7 @@ export const DecisionModal: FC<{
   const { closeCurrent } = useModals();
   return (
     <div className="flex flex-col">
-      <div>{description}</div>
+      <div className="whitespace-pre-line">{description}</div>
       <div className="flex gap-[12px] mt-[16px]">
         <Button
           danger={approveDanger}

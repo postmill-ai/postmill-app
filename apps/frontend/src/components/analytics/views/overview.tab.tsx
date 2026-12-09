@@ -187,6 +187,15 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     <div className="space-y-[16px]">
       <AnomalyOverviewStrip />
 
+      {data.scope !== 'campaign-posts' && (
+        <p className="text-[13px] text-newTableText">
+          {t(
+            'analytics_overview_channel_activity_note',
+            'Totals cover all activity on connected channels, including posts made outside Postmill.'
+          )}
+        </p>
+      )}
+
       {/* 7.5 — "Explain this period" is only rendered when AI is configured. */}
       {aiActive === true && (
         <div className="flex justify-end">
@@ -200,6 +209,30 @@ export const OverviewTab: FC<OverviewTabProps> = ({
             </svg>
             {t('analytics_explain_period', 'Explain this period')}
           </button>
+        </div>
+      )}
+
+      {(data.refresh?.fallbackUsed || data.refresh?.failed) && (
+        <div
+          role="status"
+          className="flex items-center gap-[8px] px-[14px] py-[10px] rounded-[10px] bg-newTableHeader border border-newTableBorder text-[13px] text-newTableText"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            className="text-amber-600 shrink-0"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <path d="M12 8v4m0 4h.01" strokeLinecap="round" />
+          </svg>
+          <span>
+            {t('analytics_partial_refresh_note', 'Some channels could not be refreshed')}
+          </span>
         </div>
       )}
 
