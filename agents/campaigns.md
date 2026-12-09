@@ -12,6 +12,7 @@ Jira-style internal discussion thread. Sibling docs: `agents/backend.md`,
 | Model | Purpose | Key fields |
 |---|---|---|
 | `Campaign` | The grouping entity. Soft-deleted. | `organizationId`, `name`, `color?`, `description?`, `startDate?`, `endDate?`, `archived`, `createdById?`, `brandId?` (nullable Brand Kit relation, SetNull on brand deletion), `client?`, `project?`, `tags Json?` (string[]), `goals Json?` (`[{metric, target}]`), `shareToken? @unique` (CSPRNG), `shareEnabled`, `utmEnabled`, `deletedAt?` |
+| `CalendarShare` | One revocable client calendar link per campaign, brand, or whole org. Separate from the analytics report. | `organizationId`, `scope`, server-derived `scopeKey`, `campaignId?`, `brandId?`, `token @unique` (CSPRNG), `enabled`, `approvalsEnabled`, `expiresAt`; `@@unique([organizationId, scopeKey])` |
 | `CampaignItem` | Polymorphic tag of a campaign onto any of the 9 non-post entity types. **No FK to source tables** — orphans are skipped on read and reaped by cron. | `campaignId`, `organizationId`, `entityType CampaignEntityType`, `entityId`, `createdById?`; `@@unique([campaignId, entityType, entityId])` |
 | `CampaignNote` | Internal discussion ("Discussion" tab), sanitized rich HTML, **one level** of threading (`parentId` must be top-level). Distinct from synced social `SocialComment`. Soft-deleted. | `campaignId`, `organizationId`, `createdById`, `parentId?`, `content`, `mentions Json?` (userIds), `pinned`, `resolvedAt?`, `resolvedById?`, `editedAt?`, `deletedAt?` |
 | `CampaignNoteReaction` | Emoji reactions on notes. | `noteId`, `userId`, `emoji`; `@@unique([noteId, userId, emoji])` |
@@ -62,9 +63,18 @@ in the permission catalog.
 | `POST /:id/copy` | `posts:create` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token |
 | `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')` |
 | `POST /:id/drafts/:postId/approve` · `/reject` · `POST /:id/promote` | `posts:update` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
-| `POST /:id/share` · `DELETE /:id/share` | `posts:update` | Mint/revoke `shareToken` |
+| `POST /:id/share` · `DELETE /:id/share` | `posts:update` | Mint/revoke the campaign analytics-report `shareToken` |
+| `GET`/`PUT`/`DELETE /calendar-share` | `posts:update` + Update, `CAMPAIGNS` | Client calendar management; `?scope=CAMPAIGN|BRAND|ALL` with the matching target id; see `calendar-share.controller.ts` |
 | `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update` | Tagging |
 | `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
+
+Public client calendar (unauthenticated): `public.calendar-share.controller.ts` serves
+`GET /public/calendar-share/:token` plus token/opaque-reference approve and request-changes mutations.
+It uses `CalendarShareService` under `database/prisma/posts/`, an explicit public serializer, bounded
+ranges, tighter throttles, and `private, no-store`; see `agents/security.md` § Public calendar-share
+capabilities. Client review metadata is stored in nullable `Post.clientApproved*` and
+`Post.clientChangesRequested*` / `clientChangeNote` columns and appears in post detail. Client approval
+never schedules or promotes a draft.
 
 Public share report (unauthenticated):
 `apps/backend/src/public-api/routes/public.campaign.controller.ts` —
@@ -116,6 +126,10 @@ Two unrelated "utm" codepaths — do not conflate:
   `report/campaign-report-view.tsx`, `selector/campaign-selector.tsx`,
   `hooks/campaign.hooks.ts` (one SWR hook per endpoint, via `useFetch`),
   `campaign-types.ts`, `metric-labels.ts`.
+- Client calendar sharing: `components/launches/calendar/calendar-share-dialog.tsx` and
+  `calendar-share-button.tsx` for management; `public-calendar.tsx` plus `app/share/calendar/[token]/page.tsx`
+  for the separate read-only public surface. `calendar-sharing.ts` owns the typed SWR resources. Never
+  mount the authenticated calendar provider or its edit/drag/delete actions on the public route.
 - Calendar/composer integration: `components/launches/campaign-filter-select.tsx`,
   `calendar.context.tsx`; dashboard widget under `components/dashboard/widgets/`.
 

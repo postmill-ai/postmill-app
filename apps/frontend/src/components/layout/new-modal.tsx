@@ -211,12 +211,14 @@ export const Component: FC<{
 
   useHotkeys(
     'Escape',
-    () => {
-      if (isLast) {
+    (event) => {
+      if (event.defaultPrevented) return;
+      if (isLast && modal.closeOnEscape !== false) {
         closeModalFunction();
       }
     },
-    [isLast, closeModalFunction]
+    { enableOnFormTags: true, enableOnContentEditable: true },
+    [isLast, closeModalFunction, modal.closeOnEscape]
   );
 
   if (modal.removeLayout) {
@@ -440,14 +442,23 @@ export const DecisionModal: FC<{
   approveLabel: string;
   cancelLabel: string;
   onlyApprove: boolean;
+  approveDanger: boolean;
   resolution: (value: boolean) => void;
-}> = ({ description, cancelLabel, approveLabel, resolution, onlyApprove }) => {
+}> = ({
+  description,
+  cancelLabel,
+  approveLabel,
+  resolution,
+  onlyApprove,
+  approveDanger,
+}) => {
   const { closeCurrent } = useModals();
   return (
     <div className="flex flex-col">
-      <div>{description}</div>
+      <div className="whitespace-pre-line">{description}</div>
       <div className="flex gap-[12px] mt-[16px]">
         <Button
+          danger={approveDanger}
           onClick={() => {
             resolution(true);
             closeCurrent();
@@ -515,6 +526,7 @@ export const useDecisionModal = () => {
         'Are you sure you want to close this modal?'
       ) as any,
       onlyApprove = false,
+      approveDanger = false,
       approveLabel = t('yes', 'Yes'),
       cancelLabel = t('no', 'No'),
       newRes = undefined as any,
@@ -527,6 +539,7 @@ export const useDecisionModal = () => {
           children: (
             <DecisionModal
               onlyApprove={onlyApprove}
+              approveDanger={approveDanger}
               resolution={(value) => (newRes ? newRes(value) : res(value))}
               description={description}
               approveLabel={approveLabel}

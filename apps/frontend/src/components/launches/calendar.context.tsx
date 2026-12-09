@@ -178,6 +178,7 @@ export interface Integrations {
   stripLinks?: boolean;
   display: string;
   identifier: string;
+  providerName?: string;
   type: string;
   picture: string;
   changeProfilePicture: boolean;

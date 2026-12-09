@@ -97,7 +97,7 @@ describe('CreateEditCampaignModal', () => {
     );
   });
 
-  it('awaits campaign list and dashboard revalidation before finishing', async () => {
+  it('awaits campaign list revalidation before finishing', async () => {
     let finishRevalidation!: () => void;
     mutateMock.mockReturnValue(new Promise<void>((resolve) => {
       finishRevalidation = resolve;
@@ -111,7 +111,6 @@ describe('CreateEditCampaignModal', () => {
 
     finishRevalidation();
     await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
-    expect(mutateMock).toHaveBeenCalledWith('campaign-dashboard-campaign-1');
   });
 
   it('prefills Client from Brand and saves the brand and explained goals', async () => {

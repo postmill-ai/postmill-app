@@ -7,6 +7,7 @@ import { Integrations } from '@postmill-ai/frontend/components/launches/calendar
 export interface AddEditModalProps {
   dummy?: boolean;
   date: dayjs.Dayjs;
+  dateExplicit?: boolean;
   integrations: Integrations[];
   allIntegrations?: Integrations[];
   selectedChannels?: string[];

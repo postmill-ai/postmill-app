@@ -199,6 +199,7 @@ export const CalendarItem: FC<{
         // overflow-hidden here: the unread/error/creation badges hang over the
         // card edges; the band and body carry the rounding instead.
         'w-full flex flex-col group relative rounded-[10px] text-left',
+        state === 'DRAFT' && 'border border-dashed border-amber-500',
         state === 'ERROR' && 'ring-2 ring-red-500'
       )}
       style={{
@@ -247,8 +248,15 @@ export const CalendarItem: FC<{
           color: headerTextColor,
         }}
       >
-        <div className="truncate min-w-0 text-[9px] font-medium leading-[20px]">
-          {post.tags.map((p) => p.tag.name).join(', ')}
+        <div className="flex items-center gap-[4px] truncate min-w-0 text-[9px] font-medium leading-[20px]">
+          {state === 'DRAFT' && (
+            <span className="shrink-0 rounded-[3px] border border-current/40 px-[3px] text-[8px] font-semibold leading-[12px]">
+              {t('draft', 'Draft')}
+            </span>
+          )}
+          <span className="truncate">
+            {post.tags.map((p) => p.tag.name).join(', ')}
+          </span>
         </div>
         <div className="flex items-center gap-[3px] shrink-0">
           {statusDot && (
