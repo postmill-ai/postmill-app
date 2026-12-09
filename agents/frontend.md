@@ -912,7 +912,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Brand Studio owns every brand.** `/brands` is the editor-facing management surface for voice,
   colors, fonts, logos, reference imagery, preferred formats, associated templates, intro/outro,
   enforcement, and brand-scoped Knowledge; `/settings/ai/brands` only redirects legacy links.
-  `/brands/knowledge` lists/deletes content not assigned to a Brand Kit, including legacy and
+  Its responsive card grid exposes visual completeness and quick counts, and creates/edits logos
+  through `useMediaPicker`; card logo writes preserve semantic roles through `withBrandLogoRoles`.
+  Displayed logo files use deduplicated `/files/by-ids` batches of at most 100, with initials on
+  missing/denied file reads. `/brands/knowledge` lists/deletes content not assigned to a Brand Kit, including legacy and
   org-wide auto-indexed rows, without exposing brand rows. `useBrands` is the single org-aware SWR
   cache. Editors manage kits; members/viewers are read-only. Only super-admins see deployment
   Knowledge settings; org enablement uses `ai-config:update`.
