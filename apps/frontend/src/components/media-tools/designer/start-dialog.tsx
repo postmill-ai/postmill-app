@@ -3,12 +3,13 @@
 import React, { FC, useCallback, useMemo, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
+import { groupFormatPresets, preferredPresetIds, sortFormatPresetsByPreference } from './format-presets';
 import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
+import { defaultDesignName } from './design-name';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -24,6 +25,13 @@ interface StartDialogProps {
 }
 
 type Step = 'home' | 'formats' | 'custom' | 'bulk';
+
+const FORMAT_GROUPS = groupFormatPresets();
+
+// `ig-reel`/`tiktok` are tagged category:'story' but are video surfaces
+// (they have dedicated category:'video' twins `reel`/`tiktok-video`),
+// so keep them out of the photo list.
+const VIDEO_SURFACE_IDS = new Set(['ig-reel', 'tiktok']);
 
 // Required startup modal over the editor (no dismiss): the user must Open an
 // existing design/template, or create a New one and pick ≥1 format. This
@@ -42,30 +50,21 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   const { activeBrand } = useBrandKit();
 
   const presets = useMemo(() => {
-    const isVideoSurface = (p: (typeof CHANNEL_PRESETS)[number]) =>
-      p.category === 'video' || p.id === 'ig-reel' || p.id === 'tiktok';
-    const preferred = activeBrand?.preferredFormats || [];
-    return CHANNEL_PRESETS.filter((p) =>
-      mode === 'video'
-        ? p.category === 'video'
-        : !isVideoSurface(p) && p.category !== 'custom'
-    ).sort((a, b) => {
-      const aIndex = preferred.indexOf(a.id);
-      const bIndex = preferred.indexOf(b.id);
-      return (aIndex < 0 ? preferred.length : aIndex) - (bIndex < 0 ? preferred.length : bIndex);
-    });
+    const modePresets = FORMAT_GROUPS[mode]
+      .flatMap((group) => group.presets)
+      .filter((preset) =>
+        mode === 'video'
+          ? preset.category !== 'custom'
+          : preset.category !== 'custom' && !VIDEO_SURFACE_IDS.has(preset.id),
+      );
+    return sortFormatPresetsByPreference(modePresets, activeBrand?.preferredFormats || []);
   }, [activeBrand?.preferredFormats, mode]);
 
   const startNew = (m: 'image' | 'video') => {
     setMode(m);
-    const preferred = (activeBrand?.preferredFormats || []).filter((id) => {
-      const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === id);
-      if (!preset) return false;
-      return m === 'video'
-        ? preset.category === 'video'
-        : preset.category !== 'video' && preset.category !== 'custom' && id !== 'ig-reel' && id !== 'tiktok';
-    });
-    setSelected(preferred);
+    const preferred = preferredPresetIds(activeBrand?.preferredFormats || [], m)
+      .filter((id) => m === 'video' ? id !== 'custom' : id !== 'custom' && !VIDEO_SURFACE_IDS.has(id));
+    setSelected(m === 'video' ? preferred.slice(0, 1) : preferred);
     setStep('formats');
   };
 
@@ -90,6 +89,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(first.width, first.height);
     s.resizeOutput(0, first.width, first.height, first.id, first.name);
+    s.setDesignName(defaultDesignName(first.name));
     if (mode === 'video') {
       s.setMode('video');
     } else {
@@ -108,17 +108,22 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(w, h);
     s.resizeOutput(0, w, h, mode === 'video' ? 'custom-video' : 'custom', `${w}×${h}`);
+    s.setDesignName(defaultDesignName(translate('designer_custom_size_title', 'Custom size')));
     if (mode === 'video') s.setMode('video');
     s.setCurrentOutput(0);
     onDone();
-  }, [cw, ch, mode, store, onDone]);
+  }, [cw, ch, mode, store, onDone, translate]);
 
   const openDesign = useCallback(
     async (d: { id: string }) => {
       const res = await fetchFn(`/media/designs/${d.id}`);
       if (!res.ok) return;
       const full = await res.json();
-      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+        folder: full.folder,
+        updatedAt: full.updatedAt,
+        isUserNamed: full.isUserNamed,
+      });
       onImportSuccess(full.id);
       onDone();
     },
@@ -130,7 +135,11 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     if (!response.ok) return;
     const full = await response.json();
     if (full.doc.mode !== 'image') return;
-    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+      folder: full.folder,
+      updatedAt: full.updatedAt,
+      isUserNamed: full.isUserNamed,
+    });
     onImportSuccess(full.id);
     onDone();
     onBulkCreate({ kind: 'design', id: full.id, name: full.name });
@@ -166,7 +175,11 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
         }
-        store.getState().loadDesign(data.doc, data.id, data.name, null);
+        store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
+          folder: data.folder,
+          updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
+        });
         onImportSuccess(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
         onDone();
@@ -343,6 +356,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                   return (
                     <button
                       key={p.id}
+                      data-format-id={p.id}
                       onClick={() => toggle(p.id)}
                       aria-pressed={active}
                       title={`${p.name} · ${p.width} × ${p.height}`}

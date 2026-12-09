@@ -24,8 +24,8 @@ describe('Brand actions', () => {
     expect(selected.fill).toBe('#ff0000');
     expect(selected.fontFamily).toBe('Georgia');
     expect(ensureFontLoaded).toHaveBeenCalledWith('Georgia');
-    expect(store.getState().historyLabels).toContain('Apply brand color');
-    expect(store.getState().historyLabels).toContain('Apply brand font');
+    expect(store.getState().historyLabels).toContain('apply_brand_color');
+    expect(store.getState().historyLabels).toContain('apply_brand_font');
   });
 
   it('applies color and font to selected video text clips', () => {

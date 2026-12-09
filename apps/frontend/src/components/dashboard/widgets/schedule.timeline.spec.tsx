@@ -23,14 +23,16 @@ vi.mock('swr', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
-  EmptyState: ({ title, description }: { title: string; description: string }) => (
+  TabSkeleton: ({ variant }: { variant: string }) => (
+    <div data-testid="tab-skeleton" data-variant={variant} />
+  ),
+}));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title, description }: { title: string; description: string }) => (
     <div data-testid="empty-state">
       <span data-testid="empty-title">{title}</span>
       <span data-testid="empty-description">{description}</span>
     </div>
-  ),
-  TabSkeleton: ({ variant }: { variant: string }) => (
-    <div data-testid="tab-skeleton" data-variant={variant} />
   ),
 }));
 
@@ -82,7 +84,7 @@ describe('ScheduleTimeline', () => {
     render(<ScheduleTimeline />);
 
     expect(screen.getByTestId('empty-state')).toBeTruthy();
-    expect(screen.getByTestId('empty-title').textContent).toBe('No schedule data');
+    expect(screen.getByTestId('empty-title').textContent).toBe('No upcoming posts');
     expect(screen.getByTestId('empty-description').textContent).toBe(
       'Create a post to fill your calendar.'
     );
@@ -111,6 +113,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-06T09:00:00Z',
             channelName: 'Channel A',
             providerIdentifier: 'twitter',
+            providerName: 'X',
           },
           {
             id: 'post-2',
@@ -125,6 +128,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-07T10:00:00Z',
             channelName: 'Channel B',
             providerIdentifier: 'linkedin',
+            providerName: 'LinkedIn',
           },
         ]}
       />
@@ -149,12 +153,9 @@ describe('ScheduleTimeline', () => {
     expect(screen.getByText('Untitled')).toBeTruthy();
     expect(screen.getByText('Solo post')).toBeTruthy();
 
-    // Avatars receive the right props
-    const avatars = screen.getAllByTestId('channel-avatar');
-    expect(avatars.length).toBe(3);
-    expect(avatars[0].getAttribute('data-identifier')).toBe('twitter');
-    expect(avatars[0].getAttribute('data-name')).toBe('Channel A');
-    expect(avatars[2].getAttribute('data-identifier')).toBe('linkedin');
+    expect(screen.getByText('X · Channel A')).toBeTruthy();
+    expect(screen.getByText('Unavailable platform · Unnamed channel')).toBeTruthy();
+    expect(screen.getByText('LinkedIn · Channel B')).toBeTruthy();
   });
 
   it('opens the post a chip stands for', () => {
@@ -174,6 +175,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-06T09:00:00Z',
             channelName: 'Channel A',
             providerIdentifier: 'twitter',
+            providerName: 'X',
           },
         ]}
       />
@@ -187,7 +189,7 @@ describe('ScheduleTimeline', () => {
   it('highlights gap days and navigates to the composer when Fill is clicked', () => {
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: {
-        days: [{ date: '2026-07-08', count: 0 }],
+        days: [{ date: '2026-07-08', count: 0 }, { date: '2026-07-09', count: 1 }],
         gaps: ['2026-07-08'],
       },
       error: undefined,

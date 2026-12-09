@@ -19,9 +19,52 @@ const menuKey = actionLabelKey(action);
 const oldMenuKey = 'designer_action_convert_mode_convert_to_video_mode';
 const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
+const locales = fs.readdirSync(localeRoot);
+
+const REVIEW_KEYS = [
+  'designer_action_select_all_layers_select_all_layers',
+  'designer_action_select_deselect_layers_deselect_layers',
+  'designer_ai_detect_subject_desc',
+  'designer_deselect_layers',
+  'designer_deselect_pixels',
+  'designer_select_all_pixels',
+  'tool_crop',
+];
+const OBSOLETE_REVIEW_KEYS = ['designer_action_deselect_deselect', 'designer_select_all_lower'];
+
+describe('Designer title and status translation catalogs', () => {
+  const keys = [
+    'designer_applying_filters',
+    'designer_click_to_rename',
+    'designer_folders_failed',
+    'designer_move_failed',
+    'designer_move_to_folder',
+    'designer_moved_to_folder',
+    'designer_save_failed_paused',
+    'designer_save_failed_retrying',
+    'designer_save_status',
+    'designer_saved_just_now',
+    'designer_saved_relative',
+    'just_now',
+    'unsaved_changes',
+  ];
+
+  it('has localized values and matching placeholders in every locale', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of keys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
 
 const missingKeys = ['caption_optional', 'designer_bg_result_outdated'];
-
 
 const uploadKeys = [
   'add_more',
@@ -64,6 +107,7 @@ describe('Media picker upload translation catalogs', () => {
           .toEqual(placeholders(english[key]));
         expect(uppyPlaceholders(catalog[key]), `${locale} ${key} Uppy placeholders`)
           .toEqual(uppyPlaceholders(english[key]));
+
       }
     }
   });
@@ -88,6 +132,27 @@ describe('Edit as Video translation catalogs', () => {
       }
       if (locale !== 'en') {
         expect(catalog[menuKey], `${locale} menu label is translated`).not.toBe(english[menuKey]);
+      }
+    }
+  });
+});
+
+describe('Designer review label catalogs (KAN-21 follow-up)', () => {
+  it('carries the new shortcut/action/tool labels in every locale and drops the orphaned keys', () => {
+    expect(REVIEW_KEYS.length).toBe(7);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of REVIEW_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of OBSOLETE_REVIEW_KEYS) {
+        expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
       }
     }
   });
@@ -204,6 +269,21 @@ describe('Designer format-scope plural catalogs', () => {
   });
 });
 
+describe('Background removal translation catalogs', () => {
+  it('has designer_bg_result_sizing in every locale with a translation', () => {
+    const key = 'designer_bg_result_sizing';
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+        .toEqual(placeholders(english[key]));
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
 
 describe('Missing i18n keys translation catalogs', () => {
   it('has caption_optional and designer_bg_result_outdated in every locale with matching placeholders and translations', () => {

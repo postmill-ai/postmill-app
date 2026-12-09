@@ -20,25 +20,29 @@ import { useRemoveChannelFromPost } from '@postmill-ai/frontend/components/compo
 export const SelectCurrent: FC<{
   onEditChannels: () => void;
 }> = ({ onEditChannels }) => {
-  const { selectedIntegrations, current, setCurrent, locked, setHide } =
-    useLaunchStore(
-      useShallow((state) => ({
-        selectedIntegrations: state.selectedIntegrations,
-        current: state.current,
-        setCurrent: state.setCurrent,
-        locked: state.locked,
-        setHide: state.setHide,
-      })),
-    );
+  const {
+    selectedIntegrations,
+    current,
+    setCurrent,
+    locked,
+    providerValidation,
+  } = useLaunchStore(
+    useShallow((state) => ({
+      selectedIntegrations: state.selectedIntegrations,
+      current: state.current,
+      setCurrent: state.setCurrent,
+      locked: state.locked,
+      providerValidation: state.providerValidation,
+    })),
+  );
   const removeChannel = useRemoveChannelFromPost();
   const t = useT();
 
   const selectTab = useCallback(
     (id: string) => {
-      setHide(true);
       setCurrent(id);
     },
-    [setCurrent, setHide],
+    [setCurrent],
   );
 
   const items = useMemo<OverflowTabItem[]>(
@@ -60,11 +64,11 @@ export const SelectCurrent: FC<{
   return (
     <div
       className={clsx(
-        'w-full select-none px-[20px]',
+        'w-full select-none px-[20px] lg:custom:px-[12px]',
         locked && 'pointer-events-none opacity-50',
       )}
     >
-      <div className="mb-[8px] flex items-center gap-[12px]">
+      <div className="mb-[8px] flex items-center gap-[12px] lg:custom:mb-[4px]">
         <div className="flex-1 text-[11px] font-[600] uppercase tracking-wider text-newTableText">
           {t('post_to_channels', 'Post To · {{count}} channel', {
             count: selectedIntegrations.length,
@@ -82,6 +86,7 @@ export const SelectCurrent: FC<{
         <OverflowTabs
           items={items}
           activeKey={current}
+          maxVisible={7}
           semantics="tabs"
           ariaLabel={t('more_channels', 'More channels')}
           listAriaLabel={t('post_channels', 'Post channels')}
@@ -99,7 +104,7 @@ export const SelectCurrent: FC<{
                   onClick={item.onClick}
                   {...slotProps}
                   className={clsx(
-                    'me-[6px] flex h-[56px] w-[56px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
+                    'me-[6px] flex h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
                     active ? 'border-btnPrimary' : 'border-newTableBorder',
                     slotProps.className,
                   )}
@@ -116,12 +121,20 @@ export const SelectCurrent: FC<{
             const { integration } = selected;
             const platform = getChannelPlatformName(integration);
             const label = `${platform} · ${integration.name}`;
+            const validation = providerValidation[integration.id];
+            const invalid = validation?.valid === false;
+            const tooltip = invalid
+              ? `${label} · ${
+                  validation.errors[0] ||
+                  t('please_fix_your_settings', 'Please fix your settings')
+                }`
+              : label;
 
             return (
               <div
                 {...slotProps}
                 className={clsx(
-                  'group relative me-[6px] h-[56px] w-[56px] shrink-0',
+                  'group relative me-[6px] h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0',
                   slotProps.className,
                 )}
               >
@@ -129,9 +142,9 @@ export const SelectCurrent: FC<{
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-label={label}
+                  aria-label={tooltip}
                   data-tooltip-id="tooltip"
-                  data-tooltip-content={label}
+                  data-tooltip-content={tooltip}
                   onClick={item.onClick}
                   className={clsx(
                     'relative flex h-full w-full cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0',
@@ -169,6 +182,13 @@ export const SelectCurrent: FC<{
                   className="absolute -top-[5px] inset-s-[-5px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
                 />
                 <IsGlobal id={integration.id} />
+                {invalid && (
+                  <span
+                    aria-hidden="true"
+                    data-validation-indicator={item.key}
+                    className="absolute -bottom-[3px] inset-s-[-3px] h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
+                  />
+                )}
               </div>
             );
           }}
@@ -179,7 +199,7 @@ export const SelectCurrent: FC<{
           data-tooltip-id="tooltip"
           data-tooltip-content={t('add_channels', 'Add channels')}
           onClick={onEditChannels}
-          className="flex h-[56px] w-[56px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-dashed border-newTableBorder bg-newBgColorInner p-0 text-newTableText hover:bg-boxHover hover:text-textColor"
+          className="flex h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-dashed border-newTableBorder bg-newBgColorInner p-0 text-newTableText hover:bg-boxHover hover:text-textColor"
         >
           <PlusIcon size={22} />
         </button>

@@ -58,7 +58,9 @@ test.describe('composer — full UI walkthrough', () => {
     const editListbox = page.getByRole('listbox', { name: 'Channels' });
     await expect(editListbox).toBeVisible();
     await shot(page, 'full-02-channel-dropdown');
-    const search = editListbox.getByPlaceholder('Search channels...');
+    const search = page
+      .getByRole('dialog', { name: 'Channels', exact: true })
+      .getByPlaceholder('Search channels...');
     await search.fill('no-such-channel');
     await expect(page.getByText('No channels found', { exact: true })).toBeVisible();
     await search.fill('');
@@ -86,6 +88,22 @@ test.describe('composer — full UI walkthrough', () => {
     }
     await page.waitForTimeout(1500);
     await shot(page, 'full-04-typed');
+
+    // ---- Platform tabs keep the inherited editor text and inline details visible ----
+    const channelTab = page.getByRole('tab').nth(1);
+    if (await channelTab.count()) {
+      await channelTab.click();
+      await expect(editor).toBeVisible();
+      await expect(editor).toContainText('E2E composer walkthrough');
+      await expect(
+        page.getByText('Click this button to exit global editing', { exact: false })
+      ).toHaveCount(0);
+      const inlineDetails = page.locator('#social-settings section');
+      if (await inlineDetails.count()) {
+        await expect(inlineDetails.first()).toBeVisible();
+      }
+      await page.getByRole('tab', { name: 'Global (all channels)' }).click();
+    }
 
     // ---- Inline shortlink control appears once a URL is present (provider or hint) ----
     const shortlinkToggle = page.getByText(/shorten links via/i);
@@ -199,7 +217,7 @@ test.describe('composer — full UI walkthrough', () => {
     const specialOption = listbox.getByRole('option').filter({ hasText: "Ben & Jerry's" });
     await specialOption.click();
     await expect(specialOption).toHaveAttribute('aria-selected', 'true');
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
 
     const tablist = page.getByRole('tablist', { name: 'Post channels' });
     const specialTab = tablist.getByRole('tab', { name: / · Ben & Jerry's/ });
@@ -236,13 +254,14 @@ test.describe('composer — full UI walkthrough', () => {
     await specialOption.click();
     dialog = page.getByRole('dialog', { name: `Remove ${platformName} from this post?` });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(listbox).toHaveCount(0);
-    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    await expect(listbox).toBeVisible();
     await expect(specialOption).toHaveAttribute('aria-selected', 'true');
 
     await specialOption.click();
     dialog = page.getByRole('dialog', { name: `Remove ${platformName} from this post?` });
     await dialog.getByRole('button', { name: 'Remove from post', exact: true }).click();
+    await expect(specialOption).toHaveAttribute('aria-selected', 'false');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await expect(listbox).toHaveCount(0);
     await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
     await expect(specialOption).toHaveAttribute('aria-selected', 'false');
@@ -252,7 +271,7 @@ test.describe('composer — full UI walkthrough', () => {
     for (let index = 0; index < 4; index += 1) {
       await listbox.getByRole('option').nth(index).click();
     }
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     const moreChannels = page.getByRole('button', { name: 'More channels', exact: true });
     await expect(moreChannels).toBeVisible();
@@ -260,5 +279,240 @@ test.describe('composer — full UI walkthrough', () => {
     await expect(page.getByRole('menu')).toBeVisible();
     await shot(page, 'channel-tiles-mobile-overflow');
     expect(errors).toEqual([]);
+  });
+
+  test('validates mounted defaults and keeps the picker open above a dismissed confirmation', async ({ page }) => {
+    const errors: string[] = [];
+    let teamRequests = 0;
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route(/\/integrations\/list(?:\?.*)?$/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const tiktok = body.integrations.find(
+        (integration: any) => integration.identifier === 'tiktok',
+      );
+      const integrations = [
+        {
+          ...tiktok,
+          id: 'browser-tiktok',
+          internalId: 'browser-tiktok',
+          name: 'Video account',
+        },
+        {
+          ...tiktok,
+          id: 'browser-dribbble',
+          internalId: 'browser-dribbble',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+      ];
+      await route.fulfill({ response, json: { integrations } });
+    });
+    await page.route(/\/integrations\/function(?:\?.*)?$/, async (route) => {
+      const data = route.request().postDataJSON();
+      if (data.name === 'teams' && data.id === 'browser-dribbble') {
+        teamRequests += 1;
+        await route.fulfill({ json: [] });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page.goto('/posts/post');
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    const listbox = page.getByRole('listbox', { name: 'Channels' });
+    await listbox
+      .getByRole('option')
+      .filter({ hasText: 'Video account' })
+      .click();
+    await listbox
+      .getByRole('option')
+      .filter({ hasText: 'Design account' })
+      .click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect.poll(() => teamRequests).toBeGreaterThan(0);
+
+    const tiktokSettings = page.locator(
+      '#social-settings section[data-id="browser-tiktok"]',
+    );
+    const dribbbleSettings = page.locator(
+      '#social-settings section[data-id="browser-dribbble"]',
+    );
+    await expect(tiktokSettings).toBeAttached();
+    await expect(tiktokSettings).toBeHidden();
+    await expect(
+      tiktokSettings.getByRole('checkbox', {
+        name: 'Comments',
+        exact: true,
+        includeHidden: true,
+      }),
+    ).toBeChecked();
+    await expect(
+      page.locator('[data-validation-indicator="browser-tiktok"]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-validation-indicator="browser-dribbble"]'),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Dribbble needs 1 detail', exact: true }),
+    ).toBeVisible();
+
+    await page
+      .getByRole('button', { name: 'Dribbble needs 1 detail', exact: true })
+      .click();
+    await expect(dribbbleSettings).toBeVisible();
+    await expect(tiktokSettings).toBeHidden();
+    await dribbbleSettings.getByRole('textbox', { name: 'Title' }).fill('A shot title');
+    await expect(
+      page.locator('[data-validation-indicator="browser-dribbble"]'),
+    ).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Global (all channels)' }).click();
+    await expect(dribbbleSettings).toBeHidden();
+    await expect(
+      page.getByRole('heading', { name: 'Channels needing details' }),
+    ).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    const dribbbleOption = listbox
+      .getByRole('option')
+      .filter({ hasText: 'Design account' });
+    await dribbbleOption.click();
+    const confirmation = page.getByRole('dialog', {
+      name: 'Remove Dribbble from this post?',
+    });
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toHaveCount(0);
+    await expect(listbox).toBeVisible();
+    await expect(dribbbleOption).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(
+      page.getByRole('tab', { name: 'Dribbble · Design account', exact: true }),
+    ).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test('fits six caption lines, media, and twelve channels at 1366x768', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.route(/\/integrations\/list(?:\?.*)?$/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const source = body.integrations.find(
+        (integration: any) => integration.identifier === 'x',
+      ) || body.integrations[0];
+      const integrations = Array.from({ length: 12 }, (_, index) => ({
+        ...source,
+        id: `laptop-channel-${index}`,
+        internalId: `laptop-channel-${index}`,
+        identifier: 'x',
+        providerName: 'X',
+        name: `Channel ${index}`,
+      }));
+      await route.fulfill({ response, json: { integrations } });
+    });
+
+    await page.goto('/posts/post');
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    await page.getByRole('button', { name: 'Select all', exact: true }).click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByText('Post To · 12 channels', { exact: true })).toBeVisible();
+
+    const editor = page.locator('[data-composer-content] [contenteditable="true"]').first();
+    await editor.fill('Line one\nLine two\nLine three\nLine four\nLine five\nLine six');
+    await expect(editor).toContainText('Line six');
+
+    await page.getByRole('button', { name: /insert media/i }).first().click();
+    const mediaDialog = page.getByRole('dialog', { name: /select media|insert media/i });
+    await mediaDialog.locator('input[type="file"]').first().setInputFiles(
+      'fixtures/transparent-2x2.png',
+    );
+    await mediaDialog.getByText('transparent-2x2.png', { exact: true }).first().click();
+    await mediaDialog.getByRole('button', { name: 'Confirm (1)', exact: true }).click();
+    const mediaList = page.locator('[data-composer-media-list]').first();
+    await expect(mediaList.locator('[data-composer-media-remove]')).toBeVisible();
+
+    const scroller = page.locator('#social-content');
+    const dimensions = await scroller.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      top: element.getBoundingClientRect().top,
+      bottom: element.getBoundingClientRect().bottom,
+    }));
+    console.log('KAN-84 page at 1366x768', dimensions);
+    expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.clientHeight + 1);
+    const mediaBottom = await mediaList.evaluate((element) =>
+      Math.round(element.getBoundingClientRect().bottom),
+    );
+    expect(mediaBottom).toBeLessThanOrEqual(Math.round(dimensions.bottom));
+
+    const schedule = page.getByRole('button', { name: 'Add to Calendar', exact: true });
+    await expect(schedule).toBeVisible();
+    expect((await schedule.boundingBox())!.y).toBeLessThan(768);
+    const footer = page.locator('[data-composer-footer]');
+    const footerMetrics = await footer.evaluate((element) => ({
+      height: element.getBoundingClientRect().height,
+      childTops: Array.from(element.children).map((child) =>
+        Math.round(child.getBoundingClientRect().top),
+      ),
+    }));
+    expect(footerMetrics.height).toBeLessThanOrEqual(80);
+    expect(new Set(footerMetrics.childTops).size).toBe(1);
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+
+    const preview = page.getByText('Post Preview', { exact: true });
+    const previewTop = (await preview.boundingBox())!.y;
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    expect((await preview.boundingBox())!.y).toBe(previewTop);
+    await expect(schedule).toBeVisible();
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+
+    await page.getByRole('button', { name: 'More channels', exact: true }).click();
+    const channelMenu = page.getByRole('menu');
+    await expect(channelMenu.getByRole('menuitem')).toHaveCount(6);
+    await channelMenu.getByRole('menuitem', { name: 'X · Channel 11', exact: true }).click();
+    const activeTab = page.getByRole('tab', { name: 'X · Channel 11', exact: true });
+    await expect(activeTab).toBeVisible();
+    await expect(activeTab).toHaveAttribute('aria-selected', 'true');
+    await shot(page, 'laptop-1366-composer');
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(schedule).toBeVisible();
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+    expect((await footer.boundingBox())!.height).toBeLessThanOrEqual(80);
+    console.log(
+      'KAN-84 page at 1280x720',
+      await scroller.evaluate((element) => ({
+        clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+      })),
+    );
+  });
+
+  test('keeps the modal composer usable at both laptop heights', async ({ page }) => {
+    await page.goto('/campaigns');
+    await page.waitForLoadState('networkidle');
+    await page.locator('a[href^="/campaigns/"]').first().click();
+    await page.waitForLoadState('networkidle');
+    await page.getByRole('button', { name: /new draft/i }).click();
+
+    for (const viewport of [{ width: 1366, height: 768 }, { width: 1280, height: 720 }]) {
+      await page.setViewportSize(viewport);
+      const scroller = page.locator('#social-content');
+      await expect(scroller).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Select a Channel', exact: true })).toBeVisible();
+      expect((await page.locator('[data-composer-footer]').boundingBox())!.height).toBeLessThanOrEqual(80);
+      console.log(
+        `KAN-84 modal at ${viewport.width}x${viewport.height}`,
+        await scroller.evaluate((element) => ({
+          clientHeight: element.clientHeight,
+          scrollHeight: element.scrollHeight,
+        })),
+      );
+    }
   });
 });

@@ -25,6 +25,10 @@ describe('Brand Kit normalization', () => {
       palette: ['#010203'],
     });
     expect(normalizeBrandProfilePatch({ name: 'Brand' })).toEqual({ name: 'Brand' });
+    expect(normalizeBrandProfilePatch({ timezone: 'Australia/Sydney' })).toEqual({
+      timezone: 'Australia/Sydney',
+    });
+    expect(normalizeBrandProfilePatch({ timezone: null })).toEqual({ timezone: null });
   });
 
   it('preserves palette order, duplicate colors, and indexed semantic roles', () => {
@@ -102,8 +106,38 @@ describe('Brand Kit normalization', () => {
     });
   });
 
-  it('rejects unknown preferred formats', () => {
+  it('round-trips known preferred formats and rejects custom or unknown ids', () => {
+    expect(normalizeBrandProfilePatch({
+      preferredFormats: [
+        'ig-post',
+        'custom-video',
+        'ig-post',
+        '',
+      ],
+    })).toEqual({
+      preferredFormats: ['ig-post', 'custom-video'],
+    });
+
     expect(() => normalizeBrandProfilePatch({ preferredFormats: ['not-a-format'] }))
+      .toThrow(BadRequestException);
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['custom'] }))
+      .toThrow(BadRequestException);
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['ig-post', ' custom '] }))
+      .toThrow(BadRequestException);
+  });
+
+  it('preserves saved legacy ids on update while still rejecting newly unknown ids', () => {
+    const saved = ['legacy-format'];
+
+    expect(normalizeBrandProfilePatch({
+      preferredFormats: ['legacy-format', 'ig-post'],
+    }, saved)).toEqual({
+      preferredFormats: ['legacy-format', 'ig-post'],
+    });
+
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['made-up'] }, saved))
+      .toThrow(BadRequestException);
+    expect(() => normalizeBrandProfilePatch({ preferredFormats: ['legacy-format', 'made-up'] }, saved))
       .toThrow(BadRequestException);
   });
 });

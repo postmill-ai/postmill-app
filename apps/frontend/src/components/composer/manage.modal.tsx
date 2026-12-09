@@ -29,7 +29,6 @@ import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { capitalize } from 'lodash';
 import { CopilotChat } from '@copilotkit/react-ui';
 import { Input as AssistantInput } from '@postmill-ai/frontend/components/agents/agent.input';
 import { createPortal } from 'react-dom';
@@ -41,9 +40,10 @@ import {
   DEFAULT_POST_COLOR,
 } from '@postmill-ai/frontend/components/ui/color-picker';
 import {
+  TrashIcon,
   SettingsIcon,
   ChevronDownIcon,
-  TrashIcon,
+  DropdownArrowSmallIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { useHasScroll } from '@postmill-ai/frontend/components/ui/is.scroll.hook';
 import { useShortlinkPreference } from '@postmill-ai/frontend/components/settings/shortlink-preference.component';
@@ -52,10 +52,12 @@ import { ShortlinkPicker } from '@postmill-ai/frontend/components/composer/short
 import { usePreflight, PreflightFinding } from '@postmill-ai/frontend/components/composer/content-qa/usePreflight';
 import { PreflightPanel } from '@postmill-ai/frontend/components/composer/content-qa/preflight.panel';
 import { useDebouncedCallback } from 'use-debounce';
+import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import dayjs from 'dayjs';
 import { Button } from '@postmill-ai/react/form/button';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useRouter } from 'next/navigation';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
@@ -95,11 +97,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
-  const [showSettings, setShowSettings] = useState(false);
   const [channelPickerOpen, setChannelPickerOpen] = useState(false);
   const socialContentRef = useRef<HTMLDivElement>(null);
   const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [preflightExpanded, setPreflightExpanded] = useState(true);
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
   const [submitMode, setSubmitMode] = useState<'now' | 'schedule'>('schedule');
@@ -158,7 +160,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     tags,
     setTags,
     integrations,
-    setSelectedIntegrations,
     locked,
     current,
     setCurrent,
@@ -169,6 +170,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     campaignId,
     global,
     internal,
+    providerValidation,
     setGlobalValueMedia,
     setInternalValueMedia,
   } = useLaunchStore(
@@ -177,15 +179,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setHide: state.setHide,
       date: state.date,
       setDate: state.setDate,
-      current: state.current,
       repeater: state.repeater,
       setRepeater: state.setRepeater,
       tags: state.tags,
       setTags: state.setTags,
       selectedIntegrations: state.selectedIntegrations,
       integrations: state.integrations,
-      setSelectedIntegrations: state.setSelectedIntegrations,
       locked: state.locked,
+      current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
       activateExitButton: state.activateExitButton,
@@ -193,6 +194,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       campaignId: state.campaignId,
       global: state.global,
       internal: state.internal,
+      providerValidation: state.providerValidation,
       setGlobalValueMedia: state.setGlobalValueMedia,
       setInternalValueMedia: state.setInternalValueMedia,
     }))
@@ -207,15 +209,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   );
   const { data: defaultPostDate } = useDefaultPostDate(
     !!props.autoDate,
-    selectedIntegrationIds
+    selectedIntegrationIds,
+    props.timezone
   );
 
   useEffect(() => {
     if (!props.autoDate || !defaultPostDate?.date || dateUserPicked.current) {
       return;
     }
-    setDate(newDayjs(dayjs.utc(defaultPostDate.date)));
-  }, [props.autoDate, defaultPostDate?.date, setDate]);
+    setDate(newDayjs(dayjs.utc(defaultPostDate.date), props.timezone));
+  }, [props.autoDate, props.timezone, defaultPostDate?.date, setDate]);
 
   const pickDate = useCallback(
     (d: dayjs.Dayjs) => {
@@ -361,6 +364,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     if (dummy || addEditSets || shortlinkUserToggled.current) return;
     setShortLinkEnabled(shortlinkPreferenceData?.shortlink === 'YES');
   }, [shortlinkPreferenceData, dummy, addEditSets]);
+
+  const invalidIntegrations = selectedIntegrations.filter(
+    ({ integration }) => providerValidation[integration.id]?.valid === false
+  );
+
+  // Selecting a channel reveals its details; the disclosure stays available so
+  // the section can be collapsed without changing tabs.
+  const previousCurrent = useRef(current);
+  useEffect(() => {
+    if (previousCurrent.current === current) return;
+    previousCurrent.current = current;
+    if (current !== 'global') {
+      setShowSettings(true);
+    }
+  }, [current]);
 
   const currentIntegrationText = useMemo(() => {
     if (current === 'global') {
@@ -821,6 +839,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
+      const platformForValidation = (item: any) => {
+        const integration = integrationById(item.id)?.integration;
+        return getChannelPlatformName(integration?.identifier ? integration : item);
+      };
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -846,7 +868,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
         for (const item of notEnoughChars) {
           toaster.show(
-            `${capitalize(item.identifier.split('-')[0])} (${item.name}):` +
+            `${platformForValidation(item)} (${item.name}):` +
               ' ' +
               t(
                 'post_needs_content_or_image',
@@ -863,7 +885,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           for (const item of checkAllValid) {
             if (item.valid === false) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.settingsError ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`,
@@ -871,20 +893,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'fix');
               setLoading(false);
-              setShowSettings(true);
               return;
             }
 
             if (item.errors !== true) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.errors
                 }`,
                 'warning'
               );
               focus(item.id, 'preview');
               setLoading(false);
-              setShowSettings(false);
               return;
             }
 
@@ -893,7 +913,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 t(
                   'post_name_identifier_too_long',
                   '{{name}} ({{identifier}}) post is too long, please fix it',
-                  { name: item.name, identifier: item.identifier }
+                  {
+                    name: platformForValidation(item),
+                    identifier: item.name,
+                  }
                 ),
                 'warning'
               );
@@ -1017,8 +1040,72 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
+  const renderTags = useCallback(
+    (key: string) => (
+      <TagsComponent
+        key={key}
+        name="tags"
+        label={t('tags', 'Tags')}
+        initial={tags}
+        onChange={(event) => {
+          setTags(event.target.value);
+        }}
+        onTagColor={(color) => {
+          // The tag's colour becomes the post colour — until the user
+          // picks one themselves, after which theirs wins for good.
+          if (colorUserToggled.current || !color) {
+            return;
+          }
+          setGroupColor(color);
+        }}
+      />
+    ),
+    [setTags, t, tags]
+  );
+
+  const openTags = useCallback(() => {
+    modal.openModal({
+      title: t('tags', 'Tags'),
+      children: <div className="min-w-[280px]">{renderTags('modal-tags')}</div>,
+    });
+  }, [modal, renderTags, t]);
+
+  const openColorPicker = useCallback(() => {
+    modal.openModal({
+      title: t('post_color', 'Post color'),
+      withCloseButton: true,
+      children: (
+        <ColorPick
+          initial={groupColor}
+          onApply={(color) => {
+            colorUserToggled.current = true;
+            setGroupColor(color);
+            modal.closeAll();
+          }}
+        />
+      ),
+    });
+  }, [groupColor, modal, t]);
+
+  const openRepeat = useCallback(() => {
+    modal.openModal({
+      title: t('repeat_post_every', 'Repeat Post Every...'),
+      children: (
+        <div className="min-w-[280px]">
+          <RepeatComponent
+            repeat={repeater}
+            onChange={(value) => {
+              setRepeater(value);
+              modal.closeAll();
+            }}
+          />
+        </div>
+      ),
+    });
+  }, [modal, repeater, setRepeater, t]);
+
   return (
-    <div className={clsx('w-full h-full flex-1 flex relative', props.padding ?? 'p-[8px] lg:p-[40px]')}>
+    <div className={clsx('w-full h-full flex-1 flex relative', props.padding ?? 'p-[8px] lg:p-[40px] lg:custom:p-[8px]')}>
       <div className="flex flex-1 bg-newBgColorInner rounded-[20px] flex-col overflow-hidden">
         <div className="lg:hidden flex items-center justify-center p-[8px] border-b border-newBorder bg-newBgColor">
           <div className="flex bg-newBgColorInner border border-newBorder rounded-[8px] overflow-hidden">
@@ -1055,7 +1142,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               mobileTab === 'preview' ? 'hidden lg:flex' : 'flex'
             )}
           >
-            <div className="bg-newBgColor h-[65px] lg:rounded-s-[20px] rounded-b-none! hidden lg:flex items-center gap-[12px] px-[20px] text-[20px] font-[600]">
+            <div className="bg-newBgColor h-[65px] lg:custom:h-[44px] shrink-0 lg:rounded-s-[20px] rounded-b-none! hidden lg:flex items-center gap-[12px] px-[20px] text-[20px] font-[600]">
               {t('create_post_title', 'Create Post')}
               <CreationMethodBadge
                 creationMethod={existingData?.posts?.[0]?.creationMethod}
@@ -1063,13 +1150,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             </div>
             <div className="flex-1 flex flex-col gap-[16px] min-h-0">
-              <div
-                className={clsx('flex-1 relative', showSettings && 'hidden')}
-              >
+              <div className="flex-1 relative">
                 <div
                   id="social-content"
                   ref={socialContentRef}
-                  className="gap-[12px] md:gap-[32px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] ps-[20px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
+                  className="gap-[12px] md:gap-[32px] lg:custom:gap-[8px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] lg:custom:pt-[12px] ps-[20px] lg:custom:ps-[12px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
                 >
                   {/* Two groups, reordered below 2xl: the destination pickers
                       (channels + brand) sit on their own full-width row below
@@ -1079,8 +1164,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       shrink-proof "Select Channels" pill paints over the brand
                       pill, so the swap holds until 2xl, where the row is wide
                       enough for both groups side by side. */}
-                  <div className="flex w-full items-center gap-[8px] flex-wrap">
-                    <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
+                  <div className="flex w-full items-center gap-[8px] flex-wrap lg:custom:flex-nowrap">
+                    <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0 lg:custom:order-1 lg:custom:w-auto lg:custom:flex-1">
                       <div className="flex min-w-0" data-tour="create-post-channels">
                         {existingData.integration && (
                           <PicksSocialsComponent toolTip={true} />
@@ -1088,7 +1173,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
                     </div>
-                    <div className="order-1 2xl:order-2 flex items-center gap-[8px] flex-wrap">
+                    <div className="order-1 2xl:order-2 flex items-center gap-[8px] flex-wrap lg:custom:order-2 lg:custom:flex-nowrap">
                     {!dummy && !addEditSets && (
                       <button
                         type="button"
@@ -1148,7 +1233,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         <path d="M12 3l1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
                         <path d="M19 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z" />
                       </svg>
-                      <span className="hidden sm:inline">
+                      <span className="hidden sm:inline lg:custom:hidden">
                         {t('assistant', 'Assistant')}
                       </span>
                     </button>
@@ -1177,8 +1262,54 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       data-tour="create-post-editor"
                       className="flex-1 flex min-h-[220px] lg:min-h-0"
                     >
-                      {!hide && <EditorWrapper totalPosts={1} value="" />}
+                      <EditorWrapper totalPosts={1} value="" />
                     </div>
+                    {current === 'global' && invalidIntegrations.length > 0 && (
+                      <section
+                        aria-label={t(
+                          'channels_needing_details',
+                          'Channels needing details'
+                        )}
+                        className="flex flex-col gap-[8px] rounded-[12px] border border-newTableBorder bg-newSettings p-[12px]"
+                      >
+                        <h2 className="text-[14px] font-[600] text-textColor">
+                          {t(
+                            'channels_needing_details',
+                            'Channels needing details'
+                          )}
+                        </h2>
+                        {invalidIntegrations.map(({ integration }) => {
+                          const count =
+                            providerValidation[integration.id]?.errors.length || 1;
+                          const platform = getChannelPlatformName(integration);
+                          return (
+                            <Button
+                              key={integration.id}
+                              secondary
+                              className="w-full justify-start px-[12px]"
+                              innerClassName="justify-start gap-[10px]"
+                              onClick={() => setCurrent(integration.id)}
+                            >
+                              <span aria-hidden="true" className="flex shrink-0">
+                                <PlatformIcon
+                                  identifier={integration.identifier}
+                                  name={platform}
+                                  size={20}
+                                  rounded
+                                />
+                              </span>
+                              <span>
+                                {t(
+                                  'platform_needs_details',
+                                  '{{platform}} needs {{count}} details',
+                                  { platform, count }
+                                )}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                      </section>
+                    )}
                     {preflightData && (
                       <PreflightPanel
                         data={preflightData}
@@ -1188,60 +1319,46 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       />
                     )}
                     <div
-                      id="social-empty"
                       className={clsx(
-                        'pb-[16px]'
-                        // current !== 'global' && 'hidden'
+                        'flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings',
+                        current === 'global' && 'hidden'
                       )}
-                    />
-                  </div>
-                </div>
-              </div>
-              <div
-                id="wrapper-settings"
-                className={clsx(
-                  'pb-[20px] px-[20px] select-none',
-                  showSettings && 'flex-1 flex pt-[20px]',
-                  current === 'global' && 'hidden'
-                )}
-              >
-                <div className="flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings">
-                  <button
-                    type="button"
-                    aria-expanded={showSettings}
-                    aria-controls="social-settings"
-                    onClick={() => setShowSettings(!showSettings)}
-                    className={clsx(
-                      'bg-newSettings text-textColor border border-newTableBorder rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px] text-start',
-                      showSettings ? 'rounded-b-none!' : ''
-                    )}
-                  >
-                    <div className="flex-1 text-[14px] font-[600]">
-                      {currentIntegrationText}
-                    </div>
-                    <div>
-                      <ChevronDownIcon
-                        rotated={showSettings}
-                        className="text-newTableText"
-                      />
-                    </div>
-                  </button>
-                  <div
-                    className={clsx(
-                      !showSettings ? 'hidden' : 'flex-1',
-                      'text-[14px] text-textColor font-[500] relative'
-                    )}
-                  >
-                    <div className="absolute left-0 top-0 w-full h-full flex flex-col overflow-x-hidden overflow-y-auto scrollbar scrollbar-thumb-newBgColorInner scrollbar-track-newColColor">
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={showSettings}
+                        aria-controls="social-settings"
+                        onClick={() => setShowSettings(!showSettings)}
+                        className={clsx(
+                          'bg-newSettings text-textColor border border-newTableBorder rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px] text-start',
+                          showSettings ? 'rounded-b-none!' : ''
+                        )}
+                      >
+                        <div className="flex-1 text-[14px] font-[600]">
+                          {currentIntegrationText}
+                        </div>
+                        <div>
+                          <ChevronDownIcon
+                            rotated={showSettings}
+                            className="text-newTableText"
+                          />
+                        </div>
+                      </button>
                       <div
-                        id="social-settings"
-                        className="flex flex-col gap-[20px] bg-newBgColor"
-                      />
+                        className={clsx(
+                          !showSettings ? 'hidden' : 'flex-1',
+                          'text-[14px] text-textColor font-[500] relative'
+                        )}
+                      >
+                        <div className="flex flex-col gap-[12px] text-[14px] text-textColor">
+                          <div
+                            id="social-settings"
+                            className="flex flex-col gap-[12px] text-[14px] text-textColor"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <style>
-                    {`#social-settings [data-id="${current}"] {display: block !important;}`}
-                  </style>
                 </div>
               </div>
             </div>
@@ -1257,7 +1374,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               mobileTab === 'compose' ? 'hidden lg:flex' : 'flex'
             )}
           >
-            <div className="bg-newBgColor h-[65px] lg:rounded-e-[20px] rounded-b-none! hidden lg:flex items-center px-[20px] text-[20px] font-[600]">
+            <div className="bg-newBgColor h-[65px] lg:custom:h-[44px] shrink-0 lg:rounded-e-[20px] rounded-b-none! hidden lg:flex items-center px-[20px] text-[20px] font-[600]">
               <div className="flex-1">{t('post_preview', 'Post Preview')}</div>
             </div>
             <div className="flex-1 relative min-h-0">
@@ -1271,32 +1388,20 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
         </div>
         <div
+          data-composer-footer
           className={clsx(
-            // min-h, not h: the pills wrap on narrow desktops and a fixed
-            // 84px sliced the second row in half.
-            'select-none h-auto lg:min-h-[84px] py-[10px] lg:py-[20px] border-t border-newBorder flex-col lg:flex-row items-start lg:items-center gap-[8px] lg:gap-0',
+            // Keep the desktop footer on one row; secondary options move to
+            // More when width or height is constrained.
+            'select-none h-auto lg:min-h-[84px] lg:custom:min-h-[56px] py-[10px] lg:py-[20px] lg:custom:py-[6px] shrink-0 border-t border-newBorder flex-col lg:flex-row items-start lg:items-center gap-[8px] lg:gap-0',
             // Preview is a preview: no fields, no actions.
             mobileTab === 'preview' ? 'hidden lg:flex' : 'flex'
           )}
         >
-          <div className="flex-1 flex ps-[20px] gap-[8px] flex-wrap">
+          <div className="flex-1 flex ps-[20px] lg:custom:ps-[12px] gap-[8px] flex-wrap lg:flex-nowrap min-w-0">
             {!dummy && (
-              <TagsComponent
-                name="tags"
-                label={t('tags', 'Tags')}
-                initial={tags}
-                onChange={(e) => {
-                  setTags(e.target.value);
-                }}
-                onTagColor={(color) => {
-                  // The tag's colour becomes the post colour — until the user
-                  // picks one themselves, after which theirs wins for good.
-                  if (colorUserToggled.current || !color) {
-                    return;
-                  }
-                  setGroupColor(color);
-                }}
-              />
+              <div className="lg:maxMedia:hidden lg:custom:hidden">
+                {renderTags('inline-tags')}
+              </div>
             )}
             {!dummy && (
               <button
@@ -1318,7 +1423,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     ),
                   })
                 }
-                className="border rounded-[8px] border-newTextColor/10 h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] flex items-center gap-[8px] text-[13px] lg:text-[15px] font-[600] text-textColor select-none"
+                className="border rounded-[8px] border-newTextColor/10 h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] flex items-center gap-[8px] text-[13px] lg:text-[15px] font-[600] text-textColor select-none lg:maxMedia:hidden lg:custom:hidden"
               >
                 <span
                   className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
@@ -1328,7 +1433,33 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               </button>
             )}
             {!dummy && (
-              <RepeatComponent repeat={repeater} onChange={setRepeater} />
+              <div className="lg:maxMedia:hidden lg:custom:hidden">
+                <RepeatComponent repeat={repeater} onChange={setRepeater} />
+              </div>
+            )}
+            {!dummy && (
+              <KebabMenu
+                ariaLabel={t('more', 'More')}
+                align="left"
+                openDirection="up"
+                width={200}
+                trigger={
+                  <span className="flex items-center gap-[8px]">
+                    {t('more', 'More')}
+                    <DropdownArrowSmallIcon />
+                  </span>
+                }
+                triggerClassName="border rounded-[8px] border-newTextColor/10 h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px] font-[600] text-textColor select-none hover:bg-boxHover"
+                className="hidden lg:maxMedia:block lg:custom:block"
+                items={[
+                  { label: t('tags', 'Tags'), onClick: openTags },
+                  { label: t('post_color', 'Post color'), onClick: openColorPicker },
+                  {
+                    label: t('repeat_post_every', 'Repeat Post Every...'),
+                    onClick: openRepeat,
+                  },
+                ]}
+              />
             )}
             {/* Nothing to shorten without a link — including the "connect a
                 provider" call-to-action, which otherwise advertises a feature
@@ -1345,7 +1476,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
           <div
             data-tour="create-post-schedule"
-            className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto"
+            className="pe-[20px] lg:custom:pe-[12px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap lg:flex-nowrap w-full lg:w-auto"
           >
             {(existingData?.group || existingData?.integration) && (
               <button
@@ -1376,6 +1507,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               <DatePicker
                 onChange={pickDate}
                 date={date}
+                timezone={props.timezone}
                 showNoDate={
                   !!existingData.group &&
                   !existingData.posts?.[0]?.publishDate &&
@@ -1388,6 +1520,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 integrationIds={selectedIntegrationIds}
                 onSelect={pickDate}
                 disabled={loading || locked}
+                timezone={props.timezone}
               />
             )}
             {!addEditSets && !dummy && (

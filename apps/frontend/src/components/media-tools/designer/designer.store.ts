@@ -1,6 +1,13 @@
 import { create } from 'zustand';
+import { defaultDesignName } from './design-name';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { detectFocalPoint } from './reflow';
+import {
+  clipCreationHistoryLabel,
+  clipPatchHistoryLabel,
+  elementCreationHistoryLabel,
+  elementPatchHistoryLabel,
+} from './history-labels';
 import {
   disposeAllBuffers,
   disposeElementBuffers,
@@ -98,6 +105,7 @@ import {
   type ClipArrangementFailure,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/clip-arrangement';
 import type { DesignerAssistantSuggestionEntry } from './panels/designer-assistant-cache';
+import { generatedLayerName } from './panels/layer-presentation';
 
 export type {
   DesignerDoc,
@@ -204,6 +212,8 @@ export interface DesignerState {
   batchId: string | null;
   batchName: string | null;
   designName: string;
+  designFolder: { id: string; name: string } | null;
+  isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
@@ -318,6 +328,8 @@ export interface DesignerActions {
   setCharacterReferences: (references: DesignerDoc['characterReferences']) => void;
   setBrandProfileId: (brandProfileId: string | null) => void;
   setDesignName: (name: string) => void;
+  renameDesign: (name: string) => void;
+  setDesignFolder: (folder: { id: string; name: string } | null) => void;
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
   addElement: (element: DesignerElement, beforeId?: string, options?: ElementMutationOptions) => ElementMutationResult;
@@ -448,6 +460,7 @@ export interface DesignerActions {
     name: string,
     templateId?: string | null,
     batch?: { id: string; name: string } | null,
+    metadata?: { folder?: { id: string; name: string } | null; updatedAt?: string; isUserNamed?: boolean },
   ) => void;
   // video mode
   addTrack: (outputIndex: number, type: VideoTrack['type']) => void;
@@ -731,11 +744,13 @@ export const createDesignerStore = (
       currentOutput: 0,
       currentPage: 0,
       zoom: 1, viewportX: 0, viewportY: 0,
-      history: [initialDoc], historyIndex: 0, historyLabels: ['Open'],
+      history: [initialDoc], historyIndex: 0, historyLabels: ['open'],
       savedHistoryIndex: 0,
       designId: null, designSession: 0, designTemplateId: null, templateId: null,
       batchId: null, batchName: null,
-      designName: 'Untitled Design',
+      designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
+      designFolder: null,
+      isUserNamed: false,
       isDirty: false, isSaving: false, lastSaved: null,
       previewRevision: 0,
       isPreviewing: false,
@@ -815,9 +830,11 @@ export const createDesignerStore = (
         if (nextReferences) nextDoc.characterReferences = nextReferences;
         else delete nextDoc.characterReferences;
         mutate({ doc: nextDoc, isDirty: true });
-        get().pushHistory('Edit character references');
+        get().pushHistory('edit_character_references');
       },
       setDesignName: (name) => mutate({ designName: name, isDirty: true }),
+      renameDesign: (name) => mutate({ designName: name, isUserNamed: true, isDirty: true }),
+      setDesignFolder: (folder) => mutate({ designFolder: folder }),
       setDesignId: (id) => mutate({ designId: id }),
       setTemplateId: (id) => mutate({ templateId: id }),
 
@@ -827,9 +844,9 @@ export const createDesignerStore = (
         get().clearElementPreview();
         const { doc, currentOutput, currentPage, editFormatOnly } = get();
         const originId = element.originId || genId();
-        const baseEl = { ...element, id: element.id || genId(), originId };
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const baseEl = { ...element, id: element.id || genId(), originId };
         const beforeOriginId = beforeId
           ? sourceChildren.find((c) => c.id === beforeId)?.originId
           : undefined;
@@ -859,7 +876,7 @@ export const createDesignerStore = (
             ...mutationNotice('add', result, options),
           });
           if (accepted) {
-            get().pushHistory();
+            get().pushHistory(elementCreationHistoryLabel(baseEl.type));
             if (baseEl.type === 'image' && baseEl.src) {
               attachFocalPoint(baseEl.id, baseEl.src, currentPage);
             }
@@ -888,7 +905,7 @@ export const createDesignerStore = (
           ...mutationNotice('add', result, options),
         });
         if (accepted) {
-          get().pushHistory();
+          get().pushHistory(elementCreationHistoryLabel(baseEl.type));
           if (baseEl.type === 'image' && baseEl.src) {
             attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
           }
@@ -934,7 +951,7 @@ export const createDesignerStore = (
             },
             isDirty: true,
           });
-          get().pushHistory();
+          get().pushHistory(elementPatchHistoryLabel(updates));
           return;
         }
         const { outputs, affected } = applyLinked(doc, currentOutput, new Set(ids), updates, editFormatOnly);
@@ -942,7 +959,7 @@ export const createDesignerStore = (
         const nextFlash: Record<number, number> = { ...linkedUpdateFlash };
         affected.forEach((i) => (nextFlash[i] = now));
         mutate({ doc: { ...doc, outputs }, isDirty: true, linkedUpdateFlash: nextFlash });
-        get().pushHistory();
+        get().pushHistory(elementPatchHistoryLabel(updates));
       },
 
       updateElementsSilent: (ids, updates) => {
@@ -1179,7 +1196,7 @@ export const createDesignerStore = (
           ...mutationNotice('remove', result, options),
         });
         if (accepted) {
-          get().pushHistory();
+          get().pushHistory(remove.size === 1 ? 'delete_layer' : 'delete_layers');
           removedIds.forEach(disposeElementBuffers);
         }
         return result;
@@ -1203,7 +1220,7 @@ export const createDesignerStore = (
           },
           isDirty: true,
         });
-        get().pushHistory('Add missing elements');
+        get().pushHistory('add_missing_elements');
         return restored.restored;
       },
 
@@ -1224,7 +1241,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds: [subjectId],
         });
-        get().pushHistory('Magic Grab');
+        get().pushHistory('magic_grab');
         return true;
       },
 
@@ -1276,7 +1293,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds,
         });
-        get().pushHistory();
+        get().pushHistory(copies.length === 1 ? 'duplicate_layer' : 'duplicate_layers');
       },
 
       setSelectedIds: (ids) => mutate({ selectedIds: ids }),
@@ -1300,7 +1317,7 @@ export const createDesignerStore = (
               bg,
             };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        if (commit) get().pushHistory();
+        if (commit) get().pushHistory('change_canvas_background');
       },
 
       copySelection: () => {
@@ -1339,7 +1356,7 @@ export const createDesignerStore = (
           doc: { ...get().doc, outputs: withActiveChildren(children.filter((el) => !pickedIds.has(el.id))) },
           selectedIds: [], isDirty: true,
         });
-        get().pushHistory();
+        get().pushHistory('cut_layers');
         picked.forEach((el) => disposeElementBuffers(el.id));
       },
 
@@ -1387,7 +1404,7 @@ export const createDesignerStore = (
         }
         pasted = pasted.map((el) => ({ ...el, x: el.x + dx, y: el.y + dy }));
         mutate({ doc: { ...get().doc, outputs: withActiveChildren([...activePageChildren(), ...pasted]) }, selectedIds: pasted.map((el) => el.id), isDirty: true });
-        get().pushHistory();
+        get().pushHistory('paste_layers');
       },
 
       /**
@@ -1456,7 +1473,7 @@ export const createDesignerStore = (
           selectedIds: [instance.id],
           isDirty: true,
         });
-        get().pushHistory('Create symbol');
+        get().pushHistory('create_symbol');
       },
 
       placeSymbol: (symbolId) => {
@@ -1496,7 +1513,7 @@ export const createDesignerStore = (
           isDirty: true,
         });
         if (!accepted) return;
-        get().pushHistory('Edit symbol');
+        get().pushHistory('edit_symbol');
       },
 
       groupSelection: (ids) => {
@@ -1519,7 +1536,7 @@ export const createDesignerStore = (
             })),
           };
           mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-          get().pushHistory('Group clips');
+          get().pushHistory('group_clips');
           return;
         }
         // Explicit ids let a caller (the canvas context menu) group without a
@@ -1532,13 +1549,16 @@ export const createDesignerStore = (
 
         const children = activePageChildren();
         const gid = genId();
-        const groupEl: DesignerElement = {
+        const groupBase: DesignerElement = {
           id: genId(),
           type: 'group',
-          name: 'Group',
           // A group's box is derived from its members; it has none of its own.
           x: 0, y: 0, width: 0, height: 0,
           rotation: 0, opacity: 1, locked: false, hidden: false,
+        };
+        const groupEl = {
+          ...groupBase,
+          name: generatedLayerName(children, groupBase),
         };
 
         // Insert the container just below the lowest member so z-order holds.
@@ -1555,7 +1575,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds: [groupEl.id],
         });
-        get().pushHistory();
+        get().pushHistory('group_layers');
       },
 
       /** Dissolve the selected groups, promoting members to the group's level. */
@@ -1586,7 +1606,7 @@ export const createDesignerStore = (
             })),
           };
           mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-          get().pushHistory('Ungroup clips');
+          get().pushHistory('ungroup_clips');
           return;
         }
         if (isOutputFrozen(activeImage())) return;
@@ -1619,7 +1639,7 @@ export const createDesignerStore = (
           );
 
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('ungroup_layers');
       },
 
       moveLayersTo: (ids, targetIndex, parentId) => {
@@ -1627,7 +1647,7 @@ export const createDesignerStore = (
         const next = moveLayers(activePageChildren(), ids, targetIndex, parentId);
         if (next === activePageChildren()) return;
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('reorder_layers');
       },
 
       addLayer: (kind, init) => {
@@ -1636,10 +1656,6 @@ export const createDesignerStore = (
         const el: DesignerElement = {
           id: '',
           type: kind,
-          name:
-            kind === 'group' ? 'Group'
-            : kind === 'fill' ? 'Fill'
-            : 'Adjustment',
           x: 0,
           y: 0,
           // Fill and adjustment layers cover the whole artboard by default,
@@ -1664,7 +1680,7 @@ export const createDesignerStore = (
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(
           children.map((el) => (ids.includes(el.id) ? { ...el, clipped: !allClipped } : el))
         ) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('change_layer_clipping');
       },
 
       setLayerBlend: (ids, blendMode) => {
@@ -1672,7 +1688,7 @@ export const createDesignerStore = (
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(
           activePageChildren().map((el) => (ids.includes(el.id) ? { ...el, blendMode } : el))
         ) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('change_blend_mode');
       },
 
       toggleGroupCollapsed: (id) => {
@@ -1699,7 +1715,7 @@ export const createDesignerStore = (
           indices.forEach((i) => { const swap = dir === 'forward' ? i + 1 : i - 1; if (swap < 0 || swap >= next.length) return; [next[i], next[swap]] = [next[swap], next[i]]; });
         }
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('reorder_layers');
       },
 
       setCurrentOutput: (index) => {
@@ -1732,7 +1748,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Add page');
+        get().pushHistory('add_page');
       },
 
       duplicatePage: (pageNumber) => {
@@ -1749,7 +1765,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Duplicate page');
+        get().pushHistory('duplicate_page');
       },
 
       removePage: (pageNumber, allowFirst = false) => {
@@ -1771,7 +1787,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Delete page');
+        get().pushHistory('delete_page');
       },
 
       renamePage: (pageNumber, name) => {
@@ -1790,7 +1806,7 @@ export const createDesignerStore = (
           ),
         };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Rename page');
+        get().pushHistory('rename_page');
       },
 
       reorderPage: (from, to) => {
@@ -1807,7 +1823,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Reorder pages');
+        get().pushHistory('reorder_pages');
       },
 
       addOutput: (preset, opts) => {
@@ -1847,7 +1863,7 @@ export const createDesignerStore = (
             isDirty: true,
           });
           if (!accepted) return false;
-          get().pushHistory('Add format');
+          get().pushHistory('add_format');
           return true;
         }
         const source = doc.outputs[sourceIndex] as DesignerOutput;
@@ -1903,7 +1919,7 @@ export const createDesignerStore = (
         outs.push(newOutput);
         const accepted = mutate({ doc: { ...doc, outputs: outs }, currentOutput: outs.length - 1, selectedIds: [], isDirty: true });
         if (!accepted) return false;
-        get().pushHistory();
+        get().pushHistory('add_format');
         return true;
       },
 
@@ -1933,7 +1949,7 @@ export const createDesignerStore = (
             isDirty: true,
           });
           if (!accepted) return false;
-          get().pushHistory('Duplicate format');
+          get().pushHistory('duplicate_format');
           return true;
         }
         const legacyLinkedIndexes = new Set<number>();
@@ -1972,7 +1988,7 @@ export const createDesignerStore = (
           isDirty: true,
         });
         if (!accepted) return false;
-        get().pushHistory('Duplicate format');
+        get().pushHistory('duplicate_format');
         return true;
       },
 
@@ -1988,7 +2004,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Remove format');
+        get().pushHistory('remove_format');
       },
 
       renameOutput: (index, name) => {
@@ -2000,7 +2016,7 @@ export const createDesignerStore = (
         const outputs = [...doc.outputs];
         outputs[index] = { ...output, name: trimmed };
         mutate({ doc: { ...doc, outputs }, isDirty: true });
-        get().pushHistory('Rename format');
+        get().pushHistory('rename_format');
       },
 
       resizeOutput: (index, width, height, formatId, name) => {
@@ -2016,7 +2032,7 @@ export const createDesignerStore = (
           const resized = reflowVideoOutputInPlace(out as VideoOutput, width, height, formatId, resolvedName);
           const outs = [...doc.outputs]; outs[index] = resized;
           mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-          get().pushHistory('Resize format');
+          get().pushHistory('resize_format');
           return;
         }
         if (isVideoMode()) return;
@@ -2067,7 +2083,7 @@ export const createDesignerStore = (
           i === index ? withOutputFrozen(output, frozen) : output
         ) as DesignerDoc['outputs'];
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(frozen ? 'Freeze format' : 'Unfreeze format');
+        get().pushHistory(frozen ? 'freeze_format' : 'unfreeze_format');
       },
 
       setEditFormatOnly: (v) => mutate({ editFormatOnly: v }),
@@ -2075,7 +2091,7 @@ export const createDesignerStore = (
       setBrandProfileId: (brandProfileId) => {
         if (get().doc.brandProfileId === brandProfileId) return;
         mutate({ doc: { ...get().doc, brandProfileId }, isDirty: true });
-        get().pushHistory(brandProfileId ? 'Switch Brand Kit' : 'Switch to General Mode');
+        get().pushHistory(brandProfileId ? 'switch_brand_kit' : 'switch_to_general_mode');
       },
 
       setBrandEnforcement: (v) => mutate({ brandEnforcement: v }),
@@ -2213,7 +2229,7 @@ export const createDesignerStore = (
         const newHistory = history.slice(0, historyIndex + 1);
         const newLabels = historyLabels.slice(0, historyIndex + 1);
         newHistory.push(doc);
-        newLabels.push(label || 'Edit');
+        newLabels.push(label || 'edit');
         let savedIdx = savedHistoryIndex > historyIndex ? -1 : savedHistoryIndex;
         if (newHistory.length > 50) {
           newHistory.shift();
@@ -2310,10 +2326,10 @@ export const createDesignerStore = (
           // Ask the canvas to fit. Bumped here rather than at the call sites so
           // every route into a new document gets it — there are four.
           fitNonce: get().fitNonce + 1,
-          history: [newDoc], historyLabels: ['New'], historyIndex: 0, savedHistoryIndex: 0,
+          history: [newDoc], historyLabels: ['new'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: 'Untitled Design', isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2329,7 +2345,7 @@ export const createDesignerStore = (
         });
       },
 
-      loadDesign: (doc, id, name, templateId = null, batch = null) => {
+      loadDesign: (doc, id, name, templateId = null, batch = null, metadata) => {
         get().clearElementPreview();
         const migrated = migrateDoc(doc);
         // Buffers from the previously open design would otherwise live (and
@@ -2339,13 +2355,16 @@ export const createDesignerStore = (
           doc: migrated, designId: id, designSession: get().designSession + 1, designName: name,
           templateId, designTemplateId: templateId,
           batchId: batch?.id || null, batchName: batch?.name || null,
+          designFolder: metadata?.folder || null,
+          isUserNamed: metadata?.isUserNamed ?? false,
+          lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset
           // them and ask for a fit: leaving a stale zoom on screen for a frame
           // before the fit lands reads as a flash.
           zoom: 1, viewportX: 0, viewportY: 0,
           fitNonce: get().fitNonce + 1,
-          history: [migrated], historyLabels: ['Open'], historyIndex: 0, savedHistoryIndex: 0, isDirty: false,
+          history: [migrated], historyLabels: ['open'], historyIndex: 0, savedHistoryIndex: 0, isDirty: false,
           // A paused/failed autosave belonged to the previous design.
           saveFailed: false, saveRetryPaused: false,
           playheadMs: 0,
@@ -2375,7 +2394,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('add_track');
       },
 
       removeTrack: (outputIndex, trackId) => {
@@ -2389,7 +2408,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('delete_track');
       },
 
       applyMagicGrabClip: (target, background, subject) => {
@@ -2421,7 +2440,7 @@ export const createDesignerStore = (
           selectedClips: [{ trackId: subjectTrackId, clipId: subjectId }],
           selectedIds: [],
         });
-        get().pushHistory('Magic Grab');
+        get().pushHistory('magic_grab');
         return true;
       },
 
@@ -2436,6 +2455,7 @@ export const createDesignerStore = (
           return;
         }
         const newClip = { ...clip, id: clip.id || genId(), startMs, endMs };
+        const trackType = vo.tracks.find((track) => track.id === trackId)?.type;
         const updated: VideoOutput = {
           ...vo,
           tracks: vo.tracks.map((t) =>
@@ -2445,7 +2465,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: withLoopAnimationVersion(withTextStrokeVersion({ ...doc, outputs: outs }, newClip), newClip), isDirty: true });
-        get().pushHistory();
+        get().pushHistory(clipCreationHistoryLabel(trackType));
       },
 
       removeClip: (outputIndex, trackId, clipId) => {
@@ -2509,7 +2529,7 @@ export const createDesignerStore = (
               ? { ...selectedClip, ...retarget(selectedClip) }
               : selectedClip,
         });
-        get().pushHistory('Move clip');
+        get().pushHistory('move_clip');
         return true;
       },
 
@@ -2549,10 +2569,10 @@ export const createDesignerStore = (
         if (!accepted) return 'frozen';
 
         const labels: Record<ClipArrangementDirection, string> = {
-          front: 'Bring clip to front',
-          forward: 'Bring clip forward',
-          backward: 'Send clip backward',
-          back: 'Send clip to back',
+          front: 'bring_clip_to_front',
+          forward: 'bring_clip_forward',
+          backward: 'send_clip_backward',
+          back: 'send_clip_to_back',
         };
         get().pushHistory(labels[direction]);
         return 'ok';
@@ -2590,12 +2610,12 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory();
+        get().pushHistory(editable.length === 1 ? 'delete_clip' : 'delete_clips');
       },
 
       updateClip: (outputIndex, trackId, clipId, updates) => {
         if (get().updateClipSilent(outputIndex, trackId, clipId, updates)) {
-          get().pushHistory();
+          get().pushHistory(clipPatchHistoryLabel(updates));
         }
       },
 
@@ -2705,7 +2725,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('change_video_duration');
       },
 
       splitClip: (outputIndex, trackId, clipId, atMs) => {
@@ -2767,7 +2787,7 @@ export const createDesignerStore = (
           selectedClip: { outputIndex, trackId, clipId: resultingClipId },
           selectedClips: [{ trackId, clipId: resultingClipId }],
         });
-        get().pushHistory();
+        get().pushHistory('split_clip');
       },
 
       setMode: (mode) => {
@@ -2805,7 +2825,7 @@ export const createDesignerStore = (
           delete nextDoc.characterReferences;
           mutate({ doc: nextDoc, selectedIds: [], selectedClip: null, selectedClips: [], currentOutput: 0, currentPage: 0, isDirty: true });
         }
-        get().pushHistory();
+        get().pushHistory(mode === 'video' ? 'convert_to_video' : 'convert_to_image');
       },
 
       setPlayhead: (ms) => mutate({ playheadMs: ms }),
@@ -2950,7 +2970,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Rename track');
+        get().pushHistory('rename_track');
       },
 
       setTrackMuted: (outputIndex, trackId, muted) => {
@@ -2964,7 +2984,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(muted ? 'Mute track' : 'Unmute track');
+        get().pushHistory(muted ? 'mute_track' : 'unmute_track');
       },
 
       setTrackLocked: (outputIndex, trackId, locked) => {
@@ -2978,7 +2998,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(locked ? 'Lock track' : 'Unlock track');
+        get().pushHistory(locked ? 'lock_track' : 'unlock_track');
       },
 
       setTrackHidden: (outputIndex, trackId, hidden) => {
@@ -2992,7 +3012,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(hidden ? 'Hide track' : 'Show track');
+        get().pushHistory(hidden ? 'hide_track' : 'show_track');
       },
 
       addMarker: (outputIndex, tMs, name) => {
@@ -3008,7 +3028,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Add marker');
+        get().pushHistory('add_marker');
         return marker.id;
       },
 
@@ -3023,7 +3043,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Rename marker');
+        get().pushHistory('rename_marker');
       },
 
       removeMarker: (outputIndex, markerId) => {
@@ -3034,7 +3054,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers: markers.length ? markers : undefined };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Delete marker');
+        get().pushHistory('delete_marker');
       },
 
       duplicateClip: (outputIndex, trackId, clipId) => {
@@ -3077,7 +3097,7 @@ export const createDesignerStore = (
         // insert) — a split setVideoDuration/addClip pair would undo in two
         // steps for a single user gesture.
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedClip: { outputIndex, trackId, clipId: newClip.id }, selectedClips: [{ trackId, clipId: newClip.id }], selectedIds: [] });
-        get().pushHistory('Duplicate clip');
+        get().pushHistory('duplicate_clip');
         return newClip.id;
       },
 
@@ -3125,7 +3145,7 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory('Ripple delete');
+        get().pushHistory('ripple_delete');
       },
 
       rippleDeleteClips: (outputIndex, refs) => {
@@ -3177,7 +3197,7 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory('Ripple delete');
+        get().pushHistory('ripple_delete');
       },
 
       copySelectedClips: () => {
@@ -3262,7 +3282,7 @@ export const createDesignerStore = (
           selectedClip: { outputIndex: currentOutput, trackId: pastedRefs[0].trackId, clipId: pastedRefs[0].clipId },
           selectedIds: [],
         });
-        get().pushHistory('Paste clips');
+        get().pushHistory('paste_clips');
       },
 
       copyClipKeyframes: (outputIndex, trackId, clipId) => {
@@ -3302,7 +3322,7 @@ export const createDesignerStore = (
             keyframes: merged,
           })
         ) {
-          get().pushHistory('Paste keyframes');
+          get().pushHistory('paste_keyframes');
         }
       },
 
@@ -3401,7 +3421,7 @@ export const createDesignerStore = (
         if (!mutate({ doc: nextDoc, isDirty: true })) {
           return { status: 'frozen', targetCount: 0, skipped };
         }
-        get().pushHistory('Paste animation');
+        get().pushHistory('paste_animation');
         return { status: 'pasted', targetCount: patches.size, skipped };
       },
 

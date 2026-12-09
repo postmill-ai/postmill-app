@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, ReactNode, useEffect, useRef, useState } from 'react';
+import React, { FC, ReactNode, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { DeleteLayerIcon, DuplicateClipIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import { TOOL_GROUPS } from './tools';
@@ -20,7 +20,7 @@ const QuickButton: FC<{
     onClick={onClick}
     disabled={disabled}
     aria-label={label}
-    className="min-w-0 min-h-[48px] px-1 py-1 flex flex-col items-center justify-center gap-0.5 rounded-md text-textColor hover:bg-studioBorder/30 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+    className="min-w-0 min-h-[48px] mobile:min-h-[44px] px-1 py-1 flex flex-col items-center justify-center gap-0.5 rounded-md text-textColor hover:bg-studioBorder/30 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
   >
     <span aria-hidden="true" className="text-[17px] leading-none">{children}</span>
     <span className="text-[9px] leading-none">{label}</span>
@@ -73,7 +73,7 @@ export const MobileQuickActions: FC<{
   };
 
   return (
-    <div className="hidden mobile:grid grid-cols-7 gap-1 px-2 py-1.5 border-t border-studioBorder bg-newBgColorInner shrink-0" role="toolbar" aria-label={t('designer_quick_actions', 'Designer quick actions')}>
+    <div className="hidden mobile:grid grid-cols-7 gap-1 px-2 py-1.5 mobile:py-1 border-t border-studioBorder bg-newBgColorInner shrink-0" role="toolbar" aria-label={t('designer_quick_actions', 'Designer quick actions')}>
       <QuickButton label={t('undo', 'Undo')} onClick={() => store.getState().undo()} disabled={historyIndex <= 0}>↩</QuickButton>
       <QuickButton label={t('redo', 'Redo')} onClick={() => store.getState().redo()} disabled={historyIndex >= historyLength - 1}>↪</QuickButton>
       <QuickButton label={t('duplicate', 'Duplicate')} onClick={duplicate} disabled={!hasSelection || !!selectedTrack?.locked}>
@@ -229,18 +229,35 @@ type MobileWorkspaceSheetProps = {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  header?: ReactNode;
+  footer?: ReactNode;
+  snap?: MobileSheetSnap;
+  onSnapChange?: (snap: MobileSheetSnap) => void;
 };
 
-const MobileWorkspaceSheetContent: FC<MobileWorkspaceSheetProps> = ({ open, title, onClose, children }) => {
-  const [snap, setSnap] = useState<MobileSheetSnap>('half');
+const MobileWorkspaceSheetContent: FC<MobileWorkspaceSheetProps> = ({
+  open,
+  title,
+  onClose,
+  children,
+  header,
+  footer,
+  snap: controlledSnap,
+  onSnapChange,
+}) => {
+  const [internalSnap, setInternalSnap] = useState<MobileSheetSnap>('half');
+  const snap = controlledSnap ?? internalSnap;
+  const setSnap = onSnapChange ?? setInternalSnap;
   if (!open) return null;
   return (
     <section
       aria-label={title}
-      className={`hidden mobile:flex min-h-0 shrink-0 flex-col border-t border-studioBorder bg-newBgColorInner ${snap === 'half' ? 'h-[32dvh]' : 'h-[65dvh]'}`}
+      className={`absolute inset-x-0 bottom-0 z-30 hidden max-h-full min-h-0 shrink-0 flex-col rounded-t-xl border-t border-studioBorder bg-newBgColorInner shadow-xl mobile:flex ${snap === 'half' ? 'h-[32dvh]' : 'h-[65dvh]'}`}
     >
       <MobileSheetHeader title={title} snap={snap} onSnapChange={setSnap} onClose={onClose} />
+      {header && <div className="shrink-0">{header}</div>}
       <div className="min-h-0 flex-1 overflow-y-auto p-3">{children}</div>
+      {footer}
     </section>
   );
 };
@@ -254,15 +271,6 @@ export const MobileToolsDialog: FC<MobileToolsSheetProps & {
   onClose: () => void;
 }> = ({ open, onClose, ...sheetProps }) => {
   const t = useT();
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
-
   return (
     <MobileWorkspaceSheet open={open} title={t('designer_tools', 'Tools')} onClose={onClose}>
       <MobileToolsSheet {...sheetProps} />

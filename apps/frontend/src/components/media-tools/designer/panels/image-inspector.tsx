@@ -53,14 +53,18 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const replacePicker = useMediaPicker({
     title: t('replace_image', 'Replace image'),
     kinds: ['image'],
-    onSelect: (item) => {
-      void replaceStaticImage({ store, elementId: element.id, item }).then((replaced) => {
+    usageAction: 'replace',
+    onSelect: async (item) => {
+      try {
+        const replaced = await replaceStaticImage({ store, elementId: element.id, item });
         if (!replaced) {
           toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
         }
-      }).catch(() => {
+        return replaced;
+      } catch {
         toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
-      });
+        return false;
+      }
     },
   });
 
@@ -69,7 +73,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const commitCropInset = () => {
     if (!cropChanged.current) return;
     cropChanged.current = false;
-    store.getState().pushHistory('Crop image');
+    store.getState().pushHistory('crop_image');
   };
 
   const set = (u: Partial<DesignerElement>) => updateElements(ids, u);
@@ -424,7 +428,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
                 className="text-[10px] text-btnPrimaryAccent"
                 onClick={() => {
                   updateElement(element.id, { crop: undefined });
-                  store.getState().pushHistory('Reset crop');
+                  store.getState().pushHistory('reset_crop');
                 }}
               >
                 {t('reset', 'Reset')}

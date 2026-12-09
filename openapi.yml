@@ -3163,6 +3163,32 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/pause:
+    get:
+      operationId: PostsController_getPauseStatus
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+    post:
+      operationId: PostsController_pausePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
+  /posts/resume:
+    post:
+      operationId: PostsController_resumePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
   /posts/drafts/undated:
     get:
       operationId: PostsController_getUndatedDrafts
@@ -3203,6 +3229,12 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Posts
   /posts/generator/draft:
@@ -3984,6 +4016,8 @@ paths:
               - size
               - type
               - createdAt
+              - lastUsedAt
+              - usageCount
         - name: order
           required: false
           in: query
@@ -4336,6 +4370,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/BulkSaveMediaDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Files
+  /files/{id}/usage:
+    post:
+      operationId: FilesController_recordUsage
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordFileUsageDto"
       responses:
         "201":
           description: ""
@@ -7468,6 +7522,82 @@ paths:
             application/json:
               schema:
                 type: object
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets:
+    get:
+      operationId: BrandsController_listHashtagSets
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    post:
+      operationId: BrandsController_createHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets/{setId}:
+    put:
+      operationId: BrandsController_updateHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    delete:
+      operationId: BrandsController_deleteHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
       tags:
         - Brands
   /brands/{id}:
@@ -10656,12 +10786,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10792,6 +10916,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -10841,6 +10969,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
     delete:
@@ -11794,12 +11926,17 @@ components:
         metric:
           type: string
           enum:
-            - comments
-            - likes
-            - followers
-            - posts
-            - clicks
             - impressions
+            - reach
+            - likes
+            - comments
+            - shares
+            - saves
+            - clicks
+            - followers
+            - engagement_rate
+            - video_views
+            - posts
         target:
           type: number
       required:
@@ -11820,6 +11957,8 @@ components:
           type: string
         utmEnabled:
           type: boolean
+        brandId:
+          type: string
         client:
           type: string
         project:
@@ -11857,6 +11996,9 @@ components:
           type: boolean
         utmEnabled:
           type: boolean
+        brandId:
+          type: string
+          nullable: true
         client:
           type: string
         project:
@@ -12908,6 +13050,21 @@ components:
             $ref: "#/components/schemas/BulkSaveMediaItemDto"
       required:
         - items
+    RecordFileUsageDto:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - insert
+            - replace
+            - open_in_designer
+        actionId:
+          type: string
+          format: uuid
+      required:
+        - action
+        - actionId
     ImportFromUrlDto:
       type: object
       properties:
@@ -13785,6 +13942,25 @@ components:
     RotateApiKeyDto:
       type: object
       properties: {}
+    HashtagSetDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          example: Launch hashtags
+        hashtags:
+          minItems: 1
+          maxItems: 50
+          example:
+            - launch
+            - product
+          type: array
+          items:
+            type: string
+      required:
+        - name
+        - hashtags
     CreateBrandDto:
       type: object
       properties: {}
@@ -13819,6 +13995,8 @@ components:
           type: string
         sourceTemplateId:
           type: string
+        isUserNamed:
+          type: boolean
       required:
         - name
         - doc
@@ -13854,6 +14032,11 @@ components:
           type: string
         previewFileId:
           type: string
+        folderId:
+          type: string
+          nullable: true
+        isUserNamed:
+          type: boolean
     RegenPreviewsDto:
       type: object
       properties:

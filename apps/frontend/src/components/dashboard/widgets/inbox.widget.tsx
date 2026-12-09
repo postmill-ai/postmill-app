@@ -1,13 +1,15 @@
 'use client';
 
 import { FC, useMemo } from 'react';
-import Link from 'next/link';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useRouter } from 'next/navigation';
 import { useInboxPreview } from '../hooks/useInboxPreview';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { InboxIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -30,17 +32,15 @@ export const InboxWidget: FC<{ unreadCount?: number }> = ({ unreadCount }) => {
   if (isLoading) return <TabSkeleton variant="list" />;
   if (!comments.length) {
     return (
-      <EmptyState
-        title={t('inbox_empty_title', "You're all caught up")}
+      <OnboardingEmptyState
+        panel
+        icon={<InboxIcon />}
+        title={t('home_inbox_empty_title', 'No unread comments')}
         description={t(
-          'inbox_empty_description',
-          'No unread messages. Open Inbox to review older conversations.'
+          'comment_inbox.no_comments_description',
+          'Comments on your published posts will show up here.'
         )}
-        action={
-          <Link href="/replies" className="text-[13px] font-medium text-btnPrimaryAccent hover:underline">
-            {t('open_inbox', 'Open Inbox')}
-          </Link>
-        }
+        topic="inbox"
       />
     );
   }
@@ -87,13 +87,13 @@ export const InboxWidget: FC<{ unreadCount?: number }> = ({ unreadCount }) => {
             </p>
             {comment.post?.integration && (
               <div className="mt-[4px] flex items-center gap-[4px] text-[10px] text-newTableText">
-                <ChannelAvatar
-                  src={comment.post.integration.picture ?? undefined}
-                  identifier={comment.post.integration.providerIdentifier ?? undefined}
-                  name={comment.post.integration.name}
+                <ChannelIdentity
+                  variant="compact"
+                  identifier={comment.post.integration.providerIdentifier}
+                  providerName={comment.post.integration.providerName}
+                  accountName={comment.post.integration.name}
                   size={12}
                 />
-                <span className="truncate">{comment.post.integration.name}</span>
               </div>
             )}
           </div>

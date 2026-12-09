@@ -1,6 +1,7 @@
 'use client';
 
 import { FC, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { Select } from '@postmill-ai/react/form/select';
@@ -19,6 +20,9 @@ import { DerivedMetricTiles } from '../kit/derived-metrics';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { NarrateModal } from './narrate.modal';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { AnalyticsFreshness } from '../kit/analytics-freshness';
+import { useHealth } from '../hooks/useHealth';
 import { formatPreviousAnalyticsRange } from '../date-range';
 
 interface OverviewTabProps {
@@ -91,6 +95,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   onSelectChannel,
 }) => {
   const t = useT();
+  const { data: health } = useHealth();
   const modal = useModals();
   const aiActive = useAiActive();
   const [showBands, setShowBands] = useState(true);
@@ -117,6 +122,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
           integrationId: channel.integrationId,
           name: channel.name,
           identifier: channel.identifier,
+          providerName: channel.providerName,
           picture: channel.picture,
           value: value?.total || 0,
           previousValue: value?.previousTotal || null,
@@ -150,6 +156,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
             integrationId: channel.integrationId,
             name: channel.name,
             identifier: channel.identifier,
+            providerName: channel.providerName,
             picture: channel.picture,
             value: value?.total || 0,
             previousValue: value?.previousTotal || null,
@@ -177,34 +184,79 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     return series.map((point) => ({ date: point.date, value: point.previousValue ?? 0 }));
   }, [series, compare]);
 
+  const providerNames = useMemo(() => {
+    const byIdentifier = new Map<string, string>();
+    const byIntegrationId = new Map<string, string>();
+    for (const platform of data?.breakdown?.byPlatform || []) {
+      if (platform.providerName) byIdentifier.set(platform.identifier, platform.providerName);
+    }
+    for (const channel of data?.byChannel || []) {
+      if (!channel.providerName) continue;
+      byIdentifier.set(channel.identifier, channel.providerName);
+      byIntegrationId.set(channel.integrationId, channel.providerName);
+    }
+    return { byIdentifier, byIntegrationId };
+  }, [data]);
+
   const breakdownData = useMemo(() => {
     if (!mainMetric) return [];
-    const platforms = new Map<string, { value: number; reported: boolean }>();
+    const platforms = new Map<
+      string,
+      { value: number; reported: boolean; providerName?: string }
+    >();
     for (const channel of mainMetric.byChannel) {
-      const current = platforms.get(channel.identifier) || { value: 0, reported: false };
+      const providerName =
+        channel.providerName ||
+        providerNames.byIdentifier.get(channel.identifier) ||
+        providerNames.byIntegrationId.get(channel.integrationId);
+      const current = platforms.get(channel.identifier) || {
+        value: 0,
+        reported: false,
+        providerName,
+      };
       platforms.set(channel.identifier, {
         value: current.value + channel.value,
         reported: current.reported || channel.reported,
+        providerName: current.providerName || providerName,
       });
     }
     return [...platforms.entries()]
       .filter(([, platform]) => platform.reported)
       .map(([identifier, platform]) => ({
         identifier,
-        label: platformLabel(identifier),
+        label: platform.providerName || platformLabel(identifier),
         value: platform.value,
       }))
       .sort((a, b) => b.value - a.value);
-  }, [mainMetric]);
+  }, [mainMetric, providerNames]);
 
   const channelBarData = useMemo(() => {
     if (!mainMetric) return { labels: [], values: [], integrationIds: [] };
+    const providerNameOf = (channel: {
+      integrationId: string;
+      identifier: string;
+      providerName?: string;
+    }) =>
+      channel.providerName ||
+      providerNames.byIdentifier.get(channel.identifier) ||
+      providerNames.byIntegrationId.get(channel.integrationId) ||
+      platformLabel(channel.identifier);
+    const platformCounts = new Map<string, number>();
+    for (const channel of mainMetric.byChannel) {
+      const providerName = providerNameOf(channel);
+      platformCounts.set(providerName, (platformCounts.get(providerName) || 0) + 1);
+    }
     return {
-      labels: mainMetric.byChannel.map((channel) => channel.name),
+      labels: mainMetric.byChannel.map((channel) =>
+        formatChannelCompactLabel(
+          { providerName: providerNameOf(channel), accountName: channel.name },
+          (platformCounts.get(providerNameOf(channel)) || 0) > 1
+        )
+      ),
       values: mainMetric.byChannel.map((channel) => channel.value),
       integrationIds: mainMetric.byChannel.map((channel) => channel.integrationId),
     };
-  }, [mainMetric]);
+  }, [mainMetric, providerNames]);
 
   const openNarrate = () => {
     modal.openModal({
@@ -229,6 +281,25 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     integrations,
     campaigns,
   });
+
+  const oldestSync = useMemo(() => {
+    // Only active channels that collect analytics; a channel without analytics
+    // support (or a paused/disabled one) never gets a sync time and would blank
+    // the whole org-level "Updated ..." line.
+    const synced = (health || [])
+      .filter(
+        (item) =>
+          integrations.includes(item.integrationId) &&
+          item.supportsAnalytics &&
+          !item.disabled &&
+          item.lastSyncedAt,
+      )
+      .map((item) => item.lastSyncedAt as string);
+    if (!synced.length) return null;
+    return synced.reduce((oldest, at) =>
+      dayjs(at).isBefore(dayjs(oldest)) ? at : oldest,
+    );
+  }, [health, integrations]);
 
   if (loading) return <TabSkeleton variant="cards" />;
 
@@ -287,6 +358,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   return (
     <div className="space-y-[16px]">
       <AnomalyOverviewStrip />
+      <AnalyticsFreshness lastSyncedAt={oldestSync} showNote />
 
       {data.scope !== 'campaign-posts' && (
         <p className="text-[13px] text-newTableText">

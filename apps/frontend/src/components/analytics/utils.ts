@@ -29,6 +29,7 @@ export interface ChannelKPI {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName?: string;
   picture: string;
   kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number | null }[];
   value?: number;
@@ -39,6 +40,7 @@ export interface ChannelKPI {
 
 export interface ByPlatform {
   identifier: string;
+  providerName?: string;
   value: number;
 }
 
@@ -57,6 +59,7 @@ export interface OverviewMetricGroup {
     integrationId: string;
     name: string;
     identifier: string;
+    providerName?: string;
     picture: string | null;
     value: number;
     previousValue: number | null;
@@ -93,7 +96,7 @@ export interface ChannelDetailResponse {
 export interface Post {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   publishedEarlier?: boolean;
   metrics: Record<string, number>;
@@ -107,7 +110,7 @@ export interface PostsResponse {
 export interface PostDetail {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   metrics: Record<string, number>;
   series: Record<string, SeriesPoint[]>;
@@ -117,6 +120,13 @@ export interface MetricDrillPost {
   postId: string;
   content: string;
   integrationId: string;
+  integration?: {
+    id: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture?: string;
+  };
   publishedAt: string;
   value: number;
 }
@@ -124,6 +134,8 @@ export interface MetricDrillPost {
 export interface MetricMover {
   integrationId: string;
   name: string;
+  identifier?: string;
+  providerName?: string;
   percentageChange: number | null;
 }
 
@@ -145,7 +157,7 @@ export interface DayDetailResponse {
   metric: string;
   label?: string;
   value: number;
-  byChannel: { integrationId: string; name: string; identifier: string; picture: string; value: number }[];
+  byChannel: { integrationId: string; name: string; identifier: string; providerName?: string; picture: string; value: number }[];
   posts: Post[];
 }
 

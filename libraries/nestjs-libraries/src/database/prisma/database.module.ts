@@ -28,11 +28,13 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CalendarShareRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.repository';
 import { CalendarShareService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
@@ -187,6 +189,7 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     IntegrationService,
     IntegrationRepository,
     PostsService,
+    PostPauseService,
     PostsRepository,
     CalendarShareRepository,
     CalendarShareService,
@@ -196,6 +199,7 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     SignatureService,
     FileService,
     FileRepository,
+    FileUsageRepository,
     IntegrationManager,
     RefreshIntegrationService,
     MetaCallbacksService,

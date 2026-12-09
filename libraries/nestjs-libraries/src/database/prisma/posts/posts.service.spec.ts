@@ -679,6 +679,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const integrationManager = {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
   };
   const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
@@ -783,6 +784,7 @@ describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
     expect(integration.customInstanceDetails).toBeUndefined();
     expect(integration.id).toBe('int-1');
     expect(integration.providerIdentifier).toBe('x');
+    expect(integration.providerName).toBe('X');
     expect(integration.name).toBe('My X');
     expect(integration.picture).toBe('pic.png');
     expect(integration.profile).toBe('handle');
@@ -1401,6 +1403,42 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('reschedules a held recurring series without re-queuing its published root', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+    const repeatSpy = vi
+      .spyOn(service, 'startRepeatWorkflow')
+      .mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
+
+    expect(postRepository.changeHeldRepeatDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01'
+    );
+    expect(repeatSpy).toHaveBeenCalledWith(
+      'x',
+      'p1',
+      'org-1',
+      publishDate.toISOString(),
+      'v1'
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('allows a draft drop to assign a date without a channel or publish event', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
@@ -1845,6 +1883,7 @@ describe('getPostsByGroup', () => {
     expect(result.posts[0].integration).toEqual({
       id: 'channel-1',
       providerIdentifier: 'x',
+      providerName: 'X',
       name: 'Test channel',
       picture: 'picture.png',
       profile: 'profile',
@@ -1885,7 +1924,9 @@ describe('PostsService.preflightCheck structured findings', () => {
   const runPreflight = async (
     results: Record<string, any>[],
     posts: Record<string, any>[],
-    provider: Record<string, any> = { name: 'Instagram\n(Facebook Business)' }
+    provider: Record<string, any> | null = {
+      name: 'Instagram\n(Facebook Business)',
+    }
   ) => {
     const integrationService = {
       getIntegrationsByIds: vi.fn().mockResolvedValue(
@@ -1900,6 +1941,12 @@ describe('PostsService.preflightCheck structured findings', () => {
     vi.spyOn(service, 'validatePosts').mockResolvedValue(results as any);
     (service as any)._integrationManager.getSocialIntegrationUnchecked.mockReturnValue(
       provider
+    );
+    (service as any)._integrationManager.getSocialProviderName.mockImplementation(
+      (identifier: string, options?: any) =>
+        options?.provider?.name?.split(/\r?\n/)[0].trim() ||
+        options?.fallback ||
+        'Unavailable platform'
     );
 
     return service.preflightCheck('org-1', { posts } as any);
@@ -1935,7 +1982,64 @@ describe('PostsService.preflightCheck structured findings', () => {
       'Should have at least one media',
     ]);
     expect(response.results[0].name).toBe('Connected account');
+    expect(response.results[0].providerName).toBe('Instagram');
+    expect(response.results[0].platform).toBe('Instagram');
     expect(response.blocking).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      identifier: 'instagram',
+      providerName: 'Instagram\n(Facebook Business)',
+      accountName: 'Business account',
+    },
+    {
+      identifier: 'instagram-standalone',
+      providerName: 'Instagram\n(Standalone)',
+      accountName: 'Standalone account',
+    },
+  ])(
+    'returns the shared providerName for $identifier without using the account name',
+    async ({ identifier, providerName, accountName }) => {
+      const response = await runPreflight(
+        [baseResult({ identifier, name: accountName })],
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'Caption', image: [] }],
+          },
+        ],
+        { name: providerName }
+      );
+
+      expect(response.results[0]).toEqual(
+        expect.objectContaining({
+          identifier,
+          name: accountName,
+          providerName: 'Instagram',
+          platform: 'Instagram',
+        })
+      );
+    }
+  );
+
+  it('falls back to the provider identifier when the adapter is unavailable', async () => {
+    const response = await runPreflight(
+      [baseResult({ identifier: 'instagram-standalone' })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      null
+    );
+
+    expect(response.results[0].providerName).toBe('instagram-standalone');
+    expect(response.results[0].platform).toBe('instagram-standalone');
+    expect(response.results[0].name).toBe('Connected account');
   });
 
   it('does not report a non-media provider error as missing media', async () => {

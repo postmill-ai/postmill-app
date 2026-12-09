@@ -135,6 +135,7 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | `NOTIFICATIONS_RETENTION_DAYS` | 180 days | Notifications and `NotificationRead` rows hard-deleted |
 | `MULTIPART_UPLOAD_RETENTION_DAYS` | 7 days | Abandoned multipart uploads hard-deleted |
 | `MASTRA_TRACE_RETENTION_DAYS` | 30 days | Mastra traces/scorers hard-deleted |
+| `FILE_USAGE_EVENT_RETENTION_DAYS` | 30 days | `FileUsageEvent` idempotency-ledger rows hard-deleted (usage counters on `File` unaffected) |
 | `SOFT_DELETE_RETENTION_DAYS` | 30 days | Soft-deleted posts/files/design versions hard-purged |
 | `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Never-customized, content-free `Untitled Design` canvases soft-deleted |
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | 90 days | AI Designer chat sessions hard-deleted |

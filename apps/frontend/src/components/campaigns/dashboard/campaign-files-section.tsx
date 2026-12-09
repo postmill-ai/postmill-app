@@ -297,6 +297,7 @@ export const CampaignFilesSection: FC<{
         );
       }
       refresh();
+      return ids.filter((_, index) => results[index]);
     },
   });
 

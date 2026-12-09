@@ -1,5 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import dayjs from 'dayjs';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
@@ -10,6 +11,16 @@ vi.mock('../hooks/useCountUp', () => ({
 
 const mockUseMetricDrill = vi.fn().mockReturnValue({ data: undefined });
 const mockUseDayDrill = vi.fn().mockReturnValue({ data: undefined });
+const mockUseHealth = vi.fn();
+
+vi.mock('../hooks/useHealth', () => ({
+  useHealth: () => mockUseHealth(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (value: string) => dayjs(value),
+  getTimezoneAbbr: () => 'UTC',
+}));
 
 vi.mock('../hooks/useMetricDrill', () => ({
   useMetricDrill: (...args: any[]) => mockUseMetricDrill(...args),
@@ -31,8 +42,15 @@ vi.mock('../hooks/useAnomalies', () => ({
   }),
 }));
 
+const { chartConfigs } = vi.hoisted(() => ({
+  chartConfigs: [] as any[],
+}));
+
 vi.mock('chart.js/auto', () => ({
   default: class {
+    constructor(_element: unknown, config: any) {
+      chartConfigs.push(config);
+    }
     destroy() {}
   },
 }));
@@ -80,7 +98,8 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i1',
       name: 'Twitter',
-      identifier: '@twitter',
+      identifier: 'x',
+      providerName: 'X',
       picture: '/tw.png',
       kpis: [
         {
@@ -95,7 +114,7 @@ const sampleData: OverviewResponse = {
     },
   ],
   breakdown: {
-    byPlatform: [{ identifier: 'twitter', value: 50 }],
+    byPlatform: [{ identifier: 'x', providerName: 'X', value: 50 }],
   },
 };
 
@@ -160,6 +179,27 @@ const groupedData: OverviewResponse = {
 };
 
 describe('OverviewTab', () => {
+  beforeEach(() => {
+    chartConfigs.length = 0;
+    mockUseHealth.mockReturnValue({
+      data: [
+        {
+          integrationId: 'i1',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(5, 'hour').toISOString(),
+        },
+        {
+          integrationId: 'i2',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(2, 'day').toISOString(),
+        },
+      ],
+      isLoading: false,
+    });
+  });
+
   it('renders loading skeletons', () => {
     const { container } = render(
       <OverviewTab {...baseProps} loading={true} />
@@ -200,6 +240,52 @@ describe('OverviewTab', () => {
       />
     );
     expect(screen.getByText('No channels connected')).toBeTruthy();
+  });
+
+  it('shows the oldest selected-channel update and delayed-reporting note', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+
+    expect(screen.getByText('Updated 2 days ago')).toBeTruthy();
+    expect(screen.getByText(
+      'Numbers are collected once a day. Some platforms report results up to 48 hours late.'
+    )).toBeTruthy();
+  });
+
+  it('ignores unsupported or unsynced channels when computing the oldest update', () => {
+    mockUseHealth.mockReturnValue({
+      data: [
+        {
+          integrationId: 'i1',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(5, 'hour').toISOString(),
+        },
+        {
+          integrationId: 'i2',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(2, 'day').toISOString(),
+        },
+        {
+          integrationId: 'i3',
+          supportsAnalytics: false,
+          disabled: false,
+          lastSyncedAt: null,
+        },
+      ],
+      isLoading: false,
+    });
+
+    render(
+      <OverviewTab
+        {...baseProps}
+        integrations={['i1', 'i2', 'i3']}
+        loading={false}
+        data={sampleData}
+      />
+    );
+
+    expect(screen.getByText('Updated 2 days ago')).toBeTruthy();
   });
 
   it('renders KPI cards from data', () => {
@@ -415,5 +501,75 @@ describe('OverviewTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View Views details' }));
     expect(onSelectMetric).toHaveBeenCalledWith('group:views');
     expect(container.querySelector('canvas')).toBeTruthy();
+  });
+
+  it('uses platform names for different-platform comparison bars', () => {
+    const channels = [
+      { ...sampleData.byChannel[0], name: 'Postmill AI' },
+      {
+        ...sampleData.byChannel[0],
+        integrationId: 'i2',
+        name: 'Postmill AI',
+        identifier: 'instagram',
+        providerName: 'Instagram',
+      },
+    ];
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, byChannel: channels }}
+      />
+    );
+
+    const comparisonBar = chartConfigs
+      .filter((config) => config.type === 'bar' && config.options?.indexAxis !== 'y')
+      .at(-1);
+    expect(comparisonBar?.data.labels).toEqual(['X', 'Instagram']);
+  });
+
+  it('appends account names to comparison bars sharing a platform', () => {
+    const channels = [
+      { ...sampleData.byChannel[0], name: 'Postmill AI' },
+      {
+        ...sampleData.byChannel[0],
+        integrationId: 'i2',
+        name: 'Postmill Dev',
+      },
+    ];
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, byChannel: channels }}
+      />
+    );
+
+    const comparisonBar = chartConfigs
+      .filter((config) => config.type === 'bar' && config.options?.indexAxis !== 'y')
+      .at(-1);
+    expect(comparisonBar?.data.labels).toEqual([
+      'X · Postmill AI',
+      'X · Postmill Dev',
+    ]);
+  });
+
+  it('keeps provider identifiers as platform bar keys while displaying platform names', () => {
+    const onSelectChannel = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectChannel={onSelectChannel}
+      />
+    );
+
+    const platformBar = chartConfigs
+      .filter((config) => config.type === 'bar' && config.options?.indexAxis === 'y')
+      .at(-1);
+    expect(platformBar?.data.labels).toEqual(['X']);
+    platformBar?.options.onClick(null, [{ index: 0 }]);
+    expect(onSelectChannel).toHaveBeenCalledWith('i1');
   });
 });

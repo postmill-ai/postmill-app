@@ -205,12 +205,15 @@ const imageCropStore = () => {
 };
 
 describe('DesignerCanvas docked workspace', () => {
-  it('uses only the visible canvas width when the workspace is open', async () => {
+  it('fills the remaining canvas area beside the docked workspace', async () => {
     const store = shapeStore();
     await renderCanvas(store, undefined, true);
     const canvas = document.querySelector('.designer-canvas-container') as HTMLElement;
-    expect(canvas.style.width).toBe(`calc(100% - ${DOCKED_WORKSPACE_WIDTH}px)`);
-    expect(canvas.className).toContain('flex-none');
+    // The workspace is a flex sibling that owns its 320px; the canvas wrapper
+    // already excludes it, so the canvas must not subtract the width again.
+    expect(canvas.style.width).toBe('');
+    expect(canvas.className).toContain('flex-1');
+    expect(canvas.className).not.toContain('flex-none');
   });
 
   it('keeps the user zoom and pan when the workspace opens or closes', async () => {
@@ -284,7 +287,7 @@ describe('DesignerCanvas crop session', () => {
       crop: { x: 100, y: 0, width: 200, height: 200 },
     });
     expect(store.getState().history).toHaveLength(historyDepth + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Crop image');
+    expect(store.getState().historyLabels.at(-1)).toBe('crop_image');
 
     const depthAfterCrop = store.getState().history.length;
     await act(async () => {
@@ -392,6 +395,21 @@ describe('DesignerCanvas gesture wiring', () => {
 
     expect(transformer.nodes().map((node) => node.id())).toEqual(['moving', 'sibling']);
     expect(transformer.nodes().some((node) => node.id() === group.id)).toBe(false);
+  });
+
+  it('draws a non-interactive dotted outline around the selected group', async () => {
+    const store = groupedStore();
+    const before = store.getState().doc;
+    const stage = await renderCanvas(store);
+    const outlines = stage.find('.group-selection-outline');
+
+    expect(outlines).toHaveLength(1);
+    const zoom = stage.scaleX();
+    expect(outlines[0].getAttr('dash')).toEqual([2 / zoom, 3 / zoom]);
+    expect(outlines[0].listening()).toBe(false);
+    expect(outlines[0].x()).toBeCloseTo(20 - 4 / zoom);
+    expect(outlines[0].y()).toBeCloseTo(30 - 4 / zoom);
+    expect(store.getState().doc).toBe(before);
   });
 
   it('does not snap a selected group to its own members or containers', async () => {
@@ -711,6 +729,37 @@ describe('DesignerCanvas stock drops', () => {
     expect(preview.style.top).toBe(`${bounds.y}px`);
     expect(preview.style.width).toBe(`${bounds.width}px`);
     expect(preview.style.height).toBe(`${bounds.height}px`);
+  });
+});
+
+describe('DesignerCanvas tool shortcuts', () => {
+  const renderWithAi = async (aiAvailable?: boolean) => {
+    const store = shapeStore();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <DesignerCanvas store={store} showRulers={false} aiAvailable={aiAvailable} />
+      );
+    });
+    return store;
+  };
+
+  it('does not activate the AI-only Object Selection tool when AI is unavailable', async () => {
+    const store = await renderWithAi(false);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    });
+    expect(store.getState().activeTool).toBe('quick-select');
+  });
+
+  it('still activates Object Selection when AI is available', async () => {
+    const store = await renderWithAi(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    });
+    expect(store.getState().activeTool).toBe('object-select');
   });
 });
 

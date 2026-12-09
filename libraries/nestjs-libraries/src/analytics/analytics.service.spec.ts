@@ -42,6 +42,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getBestTimePosts = mkMock();
       getBestTimeSnapshots = mkMock();
       getLastSnapshotDates = mkMock();
+      getLastSyncedDates = mkMock();
       getContentInsightPosts = mkMock();
       upsertChannelSnapshot = mkMock();
       listAnomalies = mkMock();
@@ -56,6 +57,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service', () => ({
   IntegrationService: class MockService {
     checkAnalytics = vi.fn();
+    getIntegrationsHealth = vi.fn().mockResolvedValue([]);
   },
 }));
 
@@ -152,14 +154,23 @@ describe('AnalyticsService', () => {
       getSocialIntegrationUnchecked: vi.fn((identifier: string) =>
         withAnalytics.includes(identifier) ? { analytics: vi.fn() } : {},
       ),
+      getSocialProviderName: vi.fn((identifier: string) =>
+        ({
+          instagram: 'Instagram',
+          tiktok: 'TikTok',
+          facebook: 'Facebook',
+          discord: 'Discord',
+          x: 'X',
+        })[identifier] || 'Unavailable platform'
+      ),
     } as any;
     integrationService = new IntegrationService();
     postsService = new PostsService();
     shortLinkSettingsService = new OrgShortLinkSettingsService();
     const mockRedisService = { get: vi.fn().mockResolvedValue(null), set: vi.fn().mockResolvedValue('OK'), del: vi.fn().mockResolvedValue(1), exists: vi.fn().mockResolvedValue(0), client: {} };
     const liveFallback = new AnalyticsLiveFallbackService(analyticsRepository, manager, integrationService);
-    const overview = new AnalyticsOverviewService(analyticsRepository, liveFallback, postsService, mockRedisService as any, integrationService);
-    const detail = new AnalyticsDetailService(analyticsRepository, liveFallback);
+    const overview = new AnalyticsOverviewService(analyticsRepository, liveFallback, postsService, mockRedisService as any, integrationService, manager);
+    const detail = new AnalyticsDetailService(analyticsRepository, liveFallback, manager);
     // 7.5: insights now injects AIModelProvider (narration) + the overview
     // service (narrate assembles the overview). Stubbed so the existing
     // best-time / recommendations tests keep exercising the real logic.
@@ -169,7 +180,7 @@ describe('AnalyticsService', () => {
     } as any;
     const insights = new AnalyticsInsightsService(analyticsRepository, aiModelProvider, overview);
     const exportSvc = new AnalyticsExportService();
-    service = new AnalyticsService(analyticsRepository, shortLinkSettingsService, overview, detail, insights, exportSvc, liveFallback);
+    service = new AnalyticsService(analyticsRepository, shortLinkSettingsService, overview, detail, insights, exportSvc, liveFallback, {} as any, {} as any, manager);
   });
 
   // ============ EXISTING TESTS (kept exactly) ============
@@ -627,7 +638,7 @@ describe('AnalyticsService', () => {
       const r = await service.getOverview(mockOrg as any, from, to, ['i1'], false);
       expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 600, previousTotal: null, percentageChange: null });
       expect(r.byChannel[0].integrationId).toBe('i1');
-      expect(r.breakdown.byPlatform[0]).toMatchObject({ identifier: 'instagram', value: 600 });
+      expect(r.breakdown.byPlatform[0]).toMatchObject({ identifier: 'instagram', providerName: 'Instagram', value: 600 });
     });
 
     it('returns compare=true with previous snapshots', async () => {
@@ -1943,10 +1954,12 @@ describe('AnalyticsService', () => {
 
   // ── 6.6: data-health panel ──
   describe('getDataHealth (6.6)', () => {
-    it('labels unsupported providers and flags stale/coverage', async () => {
-      (analyticsRepository.getBestTimeIntegrations as any).mockResolvedValue([
-        { id: 'i1', name: 'IG', providerIdentifier: 'instagram', picture: null }, // supports analytics
-        { id: 'i2', name: 'Disc', providerIdentifier: 'discord', picture: null }, // no analytics
+    it('labels unsupported providers and returns stale and connection states', async () => {
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([
+        { id: 'i1', name: 'IG', providerIdentifier: 'instagram', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: false },
+        { id: 'i2', name: 'Disc', providerIdentifier: 'discord', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: false },
+        { id: 'i3', name: 'Paused FB', providerIdentifier: 'facebook', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: true },
+        { id: 'i4', name: 'Disconnected FB', providerIdentifier: 'facebook', providerVersion: 'v1', picture: null, refreshNeeded: true, disabled: false },
       ]);
       // i1 has 4 distinct covered days in the 7-day window
       (analyticsRepository.checkCoverage as any).mockResolvedValue([
@@ -1959,6 +1972,9 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getLastSnapshotDates as any).mockResolvedValue([
         { integrationId: 'i1', date: d(2020, 1, 1) },
       ]);
+      (analyticsRepository.getLastSyncedDates as any).mockResolvedValue([
+        { integrationId: 'i1', createdAt: new Date('2024-01-04T12:30:00.000Z') },
+      ]);
 
       const rows = await service.getDataHealth(mockOrg as any);
       const i1 = rows.find((r) => r.integrationId === 'i1')!;
@@ -1967,15 +1983,26 @@ describe('AnalyticsService', () => {
       expect(i1.supportsAnalytics).toBe(true);
       expect(i1.coverage).toBeCloseTo(4 / 7);
       expect(i1.stale).toBe(true);
+      expect(i1.lastSyncedAt).toBe('2024-01-04T12:30:00.000Z');
+      expect(i2.lastSyncedAt).toBeNull();
       // unsupported channel is labeled, not zeroed as "broken"
       expect(i2.supportsAnalytics).toBe(false);
       expect(i2.coverage).toBe(0);
       expect(i2.stale).toBe(false);
       expect(i2.lastSnapshotDate).toBeNull();
+      expect(i1.refreshNeeded).toBe(false);
+      expect(i1.disabled).toBe(false);
+      expect(rows.find((r) => r.integrationId === 'i3')?.disabled).toBe(true);
+      expect(rows.find((r) => r.integrationId === 'i4')?.refreshNeeded).toBe(true);
+      for (const row of rows) {
+        expect(row).not.toHaveProperty('token');
+        expect(row).not.toHaveProperty('refreshToken');
+      }
+      expect(analyticsRepository.getBestTimeIntegrations).not.toHaveBeenCalled();
     });
 
     it('empty org → empty array', async () => {
-      (analyticsRepository.getBestTimeIntegrations as any).mockResolvedValue([]);
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([]);
       expect(await service.getDataHealth(mockOrg as any)).toEqual([]);
     });
   });

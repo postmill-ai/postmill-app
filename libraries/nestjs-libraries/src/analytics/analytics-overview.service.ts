@@ -14,6 +14,7 @@ import { singleFlight } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
@@ -81,6 +82,7 @@ export class AnalyticsOverviewService {
     private postsService: PostsService,
     private _redisService: RedisService,
     private integrationService: IntegrationService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   private async getSnapshots(
@@ -441,6 +443,9 @@ export class AnalyticsOverviewService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         kpis: channelKpis,
         // 6.2 — per-channel engagement rate / reach-per-follower so a small
@@ -552,6 +557,7 @@ export class AnalyticsOverviewService {
         byPlatform: Object.entries(platformBreakup).map(
           ([identifier, value]) => ({
             identifier,
+            providerName: this.integrationManager.getSocialProviderName(identifier),
             value,
           })
         ),
@@ -756,6 +762,11 @@ export class AnalyticsOverviewService {
       integrationId,
       name: integration?.name || '',
       identifier: integration?.providerIdentifier || '',
+      providerName: integration?.providerIdentifier
+        ? this.integrationManager.getSocialProviderName(
+            integration.providerIdentifier
+          )
+        : 'Unavailable platform',
       picture: integration?.picture || null,
     };
   }
@@ -860,6 +871,9 @@ export class AnalyticsOverviewService {
           id: p.integration.id,
           name: p.integration.name,
           identifier: p.integration.providerIdentifier,
+          providerName: this.integrationManager.getSocialProviderName(
+            p.integration.providerIdentifier
+          ),
           picture: p.integration.picture,
         },
         publishedAt: p.publishDate.toISOString(),
@@ -967,6 +981,9 @@ export class AnalyticsOverviewService {
         id: post.integration.id,
         name: post.integration.name,
         identifier: post.integration.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          post.integration.providerIdentifier
+        ),
         picture: post.integration.picture,
       },
       publishedAt: post.publishDate.toISOString(),
@@ -1032,13 +1049,12 @@ export class AnalyticsOverviewService {
   }
 
   // ── 6.6: data-health panel (trust surface) ──
-  // Per integration: does its provider implement analytics() (reuse the
-  // live-fallback capability check), its last snapshot date, and window coverage
-  // % (the 0.6 distinct-(integration,date) heuristic). Unsupported channels are
-  // labeled, not zeroed, so "why is my number wrong" becomes self-service.
+  // Per integration: analytics support, recent data coverage, collection lag,
+  // and connection state. Disabled rows are included only on this health surface.
   async getDataHealth(org: Organization): Promise<DataHealthItem[]> {
-    const integrations =
-      await this.analyticsRepository.getBestTimeIntegrations(org.id);
+    const integrations = await this.integrationService.getIntegrationsHealth(
+      org.id
+    );
     if (integrations.length === 0) return [];
 
     const supportingIds = new Set(
@@ -1052,9 +1068,10 @@ export class AnalyticsOverviewService {
     const to = dayjs().endOf('day').toDate();
     const ids = integrations.map((i) => i.id);
 
-    const [coveragePairs, lastDates] = await Promise.all([
+    const [coveragePairs, lastDates, lastSynced] = await Promise.all([
       this.analyticsRepository.checkCoverage(org.id, ids, from, to),
       this.analyticsRepository.getLastSnapshotDates(org.id, ids),
+      this.analyticsRepository.getLastSyncedDates(org.id, ids, from),
     ]);
 
     // distinct dates present per integration in the window.
@@ -1069,11 +1086,17 @@ export class AnalyticsOverviewService {
       if (row.date) lastByInt[row.integrationId] = row.date;
     }
 
+    const lastSyncedByInt: Record<string, Date> = {};
+    for (const row of lastSynced) {
+      if (row.createdAt) lastSyncedByInt[row.integrationId] = row.createdAt;
+    }
+
     const staleCutoff = dayjs().subtract(48, 'hour');
 
     return integrations.map((int) => {
       const supportsAnalytics = supportingIds.has(int.id);
       const last = lastByInt[int.id] || null;
+      const synced = lastSyncedByInt[int.id] || null;
       const coverage = supportsAnalytics
         ? (daysCovered[int.id] || 0) / HEALTH_WINDOW_DAYS
         : 0;
@@ -1084,11 +1107,17 @@ export class AnalyticsOverviewService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         supportsAnalytics,
         lastSnapshotDate: last ? dayjs(last).format('YYYY-MM-DD') : null,
+        lastSyncedAt: synced ? dayjs(synced).toISOString() : null,
         coverage,
         stale,
+        refreshNeeded: int.refreshNeeded,
+        disabled: int.disabled,
       };
     });
   }
