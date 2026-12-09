@@ -30,6 +30,16 @@ describe('ShortcutsOverlay platform labels', () => {
     expect(document.body.textContent).not.toContain('⌘');
   });
 
+  it('distinguishes pixel and layer selection labels per key', () => {
+    render(<ShortcutsOverlay onClose={vi.fn()} />);
+
+    expect(screen.getByText('Deselect pixels')).toBeDefined();
+    expect(screen.getByText('Deselect layers')).toBeDefined();
+    expect(screen.getByText('Select all pixels')).toBeDefined();
+    expect(screen.getByText('Select all layers')).toBeDefined();
+    expect(screen.queryAllByText('Deselect')).toHaveLength(0);
+  });
+
   it('uses Command and macOS modifier symbols on macOS', async () => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
     render(<ShortcutsOverlay onClose={vi.fn()} videoMode touchpadMode />);

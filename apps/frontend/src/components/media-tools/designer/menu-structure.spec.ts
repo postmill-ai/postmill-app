@@ -37,6 +37,26 @@ describe('the menu bar', () => {
     expect(MENU_ORDER.length - 4).toBe(5);
   });
 
+  it('lists the restored layer and format commands in the Edit menu', () => {
+    const store = createDesignerStore();
+    const { result } = renderHook(() =>
+      useDesignerActions(store, {} as DesignerActionCtx)
+    );
+    const edit = result.current.filter((action) => action.menu === 'edit');
+    expect(edit.map((action) => action.id)).toEqual(
+      expect.arrayContaining([
+        'select-all-layers',
+        'select-deselect-layers',
+        'opt-format-only',
+        'opt-brand',
+      ])
+    );
+    expect(edit.find((action) => action.id === 'select-all-layers')).toMatchObject({
+      label: 'Select All Layers',
+      shortcut: '⌥⌘A',
+    });
+  });
+
   it('keeps View display-only and restores Icons and Share under Tools ▸ Workspace', () => {
     const store = createDesignerStore();
     const onTogglePanel = vi.fn();
@@ -84,6 +104,29 @@ describe('the menu bar', () => {
     share.run();
     expect(onTogglePanel).toHaveBeenCalledWith('icons');
     expect(onToggleShare).toHaveBeenCalledOnce();
+  });
+
+  it('registers Back to designs only outside modal/picker mode', () => {
+    const store = createDesignerStore();
+    const onBackToDesigns = vi.fn();
+    const ctx = (inModal: boolean, returningToDesigns = false) => ({
+      inModal,
+      onBackToDesigns,
+      returningToDesigns,
+    } as DesignerActionCtx);
+
+    const standalone = renderHook(() => useDesignerActions(store, ctx(false)));
+    const action = standalone.result.current.find((item) => item.id === 'back-to-designs')!;
+    expect(action).toMatchObject({ menu: 'file', label: 'Back to designs' });
+    expect(action.enabled?.()).toBe(true);
+    action.run();
+    expect(onBackToDesigns).toHaveBeenCalledOnce();
+
+    const returning = renderHook(() => useDesignerActions(store, ctx(false, true)));
+    expect(returning.result.current.find((item) => item.id === 'back-to-designs')?.enabled?.()).toBe(false);
+
+    const modal = renderHook(() => useDesignerActions(store, ctx(true)));
+    expect(modal.result.current.some((item) => item.id === 'back-to-designs')).toBe(false);
   });
 });
 

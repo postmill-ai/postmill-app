@@ -6,6 +6,11 @@ const mockFetch = vi.fn();
 const mockReplace = vi.fn();
 const mockMutate = vi.fn(async () => undefined);
 let polledJob: any = null;
+let permissions: { isResolved: boolean; role: string | null; isSuperAdmin: boolean } = {
+  isResolved: true,
+  role: 'owner',
+  isSuperAdmin: false,
+};
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
@@ -14,7 +19,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback || _key,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, isOwner: true, isSuperAdmin: false }),
+  usePermissions: () => permissions,
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),
@@ -32,6 +37,7 @@ describe('StepImport', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     polledJob = null;
+    permissions = { isResolved: true, role: 'owner', isSuperAdmin: false };
     mockFetch.mockImplementation(async (url: string, options?: any) => {
       if (url === '/org-portability/import-uploads') {
         return jsonResponse({ id: 'job-1', status: 'uploading' });
@@ -150,5 +156,26 @@ describe('StepImport', () => {
 
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
     expect(mockMutate).toHaveBeenCalledWith('/user/self', expect.any(Function), { revalidate: true });
+  });
+
+  it('enables import for an organization admin', () => {
+    permissions = { isResolved: true, role: 'admin', isSuperAdmin: false };
+    render(<StepImport />);
+    expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(false);
+    expect(screen.queryByText(/Only an organization owner or admin can import/)).toBeNull();
+  });
+
+  it('hides import from a platform super admin without an owner/admin membership', () => {
+    permissions = { isResolved: true, role: null, isSuperAdmin: true };
+    render(<StepImport />);
+    expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(/Only an organization owner or admin can import/)).toBeTruthy();
+  });
+
+  it('waits for permissions instead of flashing controls or the notice', () => {
+    permissions = { isResolved: false, role: null, isSuperAdmin: false };
+    render(<StepImport />);
+    expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByText(/Only an organization owner or admin can import/)).toBeNull();
   });
 });

@@ -21,10 +21,12 @@ import { PostDetailModal } from '@postmill-ai/frontend/components/launches/post-
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import copy from 'copy-to-clipboard';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
+import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
 
 export const convertTimeFormatBasedOnLocality = (time: number) => {
   if (isUSCitizen()) {
-    return `${time === 12 ? 12 : time % 12}:00 ${time >= 12 ? 'PM' : 'AM'}`;
+    return `${time % 12 || 12}:00 ${time >= 12 ? 'PM' : 'AM'}`;
   } else {
     return `${time}:00`;
   }
@@ -232,9 +234,14 @@ export const usePostActions = (onMutate?: () => void) => {
     reloadCalendarView();
     onMutate?.();
   }, [reloadCalendarView, onMutate]);
+  const { retryPost, reconnectChannel } = usePostRecovery(mutate);
 
   const editPost = useCallback(
-    (loadPost: Post & { actualDate?: string }, isDuplicate?: boolean) =>
+    (
+      loadPost: Post & { actualDate?: string },
+      isDuplicate?: boolean,
+      duplicateAt?: string
+    ) =>
       async () => {
       if (!isDuplicate) {
         router.push(`/posts/post/${loadPost.group}`);
@@ -247,8 +254,11 @@ export const usePostActions = (onMutate?: () => void) => {
       };
 
       const data = await (await fetch(`/posts/group/${post.group}`)).json();
-      const date = (await (await fetch('/posts/find-slot')).json()).date;
-      const publishDate = dayjs.utc(date).local();
+      const publishDate = duplicateAt
+        ? dayjs.utc(duplicateAt).local()
+        : dayjs.utc(
+            (await (await fetch('/posts/find-slot')).json()).date
+          ).local();
       modal.openModal({
         id: 'add-edit-modal',
         closeOnClickOutside: false,
@@ -315,13 +325,24 @@ export const usePostActions = (onMutate?: () => void) => {
       // Deleting one card removes the whole group (`/posts/:group`) — every
       // channel it publishes to. Disclose that scope when the group spans more
       // than one integration.
+      const groupPosts = (posts || []).filter((p: any) => p.group === post.group);
       const distinctIntegrations = new Set(
-        (posts || [])
-          .filter((p: any) => p.group === post.group)
-          .map((p: any) => p.integration?.id)
+        groupPosts.map((p: any) => p.integration?.id)
       );
-      const confirmMessage =
-        distinctIntegrations.size > 1
+      const hasPublished = post.state === 'PUBLISHED' || groupPosts.some((p: any) => p.state === 'PUBLISHED');
+      const platform = getPostPlatformName(post.integration?.providerIdentifier);
+      const confirmMessage = hasPublished
+        ? distinctIntegrations.size > 1
+          ? t(
+              'remove_published_group_scope',
+              'Remove this post from Postmill only? It stays live on every platform, and this removes all of its channels from Postmill.'
+            )
+          : t(
+              'remove_published_post_only',
+              'Remove this post from Postmill only? It stays live on {{platform}}.',
+              { platform }
+            )
+        : distinctIntegrations.size > 1
           ? t(
               'delete_post_group_scope',
               'This post is scheduled to multiple channels — deleting it removes it from all of them. Are you sure?'
@@ -347,7 +368,9 @@ export const usePostActions = (onMutate?: () => void) => {
       }
 
       toaster.show(
-        t('post_deleted_successfully', 'Post deleted successfully'),
+        hasPublished
+          ? t('removed_from_postmill', 'Removed from Postmill')
+          : t('post_deleted_successfully', 'Post deleted successfully'),
         'success'
       );
 
@@ -457,5 +480,16 @@ export const usePostActions = (onMutate?: () => void) => {
     />
   );
 
-  return { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer };
+  return {
+    editPost,
+    deletePost,
+    copyDebugJson,
+    openStatistics,
+    openMissingRelease,
+    openPostDetail,
+    changeColor,
+    retryPost,
+    reconnectChannel,
+    postAnalyticsDrawer,
+  };
 };

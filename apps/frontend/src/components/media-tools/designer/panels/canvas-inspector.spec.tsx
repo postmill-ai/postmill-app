@@ -82,4 +82,26 @@ describe('CanvasInspector gradient history', () => {
     act(() => store.getState().undo());
     expect(store.getState().doc).toBe(before);
   });
+
+  it('commits an added stop as one history entry', () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    const historyBefore = store.getState().history.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop', exact: true }));
+
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+  });
+
+  it('commits a Linear/Radial switch as one history entry', () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    const historyBefore = store.getState().history.length;
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Radial', exact: true }));
+
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+  });
 });

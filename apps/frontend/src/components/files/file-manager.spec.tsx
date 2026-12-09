@@ -5,6 +5,7 @@ import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
+let mockPermissionAllowed = true;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files' };
 
@@ -16,6 +17,12 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockPermissionAllowed,
+  }),
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
   useMediaDirectory: () => ({ set: (p: string) => p }),
@@ -36,7 +43,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: () => <div data-testid="uploader" />,
+  FileUploader: ({ label }: { label?: string }) => (
+    <div data-testid={label ? 'empty-uploader' : 'uploader'}>{label}</div>
+  ),
 }));
 
 import { FileManager } from './file-manager';
@@ -92,6 +101,7 @@ beforeEach(() => {
   localStorage.clear();
   mockFetch.mockReset();
   mockReplace.mockReset();
+  mockPermissionAllowed = true;
   mockPushState.mockClear();
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
@@ -124,7 +134,7 @@ describe('FileManager folders in the browse area', () => {
     renderManager();
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
 
-    fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'video' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Videos' })[0]);
 
     await waitFor(() => expect(screen.queryByLabelText('Open folder Brand assets')).toBeNull());
   });
@@ -142,6 +152,29 @@ describe('FileManager folders in the browse area', () => {
     renderManager();
 
     await waitFor(() => expect(screen.getByText('This folder is empty')).toBeTruthy());
+    expect(screen.getByTestId('empty-uploader')).toBeTruthy();
+  });
+
+  it('shows Clear filters only for filtered empty results and resets the query', async () => {
+    respondWith({ files: [], folders: [] });
+    renderManager();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Videos' })[0]);
+    await waitFor(() => expect(screen.getByText('No files match these filters')).toBeTruthy());
+    expect(screen.queryByText('This folder is empty')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await waitFor(() => expect(lastFilesQuery()).not.toContain('type=video'));
+    expect(screen.getByText('This folder is empty')).toBeTruthy();
+  });
+
+  it('keeps a picker locked type when clearing filters and hides upload from viewers', async () => {
+    mockPermissionAllowed = false;
+    respondWith({ files: [], folders: [] });
+    renderManager({ standalone: false, lockedType: 'image' });
+
+    await waitFor(() => expect(screen.getByText('This folder is empty')).toBeTruthy());
+    expect(screen.queryByTestId('empty-uploader')).toBeNull();
   });
 
   it('makes the previous folder’s file tiles inert while the next folder loads', async () => {
@@ -238,6 +271,32 @@ const lastFilesQuery = () => {
   return call ? (call[0] as string) : '';
 };
 
+describe('FileManager type tabs', () => {
+  it('offers All, Photos, Videos, Documents, and Audio through the existing query contract', async () => {
+    renderManager();
+    const group = await screen.findByRole('group', { name: 'Filter by file type' });
+    expect(within(group).getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(group).getByRole('button', { name: 'Photos' })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: 'Videos' })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: 'Documents' })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: 'Audio' })).toBeTruthy();
+
+    fireEvent.click(within(group).getByRole('button', { name: 'Photos' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=image'));
+    fireEvent.click(within(group).getByRole('button', { name: 'Documents' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=document'));
+    fireEvent.click(within(group).getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(lastFilesQuery()).not.toContain('type='));
+  });
+
+  it('hides the tabs but preserves a picker lockedType', async () => {
+    renderManager({ standalone: false, sidebarMode: 'drawer', lockedType: 'video' });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=video'));
+    expect(screen.queryByRole('group', { name: 'Filter by file type' })).toBeNull();
+  });
+});
+
 describe('FileManager sort selector', () => {
   it('defaults to newest first and reorders through the query string', async () => {
     renderManager();
@@ -258,7 +317,6 @@ describe('FileManager sort selector', () => {
   });
 
   it('returns to the first page when the order changes', async () => {
-    respondWith({ files: FILES, folders: FOLDERS });
     mockFetch.mockImplementation((url: string) => {
       if (url.startsWith('/files/folders')) {
         return Promise.resolve({ ok: true, json: async () => FOLDERS });
@@ -273,6 +331,20 @@ describe('FileManager sort selector', () => {
 
     fireEvent.change(screen.getByLabelText('Sort files'), { target: { value: 'size-desc' } });
     await waitFor(() => expect(lastFilesQuery()).toContain('page=1'));
+  });
+
+  it.each([
+    ['lastUsedAt-desc', 'lastUsedAt'],
+    ['usageCount-desc', 'usageCount'],
+  ])('requests %s without disturbing the page size', async (value, field) => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Sort files')).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText('Sort files'), { target: { value } });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain(`sort=${field}`));
+    expect(lastFilesQuery()).toContain('order=desc');
+    expect(lastFilesQuery()).toContain('limit=24');
   });
 });
 
