@@ -112,6 +112,7 @@ const makeStep = () => ({
   run: vi.fn(async (_id: string, fn: () => any) => fn()),
   sleep: vi.fn(async () => {}),
   sendEvent: vi.fn(async () => {}),
+  waitForEvent: vi.fn(async () => {}),
 });
 
 const rootPost = (over: any = {}) => ({
@@ -140,6 +141,7 @@ const makeActivity = (over: any = {}) => {
     getPostsList: vi.fn(async () => [post]),
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
+    isOrganizationPaused: vi.fn(async () => false),
     postSocial: vi.fn(async () => [
       { postId: 'PLATFORM123', releaseURL: 'http://x/1' },
     ]),
@@ -476,6 +478,58 @@ describe('runPostPublish handler', () => {
     const firstId = await run();
     const secondId = await run();
     expect(firstId).toBe(secondId);
+  });
+
+  it('keeps a post queued without side effects when the organization is paused at fire time', async () => {
+    const activity = makeActivity({
+      isOrganizationPaused: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a repeat while paused', async () => {
+    const activity = makeActivity({
+      isOrganizationPaused: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postNow: true, repeat: true }),
+    });
+
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+  });
+
+  it('waits for resume before posting a first comment without replaying the root', async () => {
+    const post = rootPost({ settings: JSON.stringify({ firstComment: 'hello' }) });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+      isOrganizationPaused: vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(step.waitForEvent).toHaveBeenCalledWith(
+      'wait-for-resume-first-comment',
+      expect.objectContaining({ event: 'post/resume' })
+    );
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
   });
 
   it('4.4f — different occurrences never reuse an event id', async () => {
