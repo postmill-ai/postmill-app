@@ -1039,7 +1039,10 @@ test.describe('Provider video workflows (network stubbed)', () => {
       reference_images: expectedReferences,
     });
 
-    await page.getByRole('button', { name: 'Save (Ctrl+S)', exact: true }).click();
+    // KAN-40 hides the Designer toolbar Save button at the default 1280px
+    // Playwright viewport (`maxMedia:hidden`, max-width: 1400px). The global
+    // Ctrl+S handler saves at every width, so drive the save by shortcut.
+    await page.keyboard.press('Control+s');
     await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
     await openDesigner(page);
     await openVideoDialog(page);
