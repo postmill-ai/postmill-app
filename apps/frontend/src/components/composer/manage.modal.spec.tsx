@@ -363,7 +363,7 @@ describe('ManageModal', () => {
     const options = [
       ['Tags', 'Tags'],
       ['Post color', 'Post color'],
-      ['Repeat Post Every...', 'Repeat Post Every...'],
+      ['Repeat: Never', 'Repeat: Never'],
     ];
 
     for (const [item, title] of options) {
@@ -1305,4 +1305,27 @@ describe('ManageModal', () => {
 
     expect(content.scrollTop).toBe(40);
   });
+
+  it('uses consistent Templates & drafts wording for the trigger and modal', () => {
+    renderModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Templates & drafts' }));
+
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Templates & drafts' })
+    );
+  });
+
+  it('labels the post color as its calendar color in the trigger and modal', () => {
+    renderModal();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Color on the calendar' })
+    );
+
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Color on the calendar' })
+    );
+  });
+
 });

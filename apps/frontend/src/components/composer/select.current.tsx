@@ -5,11 +5,8 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  CloseIconSmall,
-  GlobalIcon,
-  PlusIcon,
-} from '@postmill-ai/frontend/components/ui/icons';
+import { GlobalIcon, PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import {
@@ -172,14 +169,8 @@ export const SelectCurrent: FC<{
                     }}
                   />
                 </button>
-                <button
-                  type="button"
-                  aria-label={t(
-                    'remove_from_this_post',
-                    'Remove from this post',
-                  )}
-                  data-tooltip-id="tooltip"
-                  data-tooltip-content={t(
+                <RemoveBadge
+                  label={t(
                     'remove_from_this_post',
                     'Remove from this post',
                   )}
@@ -188,10 +179,8 @@ export const SelectCurrent: FC<{
                     event.preventDefault();
                     void removeChannel(integration);
                   }}
-                  className="absolute -top-[5px] inset-s-[-5px] z-10 flex h-[20px] w-[20px] cursor-pointer items-center justify-center rounded-full border border-newTableBorder bg-newBgColorInner p-0 text-dangerText opacity-0 transition-opacity hover:bg-boxHover focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
-                >
-                  <CloseIconSmall size={10} />
-                </button>
+                  className="absolute -top-[5px] inset-s-[-5px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                />
                 <IsGlobal id={integration.id} />
                 {invalid && (
                   <span

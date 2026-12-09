@@ -6,6 +6,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
 export default function CreatePostPage() {
@@ -30,6 +32,11 @@ export default function CreatePostPage() {
       fallbackData: [],
     }
   );
+
+  useGuidedTourRegistration({
+    definition: CREATE_POST_TOUR,
+    enabled: !isLoading && integrations.length > 0,
+  });
 
   const dateParam = searchParams.get('date');
   const channelParam = searchParams.get('channel');

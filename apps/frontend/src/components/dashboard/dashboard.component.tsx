@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
@@ -12,6 +13,7 @@ import { SectionCard } from './kit/section-card';
 import { DashboardHeader } from './dashboard.header';
 import { DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
+import { dayjsForLanguage } from './dayjs-locale';
 import { KpiStrip } from './widgets/kpi.strip';
 import { ScheduleTimeline } from './widgets/schedule.timeline';
 import { CampaignsWidget } from './widgets/campaigns.widget';
@@ -20,6 +22,7 @@ import { MediaQueueWidget } from './widgets/media.queue';
 import { UsageWidget } from './widgets/usage.widget';
 import { RecommendationsStrip } from './widgets/recommendations.strip';
 import { AttentionFeed } from './widgets/attention.feed';
+import { ChannelsWidget } from './widgets/channels.widget';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { DailyBrief } from './widgets/daily.brief';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -50,6 +53,11 @@ export const DashboardComponent = () => {
     () => [
       { id: 'setup', label: t('setup_checklist_label', 'Setup checklist') },
       { id: 'attention', label: t('needs_attention', 'Needs attention') },
+      {
+        id: 'channels',
+        label: t('your_channels', 'Your channels'),
+        permission: ['channels', 'read'],
+      },
       {
         id: 'kpi',
         label: t('kpi_at_a_glance', 'At a glance'),
@@ -116,7 +124,12 @@ export const DashboardComponent = () => {
   const series = useMemo(() => {
     if (!overviewData?.series || !mainKPI) return [];
     const points = overviewData.series[mainKPI.metric] || [];
-    return points.map((p) => ({ ...p, date: dayjs(p.date).format(t('chart_date_format', 'M/DD')) }));
+    return points.map((p) => ({
+      ...p,
+      date: dayjsForLanguage(p.date, i18next.resolvedLanguage).format(
+        t('chart_date_format', 'MMM D')
+      ),
+    }));
   }, [overviewData, mainKPI, t]);
 
   const hasOverview = !!overviewData && series.length > 0;
@@ -148,6 +161,16 @@ export const DashboardComponent = () => {
           </SectionCard>
         </div>
 
+        <div className="lg:col-span-12 order-2 lg:order-3">
+          <SectionCard
+            id="channels"
+            title={t('your_channels', 'Your channels')}
+            permission={['channels', 'read']}
+          >
+            <ChannelsWidget />
+          </SectionCard>
+        </div>
+
         <div className="lg:col-span-12 order-2 lg:order-5">
           <SectionCard
             id="schedule"
@@ -163,7 +186,7 @@ export const DashboardComponent = () => {
           </SectionCard>
         </div>
 
-        <div className="lg:col-span-4 order-3 lg:order-3">
+        <div className="lg:col-span-4 order-3 lg:order-4">
           <SectionCard
             id="kpi"
             title={t('kpi_at_a_glance', 'At a glance')}
@@ -222,7 +245,7 @@ export const DashboardComponent = () => {
             viewAllHref="/replies"
             permission={['comments', 'read']}
           >
-            <InboxWidget />
+            <InboxWidget unreadCount={summary?.commentUnreadCount} />
           </SectionCard>
         </div>
 
