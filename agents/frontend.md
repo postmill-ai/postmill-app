@@ -142,7 +142,7 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
   (e.g. `apps/frontend/src/components/composer/editor.tsx:18`).
 - Backend re-export shim: `libraries/nestjs-libraries/src/integrations/social/provider-capabilities.ts`.
 - Fields: `analytics`, `comments`, `firstComment`, `poll`, `video`, `carousel`, `altText`, `maxMedia`,
-  `linkPreview`, `refreshToken`, `watchlist`, `richText?` (absent ⇒ supported).
+  `linkPreview`, `refreshToken`, `watchlist`, `deletePost?` (absent ⇒ unavailable), `richText?` (absent ⇒ supported).
 - Scheduled thread comments are separate from the comments inbox: use `SCHEDULED_COMMENT_PROVIDERS`
   from the same module, which contains only adapters implementing `SocialMediaIntegration.comment`.
 - See `agents/providers/social.md` for adding a provider.

@@ -36,6 +36,10 @@ interface CampaignCardProps {
   onCopy: () => void;
   onArchive: () => void;
   onDelete: () => void;
+  canEdit: boolean;
+  canCopy: boolean;
+  canArchive: boolean;
+  canDelete: boolean;
 }
 
 export const CampaignCard: FC<CampaignCardProps> = ({
@@ -44,6 +48,10 @@ export const CampaignCard: FC<CampaignCardProps> = ({
   onCopy,
   onArchive,
   onDelete,
+  canEdit,
+  canCopy,
+  canArchive,
+  canDelete,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -74,22 +82,26 @@ export const CampaignCard: FC<CampaignCardProps> = ({
               </span>
             )}
           </div>
-          <KebabMenu
-            ariaLabel={t('campaign_actions', 'Campaign actions')}
-            insideLink
-            items={[
-              { label: t('edit', 'Edit'), onClick: onEdit },
-              { label: t('copy', 'Copy'), onClick: onCopy },
-              {
-                label: campaign.archived
-                  ? t('unarchive', 'Unarchive')
-                  : t('archive', 'Archive'),
-                onClick: onArchive,
-              },
-              { divider: true },
-              { label: t('delete', 'Delete'), onClick: onDelete, danger: true },
-            ]}
-          />
+          {(canEdit || canCopy || canArchive || canDelete) && (
+            <KebabMenu
+              ariaLabel={t('campaign_actions', 'Campaign actions')}
+              insideLink
+              items={[
+                ...(canEdit ? [{ label: t('edit', 'Edit'), onClick: onEdit }] : []),
+                ...(canCopy ? [{ label: t('copy', 'Copy'), onClick: onCopy }] : []),
+                ...(canArchive ? [{
+                  label: campaign.archived
+                    ? t('unarchive', 'Unarchive')
+                    : t('archive', 'Archive'),
+                  onClick: onArchive,
+                }] : []),
+                ...(canDelete ? [
+                  ...((canEdit || canCopy || canArchive) ? [{ divider: true as const }] : []),
+                  { label: t('delete', 'Delete'), onClick: onDelete, danger: true },
+                ] : []),
+              ]}
+            />
+          )}
         </div>
         {campaign.description && (
           <p className="text-[12px] text-newTableText">{campaign.description}</p>

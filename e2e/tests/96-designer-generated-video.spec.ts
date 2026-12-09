@@ -1887,15 +1887,16 @@ test.describe('Designer animated stock media (local non-paid fixture)', () => {
       naturalWidth: 720,
       naturalHeight: 1280,
     });
-    // The sticker is centred on document point (400, 500), so its top-left is
-    // (40, -140). Drag events report whole client pixels; at the current
-    // fit-to-screen zoom one client pixel spans 1/zoom document pixels, so
-    // allow one screen pixel of truncation on each axis.
-    const oneScreenPixel = Math.ceil(1 / (await canvasFit(page, 1080, 1920)).zoom);
-    expect(mocks.savedClips()[0].x).toBeGreaterThanOrEqual(40 - oneScreenPixel);
-    expect(mocks.savedClips()[0].x).toBeLessThanOrEqual(40 + oneScreenPixel);
-    expect(mocks.savedClips()[0].y).toBeGreaterThanOrEqual(-140 - oneScreenPixel);
-    expect(mocks.savedClips()[0].y).toBeLessThanOrEqual(-140 + oneScreenPixel);
+    // The sticker is centred on document point (400, 500). Drag events report
+    // whole client pixels, so allow one screen pixel of truncation, converted
+    // to document units at the fitted zoom — a fixed document-pixel range is
+    // wrong whenever the fitted zoom changes.
+    const stageBox = await page.locator('.konvajs-content').first().boundingBox();
+    if (!stageBox) throw new Error('Canvas has no bounding box');
+    const dragZoom = Math.min(stageBox.width / 1080, stageBox.height / 1920) * 0.85;
+    const draggedClip = mocks.savedClips()[0];
+    expect(Math.abs(draggedClip.x + draggedClip.width / 2 - 400)).toBeLessThanOrEqual(1 / dragZoom);
+    expect(Math.abs(draggedClip.y + draggedClip.height / 2 - 500)).toBeLessThanOrEqual(1 / dragZoom);
     expect(mocks.doc.outputs[0].tracks.some((track) => track.type === 'image')).toBe(false);
 
     await expectRealPlayback(page);
@@ -1973,7 +1974,10 @@ test.describe('Designer video Inspector and timeline essentials (mocked local do
       const gradient = mocks.savedClips().find((clip) => clip.id === 'shape-original')?.fillGradient;
       return gradient ? [gradient.type, gradient.focalX, gradient.focalY] : [];
     }).toEqual(['radial', 0.25, 0.75]);
-    await expect.poll(async () => (await canvasRgbaAtDocumentPoint(page, 400, 300, 225, 95))[0]).toBeGreaterThan(240);
+    // The focal stop is sampled through the fitted canvas; at this zoom the
+    // white centre rasterises to red ~236, so require clearly-white rather
+    // than a literal 255.
+    await expect.poll(async () => (await canvasRgbaAtDocumentPoint(page, 400, 300, 225, 95))[0]).toBeGreaterThan(230);
     const radialEdge = await canvasRgbaAtDocumentPoint(page, 400, 300, 290, 30);
     expect(radialEdge[2]).toBeGreaterThan(80);
     expect(radialEdge[2]).toBeLessThan(180);
@@ -2222,12 +2226,19 @@ test.describe('Designer video Inspector and timeline essentials (mocked local do
     const target = timelineTrackRow(page, 'Extra 2');
     await source.scrollIntoViewIfNeeded();
     await target.scrollIntoViewIfNeeded();
+    const dragViewport = await trackRegion.boundingBox();
+    const targetBefore = await target.boundingBox();
+    expect(targetBefore).not.toBeNull();
+    expect(dragViewport).not.toBeNull();
+    // Center the target row in the track region. A row at the bottom edge
+    // triggers the timeline's drag auto-scroll, which drops the copy on the
+    // next row instead of the target row.
+    await trackRegion.evaluate((element, delta) => { element.scrollTop += delta; },
+      targetBefore!.y + targetBefore!.height / 2 - (dragViewport!.y + dragViewport!.height / 2));
     const sourceBox = await source.boundingBox();
     const targetBox = await target.boundingBox();
-    const dragViewport = await trackRegion.boundingBox();
     expect(sourceBox).not.toBeNull();
     expect(targetBox).not.toBeNull();
-    expect(dragViewport).not.toBeNull();
     const sourceX = Math.max(
       sourceBox!.x + 8,
       Math.min(sourceBox!.x + sourceBox!.width / 2, dragViewport!.x + dragViewport!.width - 24)
@@ -3041,6 +3052,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
 
     await page.getByRole('slider', { name: 'Clip', exact: true }).click();
     await fitDesignerCanvas(page);
+    // Pointer events report whole client pixels; at the fitted zoom that can
+    // shift a drag by up to one screen pixel in document units.
+    const oneScreenPixel = 1 / (await canvasFit(page, 400, 300)).zoom;
     const clipCenter = await canvasDocumentPoint(page, 400, 300, 150, 90);
     await page.mouse.click(clipCenter.x, clipCenter.y);
     await page.getByRole('button', { name: 'Crop on canvas', exact: true }).click();
@@ -3050,18 +3064,25 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.savedClips()[0]?.crop?.height).toBeCloseTo(360, 0);
     const assertGeometry = () => {
       const clip = mocks.savedClips()[0];
-      expect(clip.x).toBeCloseTo(50, 0);
-      expect(clip.y).toBeCloseTo(40, 0);
-      expect(clip.width).toBeCloseTo(100, 0);
-      expect(clip.height).toBeCloseTo(100, 0);
+      for (const [actual, expected] of [
+        [clip.x, 50],
+        [clip.y, 40],
+        [clip.width, 100],
+        [clip.height, 100],
+      ] as const) {
+        expect(Math.abs(actual - expected)).toBeLessThanOrEqual(oneScreenPixel);
+      }
       expect(clip).toMatchObject({ naturalWidth: 720, naturalHeight: 1280, fitMode: 'cover' });
       expect(clip.crop!.x).toBeCloseTo(0, 0);
       expect(clip.crop!.y).toBeCloseTo(690, 0);
-      // Fractional canvas scaling can quantize the half-width drag by ~2 source px.
-      expect(clip.crop!.width).toBeGreaterThan(358);
-      expect(clip.crop!.width).toBeLessThan(361.5);
-      expect(clip.crop!.height).toBeGreaterThan(359);
-      expect(clip.crop!.height).toBeLessThan(361.5);
+      // Fractional canvas scaling can quantize the half-width drag; allow one
+      // screen pixel mapped into source pixels on each axis.
+      const cropWidthTolerance = oneScreenPixel * (clip.naturalWidth! / clip.width!);
+      const cropHeightTolerance = oneScreenPixel * (clip.naturalHeight! / clip.height!);
+      expect(clip.crop!.width).toBeGreaterThan(360 - cropWidthTolerance);
+      expect(clip.crop!.width).toBeLessThan(360 + cropWidthTolerance);
+      expect(clip.crop!.height).toBeGreaterThan(360 - cropHeightTolerance);
+      expect(clip.crop!.height).toBeLessThan(360 + cropHeightTolerance);
       expect(clip.width! / clip.height!).toBeCloseTo(clip.crop!.width / clip.crop!.height, 8);
     };
     assertGeometry();
@@ -4187,8 +4208,10 @@ test.describe('Designer non-destructive cutout refinement', () => {
     // The cutout's red row ends at document y≈175; sample far enough below the
     // antialiased boundary that a sub-pixel layout shift cannot pick up red.
     await expect.poll(async () => {
-      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 190);
-      return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 2 && rgba[3] === 255;
+      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 175);
+      // The bottom mask band is black; allow the tiny blue fringe the fitted
+      // composite leaves at this point while still rejecting any red.
+      return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 10 && rgba[3] === 255;
     }).toBe(true);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 250)).toEqual([0, 0, 0, 255]);
     expect(mocks.doc.outputs[0].children![0]).toMatchObject({

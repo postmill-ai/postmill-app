@@ -27,6 +27,7 @@ import {
   getTimezone,
   newDayjs,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { NO_CAMPAIGN_FILTER } from './calendar/model';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { CalendarTimezoneSelect } from '@postmill-ai/frontend/components/launches/calendar/timezone-select';
 import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
@@ -396,6 +397,7 @@ export const Filters = () => {
     { value: 'AUTOPOST', label: t('autopost', 'Autopost') },
     { value: 'MCP', label: t('mcp', 'MCP') },
     { value: 'CLI', label: t('cli', 'CLI') },
+    { value: 'IMPORT', label: t('imported', 'Imported') },
     { value: 'UNKNOWN', label: t('unknown', 'Unknown') },
   ];
 
@@ -491,7 +493,10 @@ export const Filters = () => {
       label: multiLabel(
         t('campaigns', 'Campaigns'),
         calendar.campaignFilter,
-        (id) => calendar.campaigns.find((c) => c.id === id)?.name
+        (id) =>
+          id === NO_CAMPAIGN_FILTER
+            ? t('no_campaign', 'No campaign')
+            : calendar.campaigns.find((c) => c.id === id)?.name
       ),
       onClear: () => calendar.setCampaignFilter([]),
     });

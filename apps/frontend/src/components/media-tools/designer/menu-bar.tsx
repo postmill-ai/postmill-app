@@ -21,6 +21,7 @@ interface MenuBarProps {
   actions: DesignerAction[];
   /** How many top-level menus stay inline on mobile before the ☰ overflow. */
   visibleOnMobile?: number;
+  className?: string;
 }
 
 type Entry =
@@ -320,7 +321,7 @@ const Dropdown: FC<{ items: DesignerAction[]; onClose: () => void }> = ({ items,
   );
 };
 
-export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 4 }: MenuBarProps) {
+export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 4, className }: MenuBarProps) {
   const t = useT();
   const [open, setOpen] = useState<DesignerMenu | 'more' | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -391,7 +392,7 @@ export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 
   );
 
   return (
-    <div ref={barRef} role="menubar" className="flex items-center gap-0.5">
+    <div ref={barRef} role="menubar" className={clsx('flex items-center gap-0.5 mobile:flex-wrap', className)}>
       {menus.map((g, i) => trigger(g.menu, g.label, g.items, i >= visibleOnMobile))}
       {overflowMenus.length > 0 && (
         <div role="none" className="relative hidden mobile:block">
