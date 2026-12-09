@@ -23,6 +23,7 @@ describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
   let postsService: {
+    findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
   };
@@ -30,12 +31,58 @@ describe('PostsController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
-    postsService = { getComments: vi.fn(), updatePostMetadata: vi.fn() };
+    postsService = {
+      findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
+      getComments: vi.fn(),
+      updatePostMetadata: vi.fn(),
+    };
     controller = new PostsController(
       postsService as unknown as PostsService,
       {} as AgentGraphService,
       shortLinkService,
     );
+  });
+
+  describe('findSlot', () => {
+    it('passes selected channels and the user time zone to the service', async () => {
+      const result = await controller.findSlot({ id: 'org-1' } as any, {
+        integrations: 'int-1, int-2',
+        tz: 'Asia/Manila',
+      });
+
+      expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+        integrationIds: ['int-1', 'int-2'],
+        timezone: 'Asia/Manila',
+      });
+      expect(result).toEqual({ date: '2026-06-01T01:20:00' });
+    });
+
+    it('keeps omitted channel filters distinct from an empty selection', async () => {
+      await controller.findSlot({ id: 'org-1' } as any, {});
+      await controller.findSlot({ id: 'org-1' } as any, { integrations: '' });
+
+      expect(postsService.findFreeDateTime).toHaveBeenNthCalledWith(1, 'org-1', {
+        integrationIds: undefined,
+        timezone: undefined,
+      });
+      expect(postsService.findFreeDateTime).toHaveBeenNthCalledWith(2, 'org-1', {
+        integrationIds: [],
+        timezone: undefined,
+      });
+    });
+
+    it('adds the time zone to the single-channel route', async () => {
+      await controller.findSlotIntegration(
+        { id: 'org-1' } as any,
+        'int-1',
+        'Asia/Manila'
+      );
+
+      expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+        integrationIds: ['int-1'],
+        timezone: 'Asia/Manila',
+      });
+    });
   });
 
   describe('getComments', () => {
