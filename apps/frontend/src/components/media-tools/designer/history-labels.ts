@@ -162,6 +162,7 @@ export const HISTORY_LABEL_DEFAULTS = {
   switch_to_general_mode: 'Switch to General Mode',
   toggle_cutout_mask: 'Toggle cutout mask',
   trim_clip: 'Trim clip',
+  turn_into_sticker: 'Turn into sticker',
   unfreeze_format: 'Unfreeze format',
   ungroup_clips: 'Ungroup clips',
   ungroup_layers: 'Ungroup layers',

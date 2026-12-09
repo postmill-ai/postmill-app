@@ -978,7 +978,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   the loaded page. Brand Studio fetches only referenced file IDs and loads org-scoped template pages
   on demand (`scope=org`), never the whole library on open. Template name/category search uses the
   same bounded server-side pages; loaded pages are reconciled by template id before assignment
-  sections are derived.
+  sections are derived. Brand `assets` with `kind: 'sticker'` are reusable cutouts saved after
+  background removal: the review dialog applies editable styles/masks as one Undo, Save as sticker
+  renders a new transparent File without modifying the original, and the Designer Brand panel loads
+  sticker Files by ID for one-click reuse. Brand Studio edits captions/removals in a separate Stickers
+  section; unkind assets remain reference images.
 - **Custom font batches are sequential and brand-scoped.** Both the Brand panel and shared family picker accept
   multiple TTF/OTF/WOFF2 files through `useUploadCustomFont(brandId).uploadMany`: validate and post each
   file through the existing single-file endpoint, continue after individual failures, expose

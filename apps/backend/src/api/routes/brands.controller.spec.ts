@@ -206,6 +206,16 @@ describe('BrandsController', () => {
       await expect(pipe.transform(body, metadata)).resolves.toEqual(body);
     });
 
+    it('accepts sticker assets and legacy reference assets', async () => {
+      const body = {
+        assets: [
+          { fileId: 'reference-file', url: '/reference.png', caption: 'Reference' },
+          { fileId: 'sticker-file', url: '/sticker.png', caption: 'Sticker', kind: 'sticker' },
+        ],
+      };
+      await expect(pipe.transform(body, metadata)).resolves.toEqual(body);
+    });
+
     it('rejects malformed roles and unknown entry keys', async () => {
       await expect(pipe.transform({ palette: [{ hex: '#222222', role: 'other' }] }, metadata))
         .rejects.toMatchObject({ status: 400 });

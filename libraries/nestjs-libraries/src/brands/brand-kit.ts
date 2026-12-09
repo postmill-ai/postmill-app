@@ -16,13 +16,18 @@ export type BrandAsset = {
   fileId?: string;
   url: string;
   caption?: string;
+  kind?: 'sticker';
 };
 
 export type BrandAssetInput = {
   fileId?: string;
   url?: string;
   caption?: string;
+  kind?: 'sticker';
 };
+
+export const brandReferenceAssets = <T extends { kind?: 'sticker' }>(assets: T[]): T[] =>
+  assets.filter((asset) => asset.kind !== 'sticker');
 
 export const BRAND_COLOR_ROLES = ['primary', 'accent', 'background', 'text'] as const;
 export const BRAND_LOGO_ROLES = ['main', 'icon', 'dark'] as const;

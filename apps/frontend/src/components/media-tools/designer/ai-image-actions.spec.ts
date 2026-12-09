@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDesignerStore, type DesignerElement } from './designer.store';
 import { aiImageToImage, aiInpaint, aiRemoveBackground, aiUpscale, applyAiRemoveBackground } from './ai-image-actions';
+import { DEFAULT_STICKER_SETTINGS } from './sticker-preset';
 
 const setup = () => {
   const store = createDesignerStore();
@@ -175,6 +176,34 @@ describe('AI background removal review', () => {
         focalPoint: { x: 0.3, y: 0.7 },
       },
     }));
+  });
+
+  it('applies removal and sticker styling as one editable history step', async () => {
+    const store = setup();
+    const candidate = await candidateFor(store);
+    const historyLength = store.getState().history.length;
+
+    await expect(applyAiRemoveBackground({
+      store,
+      candidate: candidate!,
+      output: { width: 1080, height: 1080 },
+      fetch: vi.fn(),
+      createMask: async () => ({ src: '/mask.png', fileId: 'mask-file' }),
+      sticker: DEFAULT_STICKER_SETTINGS,
+    })).resolves.toBe(true);
+
+    expect(element(store)).toMatchObject({
+      src: '/before.png',
+      originalFileId: 'before-file',
+      maskSrc: '/mask.png',
+      maskFileId: 'mask-file',
+      styles: [{ type: 'stroke', color: '#FFFFFF', size: 12, position: 'outside' }],
+    });
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('turn_into_sticker');
+
+    store.getState().undo();
+    expect(element(store)).toEqual(candidate.before);
   });
 
   it('applies the flattened cutout when mask preparation fails', async () => {

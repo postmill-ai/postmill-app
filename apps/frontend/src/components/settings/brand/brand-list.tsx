@@ -298,7 +298,7 @@ export const BrandList = () => {
                     </div>
                     <div className="grid grid-cols-2 gap-x-[12px] gap-y-[5px] border-t border-newTableBorder pt-[8px] text-[12px]">
                       {[
-                        [t('assets_lower', 'assets'), brand.assets?.length || 0],
+                        [t('assets_lower', 'assets'), brand.assets?.filter((asset) => asset.kind !== 'sticker').length || 0],
                         [t('fonts_lower', 'fonts'), getBrandFontCount(brand)],
                         [t('formats_lower', 'formats'), brand.preferredFormats?.length || 0],
                         [t('templates_lower', 'templates'), brand.templateCount || 0],
