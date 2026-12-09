@@ -6342,6 +6342,7 @@
   "first_comment_overridden_channels": "Переносите хэштеги для каналов с отдельно измененными подписями в их собственных редакторах.",
   "hashtag_set_name_exists": "Сохраненный набор с таким названием уже существует",
   "hashtag_set_limit_reached": "У бренда может быть не более 100 сохраненных наборов",
+  "designer_bg_result_sizing": "Размер результата",
   "calendar_time": "Время календаря",
   "use_my_time_zone": "Использовать мой часовой пояс ({{zone}})",
   "failed_to_save_calendar_timezone": "Не удалось сохранить часовой пояс календаря",

@@ -6354,6 +6354,7 @@
   "first_comment_overridden_channels": "Przenoś hashtagi kanałów z osobno edytowanymi podpisami w ich własnych edytorach.",
   "hashtag_set_name_exists": "Zapisany zestaw o tej nazwie już istnieje",
   "hashtag_set_limit_reached": "Marka może mieć maksymalnie 100 zapisanych zestawów",
+  "designer_bg_result_sizing": "Rozmiar wyniku",
   "calendar_time": "Czas kalendarza",
   "use_my_time_zone": "Użyj mojej strefy czasowej ({{zone}})",
   "failed_to_save_calendar_timezone": "Nie udało się zapisać strefy czasowej kalendarza",

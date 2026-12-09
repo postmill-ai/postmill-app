@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Chuyển hashtag của các kênh có chú thích được chỉnh sửa riêng trong trình chỉnh sửa của từng kênh.",
   "hashtag_set_name_exists": "Đã tồn tại bộ đã lưu có tên này",
   "hashtag_set_limit_reached": "Một thương hiệu có thể có tối đa 100 bộ đã lưu",
+  "designer_bg_result_sizing": "Kích thước kết quả",
   "calendar_time": "Giờ lịch",
   "use_my_time_zone": "Sử dụng múi giờ của tôi ({{zone}})",
   "failed_to_save_calendar_timezone": "Không thể lưu múi giờ lịch",

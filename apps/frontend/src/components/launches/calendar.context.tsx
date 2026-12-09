@@ -99,6 +99,9 @@ export const CalendarContext = createContext({
   changeDate: (id: string, date: dayjs.Dayjs) => {
     /** empty **/
   },
+  clearDateOverride: (id: string) => {
+    /** empty **/
+  },
   // List view specific — the list renders the same date-range `posts` the
   // calendar loads, so it shares the date navigator instead of paginating.
   listState: 'all' as ListStateFilter,
@@ -757,6 +760,14 @@ export const CalendarWeekProvider: FC<{
     }));
   }, []);
 
+  const clearDateOverride = useCallback((id: string) => {
+    setDateOverrides((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
 
   // Count of non-default filters (date range / window are navigation, not counted;
   // Metrics counts once if any of views/likes/comments has a value).
@@ -827,6 +838,7 @@ export const CalendarWeekProvider: FC<{
         integrations,
         setFilters: setFiltersWrapper,
         changeDate,
+        clearDateOverride,
         comments,
         sets: sets || [],
         signature: sign,

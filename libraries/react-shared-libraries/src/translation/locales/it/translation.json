@@ -6268,6 +6268,7 @@
   "first_comment_overridden_channels": "Sposta gli hashtag dei canali con didascalie modificate separatamente dai rispettivi editor.",
   "hashtag_set_name_exists": "Esiste già un set salvato con questo nome",
   "hashtag_set_limit_reached": "Un brand può avere al massimo 100 set salvati",
+  "designer_bg_result_sizing": "Dimensionamento del risultato",
   "calendar_time": "Orario calendario",
   "use_my_time_zone": "Usa il mio fuso orario ({{zone}})",
   "failed_to_save_calendar_timezone": "Impossibile salvare il fuso orario del calendario",

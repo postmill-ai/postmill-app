@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Move hashtags for channels with separately edited captions from their own editors.",
   "hashtag_set_name_exists": "A saved set with this name already exists",
   "hashtag_set_limit_reached": "A brand can have at most 100 saved sets",
+  "designer_bg_result_sizing": "Result sizing",
   "calendar_time": "Calendar time",
   "use_my_time_zone": "Use my time zone ({{zone}})",
   "failed_to_save_calendar_timezone": "Failed to save calendar time zone",

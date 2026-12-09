@@ -6268,6 +6268,7 @@
   "first_comment_overridden_channels": "Déplacez les hashtags des canaux dont la légende est modifiée séparément depuis leur propre éditeur.",
   "hashtag_set_name_exists": "Un ensemble enregistré portant ce nom existe déjà",
   "hashtag_set_limit_reached": "Une marque peut avoir au maximum 100 ensembles enregistrés",
+  "designer_bg_result_sizing": "Dimensionnement du résultat",
   "calendar_time": "Heure du calendrier",
   "use_my_time_zone": "Utiliser mon fuseau horaire ({{zone}})",
   "failed_to_save_calendar_timezone": "Échec de l'enregistrement du fuseau horaire du calendrier",
