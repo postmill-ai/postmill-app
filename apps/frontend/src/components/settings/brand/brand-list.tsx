@@ -49,7 +49,7 @@ export const BrandList = () => {
 
   const handleDelete = useCallback(
     async (brand: Brand) => {
-      if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name }))))
+      if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name, interpolation: { escapeValue: false } }))))
         return;
       const res = await fetch(`/brands/${brand.id}`, { method: 'DELETE' });
       if (!res.ok) {

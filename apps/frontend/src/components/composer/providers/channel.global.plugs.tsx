@@ -330,7 +330,7 @@ const Plug = () => {
           mutate();
         },
         size: '500px',
-        title: t('auto_plug_title', 'Auto Plug: {{title}}', { title: p.title }),
+        title: t('auto_plug_title', 'Auto Plug: {{title}}', { title: p.title, interpolation: { escapeValue: false } }),
         children: (
           <PlugPop
             plug={p}

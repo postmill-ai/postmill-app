@@ -86,7 +86,7 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
             <button
               type="button"
               onClick={() => onSelectChannel(ch.integrationId)}
-              aria-label={t('view_channel', 'View {{name}}', { name: ch.name })}
+              aria-label={t('view_channel', 'View {{name}}', { name: ch.name, interpolation: { escapeValue: false } })}
               className="flex-1 min-w-0 text-left flex items-center gap-[12px] cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[8px]"
             >
               <ChannelAvatar
