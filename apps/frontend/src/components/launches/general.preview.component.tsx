@@ -144,7 +144,7 @@ export const GeneralPreviewComponent: FC<{
                 <div className="flex-1 w-[2px] h-[calc(100%-10px)] bg-newTableBorder absolute top-[10px] z-1" />
               )}
             </div>
-            <div className="flex-1 flex flex-col gap-[4px]">
+            <div className="flex-1 min-w-0 flex flex-col gap-[4px]">
               <div className="flex">
                 <div className="h-[22px] text-[15px] font-[700]">
                   {previewName}
@@ -169,7 +169,10 @@ export const GeneralPreviewComponent: FC<{
                 </div>
               </div>
               <SafeContent
-                className={clsx('text-wrap whitespace-pre', 'preview')}
+                className={clsx(
+                  'text-wrap whitespace-pre-wrap break-words',
+                  'preview'
+                )}
                 content={value.text}
               />
               {!!value?.images?.length && (

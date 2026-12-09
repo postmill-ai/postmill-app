@@ -48,6 +48,23 @@ describe.each([
   });
 });
 
+describe.each([
+  ['UploadSimpleBodyDto', UploadSimpleBodyDto],
+  ['UploadServerBodyDto', UploadServerBodyDto],
+])('%s source design metadata', (_name, Dto) => {
+  it('accepts a design name up to 200 characters', () => {
+    const dto = plainToInstance(Dto as never, { sourceDesignName: 'D'.repeat(200) });
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it('rejects names over 200 characters or of another type', () => {
+    for (const sourceDesignName of ['D'.repeat(201), 42]) {
+      const dto = plainToInstance(Dto as never, { sourceDesignName });
+      expect(validateSync(dto as object)).not.toHaveLength(0);
+    }
+  });
+});
+
 describe('UploadSimpleBodyDto preventSave', () => {
   // Guards the sibling @Transform on the same DTO against collateral damage.
   it('coerces the multipart string "true"', () => {
