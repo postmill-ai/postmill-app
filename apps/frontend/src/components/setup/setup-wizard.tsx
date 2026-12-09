@@ -209,10 +209,13 @@ export function SetupWizard() {
 
   const ActiveStepComponent = STEP_COMPONENTS[currentStepId];
   // Wait for the roles/me resolution: gating on `!isResolved` used to flash the
-  // link to non-owner admins while permissions loaded, then snatch it away.
-  // Super admins get the same treatment as owners — both here and in StepImport.
+  // link to members while permissions loaded, then snatch it away. Match
+  // StepImport's import policy: the destination organization's actual owners
+  // and admins only. Do not use `permissions.isOwner`, which also includes
+  // platform super admins without an owner/admin membership.
   const canImport =
-    permissions.isResolved && (permissions.isOwner || permissions.isSuperAdmin);
+    permissions.isResolved &&
+    (permissions.role === 'owner' || permissions.role === 'admin');
 
   return (
     <div className="flex flex-col h-full">

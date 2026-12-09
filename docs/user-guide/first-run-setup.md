@@ -17,13 +17,13 @@ Choose **Skip** on either optional early step, or leave any Extras section colla
 
 ## Moving from another workspace
 
-Import is not a setup step. Owners can select **Moving from another Postmill workspace? Import it** near the welcome message to open the import panel. It is not shown to admins who are not the organization owner.
+Import is not a setup step. Organization owners and admins can select **Moving from another Postmill workspace? Import it** near the welcome message to open the import panel. It is not shown to members, or to platform super admins without an owner/admin membership in this organization.
 
 Select the [Organization export](./organization-export.md) ZIP, enter the archive passphrase (at least 12 characters), and choose **Upload and verify archive**. Once the archive is verified, a summary shows the source organization and any files that were already missing at export. Choose **Import organization** to start the background import.
 
 Keep the page open — when the import finishes, setup is marked complete and you are taken to `/dashboard`, so the remaining steps are not needed. If verification is interrupted, **Retry verification** resumes without re-uploading.
 
-Only an organization owner can import, and only into an empty organization whose setup is not yet complete. See [Organization export](./organization-export.md) for what is and is not restored.
+Only an organization owner or admin can import, and only into an empty organization whose setup is not yet complete. See [Organization export](./organization-export.md) for what is and is not restored.
 
 ## Your brand
 

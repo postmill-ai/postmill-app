@@ -181,16 +181,16 @@ describe('SetupWizard', () => {
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ id: 'setup-import' }));
   });
 
-  it('hides Import from an admin who is not the owner', () => {
+  it('shows Import to an organization admin', () => {
     permissionsData = { role: 'admin', permissions: [], isSuperAdmin: false };
     render(<SetupWizard />);
-    expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
   });
 
-  it('shows Import to a resolved super admin who is not the owner', () => {
-    permissionsData = { role: 'admin', permissions: [], isSuperAdmin: true };
+  it('hides Import from a platform super admin without an owner/admin membership', () => {
+    permissionsData = { role: null, permissions: [], isSuperAdmin: true };
     render(<SetupWizard />);
-    expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeNull();
   });
 
   it('hides Import while permissions are still resolving', () => {
