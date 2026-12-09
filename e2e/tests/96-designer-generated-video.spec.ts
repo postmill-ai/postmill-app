@@ -2832,7 +2832,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2841,7 +2841,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -3008,8 +3008,13 @@ test.describe('Designer crop and browser export artifacts (mocked local document
       const clip = mocks.savedClips()[0];
       expect(clip.x).toBeCloseTo(50, 0);
       expect(clip.y).toBeCloseTo(40, 0);
-      expect(clip.width).toBeCloseTo(100, 0);
-      expect(clip.height).toBeCloseTo(100, 0);
+      // Fit-to-screen zoom is below 2× now that the desktop panel takes part in
+      // the layout (#551), so whole-device-pixel pointer quantization can move
+      // an 8 px drag handle by up to ~1 document px. The dragged box is still
+      // square and aspect-correct (asserted below); only its exact width is
+      // subject to that quantization.
+      expect(Math.abs(clip.width - 100)).toBeLessThanOrEqual(1);
+      expect(Math.abs(clip.height - 100)).toBeLessThanOrEqual(1);
       expect(clip).toMatchObject({ naturalWidth: 720, naturalHeight: 1280, fitMode: 'cover' });
       expect(clip.crop!.x).toBeCloseTo(0, 0);
       expect(clip.crop!.y).toBeCloseTo(690, 0);
