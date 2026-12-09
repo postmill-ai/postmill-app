@@ -2530,7 +2530,9 @@ export class DesignRenderService {
         // below — with `top` a curved rich line exported half a font size
         // lower than the canvas drew it.
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = canvasColor(el.fill || '#000000');
+        ctx.fillStyle = el.fillGradient?.stops?.length
+          ? buildStyleGradient(ctx, el.fillGradient, el.width, el.height)
+          : canvasColor(el.fill || '#000000');
         if (el.textStroke && el.textStroke.width > 0) {
           ctx.strokeStyle = canvasColor(el.textStroke.color);
           ctx.lineWidth = el.textStroke.width;
@@ -2983,7 +2985,26 @@ export class DesignRenderService {
       const cy = arcBaselineY(geometry, midAngle) + verticalOffset;
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate(geometry.up ? midAngle : -midAngle);
+      const glyphRotation = geometry.up ? midAngle : -midAngle;
+      ctx.rotate(glyphRotation);
+      if (el.fillGradient?.stops?.length) {
+        const cosine = Math.cos(glyphRotation);
+        const sine = Math.sin(glyphRotation);
+        ctx.fillStyle = buildStyleGradient(
+          ctx,
+          el.fillGradient,
+          el.width,
+          el.height,
+          (point) => {
+            const dx = point.x - cx;
+            const dy = point.y - cy;
+            return {
+              x: cosine * dx + sine * dy,
+              y: -sine * dx + cosine * dy,
+            };
+          }
+        );
+      }
       if (el.textStroke && el.textStroke.width > 0) {
         ctx.strokeStyle = canvasColor(el.textStroke.color);
         ctx.lineWidth = el.textStroke.width;

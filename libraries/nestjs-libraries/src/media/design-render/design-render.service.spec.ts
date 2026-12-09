@@ -1745,6 +1745,22 @@ describe('DesignRenderService flat text layout', () => {
     expect(painted[1].y).toBeGreaterThan(painted[0].y);
   });
 
+  it('builds the element gradient for curved rich text', async () => {
+    const service = makeService();
+    const ctx = await makeCtx();
+    const createLinearGradient = vi.spyOn(ctx, 'createLinearGradient');
+
+    (service as any).drawText(ctx as any, makeEl({
+      text: '', richText: [{ text: 'AA' }], curve: 30,
+      fillGradient: {
+        type: 'linear', angle: 0,
+        stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#FFFFFF' }],
+      },
+    }));
+
+    expect(createLinearGradient).toHaveBeenCalled();
+  });
+
   it('preserves the authored size when auto-fit is explicitly off', async () => {
     const service = makeService();
     const ctx = await makeCtx();

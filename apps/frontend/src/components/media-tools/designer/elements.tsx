@@ -957,7 +957,8 @@ const MaskedLeaf: FC<{
 };
 
 /**
- * One layer's geometry and media crop as a cache-key fragment.
+ * One layer's geometry, media crop, and fill appearance as a cache-key fragment.
+ * Fill-only edits and previews must re-rasterise every wrapper that caches the leaf.
  *
  * Folded into a layer's OWN wrapper keys (and into the key of any cached
  * scope that folds the layer in), so a wrapper re-rasterises when the layer
@@ -970,7 +971,8 @@ const MaskedLeaf: FC<{
 const leafGeometryKey = (el: DesignerElement): string =>
   `${el.x},${el.y},${el.width},${el.height},${el.rotation ?? 0}` +
   `,${el.flipX ? 1 : 0},${el.flipY ? 1 : 0}` +
-  (isBitmapLayer(el) ? `:${mediaPaintKey(el)}` : '');
+  (isBitmapLayer(el) ? `:${mediaPaintKey(el)}` : '') +
+  `:fill-${JSON.stringify([el.fill ?? null, el.fillGradient ?? null, el.fillStyle ?? null])}`;
 
 /**
  * The StyledLayer cache key for a leaf.
