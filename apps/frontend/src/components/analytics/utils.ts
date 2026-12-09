@@ -81,17 +81,31 @@ export interface PostDetail {
   series: Record<string, SeriesPoint[]>;
 }
 
+export interface MetricDrillPost {
+  postId: string;
+  content: string;
+  integrationId: string;
+  publishedAt: string;
+  value: number;
+}
+
+export interface MetricMover {
+  integrationId: string;
+  name: string;
+  percentageChange: number | null;
+}
+
 export interface MetricDetailResponse {
   metric: string;
   label: string;
   format: 'number' | 'percent' | 'currency' | 'time';
   total: number;
-  previousTotal: number;
-  percentageChange: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
   series: SeriesPoint[];
   byChannel: ChannelKPI[];
-  topPosts: Post[];
-  movers: { up: { integrationId: string; name: string; change: number }[]; down: { integrationId: string; name: string; change: number }[] };
+  topPosts: MetricDrillPost[];
+  movers: { up: MetricMover[]; down: MetricMover[] };
 }
 
 export interface DayDetailResponse {
