@@ -6,14 +6,15 @@ import { CalendarColumn } from './grid';
 import dayjs from 'dayjs';
 import clsx from 'clsx';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { convertTimeFormatBasedOnLocality, hours } from './helpers';
+import { hours } from './helpers';
+import { TimeAxisLabel } from './time-axis';
 import { hourDate } from './hour-date';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { NowLine, useCurrentMinute } from './now-line';
 
 export const WeekView = () => {
-  const { startDate, endDate } = useCalendar();
+  const { startDate, timezone } = useCalendar();
   const t = useT();
   const now = useCurrentMinute();
 
@@ -32,7 +33,7 @@ export const WeekView = () => {
     dayjs.locale(currentLanguage);
 
     const days = [];
-    const weekStart = newDayjs(startDate);
+    const weekStart = newDayjs(startDate, timezone);
     for (let i = 0; i < 7; i++) {
       const day = weekStart.add(i, 'day');
       days.push({
@@ -42,7 +43,7 @@ export const WeekView = () => {
       });
     }
     return days;
-  }, [resolvedLanguage, startDate]);
+  }, [resolvedLanguage, startDate, timezone]);
 
   return (
     <div className="flex flex-col text-textColor flex-1">
@@ -60,11 +61,11 @@ export const WeekView = () => {
               <div
                 className={clsx(
                   'text-[14px] font-[600] flex items-center justify-center gap-[6px]',
-                  day.day === newDayjs().format('L') &&
+                  day.day === newDayjs(undefined, timezone).format('L') &&
                     'text-newTableTextFocused'
                 )}
               >
-                {day.day === newDayjs().format('L') && (
+                {day.day === newDayjs(undefined, timezone).format('L') && (
                   <div className="w-[6px] h-[6px] bg-newTableTextFocused rounded-full" />
                 )}
                 {day.day}
@@ -74,7 +75,10 @@ export const WeekView = () => {
           {hours.map((hour) => (
             <Fragment key={hour}>
               <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
-                {convertTimeFormatBasedOnLocality(hour)}
+                <TimeAxisLabel
+                  dates={localizedDays.map((day) => day.date)}
+                  minutes={hour * 60}
+                />
               </div>
               {localizedDays.map((day, indexDay) => (
                 <Fragment
