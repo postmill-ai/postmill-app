@@ -112,6 +112,15 @@ to; use the `seed:demo` fixtures (Solstice cast) with `E2E_MEMBER_EMAIL` /
 unit/integration tests can't cover (auth flows, composer end-to-end, settings CRUD
 round-trips); keep component-level behavior in vitest.
 
+`36-ui-post-detail.spec.ts` and `playwright.post-detail.config.ts` are the loopback-only,
+network-mocked post-detail acceptance path. The spec skips the default live-deployment project;
+the dedicated config injects a mock-only auth cookie and refuses a non-loopback `E2E_BASE`. Set
+`E2E_BASE` to an already-running local frontend and run `pnpm exec playwright test --config
+playwright.post-detail.config.ts` from `e2e/`. `PLAYWRIGHT_CHROMIUM_EXECUTABLE` may point to an
+existing Chromium binary. The fixtures cover draft request suppression, best-time/date updates,
+scheduling, campaign approval/rejection, mobile light-theme action hierarchy, and published
+analytics/replies without a backend or production mutations.
+
 `97-provider-video-workflows.spec.ts` and `playwright.provider-video.config.ts` are the
 network-stubbed provider workflow suite. For a local run whose routes also mock identity and
 organization data, set `E2E_SKIP_AUTH_SETUP=1` to bypass the real login setup and `E2E_BASE`

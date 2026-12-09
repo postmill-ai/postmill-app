@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useMemo, useState } from 'react';
+import { FC, useCallback, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -9,6 +9,8 @@ import { TabSkeleton, ErrorState, EmptyState } from '../kit/states';
 import { LineChart } from '../charts/line.chart';
 import { useWatchlistSeries } from '../hooks/useWatchlistSeries';
 import { CHART_PALETTE } from '../kit/palette';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { UserIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 
 interface WatchedAccount {
@@ -88,6 +90,7 @@ export const WatchlistTab: FC = () => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const handleInputRef = useRef<HTMLInputElement>(null);
   const [provider, setProvider] = useState('x');
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -179,6 +182,7 @@ export const WatchlistTab: FC = () => {
             {t('handle', 'Handle / Username')}
           </label>
           <input
+            ref={handleInputRef}
             type="text"
             value={handle}
             onChange={(e) => setHandle(e.target.value)}
@@ -213,9 +217,19 @@ export const WatchlistTab: FC = () => {
       {!accounts && !error && <TabSkeleton variant="list" />}
 
       {accounts && accounts.length === 0 && (
-        <div className="text-[13px] text-newTableText">
-          {t('watchlist_empty', 'No watched accounts yet. Add one above.')}
-        </div>
+        <EmptyState
+          icon={<UserIcon />}
+          title={t('watchlist_empty_title', 'No watched accounts yet')}
+          description={t('watchlist_desc', 'Track public accounts and pages from supported platforms.')}
+          action={
+            <EmptyStateAction
+              permission={['analytics', 'update']}
+              onClick={() => handleInputRef.current?.focus()}
+            >
+              {t('add_first_watched_account', 'Add your first account')}
+            </EmptyStateAction>
+          }
+        />
       )}
 
       {accounts && accounts.length > 0 && (
