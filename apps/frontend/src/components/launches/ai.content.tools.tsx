@@ -30,7 +30,7 @@ const TAB_LABEL_KEYS: Record<Tab, string> = {
 };
 
 const platforms = [
-  'Twitter/X',
+  'X',
   'LinkedIn',
   'Instagram',
   'Facebook',
@@ -155,7 +155,7 @@ const ContentToolsModal: FC<{
           return;
         }
         const keys = selectedPlatforms.map((p) =>
-          p === 'Twitter/X' ? 'twitter' : p.toLowerCase()
+          p === 'X' ? 'twitter' : p.toLowerCase()
         );
         res = await fetch('/ai/repurpose', {
           method: 'POST',

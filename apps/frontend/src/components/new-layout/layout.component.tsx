@@ -48,6 +48,7 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { BottomTabBar } from '@postmill-ai/frontend/components/new-layout/bottom-tab-bar';
 import { CreateMenuItems } from '@postmill-ai/frontend/components/new-layout/create-menu-items';
 import { usePreferredLanguageSync } from '@postmill-ai/frontend/components/layout/use-preferred-language-sync';
+import { GuidedTourProvider } from '@postmill-ai/frontend/components/guided-tour/provider';
 
 export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   const fetch = useFetch();
@@ -153,8 +154,9 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
 
   return (
     <ContextWrapper user={user}>
-      <CopilotProvider>
-        <MantineWrapper>
+      <GuidedTourProvider>
+        <CopilotProvider>
+          <MantineWrapper>
           <ToolTip />
           <Toaster />
           <TrialTracker />
@@ -265,8 +267,9 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
               )}
             </div>
           </CheckPayment>
-        </MantineWrapper>
-      </CopilotProvider>
+          </MantineWrapper>
+        </CopilotProvider>
+      </GuidedTourProvider>
     </ContextWrapper>
   );
 };
