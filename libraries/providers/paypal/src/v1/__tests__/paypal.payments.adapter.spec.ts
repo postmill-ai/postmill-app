@@ -170,12 +170,30 @@ describe('plan change + cancel', () => {
   });
 
   it('fetchSubscriptionState exposes the live state for the dunning guard, including the trial cycle', async () => {
+    f.routes.set('GET /v1/billing/plans/P-1', () => ({
+      body: {
+        id: 'P-1',
+        name: 'Postmill PRO MONTHLY',
+        billing_cycles: [
+          {
+            tenure_type: 'REGULAR',
+            pricing_scheme: { fixed_price: { value: '29.00', currency_code: 'USD' } },
+          },
+        ],
+      },
+    }));
     f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ status: 'SUSPENDED' }) }));
     expect((await adapter.fetchSubscriptionState({ customerRef: 'I-ABC' }))?.status).toBe('past_due');
     f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
       body: sub({ billing_info: { next_billing_time: '2030-01-01T00:00:00Z', cycle_executions: [{ tenure_type: 'TRIAL', cycles_remaining: 1 }] } }),
     }));
-    expect((await adapter.fetchSubscriptionState({ customerRef: 'I-ABC' }))?.isTrialing).toBe(true);
+    expect(await adapter.fetchSubscriptionState({ customerRef: 'I-ABC' })).toMatchObject({
+      isTrialing: true,
+      trialEndsAt: new Date('2030-01-01T00:00:00Z'),
+      currentPeriodEnd: new Date('2030-01-01T00:00:00Z'),
+      upcomingAmountCents: 2900,
+      upcomingCurrency: 'usd',
+    });
   });
 
   it('cancel is immediate at PayPal but reports the paid-through date; resume is unsupported', async () => {
@@ -202,7 +220,18 @@ describe('plan change + cancel', () => {
         type: 'subscription.activated',
         customerRef: 'I-ABC',
         orgIdHint: 'org-1',
-        state: { tier: 'PRO', period: 'MONTHLY', status: 'active', identifier: 'uid-1', providerSubscriptionRef: 'I-ABC', isTrialing: false, cancelAt: null, pendingTier: null },
+        state: {
+          tier: 'PRO',
+          period: 'MONTHLY',
+          status: 'active',
+          identifier: 'uid-1',
+          providerSubscriptionRef: 'I-ABC',
+          isTrialing: false,
+          cancelAt: null,
+          pendingTier: null,
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2030-01-01T00:00:00Z'),
+        },
       },
     ]);
     expect(await adapter.checkoutStatus({ customerRef: null, identifier: 'x' })).toBe('unknown');

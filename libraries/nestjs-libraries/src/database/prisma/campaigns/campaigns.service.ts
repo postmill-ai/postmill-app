@@ -9,7 +9,11 @@ import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/user
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ENTITY_ENUM_TO_SLUG } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-entity.types';
-import { computeGoalProgress } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
+import {
+  computeGoalProgress,
+  resolveCampaignGoalWindow,
+} from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
+import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { randomBytes } from 'crypto';
 import { z } from 'zod';
 
@@ -36,6 +40,7 @@ export class CampaignsService {
     private _usersService: UsersService,
     private _socialCommentsService: SocialCommentsService,
     private _fileService: FileService,
+    private _analyticsService: AnalyticsService,
   ) {}
 
   // Full file records for a campaign's tagged files (newest-tagged first,
@@ -95,8 +100,9 @@ export class CampaignsService {
     return safeCampaign;
   }
 
-  private _validateGoals(goals: unknown): CampaignGoal[] | undefined {
-    if (goals === undefined || goals === null) return undefined;
+  private _validateGoals(goals: unknown): CampaignGoal[] | null | undefined {
+    if (goals === undefined) return undefined;
+    if (goals === null) return null;
     const parsed = CampaignGoalsSchema.safeParse(goals);
     if (!parsed.success) {
       throw new BadRequestException(
@@ -106,7 +112,7 @@ export class CampaignsService {
     return parsed.data;
   }
 
-  private _validateDateOrder(startDate?: Date, endDate?: Date) {
+  private _validateDateOrder(startDate?: Date | null, endDate?: Date | null) {
     if (
       startDate &&
       endDate &&
@@ -137,10 +143,10 @@ export class CampaignsService {
 
   async update(id: string, organizationId: string, data: {
     name?: string;
-    color?: string;
-    description?: string;
-    startDate?: Date;
-    endDate?: Date;
+    color?: string | null;
+    description?: string | null;
+    startDate?: Date | null;
+    endDate?: Date | null;
     archived?: boolean;
     utmEnabled?: boolean;
     client?: string;
@@ -163,6 +169,30 @@ export class CampaignsService {
 
   getEngagement(id: string, organizationId: string) {
     return this._campaignsRepository.getEngagement(id, organizationId);
+  }
+
+  private async _getFollowerGrowth(
+    campaign: { startDate?: Date | null; endDate?: Date | null; goals?: any },
+    organizationId: string,
+    integrationIds: string[],
+  ): Promise<number> {
+    const goals = Array.isArray(campaign.goals) ? campaign.goals : [];
+    if (
+      integrationIds.length === 0 ||
+      !goals.some((goal) => goal?.metric === 'followers')
+    ) {
+      return 0;
+    }
+    const { from, to } = resolveCampaignGoalWindow(
+      campaign.startDate,
+      campaign.endDate,
+    );
+    return this._analyticsService.getFollowerGrowth(
+      organizationId,
+      integrationIds,
+      from,
+      to,
+    );
   }
 
   async getSummaries(organizationId: string, limit = 6) {
@@ -190,7 +220,7 @@ export class CampaignsService {
       postsByCampaign.set(p.campaignId!, list);
     }
 
-    return campaigns.map((campaign) => {
+    return Promise.all(campaigns.map(async (campaign) => {
       const campaignPosts = postsByCampaign.get(campaign.id) || [];
       const stateCounts: Record<string, number> = {};
       const engagement = { totalViews: 0, totalLikes: 0, totalComments: 0 };
@@ -204,6 +234,25 @@ export class CampaignsService {
         clickTotal += clickTotals.get(p.id) || 0;
       }
 
+      const hasFollowerGoal = Array.isArray(campaign.goals) &&
+        campaign.goals.some((goal: any) => goal?.metric === 'followers');
+      const taggedItems = hasFollowerGoal
+        ? await this._campaignItems.listByCampaign(campaign.id, organizationId)
+        : [];
+      const integrationIds = [
+        ...new Set([
+          ...campaignPosts.map((post) => post.integrationId),
+          ...taggedItems
+            .filter((item) => item.entityType === 'INTEGRATION')
+            .map((item) => item.entityId),
+        ]),
+      ];
+      const followerGrowth = await this._getFollowerGrowth(
+        campaign,
+        organizationId,
+        integrationIds,
+      );
+
       return {
         id: campaign.id,
         name: campaign.name,
@@ -214,9 +263,15 @@ export class CampaignsService {
           draft: stateCounts['DRAFT'] || 0,
           error: stateCounts['ERROR'] || 0,
         },
-        goals: computeGoalProgress(campaign.goals, engagement, stateCounts, clickTotal),
+        goals: computeGoalProgress(
+          campaign.goals,
+          engagement,
+          stateCounts,
+          clickTotal,
+          followerGrowth,
+        ),
       };
-    });
+    }));
   }
 
   async getDashboard(id: string, organizationId: string) {
@@ -280,8 +335,6 @@ export class CampaignsService {
       user: l.userId ? { name: names.get(l.userId) || l.userId } : null,
     }));
 
-    const goals = computeGoalProgress(campaign.goals, engagement, stateCounts, clickTotal);
-
     // Channels the campaign actually uses = union of (a) channels its posts publish
     // to and (b) explicitly-tagged INTEGRATION items. Deduped by integration id; the
     // dedicated Channels section renders this (the tagged-items panel no longer shows
@@ -318,6 +371,18 @@ export class CampaignsService {
       }
     }
     const channels = [...channelMap.values()].sort((a, b) => b.postCount - a.postCount);
+    const followerGrowth = await this._getFollowerGrowth(
+      campaign,
+      organizationId,
+      channels.map((channel) => channel.id),
+    );
+    const goals = computeGoalProgress(
+      campaign.goals,
+      engagement,
+      stateCounts,
+      clickTotal,
+      followerGrowth,
+    );
 
     // Resolve the creator into a display object the header can link to.
     let createdBy:
