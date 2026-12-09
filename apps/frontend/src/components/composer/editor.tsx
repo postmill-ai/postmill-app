@@ -636,6 +636,7 @@ export const Editor: FC<{
   dummy: boolean;
   chars: Record<string, number>;
   childButton?: React.ReactNode;
+  ariaLabel?: string;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -838,6 +839,7 @@ export const Editor: FC<{
                 editorType={editorType}
                 onChange={props.onChange}
                 paste={paste}
+                ariaLabel={props.ariaLabel}
                 ref={editorRef}
               />
             </div>
@@ -1013,8 +1015,9 @@ export const OnlyEditor = forwardRef<
     value: string;
     onChange: (value: string) => void;
     paste?: (event: ClipboardEvent | File[]) => void;
+    ariaLabel?: string;
   }
->(({ editorType, value, onChange, paste }, ref) => {
+>(({ editorType, value, onChange, paste, ariaLabel }, ref) => {
   const t = useT();
   const fetch = useFetch();
 
@@ -1188,7 +1191,7 @@ export const OnlyEditor = forwardRef<
     immediatelyRender: false,
     editorProps: {
       attributes: {
-        'aria-label': t('post_content', 'Post content'),
+        'aria-label': ariaLabel ?? t('post_content', 'Post content'),
       },
     },
     // @ts-ignore

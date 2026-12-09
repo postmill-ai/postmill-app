@@ -121,6 +121,7 @@ export default defineConfig({
       'src/components/composer/content-tools-insert.spec.{ts,tsx}',
       'src/components/composer/providers/*.spec.{ts,tsx}',
       'src/components/composer/providers/shared/*.spec.{ts,tsx}',
+      'src/components/composer/finisher/*.spec.{ts,tsx}',
       'src/components/composer/bulk/*.spec.{ts,tsx}',
       'src/components/composer/content-qa/*.spec.{ts,tsx}',
       'src/components/composer/ghost-completion/*.spec.{ts,tsx}',
