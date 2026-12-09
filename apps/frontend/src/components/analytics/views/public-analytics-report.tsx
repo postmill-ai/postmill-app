@@ -8,6 +8,7 @@ import { LineChart } from '../charts/line.chart';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { CHART_PALETTE } from '../kit/palette';
 import { KPI } from '../utils';
+import { formatAnalyticsRange } from '../date-range';
 
 // Read-only public org analytics report (7.6). Reuses the kit charts/tiles the
 // authed dashboard uses; no auth cookies, no drill interactions, no ids.
@@ -30,7 +31,7 @@ export const PublicAnalyticsReportView: FC<{ report: PublicAnalyticsReport }> = 
             {t('public_analytics_title', 'Analytics report')}
           </h1>
           <span className="text-[13px] text-newTableText">
-            {report.range?.from} → {report.range?.to}
+            {formatAnalyticsRange(report.range?.from, report.range?.to)}
           </span>
         </div>
 

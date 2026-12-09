@@ -1741,3 +1741,229 @@ describe('getPostGroupDebugExport', () => {
     expect(postRepository.getErrorsByPostIds).not.toHaveBeenCalled();
   });
 });
+
+
+describe('PostsService.preflightCheck structured findings', () => {
+  const baseResult = (overrides: Record<string, any> = {}) => ({
+    id: 'int-1',
+    identifier: 'instagram',
+    name: 'Connected account',
+    valid: true,
+    settingsError: '',
+    settingsField: undefined,
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    characterCount: 0,
+    maximumCharacters: 2200,
+    ...overrides,
+  });
+
+  const runPreflight = async (
+    results: Record<string, any>[],
+    posts: Record<string, any>[],
+    provider: Record<string, any> = { name: 'Instagram\n(Facebook Business)' }
+  ) => {
+    const integrationService = {
+      getIntegrationsByIds: vi.fn().mockResolvedValue(
+        results.map((result) => ({
+          id: result.id,
+          providerIdentifier: result.identifier,
+          providerVersion: 'v1',
+        }))
+      ),
+    };
+    const { service } = makePostsService({ integrationService });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue(results as any);
+    (service as any)._integrationManager.getSocialIntegrationUnchecked.mockReturnValue(
+      provider
+    );
+
+    return service.preflightCheck('org-1', { posts } as any);
+  };
+
+  it('returns an actionable Instagram media finding and preserves legacy text', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          errors: 'Should have at least one media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ]
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'media_required',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'instagram',
+        field: 'media',
+        params: { platform: 'Instagram' },
+      },
+    ]);
+    expect(response.results[0].blocks).toEqual([
+      'Should have at least one media',
+    ]);
+    expect(response.results[0].name).toBe('Connected account');
+    expect(response.blocking).toHaveLength(1);
+  });
+
+  it('does not report a non-media provider error as missing media', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'gmb',
+          errors: 'Event posts require an event title',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: { topicType: 'EVENT' },
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Google Business' }
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'provider_error',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'gmb',
+        params: {
+          platform: 'Google Business',
+          message: 'Event posts require an event title',
+        },
+      },
+    ]);
+    expect(response.results[0].findings[0].code).not.toBe('media_required');
+    expect(response.results[0].blocks).toEqual([
+      'Event posts require an event title',
+    ]);
+  });
+
+  it('retains the provider reason for an incompatible attached media item', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'pinterest',
+          errors:
+            'If posting a video you have to also include a cover image as second media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            { content: 'Caption', image: [{ path: 'video.mp4' }] },
+          ],
+        },
+      ],
+      { name: 'Pinterest' }
+    );
+
+    expect(response.results[0].findings[0]).toEqual({
+      code: 'media_invalid',
+      severity: 'block',
+      integrationId: 'int-1',
+      providerIdentifier: 'pinterest',
+      field: 'media',
+      params: {
+        platform: 'Pinterest',
+        message:
+          'If posting a video you have to also include a cover image as second media',
+      },
+    });
+  });
+
+  it('includes the failing settings field and current character count', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'dribbble',
+          valid: false,
+          settingsError: 'Title is required',
+          settingsField: 'title',
+          tooLong: true,
+          characterCount: 2301,
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Dribbble' }
+    );
+
+    expect(response.results[0].findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'too_long',
+          severity: 'block',
+          field: 'content',
+          params: {
+            platform: 'Dribbble',
+            characterCount: 2301,
+            maximumCharacters: 2200,
+          },
+        }),
+        expect.objectContaining({
+          code: 'invalid_settings',
+          severity: 'block',
+          field: 'title',
+          params: { platform: 'Dribbble', message: 'Title is required' },
+        }),
+      ])
+    );
+    expect(response.results[0].characterCount).toBe(2301);
+  });
+
+  it('de-duplicates warnings repeated across thread items and media', async () => {
+    const response = await runPreflight(
+      [baseResult({ characterCount: 20 })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            {
+              content: 'https://example.com/one',
+              image: [{ path: 'one.png' }, { path: 'two.png' }],
+            },
+            {
+              content: 'https://example.com/two',
+              image: [{ path: 'three.png' }],
+            },
+          ],
+        },
+      ],
+      { name: 'Instagram', maxMedia: 1 }
+    );
+
+    expect(response.results[0].findings.map((finding: any) => finding.code)).toEqual([
+      'missing_alt_text',
+      'too_many_media',
+      'links_present',
+    ]);
+    expect(response.results[0].warnings).toEqual([
+      'Some media items are missing alt text',
+      'Platform supports max 1 media items',
+      'Post contains links — ensure they are safe and functional',
+    ]);
+    expect(response.passed).toBe(false);
+    expect(response.blocking).toHaveLength(0);
+  });
+});

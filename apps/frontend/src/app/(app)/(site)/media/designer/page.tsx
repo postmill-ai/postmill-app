@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import dynamic from 'next/dynamic';
 import { Suspense, useEffect, useState } from 'react';
@@ -56,7 +57,7 @@ interface TimelineHandoff {
 function readHandoff(key: string): unknown {
   if (typeof window === 'undefined') return undefined;
   try {
-    const raw = window.sessionStorage.getItem(key);
+    const raw = storageGet('session', key);
     return raw ? JSON.parse(raw) : undefined;
   } catch {
     return undefined;
@@ -73,7 +74,7 @@ function readCrossTabTimelineHandoff(id: string | null): unknown {
   }
   const key = `designer:timeline-handoff:${id}`;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = storageGet('local', key);
     if (!raw) return undefined;
     const parsed: unknown = JSON.parse(raw);
     if (!isObj(parsed) || asNum(parsed.expiresAt) === undefined || Number(parsed.expiresAt) < Date.now()) {
@@ -209,11 +210,11 @@ function DesignerWithParams() {
   const { initialAssets, initialCaptionVideo, initialTimelineMedia } = handoffs;
   useEffect(() => {
     const cleanup = window.setTimeout(() => {
-      window.sessionStorage.removeItem('designer:timeline-handoff');
-      window.sessionStorage.removeItem('designer:caption-handoff');
-      window.sessionStorage.removeItem('designer:bulk-assets');
+      storageRemove('session', 'designer:timeline-handoff');
+      storageRemove('session', 'designer:caption-handoff');
+      storageRemove('session', 'designer:bulk-assets');
       if (timelineHandoffId) {
-        window.localStorage.removeItem(`designer:timeline-handoff:${timelineHandoffId}`);
+        storageRemove('local', `designer:timeline-handoff:${timelineHandoffId}`);
       }
     }, 1000);
     return () => window.clearTimeout(cleanup);

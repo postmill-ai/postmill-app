@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
@@ -12,6 +13,7 @@ import { SectionCard } from './kit/section-card';
 import { DashboardHeader } from './dashboard.header';
 import { DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
+import { dayjsForLanguage } from './dayjs-locale';
 import { KpiStrip } from './widgets/kpi.strip';
 import { ScheduleTimeline } from './widgets/schedule.timeline';
 import { CampaignsWidget } from './widgets/campaigns.widget';
@@ -122,7 +124,12 @@ export const DashboardComponent = () => {
   const series = useMemo(() => {
     if (!overviewData?.series || !mainKPI) return [];
     const points = overviewData.series[mainKPI.metric] || [];
-    return points.map((p) => ({ ...p, date: dayjs(p.date).format(t('chart_date_format', 'MMM D')) }));
+    return points.map((p) => ({
+      ...p,
+      date: dayjsForLanguage(p.date, i18next.resolvedLanguage).format(
+        t('chart_date_format', 'MMM D')
+      ),
+    }));
   }, [overviewData, mainKPI, t]);
 
   const hasOverview = !!overviewData && series.length > 0;
@@ -238,7 +245,7 @@ export const DashboardComponent = () => {
             viewAllHref="/replies"
             permission={['comments', 'read']}
           >
-            <InboxWidget />
+            <InboxWidget unreadCount={summary?.commentUnreadCount} />
           </SectionCard>
         </div>
 
