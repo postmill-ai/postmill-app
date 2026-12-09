@@ -193,7 +193,9 @@ export class PublicIntegrationsController {
     @Query() query: GetPostsDto
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const all = await this._postsService.getPosts(org.id, query);
+    const all = (await this._postsService.getPosts(org.id, query)).filter(
+      (post) => post.integration
+    );
 
     // J2 — bound the previously-unbounded array: always the paged shape, capped
     // at the hard max when no paging params are sent.

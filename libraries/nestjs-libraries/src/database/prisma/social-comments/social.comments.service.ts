@@ -12,6 +12,11 @@ import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { isCuid } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { GetInboxDto } from '@postmill-ai/nestjs-libraries/dtos/social-comments/get-inbox.dto';
+import {
+  CreateSavedReplyDto,
+  UpdateSavedReplyDto,
+} from '@postmill-ai/nestjs-libraries/dtos/social-comments/saved-reply.dto';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { Organization, User } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
@@ -44,10 +49,13 @@ export interface InboxFilterOptions {
   status?: string;
   assigneeId?: string;
   cursor?: string;
+  cursorId?: string;
   unreadOnly?: boolean;
   // Multi-select: empty/absent = no filter; one or more ids = `where … { in: [...] }`.
   campaignIds?: string[];
   integrationIds?: string[];
+  // Brand filter — joins through Post.brandId.
+  brandIds?: string[];
   // Page size (1-50); absent → 50 (REST default). The MCP inbox tool threads a
   // smaller value so its nextCursor points at the last item it actually returns.
   limit?: number;
@@ -70,6 +78,7 @@ export class SocialCommentsService {
     private _webhooksService: WebhooksService,
     private _orgProviderConfigManager: OrgProviderConfigManager,
     private _guardrails: GuardrailService,
+    private _brands: BrandsService,
     @Optional()
     private _defaultsResolution?: DefaultsResolutionService,
     @Optional()
@@ -180,6 +189,13 @@ export class SocialCommentsService {
       throw new BadRequestException('Invalid assigneeId');
     }
 
+    if (query.cursorId && !query.cursor) {
+      throw new BadRequestException('cursorId requires cursor');
+    }
+    if (query.cursorId && !isUUID(query.cursorId)) {
+      throw new BadRequestException('Invalid cursorId');
+    }
+
     // integrationId/campaignId accept a single id or a comma-separated list
     // (multi-select filter). A lone value stays byte-for-byte compatible
     // (splits to a 1-element array).
@@ -203,13 +219,25 @@ export class SocialCommentsService {
       if (!isCuid(id)) throw new BadRequestException('Invalid integrationId');
     }
 
+    const brandIds = query.brandId
+      ? query.brandId
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    for (const id of brandIds) {
+      if (!isCuid(id)) throw new BadRequestException('Invalid brandId');
+    }
+
     return {
       status: query.status,
       assigneeId: query.assigneeId,
       cursor: query.cursor,
+      cursorId: query.cursorId,
       unreadOnly: query.unreadOnly,
       campaignIds,
       integrationIds,
+      brandIds,
       limit: query.limit,
       sentiment: query.sentiment,
       priority: query.priority,
@@ -270,22 +298,28 @@ export class SocialCommentsService {
     return { token, integration };
   }
 
-  async getComments(orgId: string, userId: string, postId: string, cursor?: string) {
+  async getComments(orgId: string, userId: string, postId: string, cursor?: string, cursorId?: string) {
+    if (cursorId && !cursor) throw new BadRequestException('cursorId requires cursor');
+    if (cursorId && !isUUID(cursorId)) throw new BadRequestException('Invalid cursorId');
+
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
       return { comments: [], nextCursor: undefined, unreadCount: 0 };
     }
 
-    const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor);
+    const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
     const hasMore = comments.length > 50;
     const items = hasMore ? comments.slice(0, 50) : comments;
     const nextCursor = hasMore && items.length
       ? items[items.length - 1].platformCreatedAt.toISOString()
       : undefined;
+    const nextCursorId = hasMore && items.length
+      ? items[items.length - 1].id
+      : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount };
   }
 
   async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
@@ -462,7 +496,12 @@ export class SocialCommentsService {
       throw new BadRequestException('Comment not found');
     }
 
-    return this._socialCommentsRepository.updateCommentStatus(commentId, orgId, status);
+    return this._socialCommentsRepository.updateCommentStatus(
+      commentId,
+      orgId,
+      status,
+      userId,
+    );
   }
 
   async assignComment(
@@ -653,7 +692,7 @@ export class SocialCommentsService {
     }
 
     try {
-      const resolved = await this._defaultsResolution.resolve('ai', 'low_reasoning', orgId);
+      const resolved = await this._defaultsResolution.resolve('ai', 'low-reasoning', orgId);
       if (!resolved || !resolved.model) {
         return;
       }
@@ -826,7 +865,30 @@ Return valid JSON matching the requested schema.`,
   }
 
   async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
-    return this._socialCommentsRepository.getInbox(orgId, userId, filters);
+    const [inbox, aiSuggestionsEnabled] = await Promise.all([
+      this._socialCommentsRepository.getInbox(orgId, userId, filters),
+      this.areAiReplySuggestionsAvailable(orgId),
+    ]);
+    return { ...inbox, aiSuggestionsEnabled };
+  }
+
+  /**
+   * Whether the inbox may offer "Draft with AI". Hiding the action when the org
+   * has no usable AI provider is the contract — an error toast after clicking is
+   * not. Resolution is read-only and best-effort: any lookup failure means off.
+   */
+  async areAiReplySuggestionsAvailable(orgId: string): Promise<boolean> {
+    if (!this._defaultsResolution) return false;
+    try {
+      const resolved = await this._defaultsResolution.resolve(
+        'ai',
+        'high-reasoning',
+        orgId,
+      );
+      return !!resolved;
+    } catch {
+      return false;
+    }
   }
 
   // ── Comment-sweep passthroughs (used by CommentsActivity, D1) ──
@@ -869,8 +931,65 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.countByCampaign(orgId, campaignId);
   }
 
-  async bulkMarkRead(commentIds: string[], orgId: string) {
-    return this._socialCommentsRepository.bulkMarkRead(commentIds, orgId);
+  async bulkMarkRead(commentIds: string[], orgId: string, userId?: string) {
+    return this._socialCommentsRepository.bulkMarkRead(
+      commentIds,
+      orgId,
+      userId,
+    );
+  }
+
+  // ── Saved replies ──────────────────────────────────────────────────────────
+
+  async getSavedReplies(orgId: string, brandId?: string) {
+    if (brandId) await this._assertBrandInOrg(orgId, brandId);
+    return this._socialCommentsRepository.getSavedReplies(orgId, brandId);
+  }
+
+  async createSavedReply(
+    orgId: string,
+    userId: string,
+    data: CreateSavedReplyDto,
+  ) {
+    if (data.brandId) await this._assertBrandInOrg(orgId, data.brandId);
+    return this._socialCommentsRepository.createSavedReply(orgId, userId, data);
+  }
+
+  async updateSavedReply(
+    orgId: string,
+    id: string,
+    data: UpdateSavedReplyDto,
+  ) {
+    const existing = await this._socialCommentsRepository.getSavedReply(
+      id,
+      orgId,
+    );
+    if (!existing) throw new BadRequestException('Saved reply not found');
+    if (data.brandId) await this._assertBrandInOrg(orgId, data.brandId);
+    return this._socialCommentsRepository.updateSavedReply(id, orgId, data);
+  }
+
+  async deleteSavedReply(orgId: string, id: string) {
+    const existing = await this._socialCommentsRepository.getSavedReply(
+      id,
+      orgId,
+    );
+    if (!existing) throw new BadRequestException('Saved reply not found');
+    return this._socialCommentsRepository.deleteSavedReply(id, orgId);
+  }
+
+  async useSavedReply(orgId: string, id: string) {
+    const existing = await this._socialCommentsRepository.getSavedReply(
+      id,
+      orgId,
+    );
+    if (!existing) throw new BadRequestException('Saved reply not found');
+    return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
+  }
+
+  private async _assertBrandInOrg(orgId: string, brandId: string) {
+    const brand = await this._brands.getBrand(orgId, brandId);
+    if (!brand) throw new BadRequestException('Brand not found');
   }
 
   async getInboxUnreadCount(orgId: string) {

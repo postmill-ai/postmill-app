@@ -310,8 +310,8 @@ describe('ExportDialog static export recovery', () => {
       fireEvent.change(select, { target: { value: 'pdf' } });
     }
     fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export 1 file' }));
     expect(await screen.findByText('Some exports need attention')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
@@ -456,6 +456,63 @@ describe('ExportDialog static export recovery', () => {
 });
 
 
+describe('ExportDialog source design provenance', () => {
+  it('sends a trimmed, bounded design name with static uploads', async () => {
+    const store = makeSingleOutputStore();
+    store.getState().setDesignName(`  ${'D'.repeat(201)}  `);
+    mocks.upload.mockResolvedValue({ id: 'file-a', path: '/files/a.jpg' });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Export 1 file' }));
+
+    expect(await screen.findByText('Saved to /files')).toBeTruthy();
+    const [, formData] = mocks.upload.mock.calls[0];
+    expect(formData.get('sourceDesignName')).toBe('D'.repeat(200));
+  });
+
+  it('sends the design name when enqueueing video renders', async () => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: [{
+          id: 'video-output', formatId: 'custom', name: 'Square', width: 400, height: 400,
+          fps: 30, durationMs: 2000, tracks: [],
+        }],
+      } as any,
+    });
+    mocks.fetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(
+      '/media/designs/render-video',
+      expect.objectContaining({ method: 'POST' }),
+    ));
+    const request = mocks.fetch.mock.calls.find(([url]) => url === '/media/designs/render-video');
+    expect(JSON.parse(request![1].body)).toMatchObject({ sourceDesignName: 'Summer Launch' });
+  });
+});
+
 describe('ExportDialog duplicate output names', () => {
   it('keeps unique basenames unchanged and disambiguates sanitized collisions', () => {
     expect(outputExportFileBases([
@@ -476,6 +533,7 @@ describe('ExportDialog duplicate output names', () => {
   it('uploads distinct filenames for legacy duplicate custom outputs with the same dimensions', async () => {
     const store = makeStore();
     store.setState((state) => ({
+      designId: 'design-1',
       doc: {
         ...state.doc,
         outputs: state.doc.outputs.map((output) => ({
@@ -508,5 +566,90 @@ describe('ExportDialog duplicate output names', () => {
       'Test - Custom_size_400x400_1.png',
       'Test - Custom_size_400x400_2.png',
     ]);
+    expect(mocks.upload.mock.calls.map(([, formData]) => ({
+      designId: formData.get('designId'),
+      outputId: formData.get('outputId'),
+      formatId: formData.get('formatId'),
+      pageNumber: formData.get('pageNumber'),
+    }))).toEqual([
+      { designId: 'design-1', outputId: 'out-a', formatId: 'custom', pageNumber: '0' },
+      { designId: 'design-1', outputId: 'out-b', formatId: 'custom', pageNumber: '0' },
+    ]);
+  });
+
+  it('stamps every exported page with its own page number', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      designId: 'design-1',
+      doc: {
+        ...state.doc,
+        outputs: [{
+          ...state.doc.outputs[0],
+          formatId: 'ig-portrait',
+          pages: [{ id: 'page-two', children: [] }],
+        }],
+      },
+    }));
+    mocks.upload.mockImplementation((_endpoint, formData) => {
+      const name = (formData.get('file') as File).name;
+      return Promise.resolve({ id: name, path: `/files/${name}` });
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: /Next: Export \d+ file/ }));
+    await screen.findByRole('img', { name: 'Output 1' });
+    fireEvent.click(screen.getByRole('button', { name: /^Export \d+ file$/ }));
+    expect(await screen.findByText('Saved to /files')).toBeTruthy();
+
+    expect(mocks.upload.mock.calls.map(([, formData]) => ({
+      designId: formData.get('designId'),
+      outputId: formData.get('outputId'),
+      formatId: formData.get('formatId'),
+      pageNumber: formData.get('pageNumber'),
+    }))).toEqual([
+      { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '0' },
+      { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '1' },
+    ]);
+  });
+
+  it('counts every selected page in the export actions', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: [{
+          ...state.doc.outputs[0],
+          pages: [{ id: 'page-two', children: [] }],
+        }],
+      },
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await screen.findByRole('img', { name: 'Output 1' });
+    expect(screen.getByRole('button', { name: 'Export 2 file' })).toBeTruthy();
+  });
+
+  it('counts one combined file when every selected output is a PDF', async () => {
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+    for (const select of screen.getAllByRole('combobox')) {
+      fireEvent.change(select, { target: { value: 'pdf' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    expect(await screen.findByRole('button', { name: 'Next: Export 1 file' })).toBeTruthy();
   });
 });
