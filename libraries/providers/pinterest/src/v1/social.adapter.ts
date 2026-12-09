@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -20,6 +21,7 @@ import dayjs from 'dayjs';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -345,6 +347,23 @@ export class PinterestProvider
     }
     const type = response.headers.get('content-type') || 'application/octet-stream';
     return new Blob(chunks as BlobPart[], { type });
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `${this.apiBase}/v5/pins/${encodeURIComponent(postDetails.releaseId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+        this.identifier
+      )
+    );
   }
 
   async post(

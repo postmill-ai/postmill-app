@@ -663,11 +663,13 @@ export const FileManager: FC<{
             title={t('file_library', 'File Library')}
             description={t('manage_your_images_videos_and_files', 'Manage your images, videos, and files')}
             action={
-              <FileUploader
-                folderId={selectedFolderId}
-                onUploadComplete={refresh}
-                variant="header"
-              />
+              canCreateMedia ? (
+                <FileUploader
+                  folderId={selectedFolderId}
+                  onUploadComplete={refresh}
+                  variant="header"
+                />
+              ) : undefined
             }
           />
         )}

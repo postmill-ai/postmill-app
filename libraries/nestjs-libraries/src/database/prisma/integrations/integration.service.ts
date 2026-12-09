@@ -280,6 +280,24 @@ export class IntegrationService {
       }
     }
 
+    if (type === 'social' && username && result?.id) {
+      try {
+        if (isInngestEnabled()) {
+          await inngest.send({
+            name: 'post/import-published',
+            data: { integrationId: result.id, organizationId: org },
+            id: `post_import_${org}_${result.id}_${randomUUID()}`,
+          });
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to enqueue post/import-published for integration ${result.id}: ${
+            (err as any)?.message
+          }`
+        );
+      }
+    }
+
     return result;
   }
 

@@ -1,5 +1,5 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Post as PostBody } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import {
   CreationMethod,
@@ -18,6 +18,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
+import type { SocialPublishedPost } from '@postmill-ai/provider-kernel';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -373,7 +374,12 @@ export class PostsRepository {
         (m: any) => typeof m?.path === 'string' && m.path.length > 0
       );
       if (!first) return null;
-      return { path: first.path, count: arr.length };
+      return {
+        path: isVideoPath(first.path) || !first.thumbnail
+          ? first.path
+          : first.thumbnail,
+        count: arr.length,
+      };
     } catch {
       return null;
     }
@@ -608,6 +614,19 @@ export class PostsRepository {
     }).then((posts) => posts.map(decryptPostIntegrationTokens));
   }
 
+  getPostsByGroupIncludingDeleted(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+      },
+      include: {
+        integration: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    }).then((posts) => posts.map(decryptPostIntegrationTokens));
+  }
+
   async getPost(
     id: string,
     organizationId: string,
@@ -669,17 +688,29 @@ export class PostsRepository {
     });
   }
 
-  updateReleaseId(id: string, orgId: string, releaseId: string) {
-    return this._post.model.post.update({
-      where: {
-        id,
-        organizationId: orgId,
-        releaseId: 'missing',
-      },
-      data: {
-        releaseId: String(releaseId),
-      },
-    });
+  async updateReleaseId(id: string, orgId: string, releaseId: string) {
+    try {
+      return await this._post.model.post.update({
+        where: {
+          id,
+          organizationId: orgId,
+          releaseId: 'missing',
+        },
+        data: {
+          releaseId: String(releaseId),
+        },
+      });
+    } catch (err: any) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        throw new BadRequestException(
+          'This platform post is already linked to another post'
+        );
+      }
+      throw err;
+    }
   }
 
   getFutureQueuedPosts(orgId: string, after: Date) {
@@ -953,10 +984,74 @@ export class PostsRepository {
     });
   }
 
+  getPostRootsByGroup(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        state: true,
+        publishDate: true,
+        integrationId: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+    });
+  }
+
+  async changeGroupDate(
+    orgId: string,
+    posts: { id: string; state: State }[],
+    date: string,
+    action: 'schedule' | 'update'
+  ) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const updated: Post[] = [];
+      for (const post of posts) {
+        updated.push(
+          await tx.post.update({
+            where: {
+              organizationId: orgId,
+              id: post.id,
+              // Keep the atomic not-published predicate for the schedule path so
+              // a root that is claimed by a publish run between the service read
+              // and this write is refused instead of re-queued. One refusal
+              // rolls back the whole group transaction.
+              ...(action === 'schedule'
+                ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+                : {}),
+            },
+            data: {
+              publishDate: dayjs.utc(date).toDate(),
+              pausedAt: null,
+              ...(action === 'schedule'
+                ? {
+                    state: post.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
+                    releaseId: null,
+                    releaseURL: null,
+                  }
+                : {}),
+            },
+          })
+        );
+      }
+      return updated;
+    });
+  }
+
   countPostsFromDay(orgId: string, date: Date) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
+        creationMethod: { not: CreationMethod.IMPORT },
         publishDate: {
           gte: date,
         },
@@ -977,6 +1072,44 @@ export class PostsRepository {
         ],
       },
     });
+  }
+
+  async importPublishedPosts(
+    orgId: string,
+    integrationId: string,
+    providerIdentifier: string,
+    posts: SocialPublishedPost[]
+  ): Promise<{ inserted: number; skipped: number }> {
+    const data = posts
+      .filter((post) =>
+        post.id &&
+        post.url &&
+        dayjs(post.publishedAt).isValid()
+      )
+      .slice(0, 50)
+      .map((post) => ({
+        organizationId: orgId,
+        integrationId,
+        content: post.text || '',
+        publishDate: dayjs(post.publishedAt).toDate(),
+        group: uuidv4(),
+        state: State.PUBLISHED,
+        creationMethod: CreationMethod.IMPORT,
+        releaseId: post.id,
+        releaseURL: post.url,
+        image: JSON.stringify(post.media || []),
+        settings: JSON.stringify({ __type: providerIdentifier }),
+      }));
+
+    if (!data.length) {
+      return { inserted: 0, skipped: posts.length };
+    }
+
+    const result = await this._post.model.post.createMany({
+      data,
+      skipDuplicates: true,
+    });
+    return { inserted: result.count, skipped: data.length - result.count };
   }
 
   async hasPublishedPostForUpdate(
@@ -1337,6 +1470,35 @@ export class PostsRepository {
         deletedAt: null,
       },
     });
+  }
+
+  async updatePostTags(
+    orgId: string,
+    postId: string,
+    tags: { value: string; label: string }[]
+  ) {
+    const tagList = await this._tags.model.tags.findMany({
+      where: {
+        orgId,
+        deletedAt: null,
+        name: { in: tags.map((tag) => tag.label).filter(Boolean) },
+      },
+      select: { id: true },
+    });
+    const tagIds = [...new Set(tagList.map((tag) => tag.id))];
+
+    await this._transaction.model.$transaction(async (tx) => {
+      await tx.tagsPosts.deleteMany({
+        where: { postId, post: { organizationId: orgId } },
+      });
+      if (tagIds.length) {
+        await tx.tagsPosts.createMany({
+          data: tagIds.map((tagId) => ({ postId, tagId })),
+        });
+      }
+    });
+
+    return this.getPost(postId, orgId, true);
   }
 
   createTag(orgId: string, body: CreateTagDto) {

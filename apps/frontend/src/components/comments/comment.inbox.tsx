@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { FilterIcon, InboxIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { RepliesFilterBar } from './filters/replies.filter.bar';
@@ -66,6 +67,8 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
 export const CommentInbox: FC = () => {
   const t = useT();
   const fetch = useFetch();
+  const permissions = usePermissions();
+  const canSync = !permissions.isResolved || permissions.hasPermission('comments', 'update');
   const searchParams = useSearchParams();
   const highlightCommentId = searchParams.get('comment');
   // Initial state only — after mount the filter bar owns the filters, so
@@ -225,6 +228,7 @@ export const CommentInbox: FC = () => {
   }, [moreCursor, moreCursorId, loadingMore, buildParams, fetch]);
 
   const handleSyncNow = useCallback(async () => {
+    if (!canSync) return;
     setSyncing(true);
     try {
       const res = await fetch('/posts/inbox/sync', { method: 'POST' });
@@ -238,7 +242,7 @@ export const CommentInbox: FC = () => {
     } finally {
       setSyncing(false);
     }
-  }, [fetch, mutate]);
+  }, [fetch, mutate, canSync]);
 
   const syncAction = (
     <div className="flex items-center gap-[8px] shrink-0">
@@ -247,15 +251,17 @@ export const CommentInbox: FC = () => {
           {t('comment_inbox.last_synced', 'Last synced')}: {dayjs(lastSynced).format('HH:mm')}
         </span>
       )}
-      <button
-        onClick={handleSyncNow}
-        disabled={syncing}
-        className="px-[12px] py-[6px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {syncing
-          ? t('comment_inbox.syncing', 'Syncing...')
-          : t('comment_inbox.sync_now', 'Sync now')}
-      </button>
+      {canSync && (
+        <button
+          onClick={handleSyncNow}
+          disabled={syncing}
+          className="px-[12px] py-[6px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {syncing
+            ? t('comment_inbox.syncing', 'Syncing...')
+            : t('comment_inbox.sync_now', 'Sync now')}
+        </button>
+      )}
     </div>
   );
 
