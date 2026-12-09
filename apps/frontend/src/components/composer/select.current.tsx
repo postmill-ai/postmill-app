@@ -1,198 +1,190 @@
 'use client';
 
-import { FC, RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  SelectedIntegrations,
-  useLaunchStore,
-} from '@postmill-ai/frontend/components/composer/store';
+import { FC, useCallback, useMemo } from 'react';
+import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import clsx from 'clsx';
-import Image from 'next/image';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useShallow } from 'zustand/react/shallow';
-import { GlobalIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { GlobalIcon, PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import { Button } from '@postmill-ai/react/form/button';
 import {
-  useDecisionModal,
-  useModals,
-} from '@postmill-ai/frontend/components/layout/new-modal';
+  OverflowTabItem,
+  OverflowTabs,
+} from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { useRemoveChannelFromPost } from '@postmill-ai/frontend/components/composer/use-remove-channel-from-post';
 
-export function useHasScroll(ref: RefObject<HTMLElement | null>): boolean {
-  const [hasHorizontalScroll, setHasHorizontalScroll] = useState(false);
-
-  useEffect(() => {
-    if (!ref.current) return;
-
-    const checkScroll = () => {
-      const el = ref.current;
-      if (el) {
-        setHasHorizontalScroll(el.scrollWidth > el.clientWidth);
-      }
-    };
-
-    checkScroll(); // initial check
-
-    const resizeObserver = new ResizeObserver(checkScroll);
-    resizeObserver.observe(ref.current);
-
-    const mutationObserver = new MutationObserver(checkScroll);
-    mutationObserver.observe(ref.current, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-
-    return () => {
-      resizeObserver.disconnect();
-      mutationObserver.disconnect();
-    };
-  }, [ref]);
-
-  return hasHorizontalScroll;
-}
-
-export const SelectCurrent: FC = () => {
-  const modals = useDecisionModal();
-  const {
-    selectedIntegrations,
-    current,
-    setCurrent,
-    locked,
-    setHide,
-    addOrRemoveSelectedIntegration,
-  } = useLaunchStore(
-    useShallow((state) => ({
-      selectedIntegrations: state.selectedIntegrations,
-      addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
-      current: state.current,
-      setCurrent: state.setCurrent,
-      locked: state.locked,
-      setHide: state.setHide,
-    }))
-  );
-
-  const contentRef = useRef<HTMLDivElement>(null);
-  const hasScroll = useHasScroll(contentRef);
-
+export const SelectCurrent: FC<{
+  onEditChannels: () => void;
+}> = ({ onEditChannels }) => {
+  const { selectedIntegrations, current, setCurrent, locked, setHide } =
+    useLaunchStore(
+      useShallow((state) => ({
+        selectedIntegrations: state.selectedIntegrations,
+        current: state.current,
+        setCurrent: state.setCurrent,
+        locked: state.locked,
+        setHide: state.setHide,
+      })),
+    );
+  const removeChannel = useRemoveChannelFromPost();
   const t = useT();
 
-  const removeSocial = useCallback(
-    (sIntegration: Integrations) => async (e: any) => {
-      e.stopPropagation();
-      e.preventDefault();
-      const open = await modals.open({
-        title: t('remove_social_account', 'Remove Social Account'),
-        description: t(
-          'remove_social_description',
-          'Are you sure you want to remove this social from scheduling?'
-        ),
-      });
-
-      if (!open) {
-        return;
-      }
-
-      addOrRemoveSelectedIntegration(sIntegration, {});
+  const selectTab = useCallback(
+    (id: string) => {
+      setHide(true);
+      setCurrent(id);
     },
-    [addOrRemoveSelectedIntegration, modals]
+    [setCurrent, setHide],
+  );
+
+  const items = useMemo<OverflowTabItem[]>(
+    () => [
+      {
+        key: 'global',
+        label: t('all_channels', 'All channels'),
+        onClick: () => selectTab('global'),
+      },
+      ...selectedIntegrations.map(({ integration }) => ({
+        key: integration.id,
+        label: `${getChannelPlatformName(integration)} · ${integration.name}`,
+        onClick: () => selectTab(integration.id),
+      })),
+    ],
+    [selectTab, selectedIntegrations, t],
   );
 
   return (
-    <>
-      <div className="select-none left-0 absolute w-full z-100 px-[20px]">
-        <div
-          ref={contentRef}
-          className={clsx(
-            'flex gap-[6px] w-full overflow-x-auto scrollbar scrollbar-thumb-tableBorder scrollbar-track-secondary',
-            locked && 'opacity-50 pointer-events-none'
-          )}
-        >
-          <button
-            type="button"
-            aria-label={t('global_all_channels', 'Global (all channels)')}
-            onClick={() => {
-              setHide(true);
-              setCurrent('global');
-            }}
-            className={clsx(
-              'cursor-pointer flex gap-[8px] rounded-[8px] w-[40px] h-[40px] justify-center items-center bg-newBgLineColor p-0',
-              current !== 'global'
-                ? 'text-[#A3A3A3] border-0'
-                : 'border border-[#2b5cd3] text-[#2b5cd3]'
-            )}
-          >
-            <div>
-              <GlobalIcon />
-            </div>
-          </button>
-          {selectedIntegrations.map(({ integration }) => (
-            <div
-              key={integration.id}
-              className={clsx(
-                'border relative flex gap-[8px] w-[40px] h-[40px] rounded-[8px] items-center bg-newBgLineColor justify-center',
-                current === integration.id
-                  ? 'border-[#2b5cd3] text-[#2b5cd3]'
-                  : 'border-transparent'
-              )}
-            >
-              <button
-                type="button"
-                onClick={removeSocial(integration)}
-                className="absolute z-10 justify-center items-center flex w-[8px] h-[8px] -top-px inset-s-[-3px] bg-red-500 rounded-full text-white text-[8px] border-0 p-0 cursor-pointer"
-              >
-                X
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setHide(true);
-                  setCurrent(integration.id);
-                }}
-                {...{
-                  'data-tooltip-id': 'tooltip',
-                  'data-tooltip-content': integration.name,
-                }}
-                className={clsx(
-                  'relative w-full h-full rounded-full flex justify-center items-center filter transition-all duration-500 border-0 p-0 bg-transparent cursor-pointer'
-                )}
-              >
-                <IsGlobal id={integration.id} />
-                <SafeImage
-                  src={integration.picture || '/no-picture.jpg'}
-                  className="rounded-full min-w-[26px]"
-                  alt={integration.identifier}
-                  width={26}
-                  height={26}
-                  onError={(e) => {
-                    e.currentTarget.src = '/no-picture.jpg';
-                    e.currentTarget.srcset = '/no-picture.jpg';
-                  }}
-                />
-                {integration.identifier === 'youtube' ? (
-                  <Image
-                    alt="YouTube"
-                    src="/icons/platforms/youtube.svg"
-                    className="absolute z-10 bottom-[2px] inset-e-[2px] min-w-[12px]"
-                    width={12}
-                    height={12}
-                    unoptimized
-                  />
-                ) : (
-                  <SafeImage
-                    src={`/icons/platforms/${integration.identifier}.png`}
-                    className="min-w-[12px] min-h-[12px] rounded-[3px] absolute z-10 bottom-[6px] inset-e-[6px]"
-                    alt={integration.identifier}
-                    width={12}
-                    height={12}
-                  />
-                )}
-              </button>
-            </div>
-          ))}
+    <div
+      className={clsx(
+        'w-full select-none px-[20px]',
+        locked && 'pointer-events-none opacity-50',
+      )}
+    >
+      <div className="mb-[8px] flex items-center gap-[12px]">
+        <div className="flex-1 text-[11px] font-[600] uppercase tracking-wider text-newTableText">
+          {t('post_to_channels', 'Post To · {{count}} channel', {
+            count: selectedIntegrations.length,
+          })}
         </div>
+        <Button
+          secondary
+          onClick={onEditChannels}
+          className="h-[30px] px-[12px] text-[12px]"
+        >
+          {t('edit_channels', 'Edit channels')}
+        </Button>
       </div>
-      <div className={clsx(hasScroll ? 'h-[55px]' : 'h-[40px]')} />
-    </>
+      <div className="flex items-center gap-[8px]">
+        <OverflowTabs
+          items={items}
+          activeKey={current}
+          semantics="tabs"
+          ariaLabel={t('more_channels', 'More channels')}
+          listAriaLabel={t('post_channels', 'Post channels')}
+          className="min-w-0 flex-1"
+          renderItem={(item, { active, slotProps }) => {
+            if (item.key === 'global') {
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={t('global_all_channels', 'Global (all channels)')}
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={t('all_channels', 'All channels')}
+                  onClick={item.onClick}
+                  {...slotProps}
+                  className={clsx(
+                    'me-[6px] flex h-[56px] w-[56px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
+                    active ? 'border-btnPrimary' : 'border-newTableBorder',
+                    slotProps.className,
+                  )}
+                >
+                  <GlobalIcon />
+                </button>
+              );
+            }
+
+            const selected = selectedIntegrations.find(
+              ({ integration }) => integration.id === item.key,
+            );
+            if (!selected) return null;
+            const { integration } = selected;
+            const platform = getChannelPlatformName(integration);
+            const label = `${platform} · ${integration.name}`;
+
+            return (
+              <div
+                {...slotProps}
+                className={clsx(
+                  'group relative me-[6px] h-[56px] w-[56px] shrink-0',
+                  slotProps.className,
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={label}
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={label}
+                  onClick={item.onClick}
+                  className={clsx(
+                    'relative flex h-full w-full cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0',
+                    active ? 'border-btnPrimary' : 'border-newTableBorder',
+                  )}
+                >
+                  <PlatformIcon
+                    identifier={integration.identifier}
+                    name={platform}
+                    size={30}
+                    className="rounded-[5px]"
+                  />
+                  <SafeImage
+                    src={integration.picture || '/no-picture.jpg'}
+                    className="absolute bottom-[3px] inset-e-[3px] rounded-full border-2 border-newBgColorInner"
+                    alt={integration.name}
+                    width={20}
+                    height={20}
+                    onError={(e) => {
+                      e.currentTarget.src = '/no-picture.jpg';
+                      e.currentTarget.srcset = '/no-picture.jpg';
+                    }}
+                  />
+                </button>
+                <RemoveBadge
+                  label={t(
+                    'remove_from_this_post',
+                    'Remove from this post',
+                  )}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    event.preventDefault();
+                    void removeChannel(integration);
+                  }}
+                  className="absolute -top-[5px] inset-s-[-5px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                />
+                <IsGlobal id={integration.id} />
+              </div>
+            );
+          }}
+        />
+        <button
+          type="button"
+          aria-label={t('add_channels', 'Add channels')}
+          data-tooltip-id="tooltip"
+          data-tooltip-content={t('add_channels', 'Add channels')}
+          onClick={onEditChannels}
+          className="flex h-[56px] w-[56px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-dashed border-newTableBorder bg-newBgColorInner p-0 text-newTableText hover:bg-boxHover hover:text-textColor"
+        >
+          <PlusIcon size={22} />
+        </button>
+      </div>
+    </div>
   );
 };
 
@@ -201,7 +193,7 @@ export const IsGlobal: FC<{ id: string }> = ({ id }) => {
   const { isInternal } = useLaunchStore(
     useShallow((state) => ({
       isInternal: !!state.internal.find((p) => p.integration.id === id),
-    }))
+    })),
   );
 
   if (!isInternal) {
@@ -213,9 +205,9 @@ export const IsGlobal: FC<{ id: string }> = ({ id }) => {
       data-tooltip-id="tooltip"
       data-tooltip-content={t(
         'no_longer_global_mode',
-        'No longer in global mode'
+        'No longer in global mode',
       )}
-      className="w-[8px] h-[8px] bg-[#2b5cd3] -top-px inset-e-[-3px] absolute rounded-full"
+      className="absolute -top-[3px] inset-e-[-3px] h-[10px] w-[10px] rounded-full bg-btnPrimary"
     />
   );
 };

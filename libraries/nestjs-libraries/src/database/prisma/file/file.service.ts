@@ -1,5 +1,6 @@
-import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -104,8 +105,22 @@ export class FileService {
 
   constructor(
     private _fileRepository: FileRepository,
-    private _storageService: StorageService
+    private _storageService: StorageService,
+    @Optional() private _fileUsageRepository?: FileUsageRepository
   ) {}
+
+  async recordUsage(
+    org: string,
+    fileId: string,
+    action: FileUsageAction,
+    actionId: string
+  ) {
+    if (!this._fileUsageRepository) throw new Error('File usage repository is unavailable');
+    const result = await this._fileUsageRepository.record(org, fileId, action, actionId);
+    if (result === 'missing') throw new HttpException('File not found', 404);
+    if (result === 'conflict') throw new HttpException('Action ID was already used for another action', 409);
+    return { success: true, recorded: result === 'recorded' };
+  }
 
   /**
    * Permanently delete a file: remove the underlying storage object, then
@@ -142,6 +157,10 @@ export class FileService {
 
   getByIds(org: string, ids: string[]) {
     return this._fileRepository.getByIds(org, ids);
+  }
+
+  getDesignExportFiles(org: string, designId: string) {
+    return this._fileRepository.findDesignExportFiles(org, designId);
   }
 
   getSubmissionFileByJob(org: string, jobId: string) {
@@ -250,6 +269,11 @@ export class FileService {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
     await this._storageService.assertWithinQuota(org, fileSize ?? 0);

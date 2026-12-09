@@ -1,8 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
 
 const mockT = vi.fn((_key: string, fallback?: string) => fallback ?? _key);
+const mockReplayTour = vi.fn();
+let mockCanReplay = false;
+
+vi.mock('@postmill-ai/frontend/components/guided-tour/provider', () => ({
+  useGuidedTour: () => ({
+    canReplay: mockCanReplay,
+    replayTour: mockReplayTour,
+  }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
@@ -63,13 +72,17 @@ vi.mock('../layout/chrome.extension.component', () => ({
 }));
 
 vi.mock('./sentry.feedback.component', () => ({
-  AttachToFeedbackIcon: () => null,
+  AttachToFeedbackIcon: () => (
+    <button type="button">Help &amp; report a problem</button>
+  ),
 }));
 
 import { UserAvatarMenu } from './user-avatar-menu';
 
 describe('UserAvatarMenu', () => {
   beforeEach(() => {
+    mockCanReplay = false;
+    mockReplayTour.mockClear();
     mockUser = {
       id: 'u1',
       email: 'test@example.com',
@@ -87,6 +100,9 @@ describe('UserAvatarMenu', () => {
     expect(screen.getByText('Profile')).toBeDefined();
     expect(screen.getByText('Settings')).toBeDefined();
     expect(screen.getByText('Logout')).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Help & report a problem' })
+    ).toBeDefined();
   });
 
   it('hides Settings when the user lacks settings:read', () => {
@@ -94,5 +110,23 @@ describe('UserAvatarMenu', () => {
     render(<UserAvatarMenu />);
     fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
     expect(screen.queryByText('Settings')).toBeNull();
+  });
+
+  it('replays the current page tour from Help', async () => {
+    mockCanReplay = true;
+    render(<UserAvatarMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: "Replay this page's tour" })
+    );
+    await waitFor(() => expect(mockReplayTour).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('omits Replay when the current page has no available tour', () => {
+    render(<UserAvatarMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    expect(screen.queryByText("Replay this page's tour")).toBeNull();
+    expect(screen.getByText('Documentation')).toBeDefined();
   });
 });

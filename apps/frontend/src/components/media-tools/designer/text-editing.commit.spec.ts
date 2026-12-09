@@ -71,6 +71,167 @@ describe('buildTextEditCommit', () => {
   });
 });
 
+describe('TextEditingOverlay Inspector edits', () => {
+  it('does not serialize stale flat DOM over a new Inspector rich-run edit', () => {
+    const flat = { ...el, richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    const styled = {
+      ...flat,
+      richText: [{ text: 'Big sale' }, { text: ' today', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Inspector rich-run edit when the user keeps typing before blur', () => {
+    const flat = { ...el, richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    const styled = {
+      ...flat,
+      richText: [{ text: 'Big sale' }, { text: ' today', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    editor.innerHTML += '!';
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'Big sale today!',
+      richText: [
+        { text: 'Big sale' },
+        { text: ' today', fontWeight: 700 },
+        { text: '!' },
+      ],
+    });
+  });
+
+  it('rebases the Inspector style delta when typing has diverged the DOM', () => {
+    const flat = {
+      ...el,
+      text: 'abcd',
+      richText: undefined,
+    } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    // Uncommitted typing: the DOM reads 'abXcd', the store still 'abcd'.
+    editor.textContent = 'abXcd';
+    fireEvent.input(editor);
+    const styled = {
+      ...flat,
+      richText: [{ text: 'ab' }, { text: 'cd', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    // The typed character survives and only the visually selected 'cd' —
+    // not the typed 'X' — picks up the weight.
+    expect(editor.textContent).toBe('abXcd');
+    expect(editor.innerHTML).toContain('font-weight:700');
+
+    fireEvent.blur(editor);
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'abXcd',
+      richText: [
+        { text: 'abX' },
+        { text: 'cd', fontWeight: 700 },
+      ],
+    });
+  });
+
+  it('keeps a Chrome div line break when an Inspector edit styles its text', () => {
+    const flat = {
+      ...el,
+      text: 'abcd',
+      richText: undefined,
+    } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    // Pressing Enter after 'ab' wraps the rest of the line in a div.
+    editor.innerHTML = 'ab<div>cd</div>';
+    fireEvent.input(editor);
+    const styled = {
+      ...flat,
+      richText: [{ text: 'ab' }, { text: 'cd', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    // The break belongs between the lines, so the Inspector rewrite must not
+    // merge them; only the visually selected 'cd' picks up the weight.
+    expect(editor.innerHTML).toContain('ab<br>');
+    expect(editor.innerHTML).toContain('<span style="font-weight:700">cd</span>');
+
+    fireEvent.blur(editor);
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd',
+      richText: [{ text: 'ab\n' }, { text: 'cd', fontWeight: 700 }],
+    });
+  });
+});
+
 describe('TextEditingOverlay font-size shortcuts', () => {
   it('handles a focused contenteditable once without bubbling a duplicate history commit', () => {
     const store = createDesignerStore();
@@ -152,5 +313,83 @@ describe('TextEditingOverlay font-size shortcuts', () => {
         expect.objectContaining({ fontSize: 39 }),
       ],
     }));
+  });
+});
+
+describe('TextEditingOverlay block line breaks', () => {
+  const renderFlat = (text: string) => {
+    const flat = { ...el, text, richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    return { editor, onUpdate };
+  };
+
+  it('puts a block newline between it and the content before it', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    // Pressing Enter after 'ab' wraps the rest of the line in a div.
+    editor.innerHTML = 'ab<div>cd</div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd',
+      richText: undefined,
+    });
+  });
+
+  it('separates consecutive block lines without a trailing newline', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = 'ab<div>cd</div><div>ef</div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd\nef',
+      richText: undefined,
+    });
+  });
+
+  it('treats a trailing placeholder <br> as the empty line it shows', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    // Enter at the end of the line leaves an empty block with a placeholder.
+    editor.innerHTML = 'ab<div><br></div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\n',
+      richText: undefined,
+    });
+  });
+
+  it('counts one newline per line when an empty block follows text', () => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = 'ab<div>cd</div><div><br></div>';
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', {
+      text: 'ab\ncd\n',
+      richText: undefined,
+    });
+  });
+
+  it.each([
+    ['ab<br><div>cd</div>', 'ab\ncd'],
+    ['<div>ab<br></div><div>cd</div>', 'ab\ncd'],
+    ['ab<div>cd<br><br></div>', 'ab\ncd\n'],
+    ['ab<br>', 'ab\n'],
+    ['<div><br></div>', ''],
+    ['<div><br></div><div><br></div>', '\n'],
+  ])('commits %j as %j', (html, text) => {
+    const { editor, onUpdate } = renderFlat('abcd');
+    editor.innerHTML = html;
+    fireEvent.blur(editor);
+
+    expect(onUpdate).toHaveBeenCalledWith('t1', { text, richText: undefined });
   });
 });

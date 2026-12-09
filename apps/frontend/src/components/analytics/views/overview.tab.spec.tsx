@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
 
@@ -99,6 +99,66 @@ const sampleData: OverviewResponse = {
   },
 };
 
+const makeGroup = (
+  id: string,
+  label: string,
+  primary: boolean,
+  extraUnreported = false
+): import('../utils').OverviewMetricGroup => ({
+  metric: `group:${id}`,
+  label,
+  definition: `${label} definition`,
+  format: 'count',
+  primary,
+  sources: id === 'comments' ? ['comments', 'replies'] : [id],
+  total: 10,
+  previousTotal: 5,
+  percentageChange: 100,
+  series: [
+    { date: '2024-01-01', value: 4, previousValue: 2 },
+    { date: '2024-01-02', value: 6, previousValue: 3 },
+  ],
+  byChannel: [
+    {
+      integrationId: 'i1',
+      name: 'Instagram',
+      identifier: 'instagram',
+      picture: null,
+      value: 10,
+      previousValue: 5,
+      percentageChange: 100,
+      reported: true,
+      series: [],
+    },
+    ...(extraUnreported
+      ? [{
+          integrationId: 'i2',
+          name: 'X',
+          identifier: 'x',
+          picture: null,
+          value: 0,
+          previousValue: null,
+          percentageChange: null,
+          reported: false,
+          series: [],
+        }]
+      : []),
+  ],
+});
+
+const groupedData: OverviewResponse = {
+  ...sampleData,
+  groups: [
+    makeGroup('followers_gained', 'Followers gained', true),
+    makeGroup('views', 'Views', true, true),
+    makeGroup('reach', 'Reach', true),
+    makeGroup('engagement', 'Engagement', true),
+    makeGroup('link_clicks', 'Link clicks', true),
+    makeGroup('posts_published', 'Posts published', true),
+    makeGroup('comments', 'Comments', false),
+  ],
+};
+
 describe('OverviewTab', () => {
   it('renders loading skeletons', () => {
     const { container } = render(
@@ -144,11 +204,67 @@ describe('OverviewTab', () => {
 
   it('renders KPI cards from data', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
-    expect(screen.getByText('Impressions')).toBeTruthy();
-    expect(screen.getByText('Engagement')).toBeTruthy();
+    expect(screen.getAllByText('Impressions').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Engagement').length).toBeGreaterThan(0);
     // StatTile compacts so values fit narrow tiles; the exact figure is on hover.
     expect(screen.getByText('50.0K')).toBeTruthy();
     expect(screen.getByText('2.5K')).toBeTruthy();
+  });
+
+  it('shows a refresh note when fallback or provider failure affects the response', () => {
+    const { unmount } = render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          refresh: { fallbackUsed: true, failed: false },
+        }}
+      />
+    );
+    expect(screen.getByText('Some channels could not be refreshed')).toBeTruthy();
+
+    unmount();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          refresh: { fallbackUsed: false, failed: true },
+        }}
+      />
+    );
+    expect(screen.getByText('Some channels could not be refreshed')).toBeTruthy();
+  });
+
+  it('does not show a refresh note for a fully persisted response', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(screen.queryByText('Some channels could not be refreshed')).toBeNull();
+  });
+
+  it('explains that Overview includes activity outside Postmill', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(
+      screen.getByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeTruthy();
+  });
+
+  it('omits the channel-activity note for campaign-scoped post metrics', () => {
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, scope: 'campaign-posts' }}
+      />
+    );
+    expect(
+      screen.queryByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeNull();
   });
 
   it('renders chart containers', () => {
@@ -159,9 +275,9 @@ describe('OverviewTab', () => {
     expect(canvases.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders pie and bar chart sections', () => {
+  it('renders horizontal platform and channel bar chart sections', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
-    expect(screen.getByText('By Platform')).toBeTruthy();
+    expect(screen.getByText('Impressions by platform')).toBeTruthy();
     expect(screen.getByText('Channel Comparison')).toBeTruthy();
   });
 
@@ -175,7 +291,7 @@ describe('OverviewTab', () => {
         onSelectMetric={onSelectMetric}
       />
     );
-    screen.getByText('Impressions').click();
+    screen.getByRole('button', { name: 'View Impressions details' }).click();
     expect(onSelectMetric).toHaveBeenCalledWith('impressions');
   });
 
@@ -252,5 +368,52 @@ describe('OverviewTab', () => {
     expect(dialogs).toHaveLength(1);
     // The one open drawer is the day panel (aria-label = the day's metric).
     expect(dialogs[0].getAttribute('aria-label')).toBe('impressions');
+  });
+
+  it('renders six primary groups and expands generalized secondary metrics', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={groupedData} />);
+    for (const label of [
+      'Followers gained',
+      'Views',
+      'Reach',
+      'Engagement',
+      'Link clicks',
+      'Posts published',
+    ]) {
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
+    expect(screen.queryByRole('button', { name: 'View Comments details' })).toBeNull();
+    expect(screen.queryByText('Replies')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More metrics' }));
+    expect(screen.getByRole('button', { name: 'View Comments details' })).toBeTruthy();
+    expect(screen.getByText('Comments and replies across the selected platforms.')).toBeTruthy();
+  });
+
+  it('shows partial platform coverage and switches the selected chart metric', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={groupedData} />);
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+    expect(screen.getByText('Followers gained over time')).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Chart metric' }), {
+      target: { value: 'group:reach' },
+    });
+    expect(screen.getByText('Reach over time')).toBeTruthy();
+    expect(screen.getByText('Reach by platform')).toBeTruthy();
+  });
+
+  it('drills grouped tiles and chart days with the group metric', () => {
+    const onSelectMetric = vi.fn();
+    const onSelectDate = vi.fn();
+    const { container } = render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={groupedData}
+        onSelectMetric={onSelectMetric}
+        onSelectDate={onSelectDate}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'View Views details' }));
+    expect(onSelectMetric).toHaveBeenCalledWith('group:views');
+    expect(container.querySelector('canvas')).toBeTruthy();
   });
 });

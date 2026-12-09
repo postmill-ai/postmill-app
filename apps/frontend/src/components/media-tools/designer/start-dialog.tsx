@@ -6,8 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
-import { fitWithin } from './panels/fit-within';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
 
@@ -197,7 +196,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               {translate('designer_start_dialog_subtitle', 'Create a new design or open an existing one.')}
             </p>
 
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+            <div
+              data-tour="designer-start-new"
+              className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6"
+            >
               <button
                 onClick={() => startNew('image')}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left"
@@ -226,6 +228,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 <span className="text-[11px] text-newTableText">{translate('designer_bulk_card_description', 'Turn a spreadsheet into editable design variations')}</span>
               </button>
               <button
+                data-tour="designer-start-import"
                 onClick={() => importInputRef.current?.click()}
                 disabled={importing}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left disabled:opacity-50 disabled:cursor-not-allowed"
@@ -247,6 +250,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
             <div className="flex border-b border-studioBorder mb-3">
               {(['my-designs', 'templates'] as const).map((t) => (
                 <button
+                  data-tour={t === 'my-designs' ? 'designer-start-recent' : 'designer-start-templates'}
                   key={t}
                   onClick={() => setTab(t)}
                   className={`px-3 py-2 text-[13px] font-medium transition-colors ${
@@ -277,7 +281,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[13px] text-newTableText mb-5">
@@ -323,7 +327,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[12px] text-textColor/50 mb-4">
@@ -336,8 +340,6 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <div className="grid grid-cols-3 xs:grid-cols-2 gap-2.5">
                 {presets.map((p) => {
                   const active = selected.includes(p.id);
-                  // Generic (no provider) formats get an aspect-ratio shape cue.
-                  const gf = fitWithin(p.width, p.height, 26, 26);
                   return (
                     <button
                       key={p.id}
@@ -356,20 +358,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                         </span>
                       )}
                       <div className="w-[44px] h-[44px] rounded-xl bg-newBgColor border border-studioBorder flex items-center justify-center overflow-hidden">
-                        {p.provider ? (
-                          <SafeImage
-                            src={`/icons/platforms/${p.provider}.png`}
-                            alt={p.provider}
-                            width={28}
-                            height={28}
-                            className="w-[28px] h-[28px] object-contain"
-                          />
-                        ) : (
-                          <span
-                            className="rounded-[2px] border-2 border-textColor/40"
-                            style={{ width: Math.max(gf.width, 12), height: Math.max(gf.height, 12) }}
-                          />
-                        )}
+                        <FormatIcon provider={p.provider} width={p.width} height={p.height} />
                       </div>
                       <span className="text-[11.5px] font-medium text-textColor text-center leading-tight line-clamp-2">
                         {p.name}
@@ -409,7 +398,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('formats')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <div className="flex items-center gap-2 mb-5">
