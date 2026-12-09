@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { SetupStepper } from '@postmill-ai/frontend/components/setup/setup-stepper';
@@ -38,6 +39,12 @@ export function SetupWizard() {
   const fetch = useFetch();
   const router = useRouter();
   const { mutate: globalMutate } = useSWRConfig();
+  const user = useUser();
+  useEffect(() => {
+    if (user?.setupCompleted) {
+      router.replace('/dashboard');
+    }
+  }, [user?.setupCompleted, router]);
 
   // Setup configures org-level providers (owner/admin only). A member who lands here directly
   // can't complete the required LLM step (AI-config endpoints 403) — send them to the app
