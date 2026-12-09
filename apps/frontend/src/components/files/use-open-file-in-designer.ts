@@ -10,6 +10,12 @@ import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/ope
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import type { FileItem } from './file-manager';
 import { getFilePresentation } from './file-presentation';
+import { recordFileUsage } from './file-usage';
+
+export interface OpenFileInDesignerOptions {
+  initialTool?: 'crop';
+  source?: string;
+}
 
 export const useOpenFileInDesigner = () => {
   const fetch = useFetch();
@@ -19,7 +25,11 @@ export const useOpenFileInDesigner = () => {
   const t = useT();
   const [pendingFileId, setPendingFileId] = useState<string | null>(null);
 
-  const openFile = useCallback(async (file: FileItem, onSuccess?: () => void) => {
+  const openFile = useCallback(async (
+    file: FileItem,
+    onSuccess?: () => void,
+    options: OpenFileInDesignerOptions = {}
+  ) => {
     const presentation = getFilePresentation(file);
     if (!presentation.canOpenInDesigner || pendingFileId) return;
 
@@ -31,13 +41,15 @@ export const useOpenFileInDesigner = () => {
           operation: presentation.mediaKind,
           artifactUrl: mediaDirectory.set(file.path),
           fileId: file.id,
-          source: 'files',
+          source: options.source || 'files',
+          initialTool: options.initialTool,
           thumbUrl: presentation.mediaKind === 'video' && file.thumbnail
             ? mediaDirectory.set(file.thumbnail)
             : undefined,
         },
         router.push
       );
+      await recordFileUsage(fetch, file.id, 'open_in_designer');
       return;
     }
 
@@ -56,6 +68,7 @@ export const useOpenFileInDesigner = () => {
       }
       onSuccess?.();
       router.push(`/media/designer?designId=${encodeURIComponent(design.id)}`);
+      await recordFileUsage(fetch, file.id, 'open_in_designer');
     } catch (error) {
       toaster.show(
         error instanceof Error && error.message
