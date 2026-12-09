@@ -31,6 +31,7 @@ import { useDubClickId } from '@postmill-ai/frontend/components/layout/dubAnalyt
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
+import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 
 type TierKey = PlanInterface['current'];
 
@@ -702,6 +703,7 @@ export const MainBillingComponent: FC<{
           </div>
         ))}
       </div>
+      <BillingContact />
       {managedByStore && (
         <div className="text-center mt-[20px] text-textItemBlur">
           {subscription?.id
