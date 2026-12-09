@@ -198,6 +198,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
               {v.name ||
                 t('designer_version_untitled', 'Version {{date}}', {
                   date: new Date(v.createdAt).toLocaleString(),
+                  interpolation: { escapeValue: false },
                 })}
             </div>
             <div className="text-[10px] text-newTextColor/60">

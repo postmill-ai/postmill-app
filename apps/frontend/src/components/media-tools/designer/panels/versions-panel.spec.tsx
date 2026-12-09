@@ -77,6 +77,22 @@ describe('VersionsPanel', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/media/designs/design-1/versions');
   });
 
+  it('shows the raw date for unnamed versions instead of escaped HTML entities', async () => {
+    const date = '12/8/2026, 9:00:00 AM';
+    const localeSpy = vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue(date);
+    try {
+      fetchMock.mockResolvedValue({ ok: true, json: async () => [{ ...version, name: null }] });
+      setup();
+
+      const label = await screen.findByText(/^Version /);
+
+      expect(label.textContent).toBe(`Version ${date}`);
+      expect(label.textContent).not.toContain('&#x2F;');
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
+
   it('keeps restore on the confirmation and single-history-entry path', async () => {
     const store = setup();
     await screen.findByRole('button', { name: 'Preview' });

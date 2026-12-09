@@ -60,6 +60,7 @@ import { AdminDefaultsController } from '@postmill-ai/backend/api/routes/admin-d
 import { AiModerateController } from '@postmill-ai/backend/api/routes/ai-moderate.controller';
 import { AiUserController } from '@postmill-ai/backend/api/routes/ai-user.controller';
 import { CampaignsController } from '@postmill-ai/backend/api/routes/campaigns.controller';
+import { CalendarShareController } from '@postmill-ai/backend/api/routes/calendar-share.controller';
 import { RagController } from '@postmill-ai/backend/api/routes/rag.controller';
 import { StorageController } from '@postmill-ai/backend/api/routes/storage.controller';
 import { OrgAiSettingsController } from '@postmill-ai/backend/api/routes/org-ai-settings.controller';
@@ -125,6 +126,7 @@ export const authenticatedController = [
   OrganizationsController,
   SocialCommentsController,
   CampaignsController,
+  CalendarShareController,
   PostsController,
   MediaController,
   FilesController,

@@ -287,8 +287,9 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
               <GradientEditor
                 value={bgGradient}
                 onChange={(g: DesignerGradient) =>
-                  store.getState().setOutputBackground({ type: 'gradient', gradient: g })
+                  store.getState().setOutputBackground({ type: 'gradient', gradient: g }, false)
                 }
+                onCommit={() => store.getState().pushHistory()}
                 brandColors={brandColors}
                 brandEnforcement={brandEnforcement}
               />

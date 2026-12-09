@@ -27,7 +27,7 @@ describe('OrgImportService.appendChunk', () => {
     writeFileSync(spoolPath, new Uint8Array());
     const updateProgress = vi.fn().mockResolvedValue(undefined);
     const portability = {
-      isOwner: vi.fn().mockResolvedValue(true),
+      isOwnerOrAdmin: vi.fn().mockResolvedValue(true),
       getOwnedJob: vi.fn().mockResolvedValue({
         id: 'job-1',
         kind: 'import',
@@ -40,6 +40,7 @@ describe('OrgImportService.appendChunk', () => {
     const service = new OrgImportService(
       portability as any,
       { updateProgress } as any,
+      {} as any,
       {} as any,
       {} as any,
       {} as any,

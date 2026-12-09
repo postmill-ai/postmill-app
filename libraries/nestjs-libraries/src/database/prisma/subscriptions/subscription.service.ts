@@ -220,7 +220,8 @@ export class SubscriptionService {
     cancelAt: number | null,
     code?: string,
     org?: string,
-    provider = 'stripe'
+    provider = 'stripe',
+    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
   ) {
     if (!code) {
       try {
@@ -237,7 +238,7 @@ export class SubscriptionService {
         return {};
       }
     }
-    return this._subscriptionRepository.createOrUpdateSubscription(
+    const args = [
       isTrailing,
       identifier,
       customerId,
@@ -247,8 +248,11 @@ export class SubscriptionService {
       cancelAt,
       code,
       org ? { id: org } : undefined,
-      provider
-    );
+      provider,
+    ] as const;
+    return schedule
+      ? this._subscriptionRepository.createOrUpdateSubscription(...args, schedule)
+      : this._subscriptionRepository.createOrUpdateSubscription(...args);
   }
 
   getSubscriptionByIdentifier(identifier: string) {
@@ -285,6 +289,25 @@ export class SubscriptionService {
 
   setCancelAt(organizationId: string, cancelAt: Date | null) {
     return this._subscriptionRepository.setCancelAt(organizationId, cancelAt);
+  }
+
+  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit?: number) {
+    return this._subscriptionRepository.findReminderCandidates(now, trialBefore, renewalBefore, limit);
+  }
+
+  findSubscriptionsMissingSchedule(now: Date, limit?: number) {
+    return this._subscriptionRepository.findSubscriptionsMissingSchedule(now, limit);
+  }
+
+  updateSchedule(
+    organizationId: string,
+    schedule: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+  ) {
+    return this._subscriptionRepository.updateSchedule(organizationId, schedule);
+  }
+
+  markScheduleChecked(organizationId: string, checkedAt: Date) {
+    return this._subscriptionRepository.markScheduleChecked(organizationId, checkedAt);
   }
 
   findExpiredCancellations(before: Date, limit?: number) {
