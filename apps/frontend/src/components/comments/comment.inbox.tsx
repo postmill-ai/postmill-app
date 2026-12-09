@@ -8,6 +8,8 @@ import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { Button } from '@postmill-ai/react/form/button';
 import { RepliesFilterBar } from './filters/replies.filter.bar';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -23,6 +25,7 @@ interface InboxResponse {
   nextCursor?: string;
   /** False when the org has no active AI provider — hides "Draft with AI". */
   aiSuggestionsEnabled?: boolean;
+  nextCursorId?: string;
 }
 
 // Inbox-local filter shape. Channels/campaigns are multi-select (arrays) — sent to the
@@ -84,9 +87,31 @@ export const CommentInbox: FC = () => {
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const hasActiveFilters = Boolean(
+    filters.status ||
+      filters.assigneeId ||
+      filters.integrationIds.length ||
+      filters.campaignIds.length ||
+      filters.unreadOnly ||
+      filters.sentiment ||
+      filters.priority ||
+      search.trim()
+  );
+
+  const clearFilters = useCallback(() => {
+    setSearch('');
+    setFilters((prev) => ({
+      integrationIds: [],
+      campaignIds: [],
+      brandIds: [],
+      unreadOnly: false,
+      sortBy: prev.sortBy,
+    }));
+  }, []);
+
   // Query string for the current filters, plus an optional pagination cursor.
   const buildParams = useCallback(
-    (cursor?: string) => {
+    (cursor?: string, cursorId?: string) => {
       const params = new URLSearchParams();
       if (filters.status) params.set('status', filters.status);
       if (filters.unreadOnly) params.set('unreadOnly', 'true');
@@ -98,6 +123,7 @@ export const CommentInbox: FC = () => {
       if (filters.priority) params.set('priority', filters.priority);
       if (filters.sortBy) params.set('sortBy', filters.sortBy);
       if (cursor) params.set('cursor', cursor);
+      if (cursorId) params.set('cursorId', cursorId);
       return params.toString();
     },
     [filters]
@@ -180,20 +206,23 @@ export const CommentInbox: FC = () => {
   const moreCursor = extraPages.length
     ? extraPages[extraPages.length - 1].nextCursor
     : data?.nextCursor;
+  const moreCursorId = extraPages.length
+    ? extraPages[extraPages.length - 1].nextCursorId
+    : data?.nextCursorId;
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/posts/inbox?${buildParams(moreCursor)}`);
+      const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
       if (res.ok) {
         const page: InboxResponse = await res.json();
-        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor }]);
+        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
       }
     } finally {
       setLoadingMore(false);
     }
-  }, [moreCursor, loadingMore, buildParams, fetch]);
+  }, [moreCursor, moreCursorId, loadingMore, buildParams, fetch]);
 
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
@@ -256,8 +285,8 @@ export const CommentInbox: FC = () => {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('comment_inbox.search', 'Search replies...')}
-          aria-label={t('comment_inbox.search', 'Search replies')}
+          placeholder={t('comment_inbox.search', 'Search the inbox…')}
+          aria-label={t('comment_inbox.search', 'Search the inbox…')}
           className="w-[190px] h-[42px] ps-[32px] pe-[26px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary placeholder:text-newTableText"
         />
         {!!search && (
@@ -338,7 +367,7 @@ export const CommentInbox: FC = () => {
           </svg>
         </div>
         <p className="text-textColor text-[14px] font-medium mb-[8px]">
-          {t('comment_inbox.upgrade_required', 'The reply inbox is a Pro, Team, and Agency feature')}
+          {t('comment_inbox.upgrade_required', 'The inbox is a Pro, Team, and Agency feature')}
         </p>
         <p className="text-newTableText text-[12px] mb-[16px] max-w-[360px]">
           {t('comment_inbox.upgrade_description', 'Upgrade your plan to manage and reply to comments across all your social channels in one place.')}
@@ -394,17 +423,34 @@ export const CommentInbox: FC = () => {
     <div className="flex flex-col gap-[16px] min-w-0">
       <PageHeader
         title={t('inbox', 'Inbox')}
-        description={t('inbox_description', 'Manage and respond to replies across channels')}
+        description={t(
+          'inbox_description',
+          'Comments and replies on your posts from every channel, in one place.'
+        )}
         action={syncAction}
       />
 
       {filterBar}
 
-      {visibleComments.length === 0 && (
-        <div className="flex items-center justify-center h-[200px] text-newTableText">
-          {t('comment_inbox.no_comments', 'No replies found matching your filters')}
-        </div>
-      )}
+      {visibleComments.length === 0 &&
+        (hasActiveFilters ? (
+          <EmptyState
+            title={t('comment_inbox.no_filtered_results', 'Nothing matches these filters')}
+            action={
+              <Button secondary onClick={clearFilters}>
+                {t('comment_inbox.clear_filters', 'Clear filters')}
+              </Button>
+            }
+          />
+        ) : (
+          <EmptyState
+            title={t('comment_inbox.no_comments', 'No comments yet.')}
+            description={t(
+              'comment_inbox.no_comments_description',
+              'Comments on your published posts will show up here.'
+            )}
+          />
+        ))}
 
       <div className="flex flex-col gap-[14px]">
         {groups.map((group) => (

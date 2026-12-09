@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 
@@ -20,6 +21,10 @@ export class GetInboxDto {
   @IsOptional()
   @IsISO8601()
   cursor?: string;
+
+  @IsOptional()
+  @IsUUID()
+  cursorId?: string;
 
   @IsOptional()
   @IsBoolean()

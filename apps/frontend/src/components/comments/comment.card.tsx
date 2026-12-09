@@ -386,6 +386,7 @@ export const CommentCard: FC<CommentCardProps> = ({
             postId={postId}
             replyToCommentId={comment.id}
             integrationName={integration.name}
+            postContent={comment.post?.content || ''}
             parentCommentText={comment.content}
             brandId={brandId ?? comment.post?.brandId}
             enableAiSuggestions={enableAiSuggestions}

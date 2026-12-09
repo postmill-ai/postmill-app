@@ -39,6 +39,7 @@ model Organization {
   sets                Sets[]
   signatures          Signatures[]
   subscription        Subscription?
+  cancellationFeedback SubscriptionCancellationFeedback[]
   tags                Tags[]
   usedCodes           UsedCodes[]
   users               UserOrganization[]
@@ -80,6 +81,7 @@ model Organization {
   designVersions       DesignVersion[]
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
+  calendarShares       CalendarShare[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -152,6 +154,7 @@ model User {
   aiMediaJobs           AIMediaJob[]
   apiKeys               ApiKey[]
   profile               UserProfile?
+  cancellationFeedback  SubscriptionCancellationFeedback[]
   sessions              Session[]
   designs               Design[]
   designBatches         DesignBatch[]
@@ -254,6 +257,9 @@ model Subscription {
   subscriptionTier  SubscriptionTier
   identifier        String?
   cancelAt          DateTime?
+  trialEndsAt       DateTime?
+  currentPeriodEnd  DateTime?
+  scheduleCheckedAt DateTime?
   period            String          @default("MONTHLY")
   totalChannels     Int
   isLifetime        Boolean          @default(false)
@@ -268,6 +274,7 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
@@ -276,6 +283,25 @@ model Subscription {
 
   @@index([organizationId])
   @@index([deletedAt])
+  @@index([trialEndsAt])
+  @@index([currentPeriodEnd])
+  @@index([scheduleCheckedAt])
+  @@index([expiryCheckedAt])
+}
+
+model SubscriptionCancellationFeedback {
+  id             String           @id @default(uuid())
+  organizationId String
+  userId         String
+  plan           SubscriptionTier
+  reason         String
+  feedback       String?
+  createdAt      DateTime         @default(now())
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([userId])
 }
 
 // Webhook idempotency ledger for every payment provider. Mapped onto the
@@ -493,9 +519,9 @@ model Comments {
 model Post {
   id                         String                    @id @default(cuid())
   state                      State                     @default(QUEUE)
-  publishDate                DateTime
+  publishDate                DateTime?
   organizationId             String
-  integrationId              String
+  integrationId              String?
   content                    String
   delay                      Int                       @default(0)
   group                      String
@@ -514,7 +540,7 @@ model Post {
   deletedAt                  DateTime?
   comments                   Comments[]
   errors                     Errors[]
-  integration                Integration               @relation(fields: [integrationId], references: [id])
+  integration                Integration?              @relation(fields: [integrationId], references: [id], onDelete: Restrict)
   organization               Organization              @relation("organization", fields: [organizationId], references: [id], onDelete: Cascade)
   parentPost                 Post?                     @relation("parentPostId", fields: [parentPostId], references: [id])
   childrenPost               Post[]                    @relation("parentPostId")
@@ -528,6 +554,11 @@ model Post {
   approvalStatus             String?                   // campaign draft approval: pending|approved|rejected
   approvedById               String?
   approvedAt                 DateTime?
+  clientApprovedBy           String?
+  clientApprovedAt           DateTime?
+  clientChangesRequestedBy   String?
+  clientChangesRequestedAt   DateTime?
+  clientChangeNote           String?
   // User who created the post (composer/campaign paths). Null for system,
   // agent (MCP), API-key, and autopost creations — those surface creationMethod.
   createdById                String?
@@ -1616,6 +1647,7 @@ model AIBrandProfile {
 
   organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts             Post[]
+  calendarShares    CalendarShare[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
   inboxSavedReplies InboxSavedReply[]
@@ -1732,6 +1764,12 @@ model AIContentIndex {
   @@index([organizationId, sourceType, sourceId])
   @@index([organizationId, brandProfileId])
   @@index([contentHash])
+}
+
+enum CalendarShareScope {
+  CAMPAIGN
+  BRAND
+  ALL
 }
 
 enum State {
@@ -1867,12 +1905,40 @@ model Campaign {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts          Post[]
   designs        Design[]
+  calendarShares CalendarShare[]
   items          CampaignItem[]
   notes          CampaignNote[]
 
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])
+}
+
+// One revocable client calendar link per campaign, brand, or whole organization.
+// scopeKey is derived by the service and is never included in public responses.
+model CalendarShare {
+  id              String             @id @default(uuid())
+  organizationId  String
+  scope           CalendarShareScope
+  scopeKey        String
+  campaignId      String?
+  brandId         String?
+  token           String             @unique
+  enabled         Boolean            @default(true)
+  approvalsEnabled Boolean           @default(false)
+  expiresAt       DateTime
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaign        Campaign?          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  brand           AIBrandProfile?    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, scopeKey])
+  @@index([organizationId])
+  @@index([expiresAt])
+  @@index([campaignId])
+  @@index([brandId])
 }
 
 // Jira-style internal "Discussion" thread on a campaign: org members post rich-HTML
