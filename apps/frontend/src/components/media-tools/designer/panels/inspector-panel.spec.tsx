@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InspectorPanel } from './inspector-panel';
 import { createDesignerStore, type DesignerElement } from '../designer.store';
@@ -160,8 +160,7 @@ describe('InspectorPanel task tabs', () => {
     first.unmount();
 
     render(<InspectorPanel store={store} />);
-    await flushHydration();
-    expect(tabIsActive('AI Tools')).toBe(true);
+    await waitFor(() => expect(tabIsActive('AI Tools')).toBe(true));
   });
 
   it('shows Layout | Text | Effects for text', async () => {
