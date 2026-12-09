@@ -424,6 +424,13 @@ export const MultiFileComponent: FC<{
     []
   );
 
+  const updateViewerMedia = useCallback(
+    (update: (items: ComposerMedia[]) => ComposerMedia[]) => {
+      updateMedia(update(currentValue.current || []));
+    },
+    [updateMedia]
+  );
+
   const moveMedia = useCallback(
     (from: number, to: number) => {
       updateMedia(moveComposerMedia(currentValue.current || [], from, to));
@@ -547,7 +554,7 @@ export const MultiFileComponent: FC<{
           <ComposerMediaViewer
             items={items}
             initialIndex={index}
-            onChange={updateMedia}
+            onChange={updateViewerMedia}
             onRemove={(id) => {
               close();
               removeMedia(id);
@@ -558,7 +565,7 @@ export const MultiFileComponent: FC<{
         ),
       });
     },
-    [modals, openDesigner, removeMedia, t, updateMedia]
+    [modals, openDesigner, removeMedia, t, updateViewerMedia]
   );
 
   const clearPending = useCallback(

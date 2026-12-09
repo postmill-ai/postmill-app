@@ -366,6 +366,42 @@ describe('MultiFileComponent carousel media', () => {
     expect(mocks.latestValue).toHaveLength(9);
   });
 
+  it('preserves an import that completes while the viewer is open when replacing media', async () => {
+    let resolveImport!: (response: unknown) => void;
+    mocks.fetch.mockImplementation(() => new Promise((resolve) => { resolveImport = resolve; }));
+    renderComponent(true, [{ id: 'photo-1', path: '/uploads/photo-1.png' }]);
+    const insertOptions = mocks.pickerOptions.findLast((option) => option.multiple);
+    let confirmation!: Promise<void>;
+    act(() => {
+      confirmation = insertOptions.onConfirm([{
+        source: 'stock',
+        url: 'https://stock.example/photo.png',
+        name: 'Stock photo',
+        type: 'photo',
+        stockSource: 'unsplash',
+      }]);
+    });
+    expect(await screen.findByTitle('Importing…')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
+    expect(await screen.findByText('Photo 1 of 1')).toBeTruthy();
+    await act(async () => {
+      resolveImport({ ok: true, json: async () => ({ id: 'imported', path: '/uploads/imported.png' }) });
+      await confirmation;
+    });
+    await waitFor(() => expect(mocks.latestValue.at(-1).id).toBe('imported'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    const replaceOptions = mocks.pickerOptions.findLast((option) => option.title === 'Replace media');
+    act(() => replaceOptions.onSelect({
+      source: 'file',
+      fileId: 'replacement',
+      url: '/uploads/replacement.png',
+    }));
+
+    expect(mocks.latestValue.map((item) => item.id)).toEqual(['replacement', 'imported']);
+  });
+
   it('confirms Designer navigation and requests the crop tool', async () => {
     renderComponent();
     fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
