@@ -14,3 +14,26 @@ export async function openComposer(page: Page) {
   await page.waitForURL('**/posts/post**', { timeout: 15000 });
   await page.waitForLoadState('networkidle').catch(() => {});
 }
+
+export async function selectFirstChannel(page: Page, platform = 'X') {
+  await page.getByRole('button', { name: 'Add channels', exact: true }).click();
+  const listbox = page.getByRole('listbox', { name: 'Channels' });
+  await expect(listbox).toBeVisible();
+  const firstOption = listbox
+    .getByRole('option')
+    .filter({ hasText: new RegExp(`^${platform}`) })
+    .first();
+  await firstOption.click();
+  await expect(firstOption).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+  await expect(listbox).toHaveCount(0);
+}
+
+export async function openSaveAsMenu(page: Page) {
+  const saveAs = page.getByRole('button', { name: /^save as$/i }).first();
+  await expect(saveAs).toBeVisible();
+  await saveAs.hover();
+  await expect(
+    page.getByRole('button', { name: /save as draft/i }).first(),
+  ).toBeVisible();
+}
