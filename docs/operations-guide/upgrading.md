@@ -171,9 +171,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   For rows where `deletedAt` is empty, give each draft a date and a channel in the app. Deleting it
   in the app does not help: deletion is a soft delete that only sets `deletedAt`, and the row stays.
   Rows that are already soft-deleted can't be edited in the app, so remove them with an explicit
-  hard delete. Take a backup first. The tags, internal comments, and error records that block the
-  delete are removed with them; other dependent rows cascade, and posts threaded under them lose
-  their parent link.
+  hard delete. Take a backup first. Their tag assignments (`TagsPosts` links; the tags themselves
+  are kept), internal comments, and error records block the delete, so they are removed with them.
+  Other dependent rows cascade, and posts threaded under them lose their parent link.
   ```sql
   BEGIN;
   CREATE TEMP TABLE rollback_posts ON COMMIT DROP AS
