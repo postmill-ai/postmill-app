@@ -327,13 +327,14 @@ describe('ManageModal', () => {
       return res(true, 200, {});
     });
     h.state = {
-      hide: false,
-      setHide: vi.fn(),
       date: dayjs(),
       setDate: vi.fn(),
       current: 'global',
       setCurrent: vi.fn(),
+      providerValidation: {},
       settingsRevision: 0,
+      hide: false,
+      setHide: vi.fn(),
       repeater: undefined,
       setRepeater: vi.fn(),
       tags: [],
@@ -370,6 +371,141 @@ describe('ManageModal', () => {
     (h.fetchImpl as any).mock.calls.filter((c: any[]) => c[0] === '/posts')
       .length;
 
+  const validationCases = [
+    {
+      kind: 'empty content',
+      result: {
+        valid: true,
+        errors: true,
+        emptyContent: true,
+        tooLong: false,
+      },
+      expected:
+        'Your post should have at least one character or one image.',
+    },
+    {
+      kind: 'invalid settings',
+      result: {
+        valid: false,
+        settingsError: 'Title is required',
+        errors: true,
+        emptyContent: false,
+        tooLong: false,
+      },
+      expected: 'Title is required',
+    },
+    {
+      kind: 'provider error',
+      result: {
+        valid: true,
+        errors: 'Should have at least one media',
+        emptyContent: false,
+        tooLong: false,
+      },
+      expected: 'Should have at least one media',
+    },
+    {
+      kind: 'too long',
+      result: {
+        valid: true,
+        errors: true,
+        emptyContent: false,
+        tooLong: true,
+      },
+      expected: 'post is too long, please fix it',
+    },
+  ];
+  const instagramAccounts = [
+    { identifier: 'instagram', accountName: 'Business account' },
+    {
+      identifier: 'instagram-standalone',
+      accountName: 'Standalone account',
+    },
+  ];
+
+  it.each(
+    instagramAccounts.flatMap((account) =>
+      validationCases.map((validation) => ({ ...account, ...validation })),
+    ),
+  )(
+    'uses the shared Instagram label for $identifier $kind validation',
+    async ({ identifier, accountName, kind, result, expected }) => {
+      h.state.selectedIntegrations = [
+        {
+          integration: {
+            id: 'int1',
+            identifier,
+            providerName: 'Instagram',
+            name: accountName,
+          },
+          settings: {},
+          ref: { current: {} },
+        },
+      ];
+      h.fetchImpl = vi.fn(async (url: string) => {
+        if (url === '/posts/valid') {
+          return res(true, 200, [
+            {
+              id: 'int1',
+              identifier,
+              name: accountName,
+              ...result,
+            },
+          ]);
+        }
+        return res(true, 200, {});
+      });
+
+      renderModal();
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      const platformMessage =
+        kind === 'too long'
+          ? `Instagram (${accountName}) ${expected}`
+          : `Instagram (${accountName}): ${expected}`;
+      await waitFor(() =>
+        expect(h.toasterShow).toHaveBeenCalledWith(platformMessage, 'warning'),
+      );
+      expect(platformMessage).not.toContain(identifier);
+    },
+  );
+
+  it('preserves the legacy validation fallback for an unmatched channel', async () => {
+    h.state.selectedIntegrations = [
+      { integration: { id: 'int1' }, settings: {}, ref: { current: {} } },
+    ];
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            id: 'int1',
+            identifier: 'instagram-standalone',
+            name: 'Unmatched account',
+            valid: true,
+            errors: true,
+            emptyContent: true,
+            tooLong: false,
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'Instagram (Unmatched account): Your post should have at least one character or one image.',
+        'warning',
+      ),
+    );
+  });
+
   it('shows a literal apostrophe in an account name on the too-long toast', async () => {
     h.fetchImpl = vi.fn(async (url: string) => {
       if (url === '/posts/valid') {
@@ -391,7 +527,7 @@ describe('ManageModal', () => {
 
     await waitFor(() =>
       expect(h.toasterShow).toHaveBeenCalledWith(
-        "Rick's page (X) post is too long, please fix it",
+        "X (Rick's page) post is too long, please fix it",
         'warning'
       )
     );
@@ -1352,6 +1488,68 @@ describe('ManageModal', () => {
     expect(props.instructions).not.toContain('addPostFor');
   });
 
+  it('keeps the settings outlet in the editor scroll area without the legacy blue panel', () => {
+    const { container } = renderModal();
+    const content = container.querySelector('#social-content');
+    const settings = container.querySelector('#social-settings');
+
+    expect(content?.contains(settings)).toBe(true);
+    expect(container.querySelector('#wrapper-settings')).toBeNull();
+    expect(container.querySelector('#social-settings style')).toBeNull();
+  });
+
+  it('lists invalid platforms in All mode and selects the channel on demand', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': { valid: false, errors: ['Title is required'] },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 1 detail/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
+    expect(screen.queryByText('Design account Settings')).toBeNull();
+  });
+
+  it('uses the plural issue label when a platform needs multiple details', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': {
+        valid: false,
+        errors: ['Title is required', 'Description is required'],
+      },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 2 details/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
+  });
+
   it('restores the composer scroll position when the channel picker closes', () => {
     renderModal();
     const content = document.querySelector<HTMLDivElement>('#social-content')!;
@@ -1404,4 +1602,5 @@ describe('ManageModal', () => {
     expect(disclosure.getAttribute('aria-expanded')).toBe('true');
     expect(settingsPanel.className).not.toContain('hidden');
   });
+
 });

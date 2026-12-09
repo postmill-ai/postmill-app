@@ -895,6 +895,7 @@ model FileFolder {
   parent            FileFolder?   @relation("FolderTree", fields: [parentId], references: [id])
   children          FileFolder[]  @relation("FolderTree")
   files             File[]
+  designs           Design[]
   storageProvider   StorageProviderConfig? @relation(fields: [storageProviderId], references: [id])
   organization      Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -2066,6 +2067,8 @@ model Design {
   createdById     String
   campaignId      String?
   batchId         String?
+  folderId        String?
+  isUserNamed     Boolean       @default(false)
   deletedAt       DateTime?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
@@ -2075,6 +2078,7 @@ model Design {
   campaign        Campaign?     @relation(fields: [campaignId], references: [id])
   previewFile     File?         @relation(fields: [previewFileId], references: [id])
   batch           DesignBatch?  @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  folder          FileFolder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
   versions        DesignVersion[]
   recentOpens     DesignerRecentOpen[]
   share           DesignShare?
@@ -2084,6 +2088,7 @@ model Design {
   @@index([createdById])
   @@index([campaignId])
   @@index([batchId])
+  @@index([folderId])
   @@index([deletedAt])
 }
 

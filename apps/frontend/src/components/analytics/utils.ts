@@ -120,6 +120,13 @@ export interface MetricDrillPost {
   postId: string;
   content: string;
   integrationId: string;
+  integration?: {
+    id: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture?: string;
+  };
   publishedAt: string;
   value: number;
 }

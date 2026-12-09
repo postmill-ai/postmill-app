@@ -138,17 +138,18 @@ export class RetentionRepository {
   }
 
   /**
-   * Soft-delete saved BLANK canvases: never-customized 'Untitled Design' rows
-   * (the autosave gate can still write one when a save races the gate) whose
-   * doc is content-free (isBlankDoc) and that have been untouched for the
-   * window. Their preview files are soft-deleted too — the design row is the
-   * only referrer, same orphan-cleanup rule as the save path's
-   * _cleanupReplacedFile. Soft (not hard) delete keeps the sweep recoverable;
-   * the existing soft-delete purges reclaim the rows later.
+   * Soft-delete saved BLANK canvases (the autosave gate can still write one
+   * when a save races the gate) whose doc is content-free (isBlankDoc), whose
+   * name is still the generated or legacy default (`isUserNamed: false`, or the
+   * legacy `Untitled Design` literal from rows created before the flag), and
+   * that have been untouched for the window. Their preview files are soft-deleted
+   * too — the design row is the only referrer, same orphan-cleanup rule as the
+   * save path's _cleanupReplacedFile. Soft (not hard) delete keeps the sweep
+   * recoverable; the existing soft-delete purges reclaim the rows later.
    *
-   * Candidate rows that survive a batch are non-blank, so the scan pages with
-   * `skip` over the already-examined non-blank rows (blank ones drop out of
-   * the result set as they are soft-deleted).
+   * Candidate rows that survive a batch are non-blank or user-named, so the
+   * scan pages with `skip` over the already-examined rows (blank ones drop out
+   * of the result set as they are soft-deleted).
    */
   async purgeBlankDesigns(cutoff: Date): Promise<number> {
     let total = 0;
@@ -157,8 +158,8 @@ export class RetentionRepository {
       const rows = await this._prisma.design.findMany({
         where: {
           deletedAt: null,
-          name: 'Untitled Design',
           updatedAt: { lt: cutoff },
+          OR: [{ isUserNamed: false }, { name: 'Untitled Design' }],
         },
         select: { id: true, doc: true, previewFileId: true },
         orderBy: { updatedAt: 'asc' },

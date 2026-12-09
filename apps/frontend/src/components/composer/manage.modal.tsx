@@ -40,9 +40,9 @@ import {
   DEFAULT_POST_COLOR,
 } from '@postmill-ai/frontend/components/ui/color-picker';
 import {
+  TrashIcon,
   SettingsIcon,
   ChevronDownIcon,
-  TrashIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { useHasScroll } from '@postmill-ai/frontend/components/ui/is.scroll.hook';
 import { useShortlinkPreference } from '@postmill-ai/frontend/components/settings/shortlink-preference.component';
@@ -51,10 +51,12 @@ import { ShortlinkPicker } from '@postmill-ai/frontend/components/composer/short
 import { usePreflight, PreflightFinding } from '@postmill-ai/frontend/components/composer/content-qa/usePreflight';
 import { PreflightPanel } from '@postmill-ai/frontend/components/composer/content-qa/preflight.panel';
 import { useDebouncedCallback } from 'use-debounce';
+import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import dayjs from 'dayjs';
 import { Button } from '@postmill-ai/react/form/button';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useRouter } from 'next/navigation';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { ComposerLibraryModal } from '@postmill-ai/frontend/components/composer/composer-library.modal';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
@@ -94,11 +96,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
-  const [showSettings, setShowSettings] = useState(false);
   const [channelPickerOpen, setChannelPickerOpen] = useState(false);
   const socialContentRef = useRef<HTMLDivElement>(null);
   const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [preflightExpanded, setPreflightExpanded] = useState(true);
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
   const [submitMode, setSubmitMode] = useState<'now' | 'schedule'>('schedule');
@@ -157,7 +159,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     tags,
     setTags,
     integrations,
-    setSelectedIntegrations,
     locked,
     current,
     setCurrent,
@@ -168,6 +169,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     campaignId,
     global,
     internal,
+    providerValidation,
     setGlobalValueMedia,
     setInternalValueMedia,
   } = useLaunchStore(
@@ -176,15 +178,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setHide: state.setHide,
       date: state.date,
       setDate: state.setDate,
-      current: state.current,
       repeater: state.repeater,
       setRepeater: state.setRepeater,
       tags: state.tags,
       setTags: state.setTags,
       selectedIntegrations: state.selectedIntegrations,
       integrations: state.integrations,
-      setSelectedIntegrations: state.setSelectedIntegrations,
       locked: state.locked,
+      current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
       activateExitButton: state.activateExitButton,
@@ -192,6 +193,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       campaignId: state.campaignId,
       global: state.global,
       internal: state.internal,
+      providerValidation: state.providerValidation,
       setGlobalValueMedia: state.setGlobalValueMedia,
       setInternalValueMedia: state.setInternalValueMedia,
     }))
@@ -360,6 +362,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     if (dummy || addEditSets || shortlinkUserToggled.current) return;
     setShortLinkEnabled(shortlinkPreferenceData?.shortlink === 'YES');
   }, [shortlinkPreferenceData, dummy, addEditSets]);
+
+  const invalidIntegrations = selectedIntegrations.filter(
+    ({ integration }) => providerValidation[integration.id]?.valid === false
+  );
+
+  // Selecting a channel reveals its details; the disclosure stays available so
+  // the section can be collapsed without changing tabs.
+  const previousCurrent = useRef(current);
+  useEffect(() => {
+    if (previousCurrent.current === current) return;
+    previousCurrent.current = current;
+    if (current !== 'global') {
+      setShowSettings(true);
+    }
+  }, [current]);
 
   const currentIntegrationText = useMemo(() => {
     if (current === 'global') {
@@ -820,9 +837,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
-      const providerNameById = (id: string) =>
-        integrationById(id)?.integration.providerName ||
-        t('unavailable_platform', 'Unavailable platform');
+      const platformForValidation = (item: any) => {
+        const integration = integrationById(item.id)?.integration;
+        return getChannelPlatformName(integration?.identifier ? integration : item);
+      };
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -848,7 +866,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
         for (const item of notEnoughChars) {
           toaster.show(
-            `${providerNameById(item.id)} (${item.name}):` +
+            `${platformForValidation(item)} (${item.name}):` +
               ' ' +
               t(
                 'post_needs_content_or_image',
@@ -865,7 +883,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           for (const item of checkAllValid) {
             if (item.valid === false) {
               toaster.show(
-                `${providerNameById(item.id)} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.settingsError ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`,
@@ -873,20 +891,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'fix');
               setLoading(false);
-              setShowSettings(true);
               return;
             }
 
             if (item.errors !== true) {
               toaster.show(
-                `${providerNameById(item.id)} (${item.name}): ${
+                `${platformForValidation(item)} (${item.name}): ${
                   item.errors
                 }`,
                 'warning'
               );
               focus(item.id, 'preview');
               setLoading(false);
-              setShowSettings(false);
               return;
             }
 
@@ -895,7 +911,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 t(
                   'post_name_identifier_too_long',
                   '{{name}} ({{identifier}}) post is too long, please fix it',
-                  { name: item.name, identifier: providerNameById(item.id) }
+                  {
+                    name: platformForValidation(item),
+                    identifier: item.name,
+                  }
                 ),
                 'warning'
               );
@@ -1065,9 +1084,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             </div>
             <div className="flex-1 flex flex-col gap-[16px] min-h-0">
-              <div
-                className={clsx('flex-1 relative', showSettings && 'hidden')}
-              >
+              <div className="flex-1 relative">
                 <div
                   id="social-content"
                   ref={socialContentRef}
@@ -1179,8 +1196,54 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       data-tour="create-post-editor"
                       className="flex-1 flex min-h-[220px] lg:min-h-0"
                     >
-                      {!hide && <EditorWrapper totalPosts={1} value="" />}
+                      <EditorWrapper totalPosts={1} value="" />
                     </div>
+                    {current === 'global' && invalidIntegrations.length > 0 && (
+                      <section
+                        aria-label={t(
+                          'channels_needing_details',
+                          'Channels needing details'
+                        )}
+                        className="flex flex-col gap-[8px] rounded-[12px] border border-newTableBorder bg-newSettings p-[12px]"
+                      >
+                        <h2 className="text-[14px] font-[600] text-textColor">
+                          {t(
+                            'channels_needing_details',
+                            'Channels needing details'
+                          )}
+                        </h2>
+                        {invalidIntegrations.map(({ integration }) => {
+                          const count =
+                            providerValidation[integration.id]?.errors.length || 1;
+                          const platform = getChannelPlatformName(integration);
+                          return (
+                            <Button
+                              key={integration.id}
+                              secondary
+                              className="w-full justify-start px-[12px]"
+                              innerClassName="justify-start gap-[10px]"
+                              onClick={() => setCurrent(integration.id)}
+                            >
+                              <span aria-hidden="true" className="flex shrink-0">
+                                <PlatformIcon
+                                  identifier={integration.identifier}
+                                  name={platform}
+                                  size={20}
+                                  rounded
+                                />
+                              </span>
+                              <span>
+                                {t(
+                                  'platform_needs_details',
+                                  '{{platform}} needs {{count}} details',
+                                  { platform, count }
+                                )}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                      </section>
+                    )}
                     {preflightData && (
                       <PreflightPanel
                         data={preflightData}
@@ -1190,60 +1253,46 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       />
                     )}
                     <div
-                      id="social-empty"
                       className={clsx(
-                        'pb-[16px]'
-                        // current !== 'global' && 'hidden'
+                        'flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings',
+                        current === 'global' && 'hidden'
                       )}
-                    />
-                  </div>
-                </div>
-              </div>
-              <div
-                id="wrapper-settings"
-                className={clsx(
-                  'pb-[20px] px-[20px] select-none',
-                  showSettings && 'flex-1 flex pt-[20px]',
-                  current === 'global' && 'hidden'
-                )}
-              >
-                <div className="flex-1 flex flex-col rounded-[12px] gap-[12px] overflow-hidden bg-newSettings">
-                  <button
-                    type="button"
-                    aria-expanded={showSettings}
-                    aria-controls="social-settings"
-                    onClick={() => setShowSettings(!showSettings)}
-                    className={clsx(
-                      'bg-newSettings text-textColor border border-newTableBorder rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px] text-start',
-                      showSettings ? 'rounded-b-none!' : ''
-                    )}
-                  >
-                    <div className="flex-1 text-[14px] font-[600]">
-                      {currentIntegrationText}
-                    </div>
-                    <div>
-                      <ChevronDownIcon
-                        rotated={showSettings}
-                        className="text-newTableText"
-                      />
-                    </div>
-                  </button>
-                  <div
-                    className={clsx(
-                      !showSettings ? 'hidden' : 'flex-1',
-                      'text-[14px] text-textColor font-[500] relative'
-                    )}
-                  >
-                    <div className="absolute left-0 top-0 w-full h-full flex flex-col overflow-x-hidden overflow-y-auto scrollbar scrollbar-thumb-newBgColorInner scrollbar-track-newColColor">
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={showSettings}
+                        aria-controls="social-settings"
+                        onClick={() => setShowSettings(!showSettings)}
+                        className={clsx(
+                          'bg-newSettings text-textColor border border-newTableBorder rounded-[12px] flex items-center gap-[8px] cursor-pointer p-[12px] text-start',
+                          showSettings ? 'rounded-b-none!' : ''
+                        )}
+                      >
+                        <div className="flex-1 text-[14px] font-[600]">
+                          {currentIntegrationText}
+                        </div>
+                        <div>
+                          <ChevronDownIcon
+                            rotated={showSettings}
+                            className="text-newTableText"
+                          />
+                        </div>
+                      </button>
                       <div
-                        id="social-settings"
-                        className="flex flex-col gap-[20px] bg-newBgColor"
-                      />
+                        className={clsx(
+                          !showSettings ? 'hidden' : 'flex-1',
+                          'text-[14px] text-textColor font-[500] relative'
+                        )}
+                      >
+                        <div className="flex flex-col gap-[12px] text-[14px] text-textColor">
+                          <div
+                            id="social-settings"
+                            className="flex flex-col gap-[12px] text-[14px] text-textColor"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <style>
-                    {`#social-settings [data-id="${current}"] {display: block !important;}`}
-                  </style>
                 </div>
               </div>
             </div>

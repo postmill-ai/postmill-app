@@ -101,7 +101,7 @@ export class FileRepository {
 
   constructor(
     private _file: PrismaRepository<'file'>,
-    private _fileFolder: PrismaRepository<'fileFolder'>
+    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>
   ) {}
 
   /**
@@ -606,7 +606,7 @@ export class FileRepository {
       where: { id, organizationId: org },
       include: {
         _count: {
-          select: { files: true, children: true },
+          select: { files: true, designs: true, children: true },
         },
       },
     });
@@ -643,25 +643,28 @@ export class FileRepository {
     }
 
     // The folderId/parentId FKs are ON DELETE SET NULL: deleting the row
-    // unfiles its files and re-parents child folders to root. The emptiness
+    // unfiles its files/designs and re-parents child folders to root. The emptiness
     // decision lives in the service (see deleteFolder there).
     return this._fileFolder.model.fileFolder.delete({
       where: { id, organizationId: org },
     });
   }
 
-  // Counts for the service's not-empty guard. Soft-deleted files are excluded:
-  // a folder holding only trashed files counts as empty.
+  // Counts for the service's not-empty guard. Soft-deleted files/designs are excluded:
+  // a folder holding only trashed contents counts as empty.
   async countFolderActiveContents(org: string, id: string) {
-    const [files, children] = await Promise.all([
+    const [files, designs, children] = await Promise.all([
       this._file.model.file.count({
         where: { folderId: id, organizationId: org, deletedAt: null, AND: libraryVisibilityClauses() },
+      }),
+      this._fileFolder.model.design.count({
+        where: { folderId: id, organizationId: org, deletedAt: null },
       }),
       this._fileFolder.model.fileFolder.count({
         where: { parentId: id, organizationId: org },
       }),
     ]);
-    return { files, children };
+    return { files, designs, children };
   }
 
   async getFolderTree(org: string) {
@@ -669,7 +672,7 @@ export class FileRepository {
       where: { organizationId: org },
       include: {
         _count: {
-          select: { files: true, children: true },
+          select: { files: true, designs: true, children: true },
         },
         storageProvider: {
           select: { id: true, type: true, name: true },

@@ -68,7 +68,6 @@ describe('SelectCurrent', () => {
       current: 'global',
       internal: [],
       locked: false,
-      hide: false,
     });
   });
 
@@ -127,7 +126,6 @@ describe('SelectCurrent', () => {
       screen.getByRole('tab', { name: 'Instagram · Postmill AI' }),
     );
     expect(useLaunchStore.getState().current).toBe('instagram-1');
-    expect(useLaunchStore.getState().hide).toBe(true);
   });
 
   it('shows the exact removal copy and keeps the channel on cancel', async () => {
@@ -183,5 +181,71 @@ describe('SelectCurrent', () => {
     );
     expect(useLaunchStore.getState().integrations).toHaveLength(1);
     expect(useLaunchStore.getState().current).toBe('global');
+  });
+
+  it('shows validation and customization indicators independently', () => {
+    const invalidIntegration = {
+      ...integration,
+      id: 'dribbble-1',
+      identifier: 'dribbble',
+      providerName: 'Dribbble',
+      name: 'Design account',
+    };
+    const secondInvalidIntegration = {
+      ...invalidIntegration,
+      id: 'dribbble-2',
+      name: 'Second design account',
+    };
+    useLaunchStore.setState({
+      integrations: [invalidIntegration, secondInvalidIntegration],
+      selectedIntegrations: [
+        { integration: invalidIntegration, settings: {} },
+        { integration: secondInvalidIntegration, settings: {} },
+      ],
+      internal: [
+        { integration: invalidIntegration, integrationValue: [] },
+      ],
+      providerValidation: {
+        'dribbble-1': { valid: false, errors: ['Title is required'] },
+        'dribbble-2': { valid: false, errors: ['Title is required'] },
+      },
+    });
+    const { container } = render(
+      <SelectCurrent onEditChannels={vi.fn()} />,
+    );
+
+    const tab = screen.getByRole('tab', {
+      name: 'Dribbble · Design account · Title is required',
+    });
+    expect(tab.getAttribute('data-tooltip-content')).toBe(
+      'Dribbble · Design account · Title is required',
+    );
+    expect(
+      screen.getByRole('tab', {
+        name: 'Dribbble · Second design account · Title is required',
+      }),
+    ).toBeDefined();
+    expect(
+      container.querySelector('[data-validation-indicator="dribbble-1"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelectorAll(
+        '[data-tooltip-content="No longer in global mode"]',
+      ),
+    ).toHaveLength(1);
+
+    fireEvent.click(tab);
+    expect(useLaunchStore.getState().current).toBe('dribbble-1');
+  });
+
+  it('keeps the locked presentation', () => {
+    useLaunchStore.setState({ locked: true });
+    const { container } = render(
+      <SelectCurrent onEditChannels={vi.fn()} />,
+    );
+    expect(container.firstChild).toHaveProperty(
+      'className',
+      expect.stringContaining('pointer-events-none'),
+    );
   });
 });
