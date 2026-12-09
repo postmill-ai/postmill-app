@@ -30,6 +30,7 @@ import {
 } from './video-element-registry';
 import { captionWordStates } from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
 import { applyTextReveal } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
+import { textForOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import {
   pointsForShape,
   flattenPoints,
@@ -1104,11 +1105,14 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
         }
 
         if (trackType === 'text') {
-          const text = applyTextReveal(
-            clip.text || '',
-            clip.textReveal,
-            Math.max(0, playheadMs - clip.startMs),
-            clip.endMs - clip.startMs
+          const text = textForOrientation(
+            applyTextReveal(
+              clip.text || '',
+              clip.textReveal,
+              Math.max(0, playheadMs - clip.startMs),
+              clip.endMs - clip.startMs
+            ),
+            clip.textOrientation
           );
           const fontStyle = `${clip.fontStyle === 'italic' ? 'italic ' : ''}${clip.fontWeight ?? 400}`;
           const hasGradient = !!clip.fillGradient?.stops?.length;

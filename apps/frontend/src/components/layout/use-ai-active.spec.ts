@@ -13,7 +13,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 
-import { useAiActive } from './use-ai-active';
+import { useAiActive, useAiUtilityActive } from './use-ai-active';
 
 describe('useAiActive', () => {
   beforeEach(() => {
@@ -46,6 +46,18 @@ describe('useAiActive', () => {
     // ("No default agent provided") and crash the client sync.
     mockData = { active: { identifier: 'google' }, agentReady: false };
     const { result } = renderHook(() => useAiActive());
+    expect(result.current).toBe(false);
+  });
+
+  it('allows utility generation with an active provider even when agent scope is unavailable', () => {
+    mockData = { active: { identifier: 'openai' }, agentReady: false };
+    const { result } = renderHook(() => useAiUtilityActive());
+    expect(result.current).toBe(true);
+  });
+
+  it('disables utility generation when no provider is active', () => {
+    mockData = { active: null, agentReady: false };
+    const { result } = renderHook(() => useAiUtilityActive());
     expect(result.current).toBe(false);
   });
 });
