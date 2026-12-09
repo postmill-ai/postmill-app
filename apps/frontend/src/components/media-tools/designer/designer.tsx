@@ -1280,6 +1280,7 @@ const DesignerContent: FC<
         title: TITLES[kind],
         tabs: TABS[kind],
         requireFile: kind === 'vector',
+        usageAction: 'none',
         onMediaDragStart: (item, event) => {
           event.dataTransfer.effectAllowed = 'copyMove';
           writeDesignerMediaDrag(event.dataTransfer, kind, item);
