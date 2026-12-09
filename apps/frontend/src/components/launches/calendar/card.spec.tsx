@@ -2,7 +2,15 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
-import { CalendarContext } from './context';
+
+const calendarState = {
+  pauseStatus: null as any,
+  timezone: undefined as string | undefined,
+  userTimezone: undefined as string | undefined,
+};
+vi.mock('./context', () => ({
+  useCalendar: () => calendarState,
+}));
 
 const dragState = vi.hoisted(() => ({ options: undefined as any }));
 
@@ -130,6 +138,9 @@ function baseProps(overrides?: Partial<CalendarItemProps>): CalendarItemProps {
 describe('CalendarItem card layout (C2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    calendarState.pauseStatus = null;
+    calendarState.timezone = undefined;
+    calendarState.userTimezone = undefined;
   });
 
   describe('post with content and stats', () => {
@@ -186,18 +197,13 @@ describe('CalendarItem card layout (C2)', () => {
 
   it('shows the client time and the exact user time under an override', () => {
     window.localStorage.setItem('isUS', 'US');
+    calendarState.timezone = 'Australia/Sydney';
+    calendarState.userTimezone = 'Asia/Manila';
     render(
-      <CalendarContext.Provider
-        value={{
-          timezone: 'Australia/Sydney',
-          userTimezone: 'Asia/Manila',
-        } as any}
-      >
-        <CalendarItem
-          {...baseProps({ showTime: true })}
-          post={basePost({ publishDate: '2026-12-06T22:00:00.000Z' })}
-        />
-      </CalendarContext.Provider>
+      <CalendarItem
+        {...baseProps({ showTime: true })}
+        post={basePost({ publishDate: '2026-12-06T22:00:00.000Z' })}
+      />
     );
 
     expect(screen.getByText('09:00 AM')).toBeTruthy();
@@ -507,6 +513,39 @@ describe('CalendarItem card layout (C2)', () => {
       const content = screen.getByText('Hello card content');
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
+    });
+  });
+
+  describe('paused state', () => {
+    it('labels a queued card as paused without changing published cards', () => {
+      calendarState.pauseStatus = { paused: true };
+      const { rerender } = render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+      expect(screen.getByText('Paused')).toBeTruthy();
+
+      rerender(
+        <CalendarItem
+          {...baseProps({ state: 'PUBLISHED' })}
+          post={basePost({ state: 'PUBLISHED' })}
+        />
+      );
+      expect(screen.queryByText('Paused')).toBeNull();
+    });
+
+    it('keeps a missed queued card labelled after the organization resumes', () => {
+      calendarState.pauseStatus = { paused: false };
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE', pausedAt: new Date() })}
+        />
+      );
+
+      expect(screen.getByText('Paused')).toBeTruthy();
     });
   });
 

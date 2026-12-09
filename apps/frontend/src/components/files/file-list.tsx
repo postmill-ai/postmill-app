@@ -14,6 +14,7 @@ import { useLongPress } from '@postmill-ai/frontend/components/ui/use-long-press
 import { FileThumbnail } from './file-preview';
 import { getDesignLabel, getFilePresentation } from './file-presentation';
 import { VideoDurationBadge } from './video-duration-badge';
+import { MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 /** Shape `useContextMenu().openAt` accepts. */
 type MenuEvent = {
@@ -307,7 +308,11 @@ export const FileList: FC<{
       sortDir={sortOrder as 'asc' | 'desc'}
       onSort={(key) => onSort(key)}
       onRowClick={(file: FileItem) => onToggleSelect(file)}
-      emptyState={{ title: t('no_files_found', 'No files found') }}
+      emptyState={{
+        icon: <MediaIcon />,
+        title: t('no_files_found', 'No files found'),
+        description: t('files_empty_description', 'Upload and reuse images, videos, audio and documents in your posts and designs.'),
+      }}
     />
   );
 };

@@ -25,6 +25,10 @@ import { getTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/s
 import { Brand, useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { expandPosts } from '@postmill-ai/helpers/utils/posts.list.minify';
+import {
+  usePostPause,
+  PostPauseStatus,
+} from '@postmill-ai/frontend/components/launches/use-post-pause';
 extend(isoWeek);
 extend(weekOfYear);
 
@@ -71,6 +75,10 @@ export const CalendarContext = createContext({
   timezone: getTimezone(),
   timezoneSaving: false,
   setTimezone: async (timezone: string | null) => false,
+  pauseStatus: null as PostPauseStatus | null,
+  reloadPauseStatus: () => {
+    /** empty **/
+  },
   sets: [] as { name: string; id: string; content: string[] }[],
   signature: undefined as any,
   comments: [] as Array<{
@@ -177,6 +185,9 @@ export const CalendarContext = createContext({
   },
   // Number of non-default filters currently applied (for the filter-button badge).
   appliedFilterCount: 0,
+  clearAllFilters: () => {
+    /** empty **/
+  },
   // Whether the current window is a user-picked custom date range.
   customRange: false,
   applyCustomRange: (startDate: string, endDate: string) => {
@@ -436,6 +447,8 @@ export const CalendarWeekProvider: FC<{
     refreshWhenHidden: false,
     revalidateOnFocus: false,
   });
+
+  const { data: pauseStatus, mutate: mutatePauseStatus } = usePostPause();
 
   const defaultSign = useCallback(async () => {
     return await (await fetch('/signatures/default')).json();
@@ -809,10 +822,30 @@ export const CalendarWeekProvider: FC<{
     metricFilter,
   ]);
 
+  const clearAllFilters = useCallback(() => {
+    setListState('all');
+    setEngagementFilter('all');
+    setChannelFilter([]);
+    setCampaignFilter([]);
+    setTagFilter([]);
+    setMetricFilter(DEFAULT_METRIC_FILTERS);
+    setContentSearch('');
+    setPlatformFilter([]);
+    setCreationMethodFilter([]);
+    setApprovalFilter([]);
+    setMediaTypeFilter('all');
+    setRecurringOnly(false);
+    setUnreadOnly(false);
+  }, []);
+
   const reloadCalendarView = useCallback(() => {
     mutateCalendar();
     mutateUndatedDrafts();
   }, [mutateCalendar, mutateUndatedDrafts]);
+
+  const reloadPauseStatus = useCallback(() => {
+    mutatePauseStatus();
+  }, [mutatePauseStatus]);
 
   const loading = calendarIsLoading;
 
@@ -821,6 +854,8 @@ export const CalendarWeekProvider: FC<{
       value={{
         trendings,
         reloadCalendarView,
+        pauseStatus: pauseStatus || null,
+        reloadPauseStatus,
         ...filters,
         posts: calendarIsLoading ? [] : filteredPosts,
         undatedPosts: undatedIsLoading ? [] : filteredUndatedPosts,
@@ -874,6 +909,7 @@ export const CalendarWeekProvider: FC<{
         unreadOnly,
         setUnreadOnly,
         appliedFilterCount,
+        clearAllFilters,
         customRange,
         applyCustomRange,
       }}

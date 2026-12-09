@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
@@ -12,7 +12,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, ...p }: any) => <button {...p}>{children}</button>,
+  Button: ({ children, secondary, ...p }: any) => (
+    <button data-secondary={secondary ? 'true' : 'false'} {...p}>
+      {children}
+    </button>
+  ),
 }));
 
 // jsdom has no matchMedia; Mantine's use-color-scheme media queries need it.
@@ -33,8 +37,50 @@ Object.defineProperty(window, 'matchMedia', {
 import { DatePicker } from './date.picker';
 
 describe('DatePicker (composer/calendar date editor)', () => {
+  beforeEach(() => {
+    const values: Record<string, string> = { isUS: 'US', timezone: 'UTC' };
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values[key] ?? null,
+      setItem: (key: string, value: string) => {
+        values[key] = value;
+      },
+      removeItem: (key: string) => {
+        delete values[key];
+      },
+      clear: () => {
+        for (const key of Object.keys(values)) delete values[key];
+      },
+    });
+  });
+
   afterEach(() => {
-    window.localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  // Mantine 9 throws "MantineProvider was not found in component tree" when its
+  // components render outside a provider — the app tree has none, so the picker
+  // popover carries its own. Opening the editor must not crash the page.
+  it('opens the Mantine date/time popover without a provider crash', () => {
+    const onChange = vi.fn();
+    const view = render(
+      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={onChange} />
+    );
+
+    const trigger = view.container.querySelector('.cursor-pointer')!;
+    expect(() => fireEvent.click(trigger)).not.toThrow();
+
+    // The popover actually mounted: calendar grid + time input + close button.
+    expect(view.container.querySelector('table')).toBeTruthy();
+    expect(view.container.querySelector('input[type="time"]')).toBeTruthy();
+    expect(view.getByText('Close')).toBeTruthy();
+  });
+
+  it('uses the shared month-first date and US time display by default', () => {
+    const view = render(
+      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />
+    );
+
+    expect(view.getByText('Aug 28, 2026 03:36 PM')).toBeTruthy();
   });
 
   it('shows the named user time zone without hovering', () => {
@@ -48,7 +94,6 @@ describe('DatePicker (composer/calendar date editor)', () => {
 
   it('shows the client time with the user time beside it', () => {
     window.localStorage.setItem('timezone', 'Asia/Manila');
-    window.localStorage.setItem('isUS', 'US');
     const view = render(
       <DatePicker
         date={dayjs('2026-12-06T22:00:00Z')}
@@ -57,9 +102,9 @@ describe('DatePicker (composer/calendar date editor)', () => {
       />
     );
 
-    expect(view.getByText('12/07/2026 09:00 AM')).toBeTruthy();
+    expect(view.getByText('Dec 7, 2026 09:00 AM')).toBeTruthy();
     expect(view.getByText('GMT+11 Sydney')).toBeTruthy();
-    expect(view.getByText('12/07/2026 06:00 AM your time')).toBeTruthy();
+    expect(view.getByText('Dec 7, 2026 06:00 AM your time')).toBeTruthy();
   });
 
   it('converts an edited client wall time to the correct UTC instant', () => {
@@ -84,6 +129,33 @@ describe('DatePicker (composer/calendar date editor)', () => {
     );
   });
 
+  it.each([
+    // 2026-10-04 02:00 Sydney starts DST: 01:30 is GMT+10, 03:30 is GMT+11.
+    ['01:30', '2026-10-03T15:30:00.000Z'],
+    ['03:30', '2026-10-03T16:30:00.000Z'],
+  ])(
+    'converts an edited client wall time on the DST-change day (%s) to the correct instant',
+    (value, expected) => {
+      window.localStorage.setItem('timezone', 'Asia/Manila');
+      const onChange = vi.fn();
+      const view = render(
+        <DatePicker
+          date={dayjs('2026-10-03T16:00:00Z')}
+          onChange={onChange}
+          timezone="Australia/Sydney"
+        />
+      );
+
+      fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+      fireEvent.input(view.container.querySelector('input[type="time"]')!, {
+        target: { value },
+      });
+
+      expect(onChange).toHaveBeenCalledOnce();
+      expect(onChange.mock.calls[0][0].utc().toISOString()).toBe(expected);
+    }
+  );
+
   it('hides the secondary label when client and user zones match', () => {
     window.localStorage.setItem('timezone', 'Australia/Sydney');
     const view = render(
@@ -97,21 +169,39 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(view.queryByText(/your time/)).toBeNull();
   });
 
-  // Mantine 9 throws "MantineProvider was not found in component tree" when its
-  // components render outside a provider — the app tree has none, so the picker
-  // popover carries its own. Opening the editor must not crash the page.
-  it('opens the Mantine date/time popover without a provider crash', () => {
-    const onChange = vi.fn();
+  it('supports date-only clearing without a time input', () => {
+    const onClear = vi.fn();
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={onChange} />
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        onClear={onClear}
+        showTime={false}
+        allowPast
+        showTimezone={false}
+      />
     );
 
-    const trigger = view.container.querySelector('.cursor-pointer')!;
-    expect(() => fireEvent.click(trigger)).not.toThrow();
+    expect(view.getByText('Aug 28, 2026')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Clear' }));
+    expect(onClear).toHaveBeenCalledOnce();
 
-    // The popover actually mounted: calendar grid + time input + close button.
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
     expect(view.container.querySelector('table')).toBeTruthy();
-    expect(view.container.querySelector('input[type="time"]')).toBeTruthy();
-    expect(view.getByText('Close')).toBeTruthy();
+    expect(view.container.querySelector('input[type="time"]')).toBeNull();
+  });
+
+  it('can keep the popover Close action secondary below the trigger', () => {
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        secondaryClose
+        popoverBelow
+      />
+    );
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+    expect(view.getByText('Close').getAttribute('data-secondary')).toBe('true');
+    expect(view.container.querySelector('.top-full')).toBeTruthy();
   });
 });

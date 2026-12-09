@@ -47,12 +47,12 @@ export const CalendarTimezoneSelect = () => {
   } = useCalendar();
   const [open, setOpen] = useState(false);
   const ref = useClickOutside(() => setOpen(false));
-  const activeBrand = brands.find((brand) => brand.id === activeBrandId);
+  const activeBrand = brands?.find((brand) => brand.id === activeBrandId);
   const canEdit =
     !permissions.isResolved || permissions.hasPermission('brands', 'update');
   const timezones = useMemo(() => getTimezones(), []);
 
-  if (!brands.length) return null;
+  if (!brands?.length) return null;
 
   const place = getTimezonePlace(timezone);
   const abbreviation = getTimezoneAbbr(newDayjs(undefined, timezone), timezone);

@@ -38,9 +38,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback || _key,
 }));
 
+const mockTimezone = vi.hoisted(() => ({ value: 'America/Los_Angeles' }));
+
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
-  getTimezone: () => 'America/Los_Angeles',
+  getTimezone: () => mockTimezone.value,
 }));
 
 vi.mock('@postmill-ai/react/form/select', () => ({
@@ -76,6 +78,7 @@ describe('TimeTable', () => {
   });
 
   afterEach(() => {
+    mockTimezone.value = 'America/Los_Angeles';
     dayjs.tz.setDefault();
     vi.useRealTimers();
   });
@@ -130,7 +133,7 @@ describe('TimeTable', () => {
   ])('stores a 09:00 Sydney slot with the DST offset for %s', async (now, expected) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(now));
-    dayjs.tz.setDefault('Australia/Sydney');
+    mockTimezone.value = 'Australia/Sydney';
     render(<TimeTable integration={integration([])} mutate={vi.fn()} />);
 
     fireEvent.change(screen.getByTestId('hour'), { target: { value: '9' } });

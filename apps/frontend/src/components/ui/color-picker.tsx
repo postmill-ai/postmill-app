@@ -50,7 +50,8 @@ const Swatch: FC<{
 export const ColorPicker: FC<{
   value?: string | null;
   onChange: (color: string | null) => void;
-}> = ({ value, onChange }) => {
+  label?: string;
+}> = ({ value, onChange, label }) => {
   const t = useT();
   const normalized = value ? value.toLowerCase() : null;
   const isPreset =
@@ -59,8 +60,8 @@ export const ColorPicker: FC<{
   return (
     <div className="flex flex-col gap-[14px]">
       <div className="flex flex-col gap-[8px]">
-        <div className="text-[12px] font-[600] uppercase tracking-wide text-newTableText">
-          {t('color', 'Color')}
+        <div className="text-[12px] font-[600] text-newTableText">
+          {label || t('color', 'Color')}
         </div>
         <div className="flex flex-wrap gap-[10px]">
           <Swatch
