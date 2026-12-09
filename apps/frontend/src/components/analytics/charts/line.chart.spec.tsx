@@ -120,6 +120,18 @@ describe('LineChart', () => {
     expect(second).toHaveBeenCalledWith('2026-06-01');
   });
 
+  it('forces integer ticks for count metrics', () => {
+    render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="number" />);
+
+    expect(lastConfig().options.scales.y.ticks.precision).toBe(0);
+  });
+
+  it('does not force integer ticks for percent metrics', () => {
+    render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="percent" />);
+
+    expect(lastConfig().options.scales.y.ticks.precision).toBeUndefined();
+  });
+
   it('uses integer ticks for counts and preserves decimal ticks for rates', () => {
     const { rerender } = render(
       <LineChart series={[{ date: '2026-06-01', value: 0.2 }]} format="count" />
