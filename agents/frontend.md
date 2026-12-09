@@ -957,9 +957,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   canvas overflow), measured text-on-text overlap, and primary origins missing from linked outputs.
   Static text uses `fit-text.ts`; video text uses `layoutVideoText`. Identical
   overlapping text is exempt so deliberate layered headlines stay quiet. The format strip derives a
-  non-blocking **Needs a check** marker from text overlap/overflow across every output/page and
-  missing linked elements on page 1, debounced and analyzed off the render path rather than on every
-  drag frame. The affected card's Format actions menu summarizes its findings and offers **Add
+  non-blocking **Needs a check** marker from text overlap/overflow and safe-zone findings across every
+  output/page, plus missing linked elements on page 1, debounced and analyzed off the render path rather
+  than on every drag frame. Safe-zone markers expose the finding on the card, including the specific
+  Profile Photo message on LinkedIn Banner. The affected card's Format actions menu summarizes its findings and offers **Add
   missing elements** when appropriate. That action seeds only absent visible primary origins into
   the selected linked target, preserves every existing target element and its geometry, remaps
   parent/product references, keeps primary-relative z-order, and commits one Undo; frozen and

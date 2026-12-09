@@ -28,6 +28,7 @@ import { ChannelGlobalPlugs } from '@postmill-ai/frontend/components/composer/pr
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
 
 class Empty {
   @IsOptional()
@@ -107,6 +108,9 @@ export const withProvider = function <T extends object>(params: {
       setChars,
       setComments,
       setHide,
+      designAttachments,
+      designManualSelections,
+      setChannelPostType,
     } = useLaunchStore(
       useShallow((state) => ({
         date: state.date,
@@ -123,6 +127,9 @@ export const withProvider = function <T extends object>(params: {
         setCurrent: state.setCurrent,
         setComments: state.setComments,
         setTotalChars: state.setTotalChars,
+        designAttachments: state.designAttachments,
+        designManualSelections: state.designManualSelections,
+        setChannelPostType: state.setChannelPostType,
         setPostComment: state.setPostComment,
         setEditor: state.setEditor,
         setChars: state.setChars,
@@ -196,7 +203,7 @@ export const withProvider = function <T extends object>(params: {
       }
     );
 
-    const value = useMemo(() => {
+    const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
         return internal.integrationValue;
       }
@@ -213,6 +220,31 @@ export const withProvider = function <T extends object>(params: {
       criteriaMode: 'all',
       reValidateMode: 'onChange',
     });
+    const postType = form.watch('post_type') || selectedIntegration.settings?.post_type || 'post';
+
+    useEffect(() => {
+      setChannelPostType(props.id, postType);
+    }, [postType, props.id, setChannelPostType]);
+
+    const value = useMemo(() => {
+      if (internal?.integrationValue?.length) return sourceValue;
+      return applyDesignFormatMatches(
+        sourceValue,
+        designAttachments,
+        props.id,
+        selectedIntegration.integration.identifier,
+        postType,
+        designManualSelections,
+      );
+    }, [
+      sourceValue,
+      internal,
+      designAttachments,
+      designManualSelections,
+      props.id,
+      selectedIntegration.integration.identifier,
+      postType,
+    ]);
 
     useImperativeHandle(
       ref,

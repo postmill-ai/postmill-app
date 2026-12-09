@@ -11,6 +11,11 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 import type { FileItem } from './file-manager';
 import { getFilePresentation } from './file-presentation';
 
+export interface OpenFileInDesignerOptions {
+  initialTool?: 'crop';
+  source?: string;
+}
+
 export const useOpenFileInDesigner = () => {
   const fetch = useFetch();
   const router = useRouter();
@@ -19,7 +24,11 @@ export const useOpenFileInDesigner = () => {
   const t = useT();
   const [pendingFileId, setPendingFileId] = useState<string | null>(null);
 
-  const openFile = useCallback(async (file: FileItem, onSuccess?: () => void) => {
+  const openFile = useCallback(async (
+    file: FileItem,
+    onSuccess?: () => void,
+    options: OpenFileInDesignerOptions = {}
+  ) => {
     const presentation = getFilePresentation(file);
     if (!presentation.canOpenInDesigner || pendingFileId) return;
 
@@ -31,7 +40,8 @@ export const useOpenFileInDesigner = () => {
           operation: presentation.mediaKind,
           artifactUrl: mediaDirectory.set(file.path),
           fileId: file.id,
-          source: 'files',
+          source: options.source || 'files',
+          initialTool: options.initialTool,
           thumbUrl: presentation.mediaKind === 'video' && file.thumbnail
             ? mediaDirectory.set(file.thumbnail)
             : undefined,
