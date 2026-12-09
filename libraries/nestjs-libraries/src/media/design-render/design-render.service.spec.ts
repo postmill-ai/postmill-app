@@ -1728,6 +1728,23 @@ describe('DesignRenderService flat text layout', () => {
     expect(used).toBe(20);
   });
 
+  it('paints vertical text one grapheme per line', async () => {
+    const service = makeService();
+    const ctx = await makeCtx();
+    const painted: { text: string; y: number }[] = [];
+    ctx.fillText = ((text: string, _x: number, y: number) => {
+      painted.push({ text, y });
+    }) as typeof ctx.fillText;
+
+    (service as any).drawText(ctx as any, makeEl({
+      text: 'AB', textOrientation: 'vertical', width: 20, height: 40,
+      fontSize: 10, autoFit: false,
+    }));
+
+    expect(painted.map((line) => line.text)).toEqual(['A', 'B']);
+    expect(painted[1].y).toBeGreaterThan(painted[0].y);
+  });
+
   it('builds the element gradient for curved rich text', async () => {
     const service = makeService();
     const ctx = await makeCtx();
