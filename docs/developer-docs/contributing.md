@@ -101,6 +101,7 @@ Renames/drops are destructive — provide an expand-contract plan.
 4. Run `pnpm exec eslint .` from the repo root to check lint
 5. If you changed the schema, run `pnpm run prisma-generate`
 6. If you changed a route or DTO, regenerate the committed `openapi.yml` with `pnpm run build:backend && pnpm run openapi:generate` (never hand-edit it; CI fails on drift)
+7. If you added UI text, add each new `t()` key to the `en` catalog and all 15 other locales; `node tools/codegen/collect-i18n-keys.mjs` lists used keys missing from `en` (see [Frontend Conventions](./frontend-conventions.md#react-conventions))
 
 ### Commit Messages
 

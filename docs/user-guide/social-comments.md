@@ -30,7 +30,7 @@ For operational setup details, see [Inngest and Cron](../operations-guide/innges
 The **Inbox** page (`/replies`; the older `/comments` URL redirects there) provides a single view of all incoming comments across channels. The inbox is a
 Pro, Team, and Agency feature; on other plans it shows an upgrade prompt. Viewing it requires the
 `comments` read permission. A **Sync now** button (with a "Last synced" time) triggers an immediate
-sync.
+sync; the button is shown only to members with `comments:update`.
 
 Comments are grouped under the post they belong to, newest activity first. Each group header shows
 the post excerpt, its channel and brand, and how many replies are listed.

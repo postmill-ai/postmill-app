@@ -19,7 +19,7 @@ The page is a single responsive column of cards:
 6. **At a Glance** — KPI tiles (published, scheduled, engagement, unread replies, channels).
 7. **7-Day Engagement** — a chart of your primary engagement metric over the last 7 days.
 8. **Inbox** — unread comments that need replies, with the true unread total. When nothing is
-   unread it shows "You're all caught up" and an **Open Inbox** link.
+   unread it shows **No unread comments** and an **Open inbox** button.
 9. **Active Campaigns** — running campaigns with post-state counts and goal progress.
 10. **Media Queue** — in-flight and recently failed AI-media jobs.
 11. **Usage & Budget** — plan usage for posts, channels, team members, competitors, webhooks, and
@@ -28,6 +28,12 @@ The page is a single responsive column of cards:
 12. **Recommendations** — top analytics-driven actions from the Insights engine.
 
 On desktop the cards sit in a 12-column grid; on mobile they stack in the same priority order.
+
+An empty card (for example **No upcoming posts**, **No media jobs**, or **No recommendations yet**)
+explains what will appear there and offers the next step you have permission for: **Connect a
+channel** when none is connected, **Create your first post** when nothing has been posted yet, or
+the card's own action. Until a channel and a first post exist, the Inbox card offers those steps
+instead of **Open inbox**.
 
 If your workspace's first-run setup is not finished and you are not an owner or admin, a note at the
 top says that your workspace owner or an admin still needs to finish setup.

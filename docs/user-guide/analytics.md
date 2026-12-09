@@ -62,6 +62,10 @@ A per-channel breakdown showing:
 - **Slide-Out Detail Panel**: Click a channel to open a detailed view with per-metric time-series
   charts (followers over time, engagement over time, posts per day).
 
+The Channels and Overview tabs show when the data was last updated (for example "Updated 3 hours
+ago"; hover for the exact time in your timezone) and note that numbers are collected once a day and
+some platforms report results up to 48 hours late.
+
 ### 3. Posts
 
 A sortable, filterable table of the posts published from Postmill. Drafts and failed posts are
@@ -114,8 +118,12 @@ patterns with your organization's average engagement. Each finding links back to
 *channel* is at or above / is at or below / goes up by / goes down by *threshold*". Rules are
 checked once a day. See [Anomaly alerts](#anomaly-alerts).
 
-**Channel health** — snapshot freshness and analytics coverage for each connected channel, including
-channels whose providers do not support analytics.
+**Channel health** — one row per connected channel (including paused channels and channels whose
+platform does not support analytics) with a plain status such as **Up to date**, **Not updated for
+N days**, **No data collected yet**, **Paused**, **Disconnected: reconnect to resume**, or
+**Analytics not supported by** the platform, plus **Data for N of the last 7 days**. A channel that
+needs to be reconnected shows **Reconnect**; other channels with analytics show **Refresh now**,
+which requires `analytics:update`.
 
 ### 5. Links
 

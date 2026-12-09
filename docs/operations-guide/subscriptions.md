@@ -45,7 +45,10 @@ see "plans are purchased in the mobile app" on `/billing` rather than web purcha
 The nightly `payments-expire-canceled` job also warns when Stripe subscriptions passed their
 scheduled end more than a day ago without Stripe's `customer.subscription.deleted` webhook —
 that means the webhook endpoint is misconfigured or deliveries failed; fix the endpoint and
-redeliver from the Stripe dashboard.
+redeliver from the Stripe dashboard. The warning gives the total count and a sample of up to 10
+subscription ids. Each sampled row is stamped in `Subscription.staleStripeCheckedAt`, and the next
+run samples never-checked rows first, then the longest-unchecked ones, so a large backlog rotates
+through the sample instead of repeating the same rows every day.
 
 ## Renewal reminders
 

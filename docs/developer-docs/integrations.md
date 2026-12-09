@@ -59,6 +59,7 @@ interface ProviderCapability {
   linkPreview: boolean;
   refreshToken: boolean;
   watchlist: boolean;
+  deletePost?: boolean;
   richText?: boolean;
 }
 ```
@@ -70,6 +71,8 @@ Key call-outs:
 - `maxMedia: 0` means the provider does not accept uploaded media (e.g. Kick, Nostr).
 - `richText: false` suppresses the rich-text toolbar for providers whose markup flavour lacks links/bullets/headings (e.g. Telegram).
 - `analytics: true` means the provider feeds the analytics surface; for some providers this is post-level only.
+- `deletePost: true` means the adapter implements `deletePost`, so a published post can be removed from the platform (`GET /posts/group/:group/deletion-capabilities` previews support per channel; `DELETE /posts/:group/remote` deletes every release, then the local group). A conformance spec keeps the flag and the method in sync.
+- Adapters may also implement the optional `listPublishedPosts` method (X, Threads, Bluesky, and the Mastodon family: Mastodon, GoToSocial, Akkoma, Friendica). On connect or reconnect, the `post-import-published` Inngest function imports up to 50 posts from the last 30 days as `PUBLISHED` posts with `creationMethod = IMPORT`, deduplicated by channel and release id.
 
 ## OAuth vs token/cookie auth
 

@@ -68,6 +68,8 @@ You can inspect the full catalog with `GET /settings/roles/permissions`.
 
 `GET /settings/roles/me` returns the current user's role key and the flat list of granted permissions (for example `posts:create`, `media:read`). The frontend uses this list to hide UI surfaces the user cannot use. Platform super-admins bypass org-scoped RBAC entirely.
 
+On the main pages, a read-only role (such as **Viewer**) still sees all content but not the controls that change it. For example: campaign create, edit, copy, archive, and delete need `posts:create`, `posts:update`, or `posts:delete`; creating posts from the calendar or from Home's schedule gaps needs `posts:create` and dragging posts needs `posts:update`; **Pause all posts** needs `posts:manage`; watchlist add, toggle, and remove need `analytics:update`; brand create and delete need `brands:create` and `brands:delete`; **Upload** in Files needs `media:create`; and **Sync now** in the Inbox needs `comments:update`.
+
 ## RBAC vs billing gating
 
 The two gates are orthogonal:

@@ -82,10 +82,14 @@ still has unsaved changes you are asked before they are discarded.
   Add button after every slide; deleting slide 1 promotes the next slide. Page selection is preserved
   in the export dialog, raster exports create one file per selected slide, and PDF export combines
   an output's pages into one file.
-- **Versions** — **File ▸ Save Version…** snapshots the design; the **Versions** panel lists manual
-  and automatic snapshots. **Preview** compares the current design with a saved version before you
+- **Versions** — **File ▸ Save version…**, or **Save version** at the top of the **Versions** panel,
+  saves the design and then snapshots it; the panel lists manual and automatic snapshots. **Preview** compares the current design with a saved version before you
   restore it; missing thumbnails are rendered on demand for both image and video designs. Restoring
-  first saves an automatic safety snapshot, and previewing alone never changes the design.
+  first saves an automatic safety snapshot and adds one **Restore version** entry to History, so Undo
+  returns to the design as it was; previewing alone never changes the design.
+- **History** — each entry is named after the edit it records (for example **Add text** or **Convert
+  to outlines**). A **Current** badge marks the state you are on, and a **Saved** badge marks the
+  last saved state.
 - **Templates** — **Save as Template** stores the current design (image or video) as a template;
   **Browse Templates…** filters templates by category and organises them into folders. Applying a
   video template switches the design to video mode (and vice versa).
@@ -117,7 +121,10 @@ still has unsaved changes you are asked before they are discarded.
 
 On desktop, the right panel has **Inspector**, **Layers**, **Elements**, **Brand**, and **AI** tabs.
 It docks beside the canvas rather than covering it, so the canvas, crop handles, and selection
-toolbar stay clear of it; **Hide panel** collapses it. Tabs that do not fit move into an overflow menu.
+toolbar stay clear of it; **Hide panel** collapses it, and the labeled **Properties** button at the
+canvas edge brings it back on the same tab. The canvas is sized and fitted to the space beside the
+panel, and the zoom, percentage, and **Fit** controls sit at the bottom-start corner of the visible
+canvas. Tabs that do not fit move into an overflow menu.
 Elements browses Photos, Videos, Vectors, Icons, Stickers, and Audio: click an asset to center it on the
 canvas, or drag it onto the canvas to center it on the drop point. Video and audio require a video design;
 in an image design, animated stickers insert their static thumbnail instead of changing the design mode.
@@ -128,6 +135,14 @@ Expand restores that tab. On phones and tablets, Inspector starts closed so the 
 tool rail's Brand button and **Tools ▸ Workspace** open the same surfaces. **History** and **Versions**
 are beside Undo/Redo, **Templates** is beside Save, and View is reserved for zoom and display settings.
 History, Versions, and Template Fields retain their movable floating panels.
+
+The **Layers** panel has a pinned toolbar, on desktop and in the mobile sheet, with **Blend mode**,
+**Opacity**, and labeled **New**, **Adjust**, **Effects**, **Mask**, **Clip**, **Group**,
+**Link**/**Unlink**, and **Delete** commands. Each command has a tooltip, and an unavailable one
+explains why (for example, a frozen format or a locked selection). Rows show image thumbnails and
+readable layer names, and each row has its own delete button. A layer locked through its group is
+marked **Locked by parent group**. A selected group is outlined with a dotted border on the canvas
+and in its row.
 
 With no layer or clip selected, the Inspector shows the active canvas settings. Image and video
 designs both offer **Background** color presets and a **Custom color** picker, including the active
@@ -273,6 +288,22 @@ Manage kits in **Brand Studio** (`/brands`).
 
 ## Canvas tools
 
+The tool rail has eight groups: **Move**, **Select**, **Type**, **Shape**, **Pen**, **Paint**,
+**Retouch**, and **Hand**. Click a slot to use the tool it shows; click and hold, right-click, or open
+it from the keyboard to see the group's flyout, where each tool lists its shortcut letter and a
+one-line hint. On mobile, the **Tools** sheet expands the same groups. Single-letter shortcuts are
+unchanged (for example **V** Move, **T** Type, **C** Crop, **W** Object or Quick Selection, **G**
+Gradient), and **Shift**+letter cycles through that letter's tools. When the workspace has no active AI
+provider, AI-only tools such as Object Selection are hidden from the rail and the mobile sheet and
+skipped by shortcuts, so **W** selects Quick Selection. Crop and Object Selection sit in the **Select**
+flyout; with one unlocked image selected they are also on the floating selection toolbar (desktop),
+and the image Inspector's **Crop** section has **Crop on canvas**.
+
+The **Gradient** tool (**G**) shows **Colors and stops** in the options bar so you can set the
+gradient before you draw. Drag across an unlocked text, shape, closed path, or fill layer to preview
+it on that layer, then choose **Apply** or **Cancel**; Apply is one Undo step. A text layer's color
+section also has **Draw on canvas**, which starts the Gradient tool on that layer.
+
 The mouse wheel zooms by default. Laptop users can enable **View → Touchpad mode** to pan with a
 two-finger swipe and zoom with a pinch (or **Ctrl/Cmd+scroll**). The preference is remembered per
 organization. While editing text, the color control above the text box colors only the selected
@@ -316,21 +347,27 @@ canvas and in previews and exports (including video text clips). Double-click it
 the stored text stays horizontal. Perspective Crop is listed with the crop tools but is not
 available yet.
 
-Beyond layers, shapes, text, and pen/paint tools, the **Tools** menu carries the AI image
-actions — **Generate Image…**, **Inpaint…**, **Remove Background**, and **Expand Image (AI)…**,
-which extends an image beyond its borders (zoom out 1.5×/2×, make square, or extend left, right, up,
-or down) and requires [Replicate](./replicate). Expand can also target the **Whole page** with custom
+Beyond layers, shapes, text, and pen/paint tools, the **Tools** menu carries generation —
+**Generate Image…**, plus **Generate Video…** and **Generate Audio** in video designs — along with
+**Convert Text to Outlines** and **Workspace**. Actions on a selected image are in the Inspector's
+**AI Tools** cards (below). **Expand Image (AI)** extends an image beyond its borders (zoom out
+1.5×/2×, make square, or extend left, right, up, or down) and requires [Replicate](./replicate).
+Expand can also target the **Whole page** with custom
 dimensions. Both modes use background-preserving prompts intended to continue the existing scene
 without inventing unrequested text or objects. Generation shows a before/after review first, prevents
-duplicate submissions, and only changes the selected image or page when you Apply the result. The
+duplicate submissions, and only changes the selected image or page when you Apply the result.
+**Convert Text to Outlines** and **Layer ▸ Symbol ▸ Detach from Symbol** replace the layer in place on
+the current format: the new layers take its position in the layer stack and are all selected, and one
+Undo restores the original. The
 color picker supports alpha; fills include
 patterns (with a noise preset) and output backgrounds can carry grain or paper textures. The font
 picker includes **Upload font** for one or more of your own `.ttf`, `.otf`, or `.woff2` files.
 Batch uploads continue past individual failures and report partial success; WOFF2 fonts are not
 used in server-rendered exports.
 
-The image Inspector also groups **Remove Background**, **Magic Grab**, **Upscale**, **Image to
-Image**, **Inpaint**, **Expand Image**, and **Product Scene** into expandable **AI Tools** cards. Each
+The image Inspector groups **Remove Background**, **Magic Grab / Select Subject**, **Upscale**,
+**Generate Background** (product scenes), **Image to Image**, **Inpaint**, **Expand Image (AI)**, and
+**Auto-detect Subject** (sets the focal point) into expandable **AI Tools** cards. Each
 card keeps its description, prompt or mask controls, and **Generate** action together. Drafts remain
 attached to their selected image, and results cannot overwrite a newer edit.
 
@@ -393,6 +430,15 @@ Older flattened cutouts can gain a refinement mask, but an original background i
 when its pixels are still stored; the Inspector says when they are unavailable. Restore/Erase is
 for still images and still-image clips, not per-frame moving-video background removal.
 
+### Stickers from a cutout
+
+When reviewing background removal on a static image, **Turn into sticker** shows a live preview with
+**Outline colour**, **Thickness** (0–64 px), **Shadow**, and **Shape** (**Follow cutout**, **Circle**,
+or **Rounded**). **Add to design** applies the cutout with that styling as one Undo step; the original
+image and its mask stay editable, and the original File is not changed. **Save as sticker** stores a
+transparent PNG in the active Brand Kit (you need permission to edit that kit). Saved stickers are
+listed under **Stickers** in the Brand panel while that kit is active; click one to add it to the canvas.
+
 ### Magic Grab / Select Subject
 
 **Magic Grab / Select Subject** separates the subject into a movable layer and reconstructs the
@@ -436,10 +482,18 @@ static thumbnail, not a timeline clip.
 
 ## Menu bar and shortcuts
 
-The full action set — file, edit, insert, format, and export commands — lives in one registry that
-drives both the top menu bar and the `⌘K` command palette, so every action is reachable both ways.
+The full action set lives in one registry that drives both the top menu bar (**File**, **Edit**,
+**View**, **Insert**, **Layer**, **Select**, **Filter**, **Tools**, **Help**) and the `⌘K` command
+palette, so every action is reachable both ways. Each command has one home: **File** groups document
+commands (**Canvas Properties…**, **Edit as Video**) with import and export; **Edit** holds **Select
+All Layers** / **Deselect Layers** and the **Edit Format Only** and **Brand Enforcement** options;
+**Select** is for pixel selections; **Layer ▸ Arrange** holds alignment, distribution, and stacking
+order; and **View** holds zoom and display toggles, including **Snap to Guides**. Right-clicking the
+canvas also offers **Select All Layers** and **Deselect Layers**. Menus, the command palette, and
+**Help ▸ Keyboard Shortcuts** show ⌘, ⌥, and ⇧ on macOS and Ctrl, Alt, and Shift on other systems.
 Keyboard shortcuts are scoped to canvas focus. On mobile, the menu bar collapses to four grouped
-menus plus a `☰` overflow.
+menus plus a `☰` overflow. On medium-width windows the menu bar moves to its own row in the header so
+the header actions stay reachable.
 
 ## Exporting
 
@@ -475,7 +529,9 @@ Rotated geometry, image/gradient/obscured backgrounds, and unavailable text meas
 as unassessed rather than guessed.
 
 Exports can save back into `/files` (with folder selection) or post directly into the composer.
-After a static-canvas export, the done step also lists each exported file as a download link so you
+The header's **Export** menu describes both choices: **Save to Files** exports images or videos to
+your Files library, and **Create Post** exports the design and starts a new post. The bordered
+**Full screen** button beside it fills the browser window (**Esc** exits). After a static-canvas export, the done step also lists each exported file as a download link so you
 can save a copy to your computer.
 
 ## Bulk Create from a spreadsheet

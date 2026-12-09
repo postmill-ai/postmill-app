@@ -6,17 +6,18 @@ Campaigns are org-scoped command centers for organising, planning, and reporting
 
 1. Navigate to **Campaigns** (`/campaigns`).
 2. Click **New** (or choose **New campaign** from the header **+** create menu).
-3. Fill in the details:
+3. Fill in the **New Campaign** form (details on the left, goals on the right; everything except the name can be changed later):
    - **Name** — a descriptive name (e.g. "Summer Product Launch").
+   - **Brand** (optional) — links the campaign to a brand. Choosing a brand fills **Client** with the brand's name.
+   - **Client (optional)** / **Project (optional)** — free-text labels for internal tracking.
    - **Description** (optional) — a short summary.
-   - **Date Range** (optional) — start and end dates.
-   - **Color** — tints campaign cards in the schedule and the report header.
-   - **Auto-append UTM tags** — when enabled, links in campaign posts receive `utm_campaign`, `utm_source`, and `utm_medium` before short-linking.
-   - **Client / Project** (optional) — free-text labels for internal tracking.
+   - **Starts** / **Ends** (optional) — the campaign's dates (days only, no time).
    - **Tags** (optional) — a list of strings shown read-only on the dashboard header.
-   - **Goals & Targets** (optional) — add targets for impressions, likes, comments, clicks, posts, or followers; progress appears on the dashboard.
+   - **Color on the calendar** — tints campaign cards in the schedule and the report header.
+   - **Track link clicks from this campaign** — when enabled, links in campaign posts receive `utm_campaign`, `utm_source`, and `utm_medium` before short-linking.
+   - **Goals** (optional) — **+ Add goal**, then pick a **Goal type** and **Target**. Each goal type has a short explanation. The types are Views, Reach, Likes, Comments, Shares, Saves, Link clicks (clicks on tracked short links), New followers (net follower growth across the campaign's channels), Engagement rate, Video views, and Posts published (drafts and scheduled posts are not counted). Progress appears on the dashboard.
 
-Existing campaigns appear as cards with post count and engagement totals.
+Existing campaigns appear as cards with post count, engagement totals, and the linked brand; the filter bar can narrow the list by brand. Creating and copying a campaign needs `posts:create`, editing and archiving need `posts:update`, and deleting needs `posts:delete`; the matching buttons are hidden from members without them. With no campaigns yet, the page shows **Create your first campaign**; when filters hide every campaign it offers **Clear filters**.
 
 ## Campaign Dashboard
 

@@ -139,7 +139,8 @@ All scheduled and async work runs on Inngest. The backend serves the handler at 
 
 | Function | Trigger | Purpose |
 |----------|---------|---------|
-| `post-publish-${taskQueue}` | Event `post/publish` | Sleep until publish date, post, post thread items, first comment, webhooks, plugs. One function per task queue. |
+| `post-publish-${taskQueue}` | Event `post/publish` | Sleep until publish date, post, post thread items, first comment, webhooks, plugs. One function per task queue. While the organization is paused (`Organization.pausedAt`, `POST /posts/pause`) it stops before claiming the post; pending comments and plugs wait for the `post/resume` event. |
+| `post-import-published` | Event `post/import-published` | After a social channel connects or reconnects, import up to 50 of its published posts from the last 30 days through the adapter's optional `listPublishedPosts` (rows marked `creationMethod = IMPORT`). |
 | `autopost-process` | Event `autopost/process` | RSS/feed autoposting; re-enqueues itself hourly. |
 | `refresh-token` | Event `integration/refresh-token` | Refresh channel OAuth tokens. Each cycle reschedules with a unique idempotency id; `integration/refresh-token/cancel` (channel delete / reconnect) stops the chain, which also terminates on a missing expiry, a `refreshNeeded` flag, or 5 failed cycles. |
 | `send-email` | Event `email/send` | Send transactional email (no function-level rate limit; flood control is the 24h notification dedup at the source). |

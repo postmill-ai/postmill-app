@@ -87,6 +87,7 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `refresh-token` | `integration/refresh-token` | Refresh OAuth tokens before expiry; re-enqueues itself with a **unique** idempotency id per cycle (`refresh_<integrationId>_<uuid>`; a constant id would be dedup-dropped for 24h and black-hole the chain). Cancelled by `integration/refresh-token/cancel` (emitted on channel delete and before every (re)start). A chain terminates on channel deletion, when the integration is flagged `refreshNeeded`, or after 5 consecutive failed refresh cycles (5-minute sleep floor between retries) — bounding failure notifications per dead chain |
 | `streak-tracker` | `streak/start` | Update posting-streak gamification and send reminders |
 | `analytics-backfill` | `analytics/backfill` | On-demand historical backfill for one integration |
+| `post-import-published` | `post/import-published` | On channel connect or reconnect, import up to 50 of the account's own posts from the last 30 days as read-only `PUBLISHED` posts (X, Threads, Bluesky and Mastodon-family channels). Insert-only and deduplicated by channel and platform release id; no publishing, webhook, notification or post-quota side effects (concurrency 2) |
 | `send-email` | `email/send` | Transactional email delivery (no function-level rate limit; flood control is the 24h notification dedup at the source) |
 | `digest-send-one` | `digest/send-one` | Send a single daily/weekly digest email |
 | `agent-digest-org` | `agent/digest-org` | Generate and notify the weekly headless AI digest for one org |
@@ -176,7 +177,7 @@ In the Inngest dashboard (Cloud or local dev server) you should see scheduled ru
 - `comms-matrix-sync` — every minute
 - `org-portability-expiry` — hourly (minute 17)
 
-Event-triggered functions (`post-publish-*`, `autopost-process`, `refresh-token`, `streak-tracker`, `send-email`, `digest-send-one`, `analytics-backfill`, `media-render`, `media-design-export`, `media-video-thumbnail`, `media-jobs-poll-job`, `agent-digest-org`, `analytics-sync-org`, `analytics-sync-integration`, `comments-sync-org`, `comms-inbound`, `comms-matrix-sync-one`, `org-portability-export`, `org-portability-import`, `template-store-submission`) appear as they are triggered.
+Event-triggered functions (`post-publish-*`, `autopost-process`, `refresh-token`, `streak-tracker`, `send-email`, `digest-send-one`, `analytics-backfill`, `post-import-published`, `media-render`, `media-design-export`, `media-video-thumbnail`, `media-jobs-poll-job`, `agent-digest-org`, `analytics-sync-org`, `analytics-sync-integration`, `comments-sync-org`, `comms-inbound`, `comms-matrix-sync-one`, `org-portability-export`, `org-portability-import`, `template-store-submission`) appear as they are triggered.
 
 If scheduled functions are not running, check that `USE_INNGEST=true` is set and that the backend `/api/inngest` endpoint returns HTTP 200. Also inspect `/health`: a non-empty `inngest.missingRequiredFunctions` means the built backend is missing a required handler. Sell Design preflight rejects new submissions in that state instead of creating an intent that cannot advance.
 

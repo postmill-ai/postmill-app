@@ -560,7 +560,8 @@ PINTEREST_CLIENT_SECRET: '<your-app-secret>'
    **create app** — choose type **web app**.
 2. Set the redirect URI to
    `https://<your-domain>/integrations/social/reddit`. The app requests the
-   scopes `read`, `identity`, `submit`, `flair`.
+   scopes `read`, `identity`, `submit`, `flair`, `edit`. `edit` lets Postmill delete
+   published posts from Reddit.
 3. Copy the client ID (shown under the app name) and the secret:
 
 ```yaml

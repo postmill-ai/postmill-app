@@ -227,7 +227,8 @@ Manage `AIPromptLibraryItem` records — user-created reusable prompts:
 
 Open **Brand Studio** from the main navigation (`/brands`) to keep each brand's voice, visuals,
 formats, templates, and knowledge in one place. Editors can create and manage brands; members and
-viewers can read them. The old Settings → AI → Brands links redirect here.
+viewers can read them. The old Settings → AI → Brands links redirect here. With no brands yet, the
+page shows **Create your first brand** to members with `brands:create`.
 
 - **Default brand** — one brand is the default and behaves like the old single brand profile for
   legacy documents and AI generations that do not select another brand.
@@ -235,10 +236,17 @@ viewers can read them. The old Settings → AI → Brands links redirect here.
   **Brand Mode** for an explicit kit and **General Mode** for unrestricted editing; the choice is
   saved with the design.
 - **Voice & Tone** — enable/disable a brand, choose its language, define instructions, and add
-  per-channel overrides for each language.
+  per-channel overrides for each language. The override channel picker is searchable by account
+  name or platform; disabled channels are not offered, and an override for a channel that was
+  disabled or removed stays listed (marked **Disabled** or as an unavailable channel) until you
+  remove it.
 - **Brand Kit** — use the section links (or their `#colors`, `#fonts`, `#logos`, `#images`,
-  `#formats`, and `#templates` deep links) to reach the palette, fonts, logos, reference images,
-  preferred formats, and associated templates. All sections remain on one form, so navigation keeps
+  `#stickers`, `#formats`, and `#templates` deep links) to reach the palette, fonts, logos, reference
+  images, stickers, preferred formats, and associated templates. **Preferred formats** has
+  **Image** and **Video** tabs, with formats grouped by platform; saved format IDs that no longer
+  match a preset are kept under **Other saved formats**. **Stickers** lists cutouts saved from the
+  Designer with **Save as sticker**; you can add a caption or remove one here, and they are offered
+  only in this brand's Designer Brand panel. All sections remain on one form, so navigation keeps
   unsaved edits; the save status shows when changes are pending. Colors can optionally be labeled
   Primary, Accent, Background, or Text for AI planning. Multiple colors may share one role as ordered
   candidate choices; unroled colors remain in the palette. Logo cards identify Main, Icon, and Dark

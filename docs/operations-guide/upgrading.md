@@ -80,13 +80,23 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v1.7.0
 
-- **Migrations.** v1.7.0 adds fourteen additive migrations. None drops or rewrites existing data or
-  needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run
-  `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations).
+- **Migrations.** v1.7.0 adds twenty-three additive migrations since v1.6.0. None drops or rewrites
+  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run
+  `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations). Before you do, run the
+  duplicate release-id check below.
+  - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
+    `TemplateStorePairing` for Template Store pairing.
+  - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
+    submissions.
   - `20261205174352_add_brand_hashtag_sets` creates `BrandHashtagSet` for saved hashtag sets per
     Brand Kit.
   - `20261206125000_allow_undated_channelless_drafts` makes `Post.publishDate` and
     `Post.integrationId` nullable so a draft can be saved without a date or channel.
+  - `20261206210341_add_organization_post_pause` adds nullable `Organization.pausedAt` and
+    `pausedById` (a foreign key to `User` with `ON DELETE SET NULL`) and nullable `Post.pausedAt`, for
+    pausing all scheduled posts.
+  - `20261206224037_add_campaign_brand` adds nullable, indexed `Campaign.brandId`, a foreign key to
+    `AIBrandProfile` with `ON DELETE SET NULL`.
   - `20261207022357_add_subscription_reminder_schedule` adds nullable `Subscription.currentPeriodEnd`,
     `trialEndsAt` and `scheduleCheckedAt`, each indexed.
   - `20261207022459_add_subscription_cancellation_feedback` creates `SubscriptionCancellationFeedback`.
@@ -96,23 +106,54 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     with `ON DELETE SET NULL`.
   - `20261207161542_add_calendar_share` creates the `CalendarShareScope` enum and the `CalendarShare`
     table, and adds five nullable client-review columns to `Post`.
+  - `20261207164530_add_brand_timezone` adds nullable `AIBrandProfile.timezone` for the calendar's
+    per-brand time zone.
+  - `20261207210000_add_imported_posts` adds the `IMPORT` value to the `CreationMethod` enum for posts
+    imported when a channel is connected.
   - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
     `Subscription.expiryCheckedAt`.
   - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
     new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
     rewritten.
+  - `20261208125420_add_subscription_stale_stripe_checked_at` adds a nullable, indexed
+    `Subscription.staleStripeCheckedAt`.
   - `20261208222653_inbox_phase1` adds nullable `SocialComment.handledAt` and `handledById` and
     creates `InboxSavedReply`.
-  - Four index-only migrations use `CREATE INDEX CONCURRENTLY`:
+  - Six index-only migrations use `CREATE INDEX CONCURRENTLY`:
+    `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
+    `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
+    unique index),
     `20261208120001_file_org_last_used_concurrent_idx` (`File_organizationId_lastUsedAt_idx`),
     `20261208120002_file_org_usage_count_concurrent_idx` (`File_organizationId_usageCount_idx`),
     `20261208120002_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
     `20261208223000_inbox_handled_by_concurrent_idx` (`SocialComment_handledById_idx`).
-- **Concurrent index builds.** The four index migrations do not block writes to `File`, `Design` or
-  `SocialComment`, but they take longer on large tables, so run `migrate deploy` in a low-traffic
-  window. If one fails, Postgres can leave an `INVALID` index behind. Three of them use
-  `IF NOT EXISTS`, so a plain retry would keep the invalid index. Drop the index named above, mark the
-  migration rolled back, then rerun [Apply migrations](#_5-apply-migrations). For example:
+- **Check for duplicate release ids before upgrading.**
+  `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
+  `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
+  `missing` placeholder. The index has no `deletedAt` condition, so soft-deleted posts count too.
+  If two existing rows share a channel and a release id, the index build fails and leaves an
+  `INVALID` index. Run this on the v1.6.x database first; it must return no rows:
+  ```sql
+  SELECT "integrationId", "releaseId", count(*) FROM "Post"
+  WHERE "integrationId" IS NOT NULL AND "releaseId" IS NOT NULL AND "releaseId" <> 'missing'
+  GROUP BY 1, 2 HAVING count(*) > 1;
+  ```
+  If it returns rows, don't run `migrate deploy` yet. Deleting one of the posts in the app does not
+  help, because deletion is a soft delete and the row still counts. Postmill has no built-in cleanup
+  for duplicate release ids, so
+  [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
+  upgrade.
+- **Concurrent index builds.** The six index migrations do not block writes to `Post`, `File`,
+  `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
+  so run `migrate deploy` in a low-traffic window. `CONCURRENTLY` cannot run inside a transaction, so
+  each is a single-statement migration that Prisma runs outside a transaction. If a build fails
+  or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid indexes with:
+  ```sql
+  SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+  ```
+  Three of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
+  other three would fail because the index already exists. In either case, drop the index named above,
+  mark the migration rolled back, then rerun [Apply migrations](#_5-apply-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
     -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
@@ -127,16 +168,28 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```sql
   SELECT id, "organizationId" FROM "Post" WHERE "publishDate" IS NULL OR "integrationId" IS NULL;
   ```
+- **Rolling back to v1.6.x with imported posts.** The v1.6.x Prisma client does not know the
+  `IMPORT` creation method, and Prisma fails a query that returns an enum value missing from its
+  client. Before rolling back, move imported posts to `UNKNOWN`, a value v1.6.x already has. This
+  drops their imported marker. PostgreSQL cannot remove an enum value, so the `IMPORT` value itself
+  stays and is harmless.
+  ```sql
+  UPDATE "Post" SET "creationMethod" = 'UNKNOWN' WHERE "creationMethod" = 'IMPORT';
+  ```
 - **DesignerDoc v18.** v18 adds optional vertical text orientation (`textOrientation`) to static text
   and video clips, and new designs are stamped v18. The v1.6.0 notes on v17 apply again: upgrade the
   frontend and backend together, treat rollback as forward-only for v18 documents (a pre-v18 image
   rejects them), and import organization archives that contain v18 documents only into a v1.7.0
   destination.
-- **Re-sync the Inngest app.** One new function must register: the daily cron
-  `payments-renewal-reminders` (`TZ=UTC 45 3 * * *`). `/health` now also lists any required handler
-  missing from the build in `inngest.missingRequiredFunctions` (currently `template-store-submission`),
-  and Sell Design rejects new submissions while it is missing. Re-sync the app after the redeploy and
-  confirm both functions are registered. See
+- **Re-sync the Inngest app.** Three new functions must register: the daily cron
+  `payments-renewal-reminders` (`TZ=UTC 45 3 * * *`), `template-store-submission` (event
+  `template-store/submit`) and `post-import-published` (event `post/import-published`, which imports
+  recent published posts when an X, Threads, Bluesky or Mastodon-family channel is connected or
+  reconnected). `/health` now also lists any required handler missing from the build in
+  `inngest.missingRequiredFunctions` (currently `template-store-submission`), and Sell Design rejects
+  new submissions while it is missing. Re-sync the app after the redeploy and
+  confirm all three functions are registered. Until `post-import-published` is registered, connecting a
+  channel does not import its recent posts. See
   [Inngest & Cron → Re-syncing after deployment](./inngest-and-cron.md#re-syncing-after-deployment).
 - **Renewal reminder emails.** On billing-enabled deployments, organization owners now get an email
   three days before a trial ends and seven days before an annual renewal (monthly renewals get none).
@@ -166,6 +219,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - Setup import is now open to an organization's actual owners and admins. The upload routes require
     `organization:update` and the service requires a system `owner` or `admin` membership, so a
     platform super admin without one is rejected. Export stays owner-only.
+  - The new pause controls (`POST /posts/pause`, `POST /posts/resume`) require `posts:manage`, which
+    the owner, admin and editor system roles hold. Deleting published posts from platforms
+    (`DELETE /posts/:group/remote`) requires `posts:delete`.
+- **Reddit asks for a new `edit` scope.** Postmill uses it to delete published posts from Reddit.
+  Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
+  them until they are reconnected. Posting is unaffected. See
+  [Platform channel apps → Reddit](./platform-channel-apps.md#reddit).
 - **Blank-canvas sweep follows the name flag.** `retention-purge` now soft-deletes content-free
   designs that were never renamed (`isUserNamed = false`) as well as legacy `Untitled Design` rows.
   A renamed blank design is kept.

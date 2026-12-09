@@ -203,6 +203,11 @@ const response = await safeFetch('https://api.provider.com/endpoint', {
 
 `this.fetch()` applies connect-time SSRF protection and the channel's VPN egress, but it does not require HTTPS or re-validate redirect hops. Check a user-influenced URL (for example a post media URL) with `isSafePublicHttpsUrl` from `@postmill-ai/provider-kernel` before fetching it through `this.fetch()`, as the Bluesky adapter does for media downloads. Vendor SDKs must use the same channel transport: the YouTube and Google My Business adapters pass a fetch implementation built on the protected `fetchRaw()` (same transport, but non-2xx responses are returned to the SDK instead of being handled) into their Google OAuth2/Gaxios clients. A per-call `timeoutMs` option (capped at 5 minutes) raises the default `OUTBOUND_HTTP_TIMEOUT_MS` budget for known-slow requests such as video uploads.
 
+### Optional: delete and import published posts
+
+- `deletePost(id, accessToken, postDetails, integration, clientInformation?)` removes a published release from the platform and returns `{ status: 'deleted' | 'already_deleted' }`. Wrap the request in `runSocialDelete` from `@postmill-ai/provider-kernel` (it maps a 404 or a thrown `SocialNotFoundError` to `already_deleted`), and split comma-joined release ids with `splitReleaseIds`. Set `deletePost: true` in the capabilities matrix (Step 5).
+- `listPublishedPosts(id, accessToken, since, limit, integration, clientInformation?)` returns the account's own recent posts as `SocialPublishedPost[]`; the `post-import-published` Inngest function calls it after a connect or reconnect.
+
 ## Step 3: Export the provider module
 
 At the bottom of `social.adapter.ts`, wrap the provider in a `ProviderModule` using `SocialProviderKernelAdapter`:
@@ -298,6 +303,7 @@ Add an entry for the new provider in `libraries/providers/kernel/src/domains/soc
 | `linkPreview` | Provider generates link previews. |
 | `refreshToken` | Provider supports token refresh. |
 | `watchlist` | Provider supports public-metric probing for competitor tracking. |
+| `deletePost` | Optional. Set to `true` only when the adapter implements `deletePost` (a conformance spec checks the two match). |
 | `richText` | Provider's editor supports links, bullets, and headings (`false` when absent means supported). |
 
 If the adapter implements `comment` (scheduled thread comments posted after the main post), also add its identifier to `SCHEDULED_COMMENT_PROVIDERS` in the same file; the composer uses that set to tell users which selected platforms cannot take scheduled comments, and a conformance spec checks it. The `comments` capability describes the separate comment read/reply surface, not scheduled comments.

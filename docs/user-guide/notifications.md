@@ -34,7 +34,7 @@ Each category can be enabled or disabled per channel. The defaults are:
 | **Replies** | on | off | on | New synced comments or a comment backlog digest. |
 | **AI budget** | on | off | on | AI spend reaches a percentage of the provider or organisation budget cap. |
 | **Media jobs** | off | off | on | A media render, transcription, or stock import finishes; a media provider reports its quota or billing limit was reached. |
-| **Announcements** | on | off | on | An admin broadcasts a message to the organisation. |
+| **Announcements** | on | off | on | An admin broadcasts a message to the organisation; owners and admins are also told when all posting is paused or resumed. |
 | **Streak reminders** | on | off | on | Your posting streak is about to expire. |
 | **Agent briefs** | off | off | off | Weekly proactive agent digest (opt-in). |
 | **Analytics alerts** | on | off | on | Anomaly spike/drop, one of your alert rules firing, or the weekly summary. |

@@ -23,7 +23,9 @@ one tile per channel with the platform logo and the account avatar as a badge. U
 channels**) or **Edit channels** to open the channel picker below the tiles, where you can search,
 **Select all**, or **Clear**, then confirm with **Done** (**Cancel** discards the change). Removing
 a channel from the post asks for confirmation; it never disconnects the channel. A tile whose
-settings need attention is flagged. The 45 supported providers are:
+settings need attention is flagged. With many channels selected, up to seven tiles are shown on
+desktop (three on mobile) and the rest move into a **⋮** menu; the tile you are editing always stays
+visible. The 45 supported providers are:
 
 X, LinkedIn, LinkedIn Page, Reddit, Instagram Business, Instagram Standalone, Facebook Page,
 Threads, YouTube, Google My Business, TikTok, Pinterest, Dribbble, Discord, Slack, Kick, Twitch,
@@ -42,6 +44,11 @@ platform's content model:
 - **Long-form platforms** (LinkedIn, Medium, Dev.to, Hashnode, WordPress) provide full rich-text
   editing.
 - **Chat platforms** (Discord, Slack, Telegram) strip HTML to plain text on publish.
+
+The editor's character counter shows the count against each channel's limit. Its arrow
+button (**Details** for one channel, or **+N** for more channels in the All channels view) opens the
+full per-channel counts and warnings, such as an empty post or links that a platform will remove.
+It opens by click, tap, or keyboard, and Escape closes it.
 
 The **Aa Text style** menu applies bold, italic, bold italic, script, small caps, monospace,
 underline, or strikethrough to selected text (or **Normal text** to clear it). Styles are converted
@@ -84,7 +91,9 @@ format** shortcut.
 Choose **Post now** or **Schedule** in the footer. In **Schedule** mode, select a date and time for
 publication. The picker uses a calendar widget and time dropdown. The time is displayed and edited
 **in your timezone**, with the zone shown beside it, and saved as UTC (the picker is timezone-aware
-end-to-end, including dates prefilled from a calendar slot).
+end-to-end, including dates prefilled from a calendar slot). When you open the composer from a
+calendar set to a client time zone, the picker uses that zone and also shows the time in yours
+("your time"); see [Client time zones](./calendar.md#client-time-zones).
 
 **Best time** (Schedule mode) suggests upcoming slots from how your published posts on the selected
 channels have performed; it does not need an AI provider. With too little history it shows **Not
@@ -105,6 +114,10 @@ organisation's default brand.
   a new draft whose date you did not pick is saved without a date (it appears under **Drafts without
   a date** on the [calendar](./calendar.md#drafts-without-a-date)). Scheduling such a draft asks you
   to choose a date first. The **⋮** menu next to it offers **Save as Template**.
+
+The footer also holds **Tags**, **Color on the calendar**, and the repeat control. On laptop-sized
+or short screens these move into a **More** menu (**Tags**, **Post color**, **Repeat Post
+Every...**) so the footer stays on one row.
 
 ## Per-Channel Overrides
 

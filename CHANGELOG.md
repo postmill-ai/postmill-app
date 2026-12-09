@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Client calendar sharing (#656):** share a read-only, logged-out calendar with a client, scoped to one campaign, one brand, or the whole organization. Links expire (at most one year ahead), can be disabled, and get a new token when re-enabled; previews are sanitized and use opaque share-scoped references instead of database IDs. With approvals turned on, clients can approve or request changes (with a typed name and optional note) on in-scope pending campaign drafts. The review appears in post details; approval never schedules or promotes a post. Managing links requires `posts:update` on a plan that includes Campaigns.
+- **Pause all scheduled posts (#586):** owners, admins, and editors (`posts:manage`) can pause all publishing for the organization from the calendar after a confirmation. While paused, nothing is published, including first comments, delayed comments, plugs, and repeats. The calendar shows a banner and mutes scheduled cards, and owners and admins are notified on pause and resume, which are also audited. Resuming restarts only future posts and the next future repeat. Posts whose time passed during the pause are held and listed for rescheduling.
+- **Import published posts (#672):** connecting or reconnecting an X, Threads, Bluesky, or Mastodon-family channel imports up to 50 of the account's own posts from the last 30 days onto the calendar, marked **Imported**. Imported posts are never republished and don't trigger webhooks or notifications or count toward the monthly post limit. Their media previews use the platform's hosted files, and nothing is copied into storage. Their content, schedule, and color are read-only and they can't be deleted, but you can add them to campaigns, tag them, add internal notes, or duplicate them as a new post.
+- **Delete published posts from platforms (#676):** **Delete from platforms too** removes a published post from the platform as well as from Postmill on 25 channels: X, Facebook, Threads, Reddit, YouTube, Pinterest, Google My Business, LinkedIn, LinkedIn Page, Mastodon, GoToSocial, Akkoma, Friendica, Misskey, Sharkey, Bluesky, Lemmy, VK, Discord, Slack, Telegram, Tumblr, WordPress, Pixelfed, and PeerTube. The confirmation shows each channel. If any platform deletion fails, the post stays in Postmill with per-channel results so you can retry. Removing a post from Postmill only is still available, and analytics and comments are kept as history. Requires `posts:delete`.
 - **Inbox (#772):** replies are grouped under their post, newest activity first. Threads can be marked **Needs reply / Done**, which records who handled them and when. The inbox adds a multi-select brand filter and organization- or brand-scoped **saved replies**. **Draft with AI** uses the post's brand voice, labels the result as an editable AI draft, and is hidden for organizations with no active AI provider.
 - **Composer:**
   - An **Aa Text style** picker with nine composable styles. Normal channels receive Unicode styling, and channels that support Markdown/HTML receive native formatting. URLs, emails, hashtags, and mentions are left intact.
@@ -29,7 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Drafts can be saved without a channel or date. Undated drafts sit in a tray and can be dragged onto the calendar.
   - The desktop header adds previous/next, Today, and Day/Week/Month controls plus channel, campaign, and status dropdowns. Day and Week views show a live "now" line in the user's time zone.
   - Published posts are labeled, faded, and no longer draggable, and they offer **View on {platform}** links and stored results. Failed posts offer Retry and Reconnect, and missed drafts get their own wording. For published posts, details lock time, channel, and media while still allowing campaign, tag, and internal-note edits.
-- **Setup and onboarding:** setup now has four steps (Accounts, Brand, **Turn on AI**, Extras); saved progress carries over. The AI step recommends Google Gemini, with a key guide and cost notes, and keeps other providers one click away. A contextual **Setup guide** panel explains each step. Non-admin members see a notice while setup is unfinished. Organizations that have completed setup are redirected to the dashboard. First-visit guided tours cover Create Post, the Posts calendar, and the Designer start screen, and can be replayed from Help.
+  - Posts from the same group at the same time share one card with a channel count and the most urgent status. Dragging the card moves the whole group, and a legend explains the draft and campaign markers (#590).
+  - A time-zone selector shows the calendar in a brand's saved time zone or another client zone, with "your time" shown beside each time, including across date boundaries and DST changes. Every view, the cards, post details, composer date editing, Best time, default slots, and drag-and-drop follow the selected zone; publishing still happens at the same instant. Saving a brand's zone requires `brands:update` (#659).
+  - Post details for drafts show a schedule and approval panel instead of analytics and replies, with a platform-first header, date editing, on-demand Best time suggestions, one Schedule action, and campaign approve/reject controls for roles that can use them (#591).
+- **Setup and onboarding:** setup now has four steps (Accounts, Brand, **Turn on AI**, Extras); saved progress carries over. The AI step recommends Google Gemini, with a key guide and cost notes, and keeps other providers one click away. A contextual **Setup guide** panel explains each step. Non-admin members see a notice while setup is unfinished. Organizations that have completed setup are redirected to the dashboard. First-visit guided tours cover Create Post, the Posts calendar, and the Designer start screen, and can be replayed from Help. Empty pages (Posts, Inbox, Campaigns, Files, the media render queue, Analytics, Brand Studio, and Home cards) explain how to start, offering actions that depend on your channels, providers, and permissions, and filtered-empty results offer Clear filters (#608, #810).
 - **Billing:**
   - Owners get a transactional email three days before a trial converts and seven days before an annual renewal, for Stripe, PayPal, Apple, and Google. It is backed by provider webhooks and a daily `payments-renewal-reminders` job, and each charge is reminded once.
   - Cancellation is confirmed by email and offers optional quick-reason feedback.
@@ -42,21 +48,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Back to designs** in the top bar, File menu, and command palette.
   - In windows 1025 px wide or narrower, an open design switches to an immersive full-window editor with overlay sheets.
   - The text Inspector is reorganized: larger alignment controls, a **More spacing** section, a unified Effects grid with Clear effects, and heading/body preset previews.
+  - **Turn into sticker** after background removal adds an outline (thickness and color), an optional shadow, and a cutout, circle, or rounded shape, applied as editable layers in one Undo step without changing the original file. Stickers are saved to the Brand Kit for reuse in other designs, and you can caption or remove them in Brand Studio (#670).
 - **Analytics:**
   - Overview shows current and previous ranges, comparison labels, metric definitions, a metric-driven trend chart, and labeled platform bars.
   - Insights sections are real, URL-backed tabs.
   - Alert rules are written as plain-language sentences, and alert notifications state the rule and the observed value.
   - Posts lists only published posts and includes earlier posts that have in-range snapshots, marked **Published earlier**.
-- **Campaigns:** the campaign dashboard is reorganized into six tabs (Overview, Posts, Files, Team notes, Activity, Settings). It adds goal-first KPI cards with exact values, a single New post action, and **Share report** in the header.
+- **Campaigns:** the campaign dashboard is reorganized into six tabs (Overview, Posts, Files, Team notes, Activity, Settings). It adds goal-first KPI cards with exact values, a single New post action, and **Share report** in the header. **New campaign** is a two-column form with plain wording and an optional brand, which pre-fills the client; campaign pages show and filter by brand. Campaigns offer eleven explained goal types (views, reach, likes, comments, shares, saves, link clicks, new followers, engagement rate, video views, and posts published), measured from post analytics, short-link clicks, follower growth, and published posts (#599).
 - **Home and navigation:** a customizable **Your channels** card shows connection states with Manage, Add channel, and Reconnect. In narrow windows, the bottom bar adds a central Create button and an Inbox tab with an unread count.
 - **Brand Studio:** brands are shown as visual cards with logo, color, and font fallbacks, setup cues, and asset counts. Card logos can be edited in place, and a **New brand** dialog creates brands.
 - **Template maintenance commands:** `templates:audit-formats <report> [org]` writes a sanitized format-consistency report. `templates:reseed-formats <name> <org> [dry-run]` rebuilds template variants from their primary format, writes a recoverable mode-`0600` backup of each document, and reports per-format changes.
 
 ### Changed
 
-- **Fourteen migrations:** `20261205174352_add_brand_hashtag_sets`, `20261206125000_allow_undated_channelless_drafts`, `20261207022357_add_subscription_reminder_schedule`, `20261207022459_add_subscription_cancellation_feedback`, `20261207123621_add_file_usage`, `20261207145957_add_design_folders`, `20261207161542_add_calendar_share`, `20261208040848_add_subscription_expiry_checked_at`, `20261208120001_add_design_user_named`, `20261208120001_file_org_last_used_concurrent_idx`, `20261208120002_design_folderId_concurrent_idx`, `20261208120002_file_org_usage_count_concurrent_idx`, `20261208222653_inbox_phase1`, and `20261208223000_inbox_handled_by_concurrent_idx`.
-  - Most add nullable or defaulted columns, indexes, foreign keys, an enum, and new tables, without dropping or rewriting existing data. Existing designs are marked as user-named.
-  - The four `*_concurrent_idx` migrations are single-statement `CREATE INDEX CONCURRENTLY` migrations, so those indexes on `File`, `Design`, and `SocialComment` build without blocking writes.
+- **Twenty-three migrations:** `20261204172758_template_store_pairing`, `20261204182512_template_store_submissions`, `20261205174352_add_brand_hashtag_sets`, `20261206125000_allow_undated_channelless_drafts`, `20261206210341_add_organization_post_pause`, `20261206224037_add_campaign_brand`, `20261207022357_add_subscription_reminder_schedule`, `20261207022459_add_subscription_cancellation_feedback`, `20261207120001_post_paused_at_concurrent_idx`, `20261207123621_add_file_usage`, `20261207145957_add_design_folders`, `20261207161542_add_calendar_share`, `20261207164530_add_brand_timezone`, `20261207210000_add_imported_posts`, `20261207210001_post_integration_release_concurrent_idx`, `20261208040848_add_subscription_expiry_checked_at`, `20261208120001_add_design_user_named`, `20261208120001_file_org_last_used_concurrent_idx`, `20261208120002_design_folderId_concurrent_idx`, `20261208120002_file_org_usage_count_concurrent_idx`, `20261208125420_add_subscription_stale_stripe_checked_at`, `20261208222653_inbox_phase1`, and `20261208223000_inbox_handled_by_concurrent_idx`.
+  - Most add nullable or defaulted columns, indexes, foreign keys, enums or enum values (`CreationMethod` gains `IMPORT`), and new tables, without dropping or rewriting existing data. Existing designs are marked as user-named.
+  - The six `*_concurrent_idx` migrations are single-statement `CREATE INDEX CONCURRENTLY` migrations, so those indexes on `Post`, `File`, `Design`, and `SocialComment` build without blocking writes. Run them in a low-traffic window.
+  - `20261207210001_post_integration_release_concurrent_idx` adds a unique index on `Post (integrationId, releaseId)` for real platform release ids. It fails if existing posts already share a channel and release id, so run the duplicate pre-check in the v1.7.0 section of `docs/operations-guide/upgrading.md` first.
   - `20261206125000_allow_undated_channelless_drafts` makes `Post.publishDate` and `Post.integrationId` nullable. v1.6.0 requires both columns, so before rolling back, give any undated or channel-less drafts a date and channel, or delete them.
   - Run `prisma migrate deploy` during upgrade; the container does not migrate automatically.
 - **DesignerDoc is now v18:** an optional-additive horizontal/vertical text orientation for static text and video text clips. Older backends reject documents stamped above their supported version, so upgrade the frontend and backend together.
@@ -68,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Inbox and social-comment reads now require `comments:read` (see Security).
   - Media and short-link provider listings and config reads need only `media-config:read` / `shortlink-config:read`; changes still need `manage`.
   - Organization import is open to the destination organization's owners and admins (#749). Export stays owner-only.
+  - Campaigns, Watchlist, Brand Studio, Files, Inbox, Home, and the Posts calendar hide create, edit, upload, sync, and drag controls that the member's role can't use, and keep read-only content and navigation (#601).
 - **API additions:** these are all optional or additive, and `openapi.yml` has been regenerated.
   - `GET /posts/:id/comments` returns internal comments.
   - `cursorId` is available for tie-safe inbox pagination (#602).
@@ -76,9 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Optional media width/height metadata.
   - A template-format preview endpoint.
   - CRUD routes for brand hashtag sets, inbox saved replies, and calendar shares, plus a file-usage endpoint.
+  - `GET`/`POST /posts/pause` and `POST /posts/resume` (#586), `PUT /posts/group/:group/date` (#590), and `GET /posts/group/:group/deletion-capabilities` with `DELETE /posts/:group/remote` (#676).
+  - An optional `brandId` on campaigns (#599) and an optional IANA `timezone` on brands (#659).
   - `Retry-After` is exposed through CORS (#531).
 - **Best time to post** uses the viewer's time zone consistently across Insights, Recommendations, Home, and the composer. It counts only published posts up to now and shows the sample size.
-- **Background jobs and health:** the new daily `payments-renewal-reminders` cron runs at 03:45 UTC. `/health` now lists required Inngest functions that are missing. Sell Design refuses submissions when the `template-store-submission` handler is not registered, and a submission still queued after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` fails with an actionable error (#779). Standalone CLI commands no longer run the backend's boot-time RBAC, backfill, featured-provider, and template seeding (#547).
+- **Background jobs and health:** the new daily `payments-renewal-reminders` cron runs at 03:45 UTC. A new event function, `post-import-published` (`post/import-published`), runs the import on channel connect (#672). `/health` now lists required Inngest functions that are missing. Sell Design refuses submissions when the `template-store-submission` handler is not registered, and a submission still queued after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` fails with an actionable error (#779). Standalone CLI commands no longer run the backend's boot-time RBAC, backfill, featured-provider, and template seeding (#547).
 - **Navigation and appearance:**
   - **Replies** is renamed **Inbox**; the `/replies` route and existing links are unchanged.
   - The **+** menu is reordered: New post, New design, New campaign, then Bulk import posts and Connect a channel.
@@ -87,7 +98,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Mantine styles load in a CSS layer, so Tailwind utilities win.
   - The report-a-problem dialog drops Sentry branding, follows the app theme, and is hidden when no Sentry DSN is configured.
 - **Knowledge:** unsupported advanced controls (chunk strategy, fusion weights, RRF K, BM25, auto-index) are removed. Disabled states share one contextual banner, and labels use plain language.
-- **Designer Perspective Crop** is shown as not yet available instead of activating an unimplemented tool.
+- **Designer:**
+  - **Perspective Crop** is shown as not yet available instead of activating an unimplemented tool.
+  - The menus are reorganized. File groups document and import/export commands, Snap to Guides moves to View, and Layer ▸ Arrange holds alignment, distribution, and order. The canvas right-click menu adds layer selection, the floating selection toolbar adds Crop, and shortcut labels show ⌘ or Ctrl to match your platform (#619).
+  - The tool rail shows eight groups with action hints, desktop flyouts, and matching mobile choosers, and all existing shortcuts, Shift cycling, and last-used tools still work. Gradient lets you set colors and stops before drawing, highlights and previews the target, and applies with explicit Cancel/Apply as one Undo step (#645).
+  - The Layers panel has a pinned toolbar with blend, opacity, and eight labeled layer commands, plus per-row delete, clearer direct and inherited lock states, readable layer names, and real image thumbnails (#633).
+  - History and Versions entries have readable labels and **Current**/**Saved** badges, and the Versions panel has its own **Save version** button (#634).
+  - Zoom, percentage, and Fit stay at the bottom of the visible canvas, and Fit uses the space beside the docked panel. A labeled **Properties** control reopens the panel, Fullscreen and Export are easier to find, and header menus wrap at narrower widths (#778).
+- **Brand Studio:** preferred formats are grouped by platform with Image and Video tabs; Add Formats and Start a design use the same grouping, and custom or older format IDs are kept (#644). Voice and Tone channel overrides are picked from a searchable list of accounts and platforms, and overrides for disabled or removed channels are labeled and kept (#646).
+- **Channel health:** Analytics channel health uses plain statuses, platform-first names, relative update times with exact times in a tooltip, and "Data for N of the last 7 days". **Reconnect** appears only for channels that need it; other channels that support analytics offer **Refresh now**, which requires `analytics:update` (#655).
+- **Create Post on laptop screens:** at short desktop heights, the composer tightens its spacing, keeps the footer on one row, and moves Tags, Color, and Repeat into a **More** menu, giving the editor more room at 1366×768 and 1280×720 (#781).
 - **Documentation re-verification:** all 117 documentation pages were re-checked against v1.7.0 and restamped.
 
 ### Fixed
@@ -116,6 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Follow-up deletion prompts are clearer.
   - Auto-plug setup works without AI.
   - Threads, X, Bluesky, and LinkedIn Page automation labels are corrected.
+  - The single-channel character counter's details open by click, touch, or keyboard, not only on hover (#754).
 - **Inbox and comments:**
   - Soft-deleted posts are excluded from comment sync, the inbox, and unread counts.
   - Cursor pagination no longer skips or repeats comments with tied timestamps.
@@ -143,6 +164,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The selection toolbar and crop handles stay clear of the docked panel.
   - The panel tabs and the mobile overflow menu are usable.
   - The built-in Announcement Story CTA and LinkedIn Banner content stay out of safe zones.
+  - Convert Text to Outlines, Detach from Symbol, and Edit Symbol Definition each create one Undo step, and their replacement layers keep the original's place in the layer order (#699, #812).
+  - Tool shortcuts no longer switch to AI-only tools, such as Object Selection, when the organization has no active AI provider (#702).
+  - The mobile Layers panel stays inside the viewport (#631).
 - **Channels and providers:**
   - Pinterest shows business/account names instead of generated IDs; existing channels repair on their next token refresh.
   - Dribbble team lookups settle on failure.
@@ -151,6 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Billing:**
   - Google Play reports trial state and trial end dates, and treats unknown subscription states as incomplete instead of canceled.
   - The `payments-expire-canceled` sweep rotates past rows it cannot tear down (#698).
+  - Its warning about Stripe subscriptions missing a teardown webhook now rotates its 10-row sample, so newer stale rows are reported instead of the same oldest rows every day. The reported total is unchanged (#736).
   - 402 response bodies are preserved after the payment prompt.
   - The lifetime Billing menu link works in every language.
 - **Brands and Knowledge:**
@@ -167,7 +192,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Lazy-chunk load failures delivered as window error events trigger the one-time reload.
 - **Localization:**
   - Strings that were missing from every catalog are now translated in all 16 languages, including post detail, Layers, Versions, preflight, Brand Kit, Home dates, and empty states.
+  - About 1,700 more strings that always showed in English now have catalog entries and translations in all 16 languages, among them Designer tool-rail and tool-option labels, the crop **Free** ratio, **Apply result**, and provider-settings messages (#701, #776, #785, #808, #815).
+  - Campaign activity, webhook test, and pagination messages show their values instead of raw `{placeholder}` text (#776).
   - Russian, Arabic, and Polish plural forms are complete.
+  - The channel picker's selected-channel counts, on the trigger and in the footer, use correct plural forms in every language (#795, #824).
   - User-supplied names no longer render as HTML entities.
   - English catalog spelling is consistently American.
 - **Backend development:** a backend dev process that starts under init in a container is no longer killed as orphaned.

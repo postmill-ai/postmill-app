@@ -8,7 +8,7 @@
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `Organization` | Tenant — every resource belongs to an org. Carries `paymentProvider` (the payments provider its `paymentId` belongs to), nullable org-wide AI budget columns, and nullable `ragEnabled` (NULL inherits the platform Knowledge setting) | FK to `Subscription`; has many `Integration`, `UserOrganization`, `Post`, `Campaign` |
+| `Organization` | Tenant — every resource belongs to an org. Carries `paymentProvider` (the payments provider its `paymentId` belongs to), nullable org-wide AI budget columns, and nullable `ragEnabled` (NULL inherits the platform Knowledge setting), and nullable `pausedAt` / `pausedById` for the emergency pause of all scheduled posts | FK to `Subscription`, `User` (nullable `pausedById`, `onDelete: SetNull`); has many `Integration`, `UserOrganization`, `Post`, `Campaign` |
 | `User` | Identity/auth only — email, password, `providerName`/`providerId`, `isSuperAdmin`, `activated`, last-online telemetry | Unique on `(email, providerName)`; has one `UserProfile`, many `Session`, `UserOrganization` |
 | `UserProfile` | 1:1 profile split off from `User` — name, lastName, bio, `avatarUrl` (provider/Gravatar), `pictureId` (uploaded), IANA `timezone`, `preferredLanguage` (persisted UI language, set via `POST /user/preferred-language`), notification prefs | FK → `User` (unique, cascade), `File` (picture) |
 | `Session` | Login session backing refresh-token rotation — `tokenHash` (sha256 of the refresh token, rotated on every use), `previousTokenHash` (last rotated-out hash; reusing it revokes the session), userAgent/ip, `expiresAt`, `revokedAt` | FK → `User` (cascade) |
@@ -90,7 +90,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `Post` | Scheduled/social post — content, state (`QUEUE`/`PUBLISHED`/`ERROR`/`DRAFT`/`PUBLISHING`), publish date, media, settings, campaign, optional `brandId` (per-post brand voice). `publishDate` and `integrationId` are nullable so a draft can be undated and channel-less | FK → `Organization`, `Integration` (nullable, `onDelete: Restrict`), `Campaign`, `AIBrandProfile` (nullable `brandId`); self-referential `parentPost` for threads |
+| `Post` | Scheduled/social post — content, state (`QUEUE`/`PUBLISHED`/`ERROR`/`DRAFT`/`PUBLISHING`), publish date, media, settings, campaign, optional `brandId` (per-post brand voice). `publishDate` and `integrationId` are nullable so a draft can be undated and channel-less. Nullable `pausedAt` holds a post whose time passed during an emergency pause until it is rescheduled; `creationMethod = IMPORT` marks a published post imported from the channel on connect (unique on `(integrationId, releaseId)` for real release ids) | FK → `Organization`, `Integration` (nullable, `onDelete: Restrict`), `Campaign`, `AIBrandProfile` (nullable `brandId`); self-referential `parentPost` for threads |
 | `Comments` | Internal team comments on posts | FK → `Organization`, `Post`, `User` |
 | `Mentions` | Cross-platform mention tracking | Composite PK `(name, username, platform, image)` |
 | `CalendarShare` | One revocable, expiring client calendar link per scope (`CalendarShareScope` `CAMPAIGN`/`BRAND`/`ALL`); `approvalsEnabled` lets the client approve or request changes on pending campaign drafts. `scopeKey` is service-derived and never returned publicly | FK → `Organization`, `Campaign` (nullable), `AIBrandProfile` (nullable `brandId`), all cascade; unique `token` and `(organizationId, scopeKey)` |
@@ -127,7 +127,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 |---|---|---|
 | `AIOrgProviderConfig` | Per-org AI provider + encrypted credentials + `defaultModel` and `reasoningModel` | FK → `Organization` |
 | `AISpendLog` | Cost ledger — input/output tokens, cost, provider, model, scope | FK → `Organization` (nullable), `User` (nullable) |
-| `AIBrandProfile` | Brand voice instructions + language + brand kit (`palette`, `fontFamilies`, `logoFileIds`, `preferredFormats`, `enforcement`, `assets[]`). Palette/logo JSON entries may carry optional color/logo roles without changing legacy ordered arrays. Many per org (`name`, `isDefault`, `slug`); one default per org, selectable per-post via `Post.brandId`. | FK → `Organization`; has many `Post`, brand-scoped `AIContentIndex`, associated `DesignTemplate`, `BrandHashtagSet`, `InboxSavedReply`, `CalendarShare` |
+| `AIBrandProfile` | Brand voice instructions + language + brand kit (`palette`, `fontFamilies`, `logoFileIds`, `preferredFormats`, `enforcement`, `assets[]`, where `kind: 'sticker'` marks a reusable sticker) and nullable `timezone` (the brand's client time zone for the calendar). Palette/logo JSON entries may carry optional color/logo roles without changing legacy ordered arrays. Many per org (`name`, `isDefault`, `slug`); one default per org, selectable per-post via `Post.brandId`. | FK → `Organization`; has many `Post`, brand-scoped `AIContentIndex`, associated `DesignTemplate`, `BrandHashtagSet`, `InboxSavedReply`, `CalendarShare`, `Campaign` |
 | `BrandHashtagSet` | Named, saved hashtag set (`hashtags String[]`) on a brand, offered by the composer hashtag tools | FK → `Organization`, `AIBrandProfile` (both cascade); unique on `(brandProfileId, name)` |
 | `AIPromptTemplate` | Editable prompt templates (org-scoped or global, with key) | FK → `Organization` (nullable) |
 | `AISettingsAudit` | Append-only audit of AI-settings changes | FK → `User` (nullable) |
@@ -153,7 +153,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `Campaign` | Grouping folder for posts — name, color, date range, archive state, goals, public-share token/settings, UTM toggle | FK → `Organization`; has many `Post`, `CampaignNote`, `CampaignItem`, `Design` |
+| `Campaign` | Grouping folder for posts — name, color, date range, archive state, goals, public-share token/settings, UTM toggle, optional client brand (`brandId`) | FK → `Organization`, `AIBrandProfile` (nullable `brandId`, `onDelete: SetNull`); has many `Post`, `CampaignNote`, `CampaignItem`, `Design` |
 | `CampaignItem` | Polymorphic tagged item (`entityType` + `entityId`) linking a campaign to one of 9 non-post entity types | FK → `Campaign` |
 | `CampaignNote` | Internal **Discussion** thread note — sanitized rich HTML `content`, `parentId` (one-level threading), `mentions` (JSON userId[]), `pinned`, `resolvedAt`, `editedAt`, soft `deletedAt` | FK → `Campaign`; self-FK `parent`/`replies`; has many `CampaignNoteReaction` |
 | `CampaignNoteReaction` | Emoji reaction on a note, toggled | FK → `CampaignNote`; unique `(noteId, userId, emoji)` |
@@ -187,7 +187,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `Subscription` | Billing subscription — tier, period, channel count, lifetime flag, add-on storage/video exports, `provider` (the payments provider that bills it; `manual` for lifetime/admin-granted rows). Nullable `trialEndsAt` / `currentPeriodEnd` drive trial and annual renewal reminders; `scheduleCheckedAt` (schedule backfill) and `expiryCheckedAt` (canceled-subscription expiry) let those daily sweeps rotate past rows they already checked | FK → `Organization` (unique) |
+| `Subscription` | Billing subscription — tier, period, channel count, lifetime flag, add-on storage/video exports, `provider` (the payments provider that bills it; `manual` for lifetime/admin-granted rows). Nullable `trialEndsAt` / `currentPeriodEnd` drive trial and annual renewal reminders; `scheduleCheckedAt` (schedule backfill) and `expiryCheckedAt` (canceled-subscription expiry) let those daily sweeps rotate past rows they already checked; `staleStripeCheckedAt` rotates the logged sample of Stripe rows whose cancellation webhook never arrived | FK → `Organization` (unique) |
 | `SubscriptionCancellationFeedback` | Optional cancellation reason + free-text feedback with the cancelled `plan` tier (`reason` defaults to `other`) | FK → `Organization`, `User` (both cascade) |
 | `PaymentEvent` (table `StripeEvent`) | Deduplication ledger for payment-provider webhooks | Unique on `id` (the vendor event id); `provider` column |
 | `Credits` | AI credit balance per org (type: `ai_images`/`ai_videos`) | FK → `Organization` |
@@ -248,7 +248,7 @@ All 6 models are managed by the Mastra framework. They are **not** accessed thro
 | `SubscriptionTier` | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
 | `Provider` | `LOCAL`, `GITHUB`, `GOOGLE`, `FARCASTER`, `WALLET`, `GENERIC`, `FACEBOOK`, `X`, `LINKEDIN`, `APPLE` |
 | `ShortLinkPreference` | `ASK`, `YES`, `NO` |
-| `CreationMethod` | `UNKNOWN`, `WEB`, `MCP`, `API`, `AUTOPOST`, `CLI` |
+| `CreationMethod` | `UNKNOWN`, `WEB`, `MCP`, `API`, `AUTOPOST`, `CLI`, `IMPORT` |
 | `StorageProviderType` | `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER` |
 | `AnnouncementColor` | `INFO`, `WARNING`, `ERROR` |
 | `CalendarShareScope` | `CAMPAIGN`, `BRAND`, `ALL` |
@@ -273,8 +273,10 @@ The v1.7.0 migrations are backward-compatible. New tables: `BrandHashtagSet`
 (`20261207161542_add_calendar_share`) and `InboxSavedReply` (`20261208222653_inbox_phase1`). The
 others add nullable or defaulted columns (`Subscription` schedule/expiry stamps, `File` usage,
 `Design.folderId` / `isUserNamed`, `Post` client-approval fields, `SocialComment.handledById` /
-`handledAt`), and `20261206125000_allow_undated_channelless_drafts` drops `NOT NULL` from
-`Post.publishDate` and `Post.integrationId`. Indexes on the large `File`, `Design` and
+`handledAt`, `Organization.pausedAt` / `pausedById`, `Post.pausedAt`, `Campaign.brandId`,
+`AIBrandProfile.timezone`, `Subscription.staleStripeCheckedAt`), `20261207210000_add_imported_posts`
+adds the `IMPORT` value to `CreationMethod`, and `20261206125000_allow_undated_channelless_drafts` drops `NOT NULL` from
+`Post.publishDate` and `Post.integrationId`. Indexes on the large `File`, `Design`, `Post` and
 `SocialComment` tables are built `CONCURRENTLY` in single-statement migrations.
 
 > Verified against v1.7.0
