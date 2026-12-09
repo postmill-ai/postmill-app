@@ -5,11 +5,8 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  CloseIconSmall,
-  GlobalIcon,
-  PlusIcon,
-} from '@postmill-ai/frontend/components/ui/icons';
+import { GlobalIcon, PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import {
@@ -23,25 +20,29 @@ import { useRemoveChannelFromPost } from '@postmill-ai/frontend/components/compo
 export const SelectCurrent: FC<{
   onEditChannels: () => void;
 }> = ({ onEditChannels }) => {
-  const { selectedIntegrations, current, setCurrent, locked, setHide } =
-    useLaunchStore(
-      useShallow((state) => ({
-        selectedIntegrations: state.selectedIntegrations,
-        current: state.current,
-        setCurrent: state.setCurrent,
-        locked: state.locked,
-        setHide: state.setHide,
-      })),
-    );
+  const {
+    selectedIntegrations,
+    current,
+    setCurrent,
+    locked,
+    providerValidation,
+  } = useLaunchStore(
+    useShallow((state) => ({
+      selectedIntegrations: state.selectedIntegrations,
+      current: state.current,
+      setCurrent: state.setCurrent,
+      locked: state.locked,
+      providerValidation: state.providerValidation,
+    })),
+  );
   const removeChannel = useRemoveChannelFromPost();
   const t = useT();
 
   const selectTab = useCallback(
     (id: string) => {
-      setHide(true);
       setCurrent(id);
     },
-    [setCurrent, setHide],
+    [setCurrent],
   );
 
   const items = useMemo<OverflowTabItem[]>(
@@ -119,6 +120,14 @@ export const SelectCurrent: FC<{
             const { integration } = selected;
             const platform = getChannelPlatformName(integration);
             const label = `${platform} · ${integration.name}`;
+            const validation = providerValidation[integration.id];
+            const invalid = validation?.valid === false;
+            const tooltip = invalid
+              ? `${label} · ${
+                  validation.errors[0] ||
+                  t('please_fix_your_settings', 'Please fix your settings')
+                }`
+              : label;
 
             return (
               <div
@@ -132,9 +141,9 @@ export const SelectCurrent: FC<{
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-label={label}
+                  aria-label={tooltip}
                   data-tooltip-id="tooltip"
-                  data-tooltip-content={label}
+                  data-tooltip-content={tooltip}
                   onClick={item.onClick}
                   className={clsx(
                     'relative flex h-full w-full cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0',
@@ -159,14 +168,8 @@ export const SelectCurrent: FC<{
                     }}
                   />
                 </button>
-                <button
-                  type="button"
-                  aria-label={t(
-                    'remove_from_this_post',
-                    'Remove from this post',
-                  )}
-                  data-tooltip-id="tooltip"
-                  data-tooltip-content={t(
+                <RemoveBadge
+                  label={t(
                     'remove_from_this_post',
                     'Remove from this post',
                   )}
@@ -175,11 +178,16 @@ export const SelectCurrent: FC<{
                     event.preventDefault();
                     void removeChannel(integration);
                   }}
-                  className="absolute -top-[5px] inset-s-[-5px] z-10 flex h-[20px] w-[20px] cursor-pointer items-center justify-center rounded-full border border-newTableBorder bg-newBgColorInner p-0 text-dangerText opacity-0 transition-opacity hover:bg-boxHover focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
-                >
-                  <CloseIconSmall size={10} />
-                </button>
+                  className="absolute -top-[5px] inset-s-[-5px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                />
                 <IsGlobal id={integration.id} />
+                {invalid && (
+                  <span
+                    aria-hidden="true"
+                    data-validation-indicator={item.key}
+                    className="absolute -bottom-[3px] inset-s-[-3px] h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
+                  />
+                )}
               </div>
             );
           }}

@@ -2,6 +2,7 @@ import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/design
 import { pageBackground, pageChildren, pageName } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { fitRichTextToBox, fitTextToBox, measureLineWidth } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
 import { layoutVideoText } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
+import { projectTextOrientation, textForOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import {
   consistencyBoxOutsideCanvas,
   findMissingLinkedElements,
@@ -182,7 +183,10 @@ export const analyzeDesignerPreflight = (
 
   type TextLayout = { box: Box; overflow: boolean };
 
-  const staticTextLayout = (element: DesignerElement): TextLayout | null => {
+  const staticTextLayout = (sourceElement: DesignerElement): TextLayout | null => {
+    // Measure what the renderers draw: vertical layers are projected to one
+    // grapheme per line before layout, so the overflow check must be too.
+    const element = projectTextOrientation(sourceElement);
     if (element.textPath || (element.curve || 0) !== 0) return null;
     if (element.richText?.length) {
       if (element.autoFit !== true || !element.richText.some((run) => run.text.trim())) return null;
@@ -286,8 +290,9 @@ export const analyzeDesignerPreflight = (
     const width = clip.width || 1;
     const height = clip.height || 1;
     const align = clip.align || 'left';
-    const all = layoutVideoText(clip.text, width, Number.MAX_SAFE_INTEGER, fontSize, (line) => measure(line, fontSize), align);
-    const visible = layoutVideoText(clip.text, width, height, fontSize, (line) => measure(line, fontSize), align);
+    const text = textForOrientation(clip.text, clip.textOrientation);
+    const all = layoutVideoText(text, width, Number.MAX_SAFE_INTEGER, fontSize, (line) => measure(line, fontSize), align);
+    const visible = layoutVideoText(text, width, height, fontSize, (line) => measure(line, fontSize), align);
     let left = Infinity;
     let right = -Infinity;
     all.forEach((line) => {

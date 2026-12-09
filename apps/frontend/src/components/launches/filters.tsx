@@ -258,7 +258,10 @@ export const Filters = () => {
   ];
 
   const viewToggle = (
-    <div className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500]">
+    <div
+      data-tour="posts-views"
+      className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500]"
+    >
       <button type="button"
         onClick={setCalendarView}
         aria-label={t('calendar_view', 'Calendar view')}
@@ -804,6 +807,7 @@ export const Filters = () => {
         {viewToggle}
         <button
           type="button"
+          data-tour="posts-filters"
           aria-label={
             calendar.appliedFilterCount > 0
               ? t('filter_with_count', 'Filter ({{count}} applied)', {

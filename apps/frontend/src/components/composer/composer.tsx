@@ -356,6 +356,12 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       <style>{`#support-discord {display: none !important;}`}</style>
       <ManageModal
         {...props}
+        autoDate={
+          !props.date &&
+          !existingData.integration &&
+          !props.addEditSets &&
+          !props.dummy
+        }
         date={props.date || newDayjs()}
         dateExplicit={!!props.date}
         customClose={props.customClose ?? (() => router.push('/posts'))}
