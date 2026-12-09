@@ -1745,7 +1745,7 @@ describe('AnalyticsService', () => {
       expect(recs.some((r: any) => r.type === 'underperforming')).toBe(false);
     });
 
-    it('returns a structured best-time recommendation in the requested timezone', async () => {
+    it('keeps a thin best-time slot unnamed and reports the requested timezone', async () => {
       seedCurrent(500);
       (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
         {
@@ -1766,14 +1766,14 @@ describe('AnalyticsService', () => {
 
       expect(recommendation.title).toBe('Best time to post');
       expect(recommendation.bestTime).toEqual({
-        day: 1,
-        hour: 4,
+        day: null,
+        hour: null,
         tz: 'Asia/Shanghai',
         sampleSize: 1,
       });
     });
 
-    it('uses the slot count as sampleSize so single-post slots stay thin', async () => {
+    it('reports the full heatmap sample instead of a single thin slot', async () => {
       seedCurrent(500);
       const spreadPosts = Array.from({ length: 6 }, (_, hour) => ({
         id: `spread-${hour}`,
@@ -1792,7 +1792,12 @@ describe('AnalyticsService', () => {
       const recommendation = recs.find((r: any) => r.type === 'best_time');
 
       expect(recommendation.title).toBe('Best time to post');
-      expect(recommendation.bestTime.sampleSize).toBe(1);
+      expect(recommendation.bestTime).toEqual({
+        day: null,
+        hour: null,
+        tz: 'UTC',
+        sampleSize: 6,
+      });
     });
 
     it('names a well-sampled slot when single-post slots have a higher average', async () => {
@@ -1829,7 +1834,7 @@ describe('AnalyticsService', () => {
         day: 3,
         hour: 12,
         tz: 'UTC',
-        sampleSize: 12,
+        sampleSize: 22,
       });
     });
   });
