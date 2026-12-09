@@ -444,7 +444,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       return;
     }
     if (state.updateElement(target.id, gradientPatch(target, gradient))) {
-      state.pushHistory('Apply gradient');
+      state.pushHistory('apply_gradient');
     }
     clearGradient();
   }, [store, configuredGradient, clearGradient]);
@@ -589,7 +589,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           patch as never
         )
       : store.getState().updateElement(cropTarget.id, patch);
-    if (accepted) store.getState().pushHistory('Crop image');
+    if (accepted) store.getState().pushHistory('crop_image');
     store.getState().setActiveTool('move');
   };
   /** The selected path, for the anchor-editing pens and Direct Selection. */
@@ -1520,7 +1520,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return id ? [{ id, updates: { x: node.x(), y: node.y() } }] : [];
         });
         if (patches.length) {
-          commitElementGesture(patches);
+          commitElementGesture(patches, patches.length === 1 ? 'Move layer' : 'Move layers');
           // Gesture committed: rebuild the cached wrappers around the moved
           // nodes exactly once (see useGeometryNonce). Other commit paths (a
           // direct-select anchor drag ends here with no element id) are caught
@@ -1702,7 +1702,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             maskEnabled: true,
           });
         });
-        pushHistory();
+        pushHistory('edit_mask');
         // Same commit-time cache rebuild as dragEnd (see useGeometryNonce).
         bumpGeometryNow();
       }, noteGestureEnd);
@@ -2025,7 +2025,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               moved = true;
             }
           }
-          if (moved) st.pushHistory('Nudge clips');
+          if (moved) st.pushHistory('nudge_clips');
           return;
         }
         if (selectedIds.length === 0) return;
@@ -2035,7 +2035,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           if (!el || el.locked || el.hidden) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
-        if (moved) pushHistory();
+        if (moved) pushHistory('nudge_layers');
       } else if (e.key === 'Enter') {
         if (selectedIds.length === 1) {
           if (resolveTextEditTarget(pageOutput as DesignerOutput | undefined, doc.symbols, selectedIds[0])) {
@@ -2742,7 +2742,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         : {}),
                     };
                     updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory();
+                    pushHistory('edit_path');
                   }}
                 />
               ))}
@@ -2774,7 +2774,6 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                 const h = Math.max(16, Math.round(node.y() + 14 / zoom));
                 setArtboardPreview(null);
                 store.getState().resizeOutput(currentOutput, w, h);
-                pushHistory();
               }}
             />
           )}

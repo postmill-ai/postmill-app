@@ -229,7 +229,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
             state.updateElement(element.id, patch);
             noteAppliedPatch(element, patch);
           }
-          state.pushHistory();
+          state.pushHistory('apply_text_style');
         };
       });
     },
@@ -282,7 +282,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     );
     const primaryIndex = next.findIndex((element: DesignerElement) => element.id === primary.id);
     next.splice(primaryIndex, 0, ...(group ? [group, backdrop] : [backdrop]));
-    state.commitActivePage(next, state.selectedIds, 'Add text backdrop');
+    state.commitActivePage(next, state.selectedIds, 'add_text_backdrop');
   }, [store]);
 
   const handleToggleBackdrop = useCallback(() => {
@@ -312,7 +312,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
           );
       }
     }
-    state.commitActivePage(next, state.selectedIds, 'Remove text backdrop');
+    state.commitActivePage(next, state.selectedIds, 'remove_text_backdrop');
   }, [handleAddBackdrop, store]);
 
   const handleDarkenBackground = useCallback(() => {
@@ -343,7 +343,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     };
     const next = [...children];
     next.splice(children.findIndex((element: DesignerElement) => element.id === selected.id), 0, dimmer);
-    state.commitActivePage(next, state.selectedIds, 'Darken background');
+    state.commitActivePage(next, state.selectedIds, 'darken_background');
   }, [store]);
 
   const openTextColor = useCallback(() => {

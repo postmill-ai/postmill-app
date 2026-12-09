@@ -424,7 +424,8 @@ export const HistoryIcon = toolIcon(
 
 export const VersionsIcon = toolIcon(
   <>
-    <circle cx="10" cy="10" r="6.5" />
-    <path d="M10 6.5V10l2.5 1.5M13.5 3.5h3v3" />
+    <rect x="6.5" y="3" width="10" height="12" rx="1.5" />
+    <path d="M13.5 3v4h3M4 6.5v9A1.5 1.5 0 0 0 5.5 17h8" />
+    <path d="M9.5 8h4M9.5 11h4" />
   </>
 );

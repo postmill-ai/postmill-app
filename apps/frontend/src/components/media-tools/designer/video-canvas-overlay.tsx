@@ -801,7 +801,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
     const clip = output?.tracks.find((track) => track.id === recording.trackId)?.clips
       .find((item) => item.id === clipId);
     if (recordingMovedRef.current && (clip?.motionPath?.points.length ?? 0) >= 2) {
-      state.pushHistory('Record motion path');
+      state.pushHistory('record_motion_path');
       state.finishMotionPathRecording();
     } else {
       state.cancelMotionPathRecording();
@@ -937,7 +937,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
           maskEnabled: true,
         });
       });
-      store.getState().pushHistory('Edit clip geometry');
+      store.getState().pushHistory('edit_clip_geometry');
     }, undefined, () => gestureClipRef.current?.token === token).finally(() => {
       if (commitTokenRef.current === token) commitTokenRef.current = null;
       if (gestureClipRef.current?.token === token) gestureClipRef.current = null;
@@ -1314,7 +1314,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
                 }
               }}
               onDragEnd={() => {
-                if (pointMovedRef.current) store.getState().pushHistory('Move motion path point');
+                if (pointMovedRef.current) store.getState().pushHistory('move_motion_path_point');
                 pointMovedRef.current = false;
                 endClipGesture();
                 gestureClipRef.current = null;

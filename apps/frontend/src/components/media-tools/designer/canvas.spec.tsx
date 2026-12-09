@@ -287,7 +287,7 @@ describe('DesignerCanvas crop session', () => {
       crop: { x: 100, y: 0, width: 200, height: 200 },
     });
     expect(store.getState().history).toHaveLength(historyDepth + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Crop image');
+    expect(store.getState().historyLabels.at(-1)).toBe('crop_image');
 
     const depthAfterCrop = store.getState().history.length;
     await act(async () => {
@@ -373,7 +373,7 @@ describe('DesignerCanvas gradient session', () => {
     expect(store.getState().doc.outputs[0].children.find((element) => element.id === 'moving')?.fillGradient).toMatchObject(configured);
     expect(store.getState().doc.outputs[0].children.find((element) => element.id === 'unintended-text')?.fillGradient).toBeUndefined();
     expect(store.getState().history.length).toBe(historyBefore + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Apply gradient');
+    expect(store.getState().historyLabels.at(-1)).toBe('apply_gradient');
     await act(async () => store.getState().undo());
     expect(store.getState().doc).toBe(before);
   });

@@ -467,6 +467,127 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
 });
 
+test('Voice & Tone overrides are platform-aware, searchable, and persistent', async ({ page }) => {
+  const state = await installMocks(page);
+  Object.assign(state.brands.find((brand) => brand.id === 'brand-a')!, {
+    enabled: true,
+    language: 'en',
+    instructions: 'English base voice',
+    platformInstructions: {
+      'instagram-1': 'Instagram English',
+      'disabled-1': 'Keep disabled',
+      'removed-1': 'Keep removed',
+    },
+    languageProfiles: {
+      en: {
+        instructions: 'English base voice',
+        overrides: {
+          'instagram-1': 'Instagram English',
+          'disabled-1': 'Keep disabled',
+          'removed-1': 'Keep removed',
+        },
+      },
+      fr: {
+        instructions: 'Voix française',
+        overrides: {
+          'linkedin-1': 'LinkedIn français',
+          'removed-1': 'Conserver le canal supprimé',
+        },
+      },
+    },
+  });
+  await page.route('**/integrations/list', (route) => json(route, {
+    integrations: [
+      {
+        id: 'instagram-1', name: 'Postmill AI', display: 'instagram-profile',
+        identifier: 'instagram-standalone', providerName: 'Instagram',
+      },
+      {
+        id: 'linkedin-1', name: 'Postmill AI', display: 'linkedin-profile',
+        identifier: 'linkedin-page', providerName: 'LinkedIn',
+      },
+      {
+        id: 'disabled-1', name: 'Disabled Account', display: 'disabled-profile',
+        identifier: 'x', providerName: 'X', disabled: true,
+      },
+    ],
+  }));
+
+  await page.goto('/brands/brand-a/voice');
+  const picker = page.getByRole('combobox', { name: 'Select Channel' });
+  const listbox = page.getByRole('listbox', { name: 'Select Channel' });
+  await expect(picker).toBeVisible();
+  await expect(page.getByText('Unavailable channel (removed-1)', { exact: true })).toBeVisible();
+  await expect(page.getByText('X · Disabled Account', { exact: true })).toBeVisible();
+  await expect(page.getByText('(Disabled)', { exact: true })).toBeVisible();
+  await expect(page.getByText(/instagram-standalone|linkedin-page/)).toHaveCount(0);
+
+  await picker.fill('Postmill AI');
+  await expect(listbox.getByRole('option', { name: 'Instagram · Postmill AI' })).toBeVisible();
+  await expect(listbox.getByRole('option', { name: 'LinkedIn · Postmill AI' })).toBeVisible();
+  await picker.fill('Disabled Account');
+  await expect(page.getByText('No channels found', { exact: true })).toBeVisible();
+  await expect(listbox.getByText('Disabled Account', { exact: true })).toHaveCount(0);
+  await picker.press('Escape');
+  await expect(listbox).toBeHidden();
+
+  await picker.fill('LinkedIn');
+  await expect(listbox.getByRole('option', { name: 'LinkedIn · Postmill AI' })).toBeVisible();
+  await expect(listbox.getByRole('option', { name: 'Instagram · Postmill AI' })).toHaveCount(0);
+  await picker.press('ArrowDown');
+  await picker.press('Enter');
+  const englishEditor = page.getByLabel('Instructions for LinkedIn · Postmill AI', { exact: true });
+  await expect(englishEditor).toBeVisible();
+  await englishEditor.fill('LinkedIn English updated');
+
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('fr');
+  await picker.fill('Instagram');
+  await picker.press('ArrowDown');
+  await picker.press('Enter');
+  const frenchEditor = page.getByLabel('Instructions for Instagram · Postmill AI', { exact: true });
+  await expect(frenchEditor).toBeVisible();
+  await frenchEditor.fill('Instagram français');
+
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('en');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Brand profile saved', { exact: true })).toBeVisible();
+  const saved = state.brands.find((brand) => brand.id === 'brand-a') as any;
+  expect(saved.languageProfiles.en.overrides).toEqual({
+    'instagram-1': 'Instagram English',
+    'disabled-1': 'Keep disabled',
+    'removed-1': 'Keep removed',
+    'linkedin-1': 'LinkedIn English updated',
+  });
+  expect(saved.languageProfiles.fr.overrides).toEqual({
+    'linkedin-1': 'LinkedIn français',
+    'removed-1': 'Conserver le canal supprimé',
+    'instagram-1': 'Instagram français',
+  });
+  expect(saved.platformInstructions).toEqual(saved.languageProfiles.en.overrides);
+
+  await page.reload();
+  await expect(page.getByText('Unavailable channel (removed-1)', { exact: true })).toBeVisible();
+  await expect(page.getByText('X · Disabled Account', { exact: true })).toBeVisible();
+  await picker.fill('LinkedIn');
+  await picker.press('ArrowDown');
+  await picker.press('Enter');
+  await expect(page.getByLabel('Instructions for LinkedIn · Postmill AI', { exact: true }))
+    .toHaveValue('LinkedIn English updated');
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('fr');
+  await picker.fill('Instagram');
+  await picker.press('ArrowDown');
+  await picker.press('Enter');
+  await expect(page.getByLabel('Instructions for Instagram · Postmill AI', { exact: true }))
+    .toHaveValue('Instagram français');
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await picker.fill('LinkedIn');
+  await expect(listbox.getByRole('option', { name: 'LinkedIn · Postmill AI' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await picker.press('Escape');
+  await picker.scrollIntoViewIfNeeded();
+});
+
 test('editor searches and assigns a paged visual template browser without duplicate ids', async ({ page }) => {
   const state = await installMocks(page);
   const orgTemplateCount = templateFixtures.filter((template) => !template.isSystem).length;

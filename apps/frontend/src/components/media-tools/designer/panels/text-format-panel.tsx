@@ -23,6 +23,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import { TextStyleControl } from './text-style-control';
+import { elementPatchHistoryLabel } from '../history-labels';
 import { InspectorSection } from './inspector-tabs';
 
 const RUN_STYLE_KEYS = new Set(['fill', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'underline', 'lineThrough']);
@@ -337,7 +338,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
       }
       // Continuous controls (sliders) pass commit=false during the drag and push a
       // single history entry on release.
-      if (commit) store.getState().pushHistory();
+      if (commit) store.getState().pushHistory(elementPatchHistoryLabel(updates));
     },
     [store, textElements, element, out.width, out.height, savedSelection]
   );
@@ -365,7 +366,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
             }
       );
     }
-    store.getState().pushHistory();
+    store.getState().pushHistory('change_text_auto_fit');
   }, [store, textElements, element?.autoFit]);
 
   const currentFont = element?.fontFamily || 'Arial';
@@ -544,7 +545,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         <FillSection
           element={element}
           set={update}
-          onCommit={() => store.getState().pushHistory()}
+          onCommit={() => store.getState().pushHistory('format_text')}
           onDraw={() => activateGradientTool(store, element)}
           colorTriggerRef={colorTriggerRef}
           label={t('color', 'Color')}
