@@ -119,8 +119,14 @@ export const AiSpendByProvider: FC<{ usage: AiUsageResponse }> = ({ usage }) => 
     <div className="flex flex-col gap-[8px]">
       {usage.byProvider.map((provider) => (
         <div key={provider.provider} className="flex flex-col gap-[6px]">
-          <div className="text-[12px] font-medium capitalize text-textColor">
-            {provider.provider}
+          <div
+            className={`text-[12px] font-medium text-textColor ${
+              provider.provider === '__other__' ? '' : 'capitalize'
+            }`}
+          >
+            {provider.provider === '__other__'
+              ? t('other_removed_providers', 'Other / removed providers')
+              : provider.provider}
           </div>
           <UsageBar
             label={t('ai_budget_monthly_cap', 'Monthly cap')}
@@ -159,9 +165,14 @@ export const AiSpendByScope: FC<{ usage: AiUsageResponse }> = ({ usage }) => {
 
   return (
     <div className="flex flex-col gap-[10px]">
-      <h5 className="text-[11px] font-medium text-newTableText uppercase tracking-wide">
-        {t('spend_by_scope', 'Spend by Scope')}
-      </h5>
+      <div>
+        <h5 className="text-[11px] font-medium text-newTableText uppercase tracking-wide">
+          {t('spend_by_scope', 'Spend by Scope')}
+        </h5>
+        <div className="text-[11px] text-newTableText">
+          {t('month_to_date', 'Month to date (UTC)')}
+        </div>
+      </div>
       {rows.length === 0 ? (
         <div className="text-[12px] text-newTableText">
           {t('no_spend_data', 'No spend data yet')}
