@@ -1,6 +1,7 @@
 'use client';
 
 import { FC, useMemo } from 'react';
+import Link from 'next/link';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useRouter } from 'next/navigation';
@@ -25,7 +26,22 @@ export const InboxWidget: FC = () => {
   const comments = data?.comments ?? [];
 
   if (isLoading) return <TabSkeleton variant="list" />;
-  if (!comments.length) return null;
+  if (!comments.length) {
+    return (
+      <EmptyState
+        title={t('inbox_empty_title', "You're all caught up")}
+        description={t(
+          'inbox_empty_description',
+          'No unread messages. Open Inbox to review older conversations.'
+        )}
+        action={
+          <Link href="/replies" className="text-[13px] font-medium text-btnPrimaryAccent hover:underline">
+            {t('open_inbox', 'Open Inbox')}
+          </Link>
+        }
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col gap-[8px]">

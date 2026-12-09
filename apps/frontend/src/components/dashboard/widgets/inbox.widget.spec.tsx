@@ -40,7 +40,21 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: () => <div data-testid="tab-skeleton">Loading</div>,
-  EmptyState: () => <div data-testid="empty-state">Empty</div>,
+  EmptyState: ({
+    title,
+    description,
+    action,
+  }: {
+    title: string;
+    description: string;
+    action?: React.ReactNode;
+  }) => (
+    <div data-testid="empty-state">
+      <div>{title}</div>
+      <div>{description}</div>
+      {action}
+    </div>
+  ),
 }));
 
 const mockUseInboxPreview = vi.mocked(useInboxPreview);
@@ -87,15 +101,19 @@ describe('InboxWidget', () => {
     expect(screen.getByTestId('tab-skeleton')).toBeTruthy();
   });
 
-  it('returns null when there are no unread comments', () => {
+  it('shows a friendly empty message and an Inbox link when there are no unread comments', () => {
     mockUseInboxPreview.mockReturnValue({
       data: { comments: [] },
       isLoading: false,
     } as ReturnType<typeof useInboxPreview>);
 
-    const { container } = render(<InboxWidget />);
+    render(<InboxWidget />);
 
-    expect(container.firstChild).toBeNull();
+    expect(screen.getByText("You're all caught up")).toBeTruthy();
+    expect(
+      screen.getByText('No unread messages. Open Inbox to review older conversations.')
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Inbox' }).getAttribute('href')).toBe('/replies');
   });
 
   it('renders unread count, author, content, time and channel for each comment', () => {

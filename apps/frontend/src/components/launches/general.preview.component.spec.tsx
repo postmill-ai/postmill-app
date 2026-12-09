@@ -228,6 +228,36 @@ describe('GeneralPreviewComponent identity', () => {
   });
 });
 
+describe('GeneralPreviewComponent header wrapping', () => {
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('lets a long account header wrap without trapping its height at one line', () => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setCurrent(channel.id);
+    const accountName = 'Sunny Bakery Community and Neighborhood Café';
+
+    const { container } = renderPreview({
+      ...channel,
+      name: accountName,
+      display: '@sunny-bakery.example',
+    });
+
+    const name = screen.getAllByText(accountName)[0];
+    const header = name.parentElement!;
+    expect(header.classList.contains('flex-wrap')).toBe(true);
+    expect(name.classList.contains('min-h-[22px]')).toBe(true);
+    expect(name.classList.contains('h-[22px]')).toBe(false);
+    expect(name.classList.contains('wrap-break-word')).toBe(true);
+    const preview = container.querySelector('.preview')!;
+    expect(
+      header.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+});
+
 describe('GeneralPreviewComponent caption wrapping', () => {
   afterEach(() => {
     cleanup();

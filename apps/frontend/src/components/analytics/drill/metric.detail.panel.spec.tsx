@@ -42,8 +42,8 @@ const fullData: MetricDetailResponse = {
     },
   ],
   movers: {
-    up: [{ integrationId: 'i1', name: 'Twitter', percentageChange: 15.5 }],
-    down: [{ integrationId: 'i2', name: 'LinkedIn', percentageChange: -8.2 }],
+    up: [{ integrationId: 'i1', name: 'Twitter', identifier: '@twitter', providerName: 'X', percentageChange: 15.5 }],
+    down: [{ integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', providerName: 'LinkedIn', percentageChange: -8.2 }],
   },
 };
 
@@ -106,8 +106,7 @@ describe('MetricDetailPanel', () => {
     render(<MetricDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Top Posts')).toBeTruthy();
     expect(screen.getByText('Top post content')).toBeTruthy();
-    expect(screen.getAllByText('X').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Twitter').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
     expect(screen.getByText('1,000')).toBeTruthy();
   });
 

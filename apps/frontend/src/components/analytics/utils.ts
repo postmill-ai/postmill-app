@@ -100,6 +100,8 @@ export interface MetricDrillPost {
 export interface MetricMover {
   integrationId: string;
   name: string;
+  identifier?: string;
+  providerName?: string;
   percentageChange: number | null;
 }
 

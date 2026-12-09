@@ -41,8 +41,8 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
           <div key={m.integrationId} className="text-[12px] py-[4px] flex justify-between">
             <ChannelIdentity
               variant="compact"
-              identifier={channel?.identifier || ''}
-              providerName={channel?.providerName}
+              identifier={m.identifier || channel?.identifier || ''}
+              providerName={m.providerName ?? channel?.providerName}
               accountName={m.name}
               size={14}
             />
