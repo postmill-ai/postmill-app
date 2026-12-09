@@ -154,6 +154,14 @@ describe('verifyPurchase', () => {
     expect(await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } })).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
   });
 
+  it('does not cancel an entitlement on an unspecified or unknown Play subscription state', async () => {
+    for (const subscriptionState of ['SUBSCRIPTION_STATE_UNSPECIFIED', 'SUBSCRIPTION_STATE_SOMETHING_NEW']) {
+      api.get.mockResolvedValue({ data: purchase({ subscriptionState }) });
+      const events = await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } });
+      expect(events[0]).toMatchObject({ type: 'subscription.activated', state: { status: 'incomplete' } });
+    }
+  });
+
   it('accepts product.basePlan ids and ignores foreign products', async () => {
     api.get.mockResolvedValue({ data: purchase({ lineItems: [{ productId: 'postmill.pro', offerDetails: { basePlanId: 'monthly' }, expiryTime: '2030-01-01T00:00:00Z' }] }) });
     expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({ state: { tier: 'PRO', period: 'MONTHLY' } });
