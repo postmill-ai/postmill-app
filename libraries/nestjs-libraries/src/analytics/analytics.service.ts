@@ -879,6 +879,14 @@ export class AnalyticsService {
         canNotify: boolean;
         integrationName: string;
         topPostTitle?: string;
+        rule?: {
+          comparator: string;
+          threshold: number;
+          direction: string;
+          value: number;
+          baseline: number;
+          deviation: number;
+        };
       };
       const pending: Pending[] = [];
 
@@ -1080,6 +1088,14 @@ export class AnalyticsService {
             if (!evaluated) continue;
 
             firedRuleIds.add(rule.id);
+            const notificationRule = {
+              comparator: rule.comparator,
+              threshold: rule.threshold,
+              direction: rule.direction,
+              value: evaluated.value,
+              baseline: evaluated.baseline,
+              deviation: evaluated.deviation,
+            };
 
             // R4.3: a detector row may already be pending for the SAME
             // @@unique([integrationId, metric, date]) key. Pushing a second row
@@ -1096,6 +1112,7 @@ export class AnalyticsService {
             if (existing) {
               existing.row.ruleId = rule.id;
               existing.canNotify = true;
+              existing.rule = notificationRule;
               continue;
             }
 
@@ -1115,6 +1132,7 @@ export class AnalyticsService {
               canNotify: true,
               integrationName:
                 intById.get(g.integrationId)?.name || 'a channel',
+              rule: notificationRule,
             });
           }
         }
@@ -1196,6 +1214,7 @@ export class AnalyticsService {
             deviation: p.row.deviation,
             integrationId: p.row.integrationId,
             topPostTitle: p.topPostTitle,
+            rule: p.rule,
           });
         } catch (err) {
           this.logger.warn('notifyAnalyticsAnomaly failed', {
