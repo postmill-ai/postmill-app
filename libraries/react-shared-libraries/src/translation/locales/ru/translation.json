@@ -4933,7 +4933,7 @@
   "designer_compare_current": "Текущая",
   "designer_compare_saved": "Сохранённая версия",
   "designer_current_preview_unavailable": "Текущий предпросмотр недоступен.",
-  "designer_rendering_preview": "Рендеринг предпросмотра…",
+  "designer_rendering_preview": "Подготовка предпросмотра…",
   "designer_restoring_version": "Восстановление…",
   "designer_version_preview_failed": "Не удалось отобразить предпросмотр этой версии.",
   "designer_version_preview_unavailable": "Сохранённый предпросмотр недоступен.",
@@ -5273,7 +5273,6 @@
   "templates_panel_custom_category": "Пользовательский",
   "templates_panel_ig_post_category": "Пост IG",
   "templates_panel_preview_template": "Предпросмотр {{name}}",
-  "designer_rendering_preview": "Подготовка предпросмотра…",
   "templates_panel_more_formats": "Другие форматы",
   "templates_panel_preview_formats": "Форматы предпросмотра",
   "templates_panel_preview_load_failed": "Не удалось загрузить этот шаблон.",
@@ -5721,5 +5720,9 @@
   "designer_mask_disabled": "Маска отключена — Shift+клик для включения",
   "designer_paint_mask": "Закрасить маску — Shift+клик для отключения",
   "designer_move_panel": "Переместить панель «{{title}}»",
-  "designer_resize_panel": "Изменить размер панели «{{title}}»"
+  "designer_resize_panel": "Изменить размер панели «{{title}}»",
+  "last_n_days_one": "Последний {{count}} день",
+  "last_n_days_few": "Последние {{count}} дня",
+  "last_n_days_many": "Последние {{count}} дней",
+  "last_n_days_other": "Последние {{count}} дней"
 }

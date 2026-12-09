@@ -5314,7 +5314,6 @@
   "templates_panel_custom_category": "Niestandardowy",
   "templates_panel_ig_post_category": "Post IG",
   "templates_panel_preview_template": "Podgląd {{name}}",
-  "designer_rendering_preview": "Renderowanie podglądu…",
   "templates_panel_more_formats": "Więcej formatów",
   "templates_panel_preview_formats": "Formaty podglądu",
   "templates_panel_preview_load_failed": "Nie udało się wczytać tego szablonu.",
@@ -5762,5 +5761,9 @@
   "designer_mask_disabled": "Maska wyłączona — Shift+klik, aby włączyć",
   "designer_paint_mask": "Maluj maskę — Shift+klik, aby wyłączyć",
   "designer_move_panel": "Przenieś panel {{title}}",
-  "designer_resize_panel": "Zmień rozmiar panelu {{title}}"
+  "designer_resize_panel": "Zmień rozmiar panelu {{title}}",
+  "last_n_days_one": "Ostatni dzień: {{count}}",
+  "last_n_days_few": "Ostatnie dni: {{count}}",
+  "last_n_days_many": "Ostatnich dni: {{count}}",
+  "last_n_days_other": "Ostatnich dni: {{count}}"
 }

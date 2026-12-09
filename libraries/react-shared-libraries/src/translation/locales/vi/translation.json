@@ -5255,7 +5255,6 @@
   "templates_panel_custom_category": "Tùy chỉnh",
   "templates_panel_ig_post_category": "Bài đăng IG",
   "templates_panel_preview_template": "Xem trước {{name}}",
-  "designer_rendering_preview": "Đang kết xuất bản xem trước…",
   "templates_panel_more_formats": "Thêm định dạng",
   "templates_panel_preview_formats": "Định dạng xem trước",
   "templates_panel_preview_load_failed": "Không thể tải mẫu này.",
@@ -5695,5 +5694,7 @@
   "designer_mask_disabled": "Mặt nạ đã tắt — Shift+nhấp để bật",
   "designer_paint_mask": "Tô mặt nạ — Shift+nhấp để tắt",
   "designer_move_panel": "Di chuyển bảng {{title}}",
-  "designer_resize_panel": "Thay đổi kích thước bảng {{title}}"
+  "designer_resize_panel": "Thay đổi kích thước bảng {{title}}",
+  "last_n_days_one": "{{count}} ngày qua",
+  "last_n_days_other": "{{count}} ngày qua"
 }

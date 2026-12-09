@@ -4951,7 +4951,7 @@
   "designer_compare_current": "الحالي",
   "designer_compare_saved": "الإصدار المحفوظ",
   "designer_current_preview_unavailable": "المعاينة الحالية غير متاحة.",
-  "designer_rendering_preview": "جارٍ عرض المعاينة…",
+  "designer_rendering_preview": "جارٍ إنشاء المعاينة…",
   "designer_restoring_version": "جارٍ الاستعادة…",
   "designer_version_preview_failed": "تعذر عرض معاينة هذا الإصدار.",
   "designer_version_preview_unavailable": "المعاينة المحفوظة غير متاحة.",
@@ -5291,7 +5291,6 @@
   "templates_panel_custom_category": "مخصص",
   "templates_panel_ig_post_category": "منشور إنستغرام",
   "templates_panel_preview_template": "معاينة {{name}}",
-  "designer_rendering_preview": "جارٍ إنشاء المعاينة…",
   "templates_panel_more_formats": "المزيد من التنسيقات",
   "templates_panel_preview_formats": "تنسيقات المعاينة",
   "templates_panel_preview_load_failed": "تعذّر تحميل هذا القالب.",
@@ -5747,5 +5746,11 @@
   "designer_mask_disabled": "القناع معطل — اضغط مع Shift للتفعيل",
   "designer_paint_mask": "ارسم القناع — اضغط مع Shift للتعطيل",
   "designer_move_panel": "نقل لوحة {{title}}",
-  "designer_resize_panel": "تغيير حجم لوحة {{title}}"
+  "designer_resize_panel": "تغيير حجم لوحة {{title}}",
+  "last_n_days_zero": "لا توجد أيام",
+  "last_n_days_one": "آخر يوم",
+  "last_n_days_two": "آخر يومين",
+  "last_n_days_few": "آخر {{count}} أيام",
+  "last_n_days_many": "آخر {{count}} يومًا",
+  "last_n_days_other": "آخر {{count}} يومًا"
 }

@@ -5256,7 +5256,6 @@
   "templates_panel_custom_category": "Personnalisé",
   "templates_panel_ig_post_category": "Publication IG",
   "templates_panel_preview_template": "Aperçu de {{name}}",
-  "designer_rendering_preview": "Rendu de l’aperçu…",
   "templates_panel_more_formats": "Plus de formats",
   "templates_panel_preview_formats": "Formats d’aperçu",
   "templates_panel_preview_load_failed": "Impossible de charger ce modèle.",
@@ -5696,5 +5695,7 @@
   "designer_mask_disabled": "Masque désactivé — Maj+clic pour l'activer",
   "designer_paint_mask": "Peindre le masque — Maj+clic pour le désactiver",
   "designer_move_panel": "Déplacer le panneau {{title}}",
-  "designer_resize_panel": "Redimensionner le panneau {{title}}"
+  "designer_resize_panel": "Redimensionner le panneau {{title}}",
+  "last_n_days_one": "Le dernier jour",
+  "last_n_days_other": "Les {{count}} derniers jours"
 }

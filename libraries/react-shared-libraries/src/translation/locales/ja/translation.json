@@ -4915,7 +4915,7 @@
   "designer_compare_current": "現在",
   "designer_compare_saved": "保存済みバージョン",
   "designer_current_preview_unavailable": "現在のプレビューは利用できません。",
-  "designer_rendering_preview": "プレビューをレンダリング中…",
+  "designer_rendering_preview": "プレビューをレンダリングしています…",
   "designer_restoring_version": "復元中…",
   "designer_version_preview_failed": "このバージョンのプレビューをレンダリングできませんでした。",
   "designer_version_preview_unavailable": "保存済みのプレビューは利用できません。",
@@ -5255,7 +5255,6 @@
   "templates_panel_custom_category": "カスタム",
   "templates_panel_ig_post_category": "IG投稿",
   "templates_panel_preview_template": "{{name}}をプレビュー",
-  "designer_rendering_preview": "プレビューをレンダリングしています…",
   "templates_panel_more_formats": "その他のフォーマット",
   "templates_panel_preview_formats": "プレビューフォーマット",
   "templates_panel_preview_load_failed": "このテンプレートを読み込めませんでした。",
@@ -5695,5 +5694,7 @@
   "designer_mask_disabled": "マスクが無効 — Shift+クリックで有効化",
   "designer_paint_mask": "マスクを描く — Shift+クリックで無効化",
   "designer_move_panel": "{{title}}パネルを移動",
-  "designer_resize_panel": "{{title}}パネルのサイズを変更"
+  "designer_resize_panel": "{{title}}パネルのサイズを変更",
+  "last_n_days_one": "過去{{count}}日間",
+  "last_n_days_other": "過去{{count}}日間"
 }

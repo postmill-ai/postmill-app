@@ -5255,7 +5255,6 @@
   "templates_panel_custom_category": "自定义",
   "templates_panel_ig_post_category": "IG 帖子",
   "templates_panel_preview_template": "预览{{name}}",
-  "designer_rendering_preview": "正在渲染预览…",
   "templates_panel_more_formats": "更多格式",
   "templates_panel_preview_formats": "预览格式",
   "templates_panel_preview_load_failed": "无法加载此模板。",
@@ -5695,5 +5694,7 @@
   "designer_mask_disabled": "蒙版已禁用 — Shift+单击以启用",
   "designer_paint_mask": "涂抹蒙版 — Shift+单击以禁用",
   "designer_move_panel": "移动 {{title}} 面板",
-  "designer_resize_panel": "调整 {{title}} 面板大小"
+  "designer_resize_panel": "调整 {{title}} 面板大小",
+  "last_n_days_one": "过去 {{count}} 天",
+  "last_n_days_other": "过去 {{count}} 天"
 }

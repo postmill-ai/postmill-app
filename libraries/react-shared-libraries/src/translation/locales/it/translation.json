@@ -4916,7 +4916,7 @@
   "designer_compare_current": "Attuale",
   "designer_compare_saved": "Versione salvata",
   "designer_current_preview_unavailable": "L’anteprima attuale non è disponibile.",
-  "designer_rendering_preview": "Rendering dell’anteprima…",
+  "designer_rendering_preview": "Generazione dell’anteprima…",
   "designer_restoring_version": "Ripristino in corso…",
   "designer_version_preview_failed": "Impossibile renderizzare l’anteprima di questa versione.",
   "designer_version_preview_unavailable": "L’anteprima salvata non è disponibile.",
@@ -5256,7 +5256,6 @@
   "templates_panel_custom_category": "Personalizzato",
   "templates_panel_ig_post_category": "Post IG",
   "templates_panel_preview_template": "Anteprima di {{name}}",
-  "designer_rendering_preview": "Generazione dell’anteprima…",
   "templates_panel_more_formats": "Altri formati",
   "templates_panel_preview_formats": "Formati di anteprima",
   "templates_panel_preview_load_failed": "Impossibile caricare questo modello.",
@@ -5696,5 +5695,7 @@
   "designer_mask_disabled": "Maschera disabilitata — Maiusc+clic per abilitarla",
   "designer_paint_mask": "Dipingi la maschera — Maiusc+clic per disabilitarla",
   "designer_move_panel": "Sposta il pannello {{title}}",
-  "designer_resize_panel": "Ridimensiona il pannello {{title}}"
+  "designer_resize_panel": "Ridimensiona il pannello {{title}}",
+  "last_n_days_one": "Ultimo giorno",
+  "last_n_days_other": "Ultimi {{count}} giorni"
 }

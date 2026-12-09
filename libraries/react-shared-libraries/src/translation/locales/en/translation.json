@@ -5254,7 +5254,6 @@
   "templates_panel_custom_category": "Custom",
   "templates_panel_ig_post_category": "IG Post",
   "templates_panel_preview_template": "Preview {{name}}",
-  "designer_rendering_preview": "Rendering preview…",
   "templates_panel_more_formats": "More formats",
   "templates_panel_preview_formats": "Preview formats",
   "templates_panel_preview_load_failed": "Could not load this template.",
@@ -5694,5 +5693,7 @@
   "designer_mask_disabled": "Mask disabled — shift-click to enable",
   "designer_paint_mask": "Paint the mask — shift-click to disable",
   "designer_move_panel": "Move {{title}} panel",
-  "designer_resize_panel": "Resize {{title}} panel"
+  "designer_resize_panel": "Resize {{title}} panel",
+  "last_n_days_one": "Last {{count}} day",
+  "last_n_days_other": "Last {{count}} days"
 }

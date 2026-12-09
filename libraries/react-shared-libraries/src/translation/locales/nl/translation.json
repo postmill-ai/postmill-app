@@ -5254,7 +5254,6 @@
   "templates_panel_custom_category": "Aangepast",
   "templates_panel_ig_post_category": "IG-bericht",
   "templates_panel_preview_template": "Voorbeeld van {{name}}",
-  "designer_rendering_preview": "Voorbeeld wordt gerenderd…",
   "templates_panel_more_formats": "Meer formaten",
   "templates_panel_preview_formats": "Voorbeeldformaten",
   "templates_panel_preview_load_failed": "Kan dit sjabloon niet laden.",
@@ -5694,5 +5693,7 @@
   "designer_mask_disabled": "Masker uitgeschakeld — Shift+klik om in te schakelen",
   "designer_paint_mask": "Verf het masker — Shift+klik om uit te schakelen",
   "designer_move_panel": "Paneel {{title}} verplaatsen",
-  "designer_resize_panel": "Formaat van paneel {{title}} wijzigen"
+  "designer_resize_panel": "Formaat van paneel {{title}} wijzigen",
+  "last_n_days_one": "Afgelopen dag",
+  "last_n_days_other": "Afgelopen {{count}} dagen"
 }
