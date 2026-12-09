@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import i18next from 'i18next';
@@ -11,6 +11,7 @@ import {
   formatBestTimeSample,
   formatBestTimeSlot,
   formatBestTimeZone,
+  hasBestTimeSlot,
   hasEnoughBestTimeSample,
 } from './utils';
 
@@ -90,6 +91,8 @@ describe('formatPercent', () => {
 });
 
 describe('best-time formatting', () => {
+  afterEach(() => window.localStorage.clear());
+
   const createTranslator = async (
     locale: string,
     translation?: Record<string, unknown>,
@@ -105,6 +108,7 @@ describe('best-time formatting', () => {
   };
 
   it('formats full translated days and 12-hour times without escaping values', async () => {
+    window.localStorage.setItem('isUS', 'US');
     const t = await createTranslator('en');
     expect(formatBestTimeSlot(t, { day: 1, hour: 4 })).toBe('Monday · 4:00 AM');
     expect(formatBestTimeSlot(t, { day: 0, hour: 0 })).toBe('Sunday · 12:00 AM');
@@ -115,7 +119,22 @@ describe('best-time formatting', () => {
     expect(formatBestTimeSlot(t, { day: 1, hour: 9 })).toBe('Monday · 9:00 AM');
   });
 
+  it('uses the date picker 24-hour style outside the US rule', async () => {
+    window.localStorage.setItem('isUS', 'GLOBAL');
+    const t = await createTranslator('en');
+    expect(formatBestTimeSlot(t, { day: 1, hour: 4 })).toBe('Monday · 04:00');
+    expect(formatBestTimeSlot(t, { day: 0, hour: 0 })).toBe('Sunday · 00:00');
+    expect(formatBestTimeSlot(t, { day: 6, hour: 20 })).toBe('Saturday · 20:00');
+  });
+
+  it('detects nullable best-time slots', () => {
+    expect(hasBestTimeSlot({ day: null, hour: null })).toBe(false);
+    expect(hasBestTimeSlot({ day: 1, hour: null })).toBe(false);
+    expect(hasBestTimeSlot({ day: 1, hour: 4 })).toBe(true);
+  });
+
   it('does not escape apostrophes in nested translated values', async () => {
+    window.localStorage.setItem('isUS', 'US');
     const t = await createTranslator('en', {
       monday: "Monday's",
       best_time_hour: '{{hour}}:00 {{period}}',

@@ -118,8 +118,8 @@ export class AnalyticsInsightsService {
       link: string;
       priority: number;
       bestTime?: {
-        day: number;
-        hour: number;
+        day: number | null;
+        hour: number | null;
         tz: string;
         sampleSize: number;
       };
@@ -161,25 +161,34 @@ export class AnalyticsInsightsService {
       });
     }
 
-    // Best-time opportunity
+    // Best-time opportunity. Name only a well-sampled slot; a thin-data
+    // recommendation still carries the structured sample so the UI can explain
+    // why there is no slot yet. `sampleSize` is the full heatmap total so every
+    // surface (recommendations, Home, Insights, composer) reports the same base.
     const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
+    const slot = bestTime.bestSlots.find(
+      (candidate) => (candidate.postCount || 0) >= MIN_BEST_TIME_POSTS
+    );
     if (bestTime.bestSlots.length > 0) {
-      const slot = bestTime.bestSlots[0];
-      const enoughData = (slot.postCount || 0) >= MIN_BEST_TIME_POSTS;
       recommendations.push({
         type: 'best_time',
-        title: enoughData
+        title: slot
           ? `Best time to post: ${DAY_NAMES[slot.day]} at ${slot.hour}:00`
           : 'Best time to post',
-        description: 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.',
-        action: 'Schedule a post',
-        link: `/posts`,
+        description: slot
+          ? 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.'
+          : 'Publish more posts to get a reliable best-time recommendation.',
+        action: slot ? 'Schedule a post' : 'View analytics',
+        link: slot ? `/posts` : `/analytics/v2?tab=insights`,
         priority: 2,
         bestTime: {
-          day: slot.day,
-          hour: slot.hour,
-          tz: bestTime.tz || timeZone,
-          sampleSize: slot.postCount || 0,
+          day: slot?.day ?? null,
+          hour: slot?.hour ?? null,
+          tz: bestTime.tz || 'UTC',
+          sampleSize: bestTime.heatmap.reduce(
+            (total, candidate) => total + (candidate.postCount || 0),
+            0
+          ),
         },
       });
     }
@@ -413,6 +422,7 @@ export class AnalyticsInsightsService {
       byChannel: overview.byChannel.map((c) => ({
         name: c.name,
         identifier: c.identifier,
+        providerName: c.providerName,
         kpis: c.kpis.map((k) => ({ metric: k.metric, total: k.total })),
       })),
       contentFindings: content.findings.slice(0, 8).map((f) => ({

@@ -1189,6 +1189,6 @@ export const OnlyEditor = forwardRef<
     editor,
   }));
 
-  return <EditorContent editor={editor} />;
+  return <EditorContent editor={editor} data-composer-content />;
 });
 OnlyEditor.displayName = 'OnlyEditor';

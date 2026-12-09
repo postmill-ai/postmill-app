@@ -13,8 +13,8 @@ import dayjs from 'dayjs';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
-import { withProvider } from './high.order.provider';
 import { useFormContext } from 'react-hook-form';
+import { withProvider } from './high.order.provider';
 import { Input } from '@postmill-ai/react/form/input';
 import { DribbbleDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
 import { IsBoolean } from 'class-validator';
@@ -190,6 +190,17 @@ const DefaultedProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const TestSettings = () => {
+  const { register } = useFormContext();
+  return <input aria-label="Title" {...register('title')} />;
+};
+
+const TestProviderWithSettings = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: TestSettings,
+  maximumCharacters: 100,
+});
 
 const ThreadsTestProvider = withProvider({
   postComment: PostComment.POST,
@@ -268,6 +279,22 @@ describe('withProvider selection lifecycle', () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
+  it('focuses the requested provider settings field', () => {
+    vi.useFakeTimers();
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    render(<TestProviderWithSettings id={channel.id} ref={ref} />);
+
+    act(() => ref?.current.fix('title'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(document.querySelector('input[aria-label="Title"]'));
+    settingsRoot.remove();
+    vi.useRealTimers();
+  });
+
   it('shows fresh plug controls and carries the inline threshold into setup', () => {
     renderThreadsSettings();
 
@@ -318,6 +345,7 @@ describe('withProvider selection lifecycle', () => {
     expect(mocks.openModal).not.toHaveBeenCalled();
     expect(mocks.mutate).toHaveBeenCalled();
   });
+
 
   it('provides the existing post state and current composer date to the preview', () => {
     const initialDate = dayjs('2026-11-20T10:00:00');
@@ -577,5 +605,6 @@ describe('withProvider Designer format media', () => {
     render(<TestProvider ref={igRef} id="ig" />);
 
     expect(igRef.current.getValues().values[0].media[0].id).toBe('file-story');
-    expect(useLaunchStore.getState().internal).toEqual([]);  });
+    expect(useLaunchStore.getState().internal).toEqual([]);
+  });
 });

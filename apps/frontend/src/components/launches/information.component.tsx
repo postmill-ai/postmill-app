@@ -5,7 +5,6 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { useShallow } from 'zustand/react/shallow';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
-import { capitalize } from 'lodash';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 
@@ -307,8 +306,8 @@ export const InformationComponent: FC<{
                         : ''
                     )}
                   >
-                    {p.integration.name} (
-                    {capitalize(p.integration.identifier.split('-')[0])}):
+                    {p.integration.providerName || t('unavailable_platform', 'Unavailable platform')} (
+                    {p.integration.name}):
                   </div>
                   <div
                     className={clsx(
