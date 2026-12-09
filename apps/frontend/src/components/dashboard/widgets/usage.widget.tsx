@@ -57,9 +57,14 @@ export const UsageWidget: FC = () => {
           <AiSpendTotals usage={aiUsage} />
           {!!aiUsage.byProvider?.length && (
             <div className="flex flex-col gap-[8px] mt-[4px]">
-              <h5 className="text-[11px] font-medium text-newTableText uppercase tracking-wide">
-                {t('spend_by_provider', 'Spend by Provider')}
-              </h5>
+              <div>
+                <h5 className="text-[11px] font-medium text-newTableText uppercase tracking-wide">
+                  {t('spend_by_provider', 'Spend by Provider')}
+                </h5>
+                <div className="text-[11px] text-newTableText">
+                  {t('month_to_date_and_today', 'Month to date and today (UTC)')}
+                </div>
+              </div>
               <AiSpendByProvider usage={aiUsage} />
             </div>
           )}
