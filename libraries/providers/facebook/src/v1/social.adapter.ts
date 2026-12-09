@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -21,6 +22,7 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -525,6 +527,22 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
 
     throw new Error('Page not found in your accounts');
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `https://graph.facebook.com/v20.0/${encodeURIComponent(
+          postDetails.releaseId
+        )}?access_token=${encodeURIComponent(accessToken)}`,
+        { method: 'DELETE' },
+        this.identifier
+      )
+    );
   }
 
   async post(

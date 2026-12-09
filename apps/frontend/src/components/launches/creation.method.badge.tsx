@@ -1,7 +1,8 @@
 import { FC } from 'react';
 import clsx from 'clsx';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
-type CreationMethod = 'UNKNOWN' | 'WEB' | 'API' | 'MCP' | 'AUTOPOST' | 'CLI';
+type CreationMethod = 'UNKNOWN' | 'WEB' | 'API' | 'MCP' | 'AUTOPOST' | 'CLI' | 'IMPORT';
 
 interface Props {
   creationMethod?: CreationMethod | string | null;
@@ -10,16 +11,21 @@ interface Props {
   ringColor?: string;
 }
 
-const tooltipFor = (m: string) =>
-  m === 'AUTOPOST' ? 'Auto-posted by system' : `Created via ${m}`;
-
 export const CreationMethodBadge: FC<Props> = ({
   creationMethod,
   size = 'xs',
   className,
   ringColor,
 }) => {
+  const t = useT();
   if (!creationMethod || creationMethod === 'UNKNOWN') return null;
+  const tooltip =
+    creationMethod === 'AUTOPOST'
+      ? t('auto_posted_by_system', 'Auto-posted by system')
+      : creationMethod === 'IMPORT'
+      ? t('imported_from_connected_channel', 'Imported from the connected channel')
+      : t('created_via_method', 'Created via {{method}}', { method: creationMethod });
+  const label = creationMethod === 'IMPORT' ? t('imported', 'Imported') : creationMethod;
 
   const sizeClasses =
     size === 'xs'
@@ -38,13 +44,14 @@ export const CreationMethodBadge: FC<Props> = ({
         creationMethod === 'MCP' && 'bg-[#1d9bf0]',
         creationMethod === 'AUTOPOST' && 'bg-[#d97706]',
         creationMethod === 'CLI' && 'bg-[#0f766e]',
+        creationMethod === 'IMPORT' && 'bg-btnPrimary',
         className
       )}
       style={ringColor ? { boxShadow: `0 0 0 2px ${ringColor}` } : undefined}
       data-tooltip-id="tooltip"
-      data-tooltip-content={tooltipFor(creationMethod)}
+      data-tooltip-content={tooltip}
     >
-      {creationMethod}
+      {label}
     </div>
   );
 };

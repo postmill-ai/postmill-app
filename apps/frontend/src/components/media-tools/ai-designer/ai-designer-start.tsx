@@ -731,7 +731,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
                     colors: activeBrand.palette?.length || 0,
                     fonts: (activeBrand.fontFamilies?.length || 0) + (activeBrand.customFonts?.length || 0),
                     logos: activeBrand.logoFileIds?.length || 0,
-                    assets: activeBrand.assets?.length || 0,
+                    assets: activeBrand.assets?.filter((asset) => asset.kind !== 'sticker').length || 0,
                     formats: activeBrand.preferredFormats?.length || 0,
                   })}
                   {' · '}
