@@ -734,9 +734,11 @@ export class PostsRepository {
         organizationId: orgId,
         id,
         // Keep the atomic not-published predicate for the schedule path so a
-        // post that becomes published between the service read and this write
-        // is refused instead of re-queued.
-        ...(reschedule ? { state: { not: 'PUBLISHED' } } : {}),
+        // post that becomes published or starts publishing between the service
+        // read and this write is refused instead of re-queued.
+        ...(reschedule
+          ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+          : {}),
       },
       data: {
         publishDate: dayjs.utc(date).toDate(),
