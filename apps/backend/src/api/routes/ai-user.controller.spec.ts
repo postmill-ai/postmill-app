@@ -206,6 +206,20 @@ describe('AiUserController', () => {
       const result = await controller.draftCommentReply(mockOrg, { commentId: 'c-1', postContent: 'Great post!' });
       expect(result).toHaveProperty('suggestion');
     });
+
+    it('separates original post and parent comment context in the prompt', async () => {
+      await controller.draftCommentReply(mockOrg, {
+        commentId: 'c-1',
+        postContent: 'Original post',
+        commentContent: 'Question about the post',
+      });
+
+      expect(aiModelProvider.generateText).toHaveBeenCalledWith(
+        'agent',
+        expect.stringMatching(/Original post content:[\s\S]*"Original post"[\s\S]*Comment to reply to:[\s\S]*"Question about the post"/),
+        expect.any(Object),
+      );
+    });
   });
 
   describe('best-time', () => {
