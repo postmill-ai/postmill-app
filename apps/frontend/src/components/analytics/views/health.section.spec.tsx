@@ -9,9 +9,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// ChannelAvatar pulls in provider-icon assets; stub to keep the row render lean.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => <div data-testid="channel-avatar">{name}</div>,
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
+  ),
 }));
 
 const mockUseHealth = vi.fn();
@@ -43,8 +44,10 @@ describe('HealthSection', () => {
   it('renders the error state with retry', () => {
     const mutate = vi.fn();
     stub({ error: new Error('boom'), mutate });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/Failed to load channel health/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('error');
     expect(screen.getByText('boom')).toBeTruthy();
     fireEvent.click(screen.getByText(/Try again/i));
     expect(mutate).toHaveBeenCalled();
@@ -52,8 +55,10 @@ describe('HealthSection', () => {
 
   it('renders the empty state when no channels', () => {
     stub({ data: [] });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No channels connected/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
   it('renders supported, stale, unsupported and no-snapshot rows', () => {
@@ -63,6 +68,7 @@ describe('HealthSection', () => {
           integrationId: 'a',
           name: 'Insta',
           identifier: 'instagram',
+          providerName: 'Instagram',
           picture: null,
           supportsAnalytics: true,
           lastSnapshotDate: '2026-07-01',
@@ -73,6 +79,7 @@ describe('HealthSection', () => {
           integrationId: 'b',
           name: 'My Discord',
           identifier: 'discord',
+          providerName: 'Discord',
           picture: null,
           supportsAnalytics: false,
           lastSnapshotDate: null,
@@ -83,6 +90,7 @@ describe('HealthSection', () => {
           integrationId: 'c',
           name: 'Fresh X',
           identifier: 'x',
+          providerName: 'X',
           picture: null,
           supportsAnalytics: true,
           lastSnapshotDate: null,
@@ -91,9 +99,11 @@ describe('HealthSection', () => {
         },
       ],
     });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
 
     // supported + stale row: stale badge, last-snapshot line, coverage %
+    expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getByText('Stale')).toBeTruthy();
     expect(screen.getByText(/Last snapshot 2026-07-01/i)).toBeTruthy();
     expect(screen.getByText('86%')).toBeTruthy();

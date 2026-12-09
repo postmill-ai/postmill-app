@@ -113,6 +113,8 @@ export const TemplateFolderTree: FC<{
         title: t('delete_folder', 'Delete folder'),
         description: t('delete_folder_unfile_contents', 'Delete folder and move its contents back to No folder?'),
         approveLabel: t('delete', 'Delete'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!confirmed) return;
       force = true;
