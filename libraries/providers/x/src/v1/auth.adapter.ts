@@ -7,7 +7,7 @@ import {
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
 
-// Self-contained kernel auth module for X (Twitter) OAuth login (SSO).
+// Self-contained kernel auth module for X OAuth login (SSO).
 //
 // Login uses OAuth 2.0 Authorization Code + PKCE (S256) against
 // api.twitter.com/2, which is a DIFFERENT credential set from the OAuth 1.0a

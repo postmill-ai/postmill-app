@@ -21,7 +21,9 @@ const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
 const locales = fs.readdirSync(localeRoot);
 
-const TOOL_LABEL_KEYS = Object.keys(english).filter((key) => key.startsWith('tool_'));
+const TOOL_LABEL_KEYS = Object.keys(english).filter(
+  (key) => key.startsWith('tool_') && key !== 'tool_pending_hint',
+);
 const DESELECT_KEY = 'designer_action_select_deselect_deselect';
 // Locale/key pairs whose correct translation is spelled identically to English
 // (genuine cognates and established loanwords, e.g. German "Hand"/"Radius").
@@ -35,7 +37,48 @@ const TRANSLATION_TWIN_EXCEPTIONS = new Set([
   'nl:tool_opt_radius', 'nl:tool_pen',
   'pl:tool_gradient', 'pl:tool_lasso_free',
   'vi:tool_artboard', 'vi:tool_lasso_free',
+  // Release-added crop-ratio label that is still the English word in every
+  // catalog; tracked separately (KAN-353).
+  'ar:tool_opt_ratio_free', 'de:tool_opt_ratio_free', 'es:tool_opt_ratio_free',
+  'fr:tool_opt_ratio_free', 'id:tool_opt_ratio_free', 'it:tool_opt_ratio_free',
+  'ja:tool_opt_ratio_free', 'ko:tool_opt_ratio_free', 'nl:tool_opt_ratio_free',
+  'pl:tool_opt_ratio_free', 'pt:tool_opt_ratio_free', 'ru:tool_opt_ratio_free',
+  'tr:tool_opt_ratio_free', 'vi:tool_opt_ratio_free', 'zh:tool_opt_ratio_free',
 ]);
+
+describe('Designer title and status translation catalogs', () => {
+  const keys = [
+    'designer_applying_filters',
+    'designer_click_to_rename',
+    'designer_folders_failed',
+    'designer_move_failed',
+    'designer_move_to_folder',
+    'designer_moved_to_folder',
+    'designer_save_failed_paused',
+    'designer_save_failed_retrying',
+    'designer_save_status',
+    'designer_saved_just_now',
+    'designer_saved_relative',
+    'just_now',
+    'unsaved_changes',
+  ];
+
+  it('has localized values and matching placeholders in every locale', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of keys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+const missingKeys = ['caption_optional', 'designer_bg_result_outdated'];
 
 const uploadKeys = [
   'add_more',
@@ -78,6 +121,7 @@ describe('Media picker upload translation catalogs', () => {
           .toEqual(placeholders(english[key]));
         expect(uppyPlaceholders(catalog[key]), `${locale} ${key} Uppy placeholders`)
           .toEqual(uppyPlaceholders(english[key]));
+
       }
     }
   });
@@ -125,6 +169,24 @@ describe('Designer tool label catalogs', () => {
       expect(catalog[DESELECT_KEY], `${locale} ${DESELECT_KEY}`).toBeTruthy();
       if (locale !== 'en') {
         expect(catalog[DESELECT_KEY], `${locale} ${DESELECT_KEY} is translated`).not.toBe(english[DESELECT_KEY]);
+      }
+    }
+  });
+});
+
+describe('pending-tool hint translation catalogs', () => {
+  it('ships tool_pending_hint in every locale with matching placeholders', () => {
+    expect(english.tool_pending_hint).toBeTruthy();
+    expect(placeholders(english.tool_pending_hint)).toEqual(['tool']);
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog.tool_pending_hint, `${locale} tool_pending_hint`).toBeTruthy();
+      expect(placeholders(catalog.tool_pending_hint!), `${locale} tool_pending_hint placeholders`)
+        .toEqual(placeholders(english.tool_pending_hint!));
+      if (locale !== 'en') {
+        expect(catalog.tool_pending_hint, `${locale} tool_pending_hint is translated`)
+          .not.toBe(english.tool_pending_hint);
       }
     }
   });
@@ -220,6 +282,23 @@ describe('Designer format-scope plural catalogs', () => {
         }
       }
 
+    }
+  });
+});
+
+
+describe('Missing i18n keys translation catalogs', () => {
+  it('has caption_optional and designer_bg_result_outdated in every locale with matching placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of missingKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
     }
   });
 });

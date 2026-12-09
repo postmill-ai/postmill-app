@@ -24,6 +24,7 @@ import { Dashboard } from '@uppy/react';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import type { StockMediaSelection } from './stock.types';
 import { mediaItemFromFileSelection, mediaItemFromStockSelection } from './designer/stock-media-drag';
+import { recordFilesUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
 export type MediaKind = 'image' | 'video' | 'audio';
 
@@ -135,6 +136,8 @@ const useFocusTrap = (
   }, [open, onClose, containerRef]);
 };
 
+export type MediaSelectionOutcome = void | boolean | string[];
+
 export interface MediaSelectorModalProps {
   open: boolean;
   onClose: () => void;
@@ -144,15 +147,17 @@ export interface MediaSelectorModalProps {
    */
   title?: React.ReactNode;
   /** Legacy single-select callback. Closes the modal. Default behavior. */
-  onSelect?: (item: MediaSelectorItem) => void | Promise<void>;
+  onSelect?: (item: MediaSelectorItem) => MediaSelectionOutcome | Promise<MediaSelectionOutcome>;
   /** Enables metadata-only outbound drags without changing click selection. */
   onMediaDragStart?: (item: MediaSelectorItem, event: React.DragEvent) => void;
   /** Multi-select mode: keeps the modal open and accumulates selections. */
   multiple?: boolean;
   /** Multi-select confirmation callback. Receives the accumulated batch. */
-  onConfirm?: (items: MediaSelectorItem[]) => void | Promise<void>;
+  onConfirm?: (items: MediaSelectorItem[]) => MediaSelectionOutcome | Promise<MediaSelectionOutcome>;
   /** Context-aware action label for the current selection count. */
   getConfirmLabel?: (count: number) => React.ReactNode;
+  /** Record successful file usage, or leave it to a specialized caller. */
+  usageAction?: 'insert' | 'replace' | 'none';
   /**
    * Exactly these tabs, in this order — an allow-list that beats `kinds` and
    * `excludeTabs` when given.
@@ -192,6 +197,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   multiple,
   onConfirm,
   getConfirmLabel,
+  usageAction = 'insert',
   tabs: tabsProp,
   kinds,
   excludeTabs,
@@ -353,6 +359,14 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     }
   };
 
+  const trackUsage = async (items: MediaSelectorItem[], outcome: MediaSelectionOutcome) => {
+    if (usageAction === 'none' || outcome === false) return;
+    const fileIds = Array.isArray(outcome)
+      ? outcome
+      : items.map((item) => item.fileId).filter((id): id is string => !!id);
+    await recordFilesUsage(fetch, fileIds, usageAction);
+  };
+
   const finalize = async (item: MediaSelectorItem) => {
     if (multiple) {
       setSelection((prev) => {
@@ -370,7 +384,10 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     // (folder-scoped imports, uploads) behind placeholder UI and expect the
     // dialog to be gone by then.
     onClose();
-    await onSelect?.(resolved[0]);
+    if (onSelect) {
+      const outcome = await onSelect(resolved[0]);
+      await trackUsage(resolved, outcome);
+    }
   };
 
   const startMediaDrag = (item: MediaSelectorItem, event: React.DragEvent) => {
@@ -429,7 +446,10 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     const resolved = await resolveItems(selection);
     if (!resolved) return;
     onClose();
-    await onConfirm?.(resolved);
+    if (onConfirm) {
+      const outcome = await onConfirm(resolved);
+      await trackUsage(resolved, outcome);
+    }
   };
 
   return (

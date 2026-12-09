@@ -160,6 +160,9 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 
 - Social channel icons: `/icons/platforms/<identifier>.png` under `apps/frontend/public/icons/platforms/`
   (convention: `` `/icons/platforms/${identifier}.png` ``; youtube uses `.svg` variants).
+- When a composer label means the platform rather than the connected account, use
+  `getChannelPlatformName(integration)` from `components/shared/channel-platform-label`;
+  `integration.name` is the account name.
 - AI/media/storage provider surfaces use the inline-SVG `ProviderIcon` map in
   `apps/frontend/src/components/shared/provider-icon.tsx` — cross-link `ui-standards.md`.
 
@@ -173,6 +176,14 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
+  saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
+  Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only
+  `SocialTextContent`; neither may enter the document or published payload. Move to first comment
+  removes only the trailing hashtag run and writes each target provider's real `settings.firstComment`
+  through its form ref. Global moves are all-or-nothing across selected channels without separate
+  caption overrides, so unsupported channels never lose shared caption text; overridden channels keep
+  their own captions and first comments and are edited from their own editors.
 
 ## AI Designer chat attachments
 
@@ -187,6 +198,16 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
   timeout when image/document IDs are present (10 seconds otherwise) so pre-session extraction cannot enable
   a duplicate Start click while validation is still running.
 
+## File Library filters and usage
+
+`FileManager` uses `OverflowTabs` for All/Photos/Videos/Documents/Audio filtering, while a host-provided
+`lockedType` hides those tabs and remains pinned. All filters and Newest/Oldest/Name/Size/Type/Recently
+used/Most used sorting are server-driven through `/files` with folder, search, tag, page, and limit;
+never reorder only downloaded results. `FileUsageEvent` deduplicates successful insert/replace/Open in
+Designer actions by organization and action ID. Aggregate `File.usageCount`/`lastUsedAt` fields back the
+new stable sorts; no historical usage is inferred and previews/listing do not count. Internal and AI
+Designer working assets stay excluded from lists, counts, and usage writes.
+
 ## Designer galleries
 
 File → Open design and File → Browse templates share `gallery-toolbar.tsx`, `gallery-card.tsx`, and an
@@ -195,6 +216,19 @@ facets, and totals are server-driven across the full result set; never sort or f
 `useSWRInfinite` pages reconcile by id. `DesignerRecentOpen` tracks design opens and successful template
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
+
+## Designer identity, folders, and save status
+
+`designer-title.tsx` owns the editable name, folder/move control, and adjacent save status. New drafts use
+`defaultDesignName` (`<selected format or Custom size> · <local MMM D>`); loading a design or template never
+regenerates its name. The same store `designName` feeds autosave, Open design, static/`.pdesign` exports, and
+the video-render `designName` payload, which becomes the sanitized design/output artifact base name.
+
+Designs use the org's existing `FileFolder` tree through nullable `Design.folderId`; folder-only PUTs validate
+ownership through `FileService`, do not touch the document or clear share approval, and autosave omits `folderId`.
+Folder deletion counts live designs as contents; forced deletion unfiles them. `designFolder` and `lastSaved` are
+editor metadata, never document/history data. Loaded designs derive `lastSaved` from `updatedAt`, while successful
+writes use `markSaved()`. Blank-design retention relies on the `Design.isUserNamed` flag and `isBlankDoc`, so generated default titles are still swept while user-named or background-only designs are preserved.
 
 ## Designer: four renderers, one document
 
@@ -520,7 +554,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   exact earlier behavior; the saved minimum scales with the same geometry rules, both snapshot fields
   clear on restore, and neither is read by renderers. Auto-fit font-size edits change only the authored ceiling. Konva,
   node-canvas, SVG, preflight, previews and Bulk Create consume the shared result; curved/on-path and
-  video/caption layout stay separate.
+  video/caption layout stay separate. Doc v18 adds optional `textOrientation` to static text and video text clips.
+  Vertical Type stores the original editable text plus `vertical`; `text-orientation.ts` supplies the shared
+  grapheme-wise projection used for creation measurement, Konva, node-canvas, SVG, video preview, frame rendering,
+  and preflight. Curved/on-path layouts retain their own geometry. Never persist projected newlines as source text.
 - **Desktop/mobile workspace shares one store and tool registry.** Desktop docks Inspector, Layers,
   Elements, Brand, and AI in `workspace-panel.tsx` using `OverflowTabs`; the open desktop panel is a
   320px flex item beside `data-designer-canvas-area`, not an overlay above it. That remaining-width
@@ -535,13 +572,15 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   preferences only after the actual viewport is known. The rail Brand action and Tools ▸ Workspace commands
   select those tabs, History/Versions sit beside Undo/Redo, Templates sits beside Save, and View remains
   display-only. History, Versions, and Template Fields keep their persisted floating-panel positions.
-  `mobile-designer-tools.tsx` keeps prominent quick actions and inline, non-modal Tools/Brand sheets;
-  Workspace ▸ Layers toggles its floating panel. The mobile Inspector participates in layout at half or
-  expanded height with collapse, accessible snap buttons, and a pointer/keyboard drag handle. With a sheet
-  open, the canvas keeps a non-shrinking 120 px row and the outer mobile column absorbs overflow, so timeline
-  growth cannot move an active clip drag; without a sheet, the canvas retains its flexible sizing. Long sheet
-  bodies scroll independently and Brand mounts only in its active mobile layout. Mobile keeps design rename
-  and timeline collapse/zoom-to-fit available.
+  `mobile-designer-tools.tsx` keeps prominent quick actions and one shared, non-modal overlay sheet for
+  Inspector, Tools, Brand, and Layers. At 1025px and below an open design automatically uses the CSS
+  fullscreen surface; returning to Start a design exits it. The narrow top bar keeps Back, a flexible
+  design name, all menus behind one menu button, Undo/Redo, fullscreen, and Export. Sheets overlay the
+  bottom of the canvas at 32dvh (Half) or 65dvh (Expand), with collapse, accessible snap buttons, and a
+  pointer/keyboard drag handle; they never resize the canvas. The first canvas gesture dismisses a sheet
+  without committing a tool edit, and Escape closes the sheet before exiting fullscreen. Only one sheet
+  is active at a time, long bodies scroll independently, and Brand mounts only in its active mobile layout.
+  Mobile keeps design rename and timeline collapse/zoom-to-fit available.
   The video timeline also has organization-scoped local preferences for comfortable/compact density,
   per-track/all-track collapse, whole-panel collapse, and height. These are editor-only store fields,
   never document/history data. Compact mode subtracts the reclaimed row height from the panel so the
@@ -551,7 +590,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   The splitter supports pointer drag plus Arrow Up/Down and Home/End; it is hidden on mobile, where the
   wrapping toolbar and selected-clip timing fields remain available beside the Inspector sheet. Desktop
   keeps a 240 px minimum canvas; when that and the minimum timeline cannot both fit, the workspace column
-  scrolls instead of collapsing the canvas. Existing mobile canvas/sheet minimums stay unchanged.
+  scrolls instead of collapsing the canvas. Mobile sheets retain their 32dvh/65dvh snaps and the canvas
+  keeps its flexible sizing underneath them.
 - **Inspector is task-tabbed per element category** (`panels/inspector-tabs.tsx`): image gets
   Layout | Style | AI Tools, text gets Layout | Text | Effects, shape/path/raster/icon/symbol/fill/group/mixed
   get Layout | Style, and adjustment gets Layout | Adjust. `inspector-panel.tsx` owns the sticky
@@ -561,7 +601,14 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   control drafts survive tab switches. Each group is a labeled `tabpanel` linked to its tab's stable
   per-Inspector ID. `CommonInspector` splits geometry/alignment/layer order (Layout)
   from opacity/blend (`styleTab`: Style normally, Effects for text, Adjust for adjustment layers), and the
-  shared `EffectsList` lives on Effects for text and Style elsewhere. Every control keeps exactly one
+  shared `EffectsList` lives on Effects for text and Style elsewhere. Text effect presets use an
+  equal tile grid with per-effect active/toggle state and one atomic Clear effects action; Arc, Wave,
+  Circle and Custom are mutually exclusive path modes, while the other effect channels coexist. Path,
+  shadow and outline detail controls live only on Effects, and Clear effects removes all effect channels
+  without touching rich runs, base formatting, geometry, opacity or blend. Text keeps line/letter spacing
+  visible and folds paragraph space, first-line indent and horizontal scale into a default-closed More
+  spacing section. Style and pairing tiles render their real fonts and highlight exact canvas-scaled
+  base-preset matches without treating rich-run overrides as mismatches. Every control keeps exactly one
   primary home. Active tab and `InspectorSection` collapse state persist per category per org in
   localStorage (`designer-inspector-tabs-<orgId>`), hydrated in a microtask that merges under any earlier
   click; selection changes never write the preference, so they cannot force a tab. Sections collapse
@@ -902,7 +949,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Brand Studio owns every brand.** `/brands` is the editor-facing management surface for voice,
   colors, fonts, logos, reference imagery, preferred formats, associated templates, intro/outro,
   enforcement, and brand-scoped Knowledge; `/settings/ai/brands` only redirects legacy links.
-  `/brands/knowledge` lists/deletes content not assigned to a Brand Kit, including legacy and
+  Its responsive card grid exposes visual completeness and quick counts, and creates/edits logos
+  through `useMediaPicker`; card logo writes preserve semantic roles through `withBrandLogoRoles`.
+  Displayed logo files use deduplicated `/files/by-ids` batches of at most 100, with initials on
+  missing/denied file reads. `/brands/knowledge` lists/deletes content not assigned to a Brand Kit, including legacy and
   org-wide auto-indexed rows, without exposing brand rows. `useBrands` is the single org-aware SWR
   cache. Editors manage kits; members/viewers are read-only. Only super-admins see deployment
   Knowledge settings; org enablement uses `ai-config:update`.
