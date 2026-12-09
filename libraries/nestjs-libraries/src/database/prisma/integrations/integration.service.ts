@@ -307,8 +307,12 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  getIntegrationsHealth(org: string) {
+    return this._integrationRepository.getIntegrationsHealth(org);
+  }
+
   async getHealthSummary(org: string) {
-    const list = await this._integrationRepository.getIntegrationsHealth(org);
+    const list = await this.getIntegrationsHealth(org);
     return list.filter((i) => i.refreshNeeded || i.disabled);
   }
 

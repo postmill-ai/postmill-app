@@ -1161,3 +1161,42 @@ export const AlignJustifyIcon: FC<IconProps> = ({
     />
   </svg>
 );
+
+
+export const InboxIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <path d="M4 4h16v13H4zM4 13h4l2 3h4l2-3h4M8 8h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const FilterIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <path d="M4 5h16l-6 7v5l-4 2v-7z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const ChartIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <path d="M4 4v16h16M8 16v-4M12 16V8M16 16v-6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const LinkIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <path d="m9 15 6-6M7 17H5a4 4 0 0 1 0-8h4M17 7h2a4 4 0 0 1 0 8h-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const MediaIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.5" />
+    <path d="m3 16 5-5 4 4 3-3 6 6M16 8h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const BrandIcon: FC<IconProps> = ({ size = 32, className, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} {...props}>
+    <path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 0-4H12a2 2 0 0 1 0-4h5a4 4 0 0 0 4-4c0-3-4-6-9-6Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    <path d="M7.5 8h.01M11 6.5h.01M15 8h.01" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+  </svg>
+);

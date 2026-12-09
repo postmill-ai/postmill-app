@@ -29,6 +29,7 @@ vi.mock('./card', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => undefined,
+    editTags: () => undefined,
     deletePost: () => undefined,
     copyDebugJson: () => undefined,
     openStatistics: () => undefined,
