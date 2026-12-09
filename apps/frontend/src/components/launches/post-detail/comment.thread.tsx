@@ -268,7 +268,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
   const fetch = useFetch();
 
   // Cursor pagination: page 1 comes from SWR; "load more" appends extra pages.
-  const [extraPages, setExtraPages] = useState<{ comments: SocialComment[]; nextCursor?: string }[]>([]);
+  const [extraPages, setExtraPages] = useState<{ comments: SocialComment[]; nextCursor?: string; nextCursorId?: string }[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   // Per-comment optimistic like state + transient failure message.
   const [likeOverrides, setLikeOverrides] = useState<Record<string, LikeOverride>>({});
@@ -295,6 +295,9 @@ export const CommentThread: FC<CommentThreadProps> = ({
   const moreCursor = extraPages.length
     ? extraPages[extraPages.length - 1].nextCursor
     : data?.nextCursor;
+  const moreCursorId = extraPages.length
+    ? extraPages[extraPages.length - 1].nextCursorId
+    : data?.nextCursorId;
 
   const handleSummarize = useCallback(async () => {
     setSummarizing(true);
@@ -340,14 +343,16 @@ export const CommentThread: FC<CommentThreadProps> = ({
     if (!moreCursor || loadingMore) return;
     setLoadingMore(true);
     try {
+      const params = new URLSearchParams({ cursor: moreCursor });
+      if (moreCursorId) params.set('cursorId', moreCursorId);
       const res = await fetch(
-        `/posts/${postId}/social-comments?cursor=${encodeURIComponent(moreCursor)}`
+        `/posts/${postId}/social-comments?${params.toString()}`
       );
       if (res.ok) {
         const page = await res.json();
         setExtraPages((prev) => [
           ...prev,
-          { comments: page.comments || [], nextCursor: page.nextCursor },
+          { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId },
         ]);
       }
     } catch {
@@ -355,7 +360,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
     } finally {
       setLoadingMore(false);
     }
-  }, [moreCursor, loadingMore, fetch, postId]);
+  }, [moreCursor, moreCursorId, loadingMore, fetch, postId]);
 
   const handleLike = useCallback(async (comment: SocialComment, liked: boolean) => {
     setLikeError('');

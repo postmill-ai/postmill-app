@@ -19,6 +19,7 @@ import {
 interface InboxResponse {
   comments: InboxComment[];
   nextCursor?: string;
+  nextCursorId?: string;
 }
 
 // Inbox-local filter shape. Channels/campaigns are multi-select (arrays) — sent to the
@@ -80,7 +81,7 @@ export const CommentInbox: FC = () => {
 
   // Query string for the current filters, plus an optional pagination cursor.
   const buildParams = useCallback(
-    (cursor?: string) => {
+    (cursor?: string, cursorId?: string) => {
       const params = new URLSearchParams();
       if (filters.status) params.set('status', filters.status);
       if (filters.unreadOnly) params.set('unreadOnly', 'true');
@@ -91,6 +92,7 @@ export const CommentInbox: FC = () => {
       if (filters.priority) params.set('priority', filters.priority);
       if (filters.sortBy) params.set('sortBy', filters.sortBy);
       if (cursor) params.set('cursor', cursor);
+      if (cursorId) params.set('cursorId', cursorId);
       return params.toString();
     },
     [filters]
@@ -162,20 +164,23 @@ export const CommentInbox: FC = () => {
   const moreCursor = extraPages.length
     ? extraPages[extraPages.length - 1].nextCursor
     : data?.nextCursor;
+  const moreCursorId = extraPages.length
+    ? extraPages[extraPages.length - 1].nextCursorId
+    : data?.nextCursorId;
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/posts/inbox?${buildParams(moreCursor)}`);
+      const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
       if (res.ok) {
         const page: InboxResponse = await res.json();
-        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor }]);
+        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
       }
     } finally {
       setLoadingMore(false);
     }
-  }, [moreCursor, loadingMore, buildParams, fetch]);
+  }, [moreCursor, moreCursorId, loadingMore, buildParams, fetch]);
 
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
