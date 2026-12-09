@@ -12,7 +12,7 @@ import { AiErrorDisplay } from '@postmill-ai/frontend/components/ai/ai-error-dis
 
 const platforms = [
   'Instagram',
-  'Twitter/X',
+  'X',
   'LinkedIn',
   'Facebook',
   'TikTok',
@@ -65,7 +65,7 @@ const HashtagsModal: FC<{ close: () => void; onSelect?: (hashtags: string[]) => 
     setSelected(new Set());
 
     try {
-      const platformKey = selectedPlatform === 'Twitter/X' ? 'twitter' : selectedPlatform.toLowerCase();
+      const platformKey = selectedPlatform === 'X' ? 'twitter' : selectedPlatform.toLowerCase();
       const res = await fetch('/ai/hashtags', {
         method: 'POST',
         body: JSON.stringify({ content, platform: platformKey }),

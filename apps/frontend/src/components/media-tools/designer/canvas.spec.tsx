@@ -5,6 +5,7 @@ import { createEvent, fireEvent } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import Konva from 'konva';
 import { DesignerCanvas } from './canvas';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { createDesignerStore } from './designer.store';
 import type { DesignerElement } from './designer.store';
 import { STILL_IMAGE_DRAG_MIME, writeStockMediaDrag } from './stock-media-drag';
@@ -47,9 +48,15 @@ vi.mock('./use-paint-tools', async (importOriginal) => {
 
 let root: Root | null = null;
 let frames: Map<number, FrameRequestCallback>;
+let resizeCallbacks: (() => void)[];
+let offsetWidth: number;
+let offsetHeight: number;
 
 beforeEach(() => {
   frames = new Map();
+  resizeCallbacks = [];
+  offsetWidth = 500;
+  offsetHeight = 400;
   let nextFrame = 1;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     const id = nextFrame++;
@@ -60,11 +67,14 @@ beforeEach(() => {
     frames.delete(id);
   });
   vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) {
+      resizeCallbacks.push(callback);
+    }
     observe() {}
     disconnect() {}
   });
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(500);
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => offsetWidth);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => offsetHeight);
   vi.spyOn(Konva.Container.prototype, 'draw').mockImplementation(function (this: Konva.Container) {
     return this;
   });
@@ -161,12 +171,14 @@ const expectTransformerAuthoringBox = (stage: Konva.Stage, element: DesignerElem
   expect(transformer.height()).toBeCloseTo(element.height * scale.scaleY, 5);
 };
 
-const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia) => {
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  root = createRoot(host);
+const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia, dockedWorkspaceOpen = false) => {
+  if (!root) {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  }
   await act(async () => {
-    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} />);
+    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} dockedWorkspaceOpen={dockedWorkspaceOpen} />);
   });
   return Konva.stages[Konva.stages.length - 1];
 };
@@ -191,6 +203,44 @@ const imageCropStore = () => {
   store.getState().setActiveTool('crop');
   return store;
 };
+
+describe('DesignerCanvas docked workspace', () => {
+  it('uses only the visible canvas width when the workspace is open', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    const canvas = document.querySelector('.designer-canvas-container') as HTMLElement;
+    expect(canvas.style.width).toBe(`calc(100% - ${DOCKED_WORKSPACE_WIDTH}px)`);
+    expect(canvas.className).toContain('flex-none');
+  });
+
+  it('keeps the user zoom and pan when the workspace opens or closes', async () => {
+    const store = shapeStore();
+    offsetWidth = 500 - DOCKED_WORKSPACE_WIDTH;
+    await renderCanvas(store, undefined, true);
+    act(() => store.getState().setZoom(3));
+    const viewportX = store.getState().viewportX;
+    const viewportY = store.getState().viewportY;
+    offsetWidth = 500;
+    await renderCanvas(store, undefined, false);
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+    expect(store.getState().zoom).toBe(3);
+    expect(store.getState().viewportX).toBe(viewportX);
+    expect(store.getState().viewportY).toBe(viewportY);
+  });
+
+  it('refits when the viewport shrinks while the workspace is open', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    offsetWidth = 300;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+    // 0.85 matches FIT_PADDING in canvas.tsx.
+    expect(store.getState().zoom).toBeCloseTo(Math.min(300 / 500, 400 / 400) * 0.85, 5);
+  });
+});
 
 describe('DesignerCanvas crop session', () => {
   it('keeps ratio drafts and Escape cancellation out of the document and history', async () => {
