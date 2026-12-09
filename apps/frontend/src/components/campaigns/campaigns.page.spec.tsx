@@ -117,3 +117,24 @@ describe('CampaignsPage RBAC', () => {
     }));
   });
 });
+
+
+describe('CampaignsPage new query', () => {
+  it('opens once across rerenders and opens once again after the query is cleared', async () => {
+    searchParams = new URLSearchParams('new=1');
+    const view = render(<CampaignsPage />);
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledOnce());
+    view.rerender(<CampaignsPage />);
+    view.rerender(<CampaignsPage />);
+    expect(mockOpenModal).toHaveBeenCalledOnce();
+    expect(mockReplace).toHaveBeenCalledWith('/campaigns');
+
+    searchParams = new URLSearchParams('');
+    view.rerender(<CampaignsPage />);
+    searchParams = new URLSearchParams('new=1');
+    view.rerender(<CampaignsPage />);
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(2));
+  });
+});

@@ -227,4 +227,67 @@ describe('ScheduleTimeline', () => {
     render(<ScheduleTimeline />);
     expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull();
   });
+
+  it('provides scroll controls and disables them at the reachable boundaries', () => {
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: Array.from({ length: 7 }, (_, index) => ({
+          date: `2026-07-${String(index + 1).padStart(2, '0')}`,
+          count: index,
+        })),
+        gaps: [],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(<ScheduleTimeline />);
+    const scroller = screen.getByRole('region', { name: 'Upcoming schedule' });
+    const scrollBy = vi.fn();
+    Object.defineProperties(scroller, {
+      clientWidth: { configurable: true, value: 300 },
+      scrollWidth: { configurable: true, value: 700 },
+      scrollLeft: { configurable: true, value: 0, writable: true },
+      scrollBy: { configurable: true, value: scrollBy },
+    });
+    fireEvent(window, new Event('resize'));
+
+    const previous = screen.getByRole('button', { name: 'Previous days' }) as HTMLButtonElement;
+    const next = screen.getByRole('button', { name: 'Next days' }) as HTMLButtonElement;
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
+
+    fireEvent.click(next);
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: 240 });
+
+    scroller.scrollLeft = 400;
+    fireEvent.scroll(scroller);
+    expect(previous.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
+
+    fireEvent.click(previous);
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: -240 });
+  });
+
+  it('does not show scroll controls when every day already fits', () => {
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: { days: [{ date: '2026-07-06', count: 1 }], gaps: [] },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(<ScheduleTimeline />);
+    const scroller = screen.getByRole('region', { name: 'Upcoming schedule' });
+    Object.defineProperties(scroller, {
+      clientWidth: { configurable: true, value: 300 },
+      scrollWidth: { configurable: true, value: 300 },
+      scrollLeft: { configurable: true, value: 0 },
+    });
+    fireEvent(window, new Event('resize'));
+
+    expect(screen.queryByRole('button', { name: 'Previous days' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Next days' })).toBeNull();
+  });
 });
