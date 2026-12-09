@@ -6266,6 +6266,7 @@
   "first_comment_overridden_channels": "Déplacez les hashtags des canaux dont la légende est modifiée séparément depuis leur propre éditeur.",
   "hashtag_set_name_exists": "Un ensemble enregistré portant ce nom existe déjà",
   "hashtag_set_limit_reached": "Une marque peut avoir au maximum 100 ensembles enregistrés",
+  "designer_bg_result_sizing": "Dimensionnement du résultat",
   "designer_action_select_all_layers_select_all_layers": "Sélectionner tous les calques",
   "designer_action_select_deselect_layers_deselect_layers": "Désélectionner les calques",
   "designer_ai_detect_subject_desc": "Trouvez le sujet principal et définissez le point focal pour que les recadrages et cadres le gardent en vue.",

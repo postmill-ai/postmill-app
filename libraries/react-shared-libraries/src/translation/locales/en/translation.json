@@ -6262,6 +6262,7 @@
   "first_comment_overridden_channels": "Move hashtags for channels with separately edited captions from their own editors.",
   "hashtag_set_name_exists": "A saved set with this name already exists",
   "hashtag_set_limit_reached": "A brand can have at most 100 saved sets",
+  "designer_bg_result_sizing": "Result sizing",
   "designer_action_select_all_layers_select_all_layers": "Select All Layers",
   "designer_action_select_deselect_layers_deselect_layers": "Deselect Layers",
   "designer_ai_detect_subject_desc": "Find the main subject and set the focal point so crops and frames keep it in view.",

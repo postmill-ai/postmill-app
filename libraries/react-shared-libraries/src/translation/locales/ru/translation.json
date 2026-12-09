@@ -6340,6 +6340,7 @@
   "first_comment_overridden_channels": "Переносите хэштеги для каналов с отдельно измененными подписями в их собственных редакторах.",
   "hashtag_set_name_exists": "Сохраненный набор с таким названием уже существует",
   "hashtag_set_limit_reached": "У бренда может быть не более 100 сохраненных наборов",
+  "designer_bg_result_sizing": "Размер результата",
   "designer_action_select_all_layers_select_all_layers": "Выделить все слои",
   "designer_action_select_deselect_layers_deselect_layers": "Отменить выделение слоёв",
   "designer_ai_detect_subject_desc": "Найдите основной объект и задайте фокусную точку, чтобы обрезка и рамки не теряли его из виду.",

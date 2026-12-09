@@ -6262,6 +6262,7 @@
   "first_comment_overridden_channels": "Chuyển hashtag của các kênh có chú thích được chỉnh sửa riêng trong trình chỉnh sửa của từng kênh.",
   "hashtag_set_name_exists": "Đã tồn tại bộ đã lưu có tên này",
   "hashtag_set_limit_reached": "Một thương hiệu có thể có tối đa 100 bộ đã lưu",
+  "designer_bg_result_sizing": "Kích thước kết quả",
   "designer_action_select_all_layers_select_all_layers": "Chọn tất cả lớp",
   "designer_action_select_deselect_layers_deselect_layers": "Bỏ chọn lớp",
   "designer_ai_detect_subject_desc": "Tìm chủ thể chính và đặt điểm tiêu điểm để phần cắt và khung luôn giữ chủ thể trong tầm nhìn.",

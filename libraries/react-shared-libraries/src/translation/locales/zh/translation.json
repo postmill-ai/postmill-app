@@ -6262,6 +6262,7 @@
   "first_comment_overridden_channels": "对于单独编辑过文案的渠道，请在各自的编辑器中移动话题标签。",
   "hashtag_set_name_exists": "同名保存标签集已存在",
   "hashtag_set_limit_reached": "每个品牌最多可有 100 个保存的标签集",
+  "designer_bg_result_sizing": "结果尺寸",
   "designer_action_select_all_layers_select_all_layers": "选择所有图层",
   "designer_action_select_deselect_layers_deselect_layers": "取消选择图层",
   "designer_ai_detect_subject_desc": "找到主要主体并设置焦点，以便裁剪和构图时始终将其保持在画面中。",

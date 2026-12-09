@@ -6262,6 +6262,7 @@
   "first_comment_overridden_channels": "Pindahkan hashtag untuk saluran dengan keterangan yang diedit terpisah melalui editor masing-masing.",
   "hashtag_set_name_exists": "Set tersimpan dengan nama ini sudah ada",
   "hashtag_set_limit_reached": "Satu merek dapat memiliki maksimal 100 set tersimpan",
+  "designer_bg_result_sizing": "Ukuran hasil",
   "designer_action_select_all_layers_select_all_layers": "Pilih semua lapisan",
   "designer_action_select_deselect_layers_deselect_layers": "Batalkan pilihan lapisan",
   "designer_ai_detect_subject_desc": "Temukan subjek utama dan atur titik fokus agar pangkasan dan bingkai tetap membuatnya terlihat.",

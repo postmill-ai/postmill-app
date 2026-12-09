@@ -6266,6 +6266,7 @@
   "first_comment_overridden_channels": "Mova as hashtags dos canais com legendas editadas separadamente em seus próprios editores.",
   "hashtag_set_name_exists": "Já existe um conjunto salvo com este nome",
   "hashtag_set_limit_reached": "Uma marca pode ter no máximo 100 conjuntos salvos",
+  "designer_bg_result_sizing": "Dimensionamento do resultado",
   "designer_action_select_all_layers_select_all_layers": "Selecionar todas as camadas",
   "designer_action_select_deselect_layers_deselect_layers": "Desmarcar camadas",
   "designer_ai_detect_subject_desc": "Encontre o assunto principal e defina o ponto focal para que recortes e molduras o mantenham à vista.",

@@ -6262,6 +6262,7 @@
   "first_comment_overridden_channels": "Ayrı ayrı düzenlenmiş açıklamaları olan kanalların hashtaglerini kendi düzenleyicilerinden taşıyın.",
   "hashtag_set_name_exists": "Bu ada sahip kaydedilmiş bir set zaten var",
   "hashtag_set_limit_reached": "Bir markada en fazla 100 kaydedilmiş set olabilir",
+  "designer_bg_result_sizing": "Sonuç boyutlandırma",
   "designer_action_select_all_layers_select_all_layers": "Tüm katmanları seç",
   "designer_action_select_deselect_layers_deselect_layers": "Katman seçimini kaldır",
   "designer_ai_detect_subject_desc": "Ana konuyu bulun ve kırpmaların ve çerçevelerin konuyu görüş alanında tutması için odak noktasını ayarlayın.",

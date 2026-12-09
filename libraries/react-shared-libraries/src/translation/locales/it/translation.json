@@ -6266,6 +6266,7 @@
   "first_comment_overridden_channels": "Sposta gli hashtag dei canali con didascalie modificate separatamente dai rispettivi editor.",
   "hashtag_set_name_exists": "Esiste già un set salvato con questo nome",
   "hashtag_set_limit_reached": "Un brand può avere al massimo 100 set salvati",
+  "designer_bg_result_sizing": "Dimensionamento del risultato",
   "designer_action_select_all_layers_select_all_layers": "Seleziona tutti i livelli",
   "designer_action_select_deselect_layers_deselect_layers": "Deseleziona livelli",
   "designer_ai_detect_subject_desc": "Trova il soggetto principale e imposta il punto focale in modo che ritagli e cornici lo mantengano in vista.",

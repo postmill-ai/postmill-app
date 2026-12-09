@@ -6262,6 +6262,7 @@
   "first_comment_overridden_channels": "Verplaats hashtags voor kanalen met afzonderlijk bewerkte bijschriften in hun eigen editors.",
   "hashtag_set_name_exists": "Er bestaat al een opgeslagen set met deze naam",
   "hashtag_set_limit_reached": "Een merk kan maximaal 100 opgeslagen sets hebben",
+  "designer_bg_result_sizing": "Grootte van resultaat",
   "designer_action_select_all_layers_select_all_layers": "Alle lagen selecteren",
   "designer_action_select_deselect_layers_deselect_layers": "Lagen deselecteren",
   "designer_ai_detect_subject_desc": "Vind het hoofdonderwerp en stel het brandpunt in zodat uitsnedes en kaders het in beeld houden.",
