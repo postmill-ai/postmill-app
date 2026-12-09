@@ -20,6 +20,7 @@ import dayjs from 'dayjs';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
+import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -226,11 +227,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                 .map((line: string) => `<p>${line}</p>`)
                 .join(''),
         delay: v.delay || 0,
-        media: (v.image || v.media || []).map((m: any) => ({
-          id: m.id,
-          path: m.path,
-          thumbnail: m.thumbnail,
-        })),
+        media: (v.image || v.media || []).map(serializeComposerMedia),
       }));
 
       setGlobalValue(
