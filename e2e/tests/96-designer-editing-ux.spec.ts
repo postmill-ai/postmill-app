@@ -2311,6 +2311,77 @@ test('right-click layer selection and floating Crop target only the chosen image
   const cropped = saved.outputs[0].children.find((child: any) => child.id === 'drop-target');
   expect(cropped.crop.width / cropped.crop.height).toBeCloseTo(16 / 9, 8);
   expect(saved.outputs[0].children.find((child: any) => child.id === 'body-copy')).toMatchObject(originalText);
+});
+
+test('desktop and mobile share eight tool groups, member access, and actionable hints', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  const rail = page.getByRole('toolbar', { name: 'Tools', exact: true });
+  await expect(rail.locator('[data-tooltip-content*=" — "]')).toHaveCount(8);
+  await expect(page.getByRole('button', { name: 'Crop (C)', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Gradient (G)', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Rectangular Marquee (M)', exact: true }).hover();
+  await expect(page.locator('#tooltip')).toContainText('Drag from grey canvas space');
+  await page.getByRole('button', { name: 'Blur (R)', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Burn/ }).click();
+  await expect(page.getByRole('button', { name: 'Burn (O)', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Blur (R)', exact: true })).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await page.getByRole('button', { name: 'Show Retouch tools', exact: true }).click();
+  const mobileBurn = page.getByRole('button', { name: 'Burn O', exact: true });
+  await expect(mobileBurn).toHaveAttribute('aria-pressed', 'true');
+  await expect(mobileBurn).toHaveAttribute('data-tooltip-content', /darken pixels/);
+  await page.getByRole('button', { name: 'Show Select tools', exact: true }).click();
+  await page.getByRole('button', { name: /Quick Selection/ }).click();
+  await expect(page.getByRole('button', { name: /Quick Selection/ }).first()).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Gradient setup targets only the dragged layer with Cancel, saved Apply, and one Undo', async ({ page }) => {
+  const doc = structuredClone(initialDoc) as any;
+  doc.outputs[0].children.push({
+    id: 'gradient-shape', type: 'shape', shape: 'rect', x: 40, y: 140, width: 160, height: 100,
+    rotation: 0, opacity: 1, locked: false, hidden: false, fill: '#112233',
+  });
+  const state = await installMocks(page, doc);
+  await openDesigner(page);
+  await selectEditingLayer(page, 'body-copy');
+  await page.getByRole('application', { name: 'Design canvas' }).press('g');
+  await expect(page.getByText('Choose colors and stops, then drag across a supported layer.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Add stop', exact: true }).click();
+  await page.getByRole('button', { name: 'Colors and stops', exact: true }).click();
+
+  const drag = async () => {
+    const start = await editingCanvasPoint(page, 50, 150);
+    const end = await editingCanvasPoint(page, 180, 160);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 8 });
+    await page.mouse.up();
+  };
+  await drag();
+  await expect(page.getByTestId('gradient-actions')).toBeVisible();
+  expect(state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient).toBeUndefined();
+  const savesBeforeCancel = state.saveDocs.length;
+  await page.getByTestId('gradient-actions').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByTestId('gradient-actions')).toHaveCount(0);
+  expect(state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient).toBeUndefined();
+  expect(state.saveDocs).toHaveLength(savesBeforeCancel);
+
+  await drag();
+  await page.getByTestId('gradient-actions').getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient?.stops?.length).toBe(3);
+  expect(state.doc.outputs[0].children.find((child: any) => child.id === 'body-copy').fillGradient).toBeUndefined();
+  await page.getByRole('application', { name: 'Design canvas' }).press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(savesBeforeCancel);
+  const saved = state.saveDocs.at(-1) as any;
+  expect(saved.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient.stops).toHaveLength(3);
+  expect(saved.outputs[0].children.find((child: any) => child.id === 'body-copy').fillGradient).toBeUndefined();
+
+  await page.getByRole('button', { name: /^Undo \(/ }).click();
+  await expect.poll(() => state.doc.outputs[0].children.find((child: any) => child.id === 'gradient-shape').fillGradient).toBeUndefined();
   });
 
 test('desktop workspace overflow stays mouse reachable at 1280px and 1440px', async ({ page }) => {

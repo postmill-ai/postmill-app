@@ -1153,6 +1153,16 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           onChange={(n) => updateClip({ height: n })}
         />
       </div>
+      {['image', 'sticker', 'video'].includes(clipTrackType) && clip.src && (
+        <button
+          type="button"
+          onClick={() => store.getState().setActiveTool('crop')}
+          disabled={parentTrack?.locked || vo.frozen}
+          className="w-full min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover disabled:opacity-40"
+        >
+          {translate('designer_crop_on_canvas', 'Crop on canvas')}
+        </button>
+      )}
       {clipTrackType === 'image' && (
         <div className="grid grid-cols-3 gap-1">
           <button type="button" onClick={fitClipToFrame} className="px-2 py-1.5 rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover">

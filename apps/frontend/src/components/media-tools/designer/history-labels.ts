@@ -42,6 +42,7 @@ export const HISTORY_LABEL_DEFAULTS = {
   apply_ai_copy: 'Apply AI copy',
   apply_brand_color: 'Apply brand color',
   apply_brand_font: 'Apply brand font',
+  apply_gradient: 'Apply gradient',
   apply_design_suggestion: 'Apply design suggestion',
   apply_text_style: 'Apply text style',
   assign_bulk_create_variables: 'Assign Bulk Create variables',
