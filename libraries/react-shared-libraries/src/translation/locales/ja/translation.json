@@ -5444,5 +5444,6 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "channel_will_crop_image_to_4_5": "{{channel}}ではこの画像が4:5にトリミングされます"
 }

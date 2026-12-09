@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import dayjs from 'dayjs';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { ComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 export type IntegrationContextType = {
   date: dayjs.Dayjs;
   integration: Integrations | undefined;
@@ -11,10 +12,7 @@ export type IntegrationContextType = {
   value: Array<{
     content: string;
     id?: string;
-    image?: Array<{
-      path: string;
-      id: string;
-    }>;
+    image?: ComposerMedia[];
   }>;
 };
 export const IntegrationContext = createContext<IntegrationContextType>({

@@ -7,7 +7,7 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
+import { FeedMediaPreview } from '@postmill-ai/frontend/components/composer/providers/feed.media.preview';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const Icons = () => {
@@ -331,18 +331,11 @@ export const LinkedinPreview: FC<{
         content={renderContent?.[0]?.text || ''}
       />
       {!!renderContent?.[0]?.images?.length && (
-        <div className="h-[280px] mx-[-15px] overflow-hidden flex">
-          {renderContent?.[0]?.images.map((image) => (
-            <a
-              key={image.id}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
-          ))}
-        </div>
+        <FeedMediaPreview
+          images={renderContent[0].images}
+          channel="LinkedIn"
+          resolveUrl={mediaDir.set}
+        />
       )}
       <div className="flex text-textLinkedin text-[12px] font-[400] items-center">
         <div className="flex flex-1 gap-[11px] items-center">

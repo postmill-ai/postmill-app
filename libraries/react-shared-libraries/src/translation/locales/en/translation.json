@@ -5443,5 +5443,6 @@
   "sell_job_error_unknown": "The submission readiness check reported a problem. Retry, and ask an administrator to review the background job system if this repeats.",
   "sell_mode_image": "Image design",
   "sell_mode_video": "Video design",
-  "sell_status_unknown": "Unknown status"
+  "sell_status_unknown": "Unknown status",
+  "channel_will_crop_image_to_4_5": "{{channel}} will crop this image to 4:5"
 }

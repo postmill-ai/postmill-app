@@ -11075,6 +11075,12 @@ components:
         thumbnail:
           type: string
           format: uri
+        width:
+          type: number
+          minimum: 1
+        height:
+          type: number
+          minimum: 1
       required:
         - id
         - path
