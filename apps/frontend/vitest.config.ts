@@ -143,6 +143,7 @@ export default defineConfig({
       'src/redirects.config.spec.ts',
       'src/test/**/*.spec.{ts,tsx}',
       'src/proxy.spec.ts',
+      'src/lib/**/*.spec.{ts,tsx}',
       'src/app/**/*.spec.{ts,tsx}',
       'src/components/auth/**/*.spec.{ts,tsx}',
     ],
