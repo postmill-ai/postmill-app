@@ -82,6 +82,7 @@ describe('DesignController', () => {
     deleteDesign: ReturnType<typeof vi.fn>;
     listTemplates: ReturnType<typeof vi.fn>;
     getTemplate: ReturnType<typeof vi.fn>;
+    renderTemplatePreview: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     deleteTemplate: ReturnType<typeof vi.fn>;
     getFolderTree: ReturnType<typeof vi.fn>;
@@ -129,6 +130,7 @@ describe('DesignController', () => {
       deleteDesign: vi.fn(),
       listTemplates: vi.fn(),
       getTemplate: vi.fn(),
+      renderTemplatePreview: vi.fn(),
       createTemplate: vi.fn(),
       deleteTemplate: vi.fn(),
       getFolderTree: vi.fn(),
@@ -941,6 +943,37 @@ describe('DesignController', () => {
       const targeted = { designIds: ['d1'], forceSourceThumbnails: true };
       expect(await controller.regenPreviews(org, targeted)).toBe(result);
       expect(designService.regenPreviews).toHaveBeenCalledWith('org-1', targeted);
+    });
+  });
+
+  describe('GET /media/design-templates/:id/preview', () => {
+    it('uses media-read gates and returns the selected output PNG with short-lived private caching', async () => {
+      const png = Buffer.from('template-png');
+      designService.renderTemplatePreview.mockResolvedValue(png);
+      const res = { setHeader: vi.fn(), end: vi.fn() } as any;
+
+      await templateController.preview(org, 't1', res, '1');
+
+      expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 1);
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
+      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, max-age=60');
+      expect(res.end).toHaveBeenCalledWith(png);
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignTemplateController.prototype.preview)).toEqual([
+        [AuthorizationActions.Read, Sections.MEDIA],
+      ]);
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignTemplateController.prototype.preview)).toEqual({
+        resource: 'media', action: 'read',
+      });
+    });
+
+    it('defaults to the primary output and rejects malformed indexes', async () => {
+      designService.renderTemplatePreview.mockResolvedValue(Buffer.from('png'));
+      const res = { setHeader: vi.fn(), end: vi.fn() } as any;
+      await templateController.preview(org, 't1', res);
+      expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 0);
+
+      await expect(templateController.preview(org, 't1', res, '1.5')).rejects.toBeInstanceOf(BadRequestException);
+      expect(designService.renderTemplatePreview).toHaveBeenCalledTimes(1);
     });
   });
 

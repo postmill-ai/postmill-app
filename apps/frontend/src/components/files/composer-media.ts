@@ -1,22 +1,12 @@
 import type { FileItem } from './file-manager';
+import type { ComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
-export interface ComposerMediaItem {
-  id: string;
-  path: string;
-  alt?: string;
-  thumbnail?: string;
-  thumbnailTimestamp?: number;
-}
+export type ComposerMediaItem = ComposerMedia;
 
 export const normalizeComposerMedia = (
-  media: ComposerMediaItem
-): ComposerMediaItem => ({
-  id: media.id,
-  path: media.path,
-  alt: media.alt,
-  thumbnail: media.thumbnail,
-  thumbnailTimestamp: media.thumbnailTimestamp,
-});
+  media: ComposerMedia
+): ComposerMedia => serializeComposerMedia(media);
 
 export const composerMediaType = (
   path: string

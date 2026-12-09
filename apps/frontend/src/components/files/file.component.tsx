@@ -54,13 +54,16 @@ import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { ComposerMediaViewer } from './composer-media-viewer';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import {
-  ComposerMediaItem,
   composerMediaDropIndex,
   composerMediaFile,
   composerMediaType,
   moveComposerMedia,
   normalizeComposerMedia,
 } from './composer-media';
+import {
+  ComposerMedia,
+  getValidMediaDimensions,
+} from '@postmill-ai/frontend/components/composer/media';
 const Designer = dynamic(
   () => import('@postmill-ai/frontend/components/media-tools/designer/designer').then(
     (m) => m.Designer
@@ -185,6 +188,10 @@ export const Pagination: FC<{
     </ul>
   );
 };
+type MediaSlot =
+  | { kind: 'media'; data: ComposerMedia }
+  | { kind: 'pending'; key: string; url: string; thumbnail?: string };
+
 export const MultiFileComponent: FC<{
   label: string;
   description: string;
@@ -194,13 +201,14 @@ export const MultiFileComponent: FC<{
   allData: {
     content: string;
     id?: string;
-    image?: Array<{
-      id: string;
-      path: string;
-    }>;
+    image?: ComposerMedia[];
   }[];
-  value?: ComposerMediaItem[];
+  value?: ComposerMedia[];
   text: string;
+  onContentToolsInsert?: (
+    content: string,
+    mode: 'append' | 'replace'
+  ) => boolean;
   name: string;
   error?: any;
   onOpen?: () => void;
@@ -210,7 +218,7 @@ export const MultiFileComponent: FC<{
   onChange: (event: {
     target: {
       name: string;
-      value?: ComposerMediaItem[];
+      value?: ComposerMedia[];
     };
   }) => void;
 }> = (props) => {
@@ -218,6 +226,7 @@ export const MultiFileComponent: FC<{
     name,
     error,
     text,
+    onContentToolsInsert,
     onChange,
     value,
     dummy,
@@ -247,19 +256,7 @@ export const MultiFileComponent: FC<{
     !!value?.length &&
     value.every((media) => composerMediaType(media.path) === 'image');
   const changeMedia = useCallback(
-    (
-      m:
-        | {
-            path: string;
-            id: string;
-            thumbnail?: string;
-          }
-        | {
-            path: string;
-            id: string;
-            thumbnail?: string;
-          }[]
-    ) => {
+    (m: ComposerMedia | ComposerMedia[]) => {
       const mediaArray = Array.isArray(m) ? m : [m];
       onChange({
         target: {
@@ -313,6 +310,7 @@ export const MultiFileComponent: FC<{
             id: i.fileId!,
             path: i.url,
             thumbnail: i.thumbnail,
+            ...getValidMediaDimensions(i),
           }))
         );
       }
@@ -351,7 +349,14 @@ export const MultiFileComponent: FC<{
           try {
             const imported = await importStock(item, folderId);
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
-            changeMedia([{ id: imported.id, path: imported.path, thumbnail: item.thumbnail }]);
+            changeMedia([
+              {
+                id: imported.id,
+                path: imported.path,
+                thumbnail: item.thumbnail,
+                ...getValidMediaDimensions(item),
+              },
+            ]);
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
             toaster.show(
@@ -381,6 +386,9 @@ export const MultiFileComponent: FC<{
     excludeTabs: ['Stock Stickers', 'Stock Icons'],
     // Deliberately no `requireFile`: this flow imports stock into a dated
     // "Composer imports" folder itself, with placeholder tiles while it runs.
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_post', 'Add to post')
+      : t('add_to_post_count', 'Add {{count}} to post', { count }),
     onConfirm: handleConfirm,
   });
 
@@ -392,13 +400,13 @@ export const MultiFileComponent: FC<{
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null);
   const [removedMedia, setRemovedMedia] = useState<{
-    item: ComposerMediaItem;
+    item: ComposerMedia;
     index: number;
     photoOnly: boolean;
   } | null>(null);
 
   const updateMedia = useCallback(
-    (next: ComposerMediaItem[]) => {
+    (next: ComposerMedia[]) => {
       onChange({
         target: { name, value: next.map(normalizeComposerMedia) },
       });
@@ -451,7 +459,7 @@ export const MultiFileComponent: FC<{
   }, [removedMedia, updateMedia]);
 
   const openDesigner = useCallback(
-    async (media: ComposerMediaItem, initialTool?: 'crop') => {
+    async (media: ComposerMedia, initialTool?: 'crop') => {
       const confirmed = await decision.open({
         title: initialTool
           ? t('crop_in_designer', 'Crop in Designer')
@@ -795,7 +803,10 @@ export const MultiFileComponent: FC<{
                     />
                   </MenuItem>
                   <MenuItem nested label={t('content_tools', 'Content Tools')}>
-                    <AiContentTools />
+                    <AiContentTools
+                      value={text}
+                      onInsert={onContentToolsInsert}
+                    />
                   </MenuItem>
                   <MenuItem nested label={t('best_time', 'Best Time to Post')}>
                     <AiBestTime />
