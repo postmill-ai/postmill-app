@@ -369,9 +369,10 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await page.goto('/brands/brand-b/knowledge');
   await page.getByRole('button', { name: 'Enable Knowledge', exact: true }).click();
   await expect(page.getByText('Knowledge enabled for this organization')).toBeVisible();
+  await expect(page.getByText('Items the AI learned', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '+ Add Content', exact: true }).click();
-  await page.getByPlaceholder('Paste or type content to index...').fill('Brand B launch fact');
-  await page.getByRole('button', { name: 'Index', exact: true }).click();
+  await page.getByPlaceholder('Paste or type something for the AI to learn...').fill('Brand B launch fact');
+  await page.getByRole('button', { name: 'Add to Knowledge', exact: true }).click();
   await expect(page.getByText('text_1', { exact: true })).toBeVisible();
   expect(state.knowledge.every((item) => item.brandId === 'brand-b')).toBe(true);
 
@@ -597,7 +598,8 @@ test('member can read Brand Kits and Knowledge but cannot mutate them', async ({
   await expect(page.getByRole('button', { name: /^Unassign / })).toHaveCount(0);
 
   await page.goto('/brands/brand-a/knowledge');
-  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toBeDisabled();
+  await expect(page.getByText('Knowledge is turned off for this organization. Ask an administrator with AI settings permission to enable it.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '+ Add Content', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Learn from my posts', exact: true })).toBeDisabled();
 
@@ -632,8 +634,8 @@ test('an org cannot enable Knowledge while the operator switch is off', async ({
   state.ragGlobalEnabled = false;
 
   await page.goto('/brands/brand-a/knowledge');
-  await expect(page.getByText('Knowledge is disabled by the platform operator.', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toBeDisabled();
+  await expect(page.getByText('Knowledge is turned off for this deployment. Contact the platform operator to turn it on.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toHaveCount(0);
   expect(state.ragEnabled).toBe(false);
   expect(state.platformSettingsRequests).toBe(0);
 });
