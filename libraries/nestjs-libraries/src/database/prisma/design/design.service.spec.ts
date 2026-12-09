@@ -1342,6 +1342,38 @@ describe('DesignService', () => {
     });
   });
 
+  describe('renderTemplatePreview', () => {
+    it('renders the selected output at a bounded 1200px long side', async () => {
+      const doc = makeDoc({ output: { width: 1080, height: 1350 } });
+      doc.outputs.push({ ...doc.outputs[0], id: 'out-2', width: 1920, height: 1080 });
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', doc });
+      previewService.renderPreviewBuffer.mockResolvedValue(Buffer.from('png'));
+
+      await expect(service.renderTemplatePreview('org-1', 't1', 1)).resolves.toEqual(Buffer.from('png'));
+
+      expect(repository.findTemplateForOrg).toHaveBeenCalledWith('t1', 'org-1');
+      expect(previewService.renderPreviewBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({ outputs: expect.any(Array) }),
+        { orgId: 'org-1', outputIndex: 1, pixelRatio: 0.625 },
+      );
+    });
+
+    it('does not upscale smaller outputs and rejects missing templates or outputs', async () => {
+      const doc = makeDoc({ output: { width: 1080, height: 1350 } });
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', doc });
+      previewService.renderPreviewBuffer.mockResolvedValue(Buffer.from('png'));
+      await service.renderTemplatePreview('org-1', 't1');
+      expect(previewService.renderPreviewBuffer).toHaveBeenCalledWith(
+        expect.anything(),
+        { orgId: 'org-1', outputIndex: 0, pixelRatio: 1200 / 1350 },
+      );
+
+      await expect(service.renderTemplatePreview('org-1', 't1', 4)).rejects.toBeInstanceOf(BadRequestException);
+      repository.findTemplateForOrg.mockResolvedValue(null);
+      await expect(service.renderTemplatePreview('org-1', 'missing')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
   describe('regenPreviews', () => {
     const imageDoc = { mode: 'image', outputs: [{ children: [{ type: 'text' }] }] };
     const blankDoc = { mode: 'image', outputs: [{ children: [] }] };
@@ -1448,12 +1480,30 @@ describe('DesignService', () => {
       });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-design']);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-template']);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-template'], false);
       expect(videoThumbnailService.repairThumbnails).toHaveBeenCalledWith('org-1', ['video-1', 'video-2']);
       expect(videoThumbnailService.backfillOrgThumbnails).not.toHaveBeenCalled();
       expect(fileService.backfillDesignMetadata).not.toHaveBeenCalled();
       expect(result.videoThumbnails.generated).toBe(2);
       expect(result.designs).toEqual({ scanned: 1, regenerated: 1, skipped: 0, failed: 0 });
+      expect(result.templates).toEqual({ scanned: 1, regenerated: 1, skipped: 0, failed: 0 });
+    });
+
+    it('forces a targeted static template regeneration and reports cleanup and counts', async () => {
+      repository.findDesignsForPreviewRegen.mockResolvedValue([]);
+      repository.findTemplatesForPreviewRegen.mockResolvedValue([
+        { id: 't2', organizationId: 'org-1', doc: imageDoc, thumbnailFileId: 'keep-thumb' },
+      ]);
+
+      const result = await service.regenPreviews('org-1', { templateIds: ['t2'] });
+
+      expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', []);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['t2'], false);
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't2', 'org-1', { thumbnailFileId: 'new-file' },
+      );
+      expect(fileService.softDelete).toHaveBeenCalledWith('keep-thumb', 'org-1');
+      expect(result.designs).toEqual({ scanned: 0, regenerated: 0, skipped: 0, failed: 0 });
       expect(result.templates).toEqual({ scanned: 1, regenerated: 1, skipped: 0, failed: 0 });
     });
 
@@ -1464,8 +1514,27 @@ describe('DesignService', () => {
       await service.regenPreviews('org-1', { designIds: ['only-design'] });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', ['only-design']);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', []);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', [], false);
       expect(previewService.renderPreviewBuffer).not.toHaveBeenCalled();
+    });
+
+    it('leaves a system template untouched in an ordinary targeted run', async () => {
+      repository.findDesignsForPreviewRegen.mockResolvedValue([]);
+      repository.findTemplatesForPreviewRegen.mockResolvedValue([]);
+
+      const result = await service.regenPreviews('org-1', { templateIds: ['system-template'] });
+
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith(
+        'org-1',
+        ['system-template'],
+        false
+      );
+      expect(previewService.renderPreviewBuffer).not.toHaveBeenCalled();
+      expect(previewService.uploadPreview).not.toHaveBeenCalled();
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+      expect(repository.setTemplateThumbnail).not.toHaveBeenCalled();
+      expect(fileService.softDelete).not.toHaveBeenCalled();
+      expect(result.templates).toEqual({ scanned: 0, regenerated: 0, skipped: 0, failed: 0 });
     });
 
     it('cleans a newly uploaded preview when linking it fails', async () => {

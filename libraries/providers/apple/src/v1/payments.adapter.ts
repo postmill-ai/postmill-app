@@ -339,10 +339,14 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       return null;
     }
     const expiresAt = transaction.expiresDate ? new Date(transaction.expiresDate) : null;
+    const renewalAt = renewal?.renewalDate ? new Date(renewal.renewalDate) : expiresAt;
     const autoRenewOff = renewal?.autoRenewStatus === 0;
     const pending = renewal?.autoRenewProductId
       ? parseStoreProductId(this._prefix, renewal.autoRenewProductId)
       : null;
+    const isTrialing =
+      transaction.offerDiscountType === 'FREE_TRIAL' ||
+      (transaction.offerType === 1 && !transaction.offerDiscountType);
     return {
       tier: plan.tier,
       period: plan.period,
@@ -351,12 +355,16 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       providerSubscriptionRef: transaction.originalTransactionId,
       // An introductory offer is a trial only when it is free; older payloads
       // carry offerType without offerDiscountType.
-      isTrialing:
-        transaction.offerDiscountType === 'FREE_TRIAL' ||
-        (transaction.offerType === 1 && !transaction.offerDiscountType),
+      isTrialing,
       cancelAt: autoRenewOff ? expiresAt : null,
       pendingTier: pending && pending.tier !== plan.tier ? pending.tier : null,
       expiresAt,
+      trialEndsAt: isTrialing ? renewalAt : null,
+      currentPeriodEnd: renewalAt,
+      ...(typeof renewal?.renewalPrice === 'number'
+        ? { upcomingAmountCents: Math.round(renewal.renewalPrice / 10) }
+        : {}),
+      ...(renewal?.currency ? { upcomingCurrency: renewal.currency.toLowerCase() } : {}),
     };
   }
 
