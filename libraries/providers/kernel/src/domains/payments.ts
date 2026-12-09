@@ -83,6 +83,13 @@ export interface NormalizedSubscriptionState {
   pendingTier?: PaymentsTier | null;
   /** Store-side entitlement expiry, when the vendor exposes it. */
   expiresAt?: Date | null;
+  /** End of the current free trial, when the vendor exposes it. */
+  trialEndsAt?: Date | null;
+  /** End of the current paid billing period, when the vendor exposes it. */
+  currentPeriodEnd?: Date | null;
+  /** Vendor-reported next charge; the orchestrator falls back to the plan price. */
+  upcomingAmountCents?: number;
+  upcomingCurrency?: string;
 }
 
 interface NormalizedEventBase {
@@ -146,7 +153,17 @@ export type NormalizedPaymentEvent =
       type: 'payment.failed';
       providerSubscriptionRef?: string;
     })
-  | (NormalizedEventBase & { type: 'addons.changed' });
+  | (NormalizedEventBase & { type: 'addons.changed' })
+  | (NormalizedEventBase & {
+      type: 'subscription.renewal_upcoming';
+      kind: 'trial_end' | 'renewal';
+      amountCents: number;
+      currency: string;
+      chargeDate: Date;
+      tier: PaymentsTier;
+      period: PaymentsPeriod;
+      providerSubscriptionRef?: string;
+    });
 
 export interface WebhookReceipt {
   /** Vendor event id — recorded for idempotency (Stripe `evt_…`, PayPal `WH-…`, Apple notificationUUID, Pub/Sub messageId). */
@@ -302,8 +319,9 @@ export interface PaymentsCapability {
     period: PaymentsPeriod;
   }): Promise<{ amountCents: number }>;
   /**
-   * `true` schedules the cancel, `false` resumes, `'toggle'` flips the live
-   * vendor state (the `/billing/cancel` contract). `canceledNow` means the
+   * `true` schedules the cancel and `false` resumes; the application service
+   * always uses these explicit actions. `'toggle'` remains available at the
+   * adapter boundary for compatibility. `canceledNow` means the
    * adapter cancelled immediately (e.g. the last payment already failed) and
    * the orchestrator must drop the subscription row.
    */
