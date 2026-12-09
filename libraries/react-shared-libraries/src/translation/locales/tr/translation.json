@@ -5728,5 +5728,6 @@
   "designer_preflight_unassessed_contrast_gradient": "{{target}} üzerinde bir gradyandaki kontrast görsel olarak incelenmeli",
   "designer_preflight_unassessed_contrast_rich_text": "{{target}} üzerinde zengin metin için kontrast görsel olarak incelenmeli",
   "designer_preflight_unassessed_text_measurement": "{{target}} üzerinde metin sığdırma ölçülemedi",
-  "designer_preflight_unassessed_geometry": "{{target}} üzerinde güvenli alan geometrisi değerlendirilemedi"
+  "designer_preflight_unassessed_geometry": "{{target}} üzerinde güvenli alan geometrisi değerlendirilemedi",
+  "feature_not_available_on_plan": "Bu özellik planınızda kullanılamıyor — açmak için yükseltin."
 }

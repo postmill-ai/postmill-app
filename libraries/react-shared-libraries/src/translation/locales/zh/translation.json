@@ -5728,5 +5728,6 @@
   "designer_preflight_unassessed_contrast_gradient": "{{target}} 上渐变中的对比度需要目视检查",
   "designer_preflight_unassessed_contrast_rich_text": "{{target}} 上富文本的对比度需要目视检查",
   "designer_preflight_unassessed_text_measurement": "无法测量{{target}} 上的文字适配",
-  "designer_preflight_unassessed_geometry": "无法评估{{target}} 上的安全区域几何形状"
+  "designer_preflight_unassessed_geometry": "无法评估{{target}} 上的安全区域几何形状",
+  "feature_not_available_on_plan": "此功能在您的套餐中不可用——升级即可解锁。"
 }

@@ -5788,5 +5788,6 @@
   "designer_preflight_unassessed_contrast_gradient": "يحتاج التباين إلى مراجعة بصرية فوق تدرج على {{target}}",
   "designer_preflight_unassessed_contrast_rich_text": "يحتاج التباين إلى مراجعة بصرية للنص الغني على {{target}}",
   "designer_preflight_unassessed_text_measurement": "تعذر قياس ملاءمة النص على {{target}}",
-  "designer_preflight_unassessed_geometry": "تعذر تقييم هندسة المنطقة الآمنة على {{target}}"
+  "designer_preflight_unassessed_geometry": "تعذر تقييم هندسة المنطقة الآمنة على {{target}}",
+  "feature_not_available_on_plan": "هذه الميزة غير متاحة في خطتك — قم بالترقية لفتحها."
 }

@@ -5728,5 +5728,6 @@
   "designer_preflight_unassessed_contrast_gradient": "Contrast needs visual review over a gradient on {{target}}",
   "designer_preflight_unassessed_contrast_rich_text": "Contrast needs visual review for rich text on {{target}}",
   "designer_preflight_unassessed_text_measurement": "Text fit could not be measured on {{target}}",
-  "designer_preflight_unassessed_geometry": "Safe-zone geometry could not be assessed on {{target}}"
+  "designer_preflight_unassessed_geometry": "Safe-zone geometry could not be assessed on {{target}}",
+  "feature_not_available_on_plan": "This feature is not available on your plan — upgrade to unlock it."
 }

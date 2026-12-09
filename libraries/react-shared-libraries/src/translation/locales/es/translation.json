@@ -5729,5 +5729,6 @@
   "designer_preflight_unassessed_contrast_gradient": "El contraste necesita revisión visual sobre un degradado en {{target}}",
   "designer_preflight_unassessed_contrast_rich_text": "El contraste necesita revisión visual para texto enriquecido en {{target}}",
   "designer_preflight_unassessed_text_measurement": "No se pudo medir el ajuste del texto en {{target}}",
-  "designer_preflight_unassessed_geometry": "No se pudo evaluar la geometría de la zona segura en {{target}}"
+  "designer_preflight_unassessed_geometry": "No se pudo evaluar la geometría de la zona segura en {{target}}",
+  "feature_not_available_on_plan": "Esta función no está disponible en tu plan — actualiza para desbloquearla."
 }

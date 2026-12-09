@@ -5728,5 +5728,6 @@
   "designer_preflight_unassessed_contrast_gradient": "Contrast moet visueel worden gecontroleerd op een verloop op {{target}}",
   "designer_preflight_unassessed_contrast_rich_text": "Contrast moet visueel worden gecontroleerd voor rich text op {{target}}",
   "designer_preflight_unassessed_text_measurement": "Tekstpassing kon niet worden gemeten op {{target}}",
-  "designer_preflight_unassessed_geometry": "Geometrie van de veilige zone kon niet worden beoordeeld op {{target}}"
+  "designer_preflight_unassessed_geometry": "Geometrie van de veilige zone kon niet worden beoordeeld op {{target}}",
+  "feature_not_available_on_plan": "Deze functie is niet beschikbaar in je abonnement — upgrade om deze te ontgrendelen."
 }

@@ -5798,5 +5798,6 @@
   "designer_preflight_unassessed_contrast_gradient": "Kontrast wymaga sprawdzenia wizualnego na gradiencie w {{target}}",
   "designer_preflight_unassessed_contrast_rich_text": "Kontrast wymaga sprawdzenia wizualnego dla tekstu sformatowanego w {{target}}",
   "designer_preflight_unassessed_text_measurement": "Nie udało się zmierzyć dopasowania tekstu w {{target}}",
-  "designer_preflight_unassessed_geometry": "Nie udało się ocenić geometrii strefy bezpiecznej w {{target}}"
+  "designer_preflight_unassessed_geometry": "Nie udało się ocenić geometrii strefy bezpiecznej w {{target}}",
+  "feature_not_available_on_plan": "Ta funkcja nie jest dostępna w Twoim planie — zmień plan, aby ją odblokować."
 }
