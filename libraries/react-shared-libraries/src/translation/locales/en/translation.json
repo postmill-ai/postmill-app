@@ -5926,7 +5926,6 @@
   "carousel_media_count_one": "{{count}} media item · Carousel",
   "carousel_media_count_other": "{{count}} media items · Carousel",
   "carousel_reorder_cover_hint": "Drag to change the order. The first one is the cover",
-  "add_more": "+ Add more",
   "view_photo_number": "View photo {{number}}",
   "view_media_number": "View media {{number}}",
   "cover": "Cover",
@@ -5957,7 +5956,6 @@
   "alt_text": "Alt text",
   "crop": "Crop",
   "replace_media": "Replace media",
-  "replace": "Replace",
   "carousel_photos": "Carousel photos",
   "carousel_media": "Carousel media",
   "importing": "Importing…"
