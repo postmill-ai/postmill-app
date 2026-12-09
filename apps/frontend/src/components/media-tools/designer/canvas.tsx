@@ -128,6 +128,54 @@ const subscribeToCoarsePointer = (onChange: () => void) => {
 };
 const readCoarsePointer = () => window.matchMedia(COARSE_POINTER_QUERY).matches;
 
+const authoringTransformers = new WeakSet<Konva.Transformer>();
+
+// Transformer has no public bounds hook. Selection tests cover this private
+// entry point; the synchronous override never escapes into cache measurement.
+const installAuthoringTextPathBounds = (transformer: Konva.Transformer) => {
+  if (authoringTransformers.has(transformer)) return;
+  authoringTransformers.add(transformer);
+  const getNodeRect = transformer._getNodeRect.bind(transformer);
+  transformer._getNodeRect = () => {
+    const textPaths = transformer.nodes().filter(
+      (node): node is Konva.TextPath => node.className === 'TextPath'
+    );
+    const originals = textPaths.map((node) => ({
+      node,
+      getSelfRect: node.getSelfRect,
+      ownGetSelfRect: Object.prototype.hasOwnProperty.call(node, 'getSelfRect'),
+    }));
+    textPaths.forEach((node) => {
+      node.getSelfRect = () => ({
+        x: 0,
+        y: 0,
+        width: node.width(),
+        height: node.height(),
+      });
+    });
+    try {
+      return getNodeRect();
+    } finally {
+      originals.forEach(({ node, getSelfRect, ownGetSelfRect }) => {
+        if (ownGetSelfRect) node.getSelfRect = getSelfRect;
+        else Reflect.deleteProperty(node, 'getSelfRect');
+      });
+    }
+  };
+};
+
+const refreshTransformerNodeTransform = (node: Konva.Node) => {
+  const stage = node.getStage();
+  if (!stage) return;
+  // Konva returns its cached Transform instance here; copyInto must mutate that
+  // instance. The zoom/pan selection spec catches an upgrade that returns a copy.
+  const cached = node.getAbsoluteTransform();
+  stage.getTransform()
+    .copy()
+    .multiply(node.getAbsoluteTransform(stage))
+    .copyInto(cached);
+};
+
 interface CanvasProps {
   store: ReturnType<typeof import('./designer.store').createDesignerStore>;
   showSafeZones?: boolean;
@@ -183,6 +231,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
   }, [stageRef]);
   const transformerRef = useRef<Konva.Transformer>(null);
+  const setTransformerRef = useCallback((transformer: Konva.Transformer | null) => {
+    transformerRef.current = transformer;
+    if (transformer) installAuthoringTextPathBounds(transformer);
+  }, []);
+  const transformerStageTransformRef = useRef('');
   const containerRef = useRef<HTMLDivElement>(null);
   const coarsePointer = useSyncExternalStore(subscribeToCoarsePointer, readCoarsePointer, () => false);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -738,11 +791,27 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     const nodes = nodeIds
       .map((id) => stage.findOne('#' + id))
       .filter((n): n is Konva.Node => !!n);
+    const stageTransform = [
+      stage.x(), stage.y(), stage.scaleX(), stage.scaleY(), stage.rotation(),
+    ].join(':');
+    const stageTransformChanged = transformerStageTransformRef.current !== stageTransform;
+    transformerStageTransformRef.current = stageTransform;
+    const refreshNodeTransforms = () => nodes.forEach(refreshTransformerNodeTransform);
     const current = transformer.nodes();
     const unchanged =
       current.length === nodes.length &&
       current.every((n, i) => n === nodes[i]);
-    if (unchanged) return;
+    if (unchanged) {
+      if (stageTransformChanged) {
+        // A cached effect wrapper stops Konva's descendant invalidation. Refresh
+        // only selected nodes so the Transformer uses the current stage matrix.
+        refreshNodeTransforms();
+        transformer.forceUpdate();
+        transformer.getLayer()?.batchDraw();
+      }
+      return;
+    }
+    refreshNodeTransforms();
     transformer.nodes(nodes);
     transformer.getLayer()?.batchDraw();
   });
@@ -2614,8 +2683,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           {!outputFrozen && (isVideo ? selectedClips.length > 0 : selectedIds.length > 0) &&
             effectiveTool === 'move' && (
             <Transformer
-              ref={transformerRef}
+              ref={setTransformerRef}
               rotateEnabled={true}
+              ignoreStroke={true}
               enabledAnchors={['top-left', 'top-center', 'top-right', 'middle-left', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right']}
               borderStroke="#2B5CD3"
               borderStrokeWidth={1.5}
