@@ -18,6 +18,7 @@ import { PublicAnalyticsV1Controller } from '@postmill-ai/backend/public-api/rou
 import { PublicCampaignController } from '@postmill-ai/backend/public-api/routes/public.campaign.controller';
 import { PublicAnalyticsController } from '@postmill-ai/backend/public-api/routes/public.analytics.controller';
 import { PublicDesignShareController } from '@postmill-ai/backend/public-api/routes/public.design-share.controller';
+import { PublicCalendarShareController } from '@postmill-ai/backend/public-api/routes/public.calendar-share.controller';
 import { PublicAuthMiddleware } from '@postmill-ai/backend/services/auth/public.auth.middleware';
 import { CsrfMiddleware } from '@postmill-ai/backend/services/auth/csrf.middleware';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
@@ -34,7 +35,12 @@ const authenticatedController = [
   PublicIntegrationsController,
   PublicAnalyticsV1Controller,
 ];
-const publicController = [PublicCampaignController, PublicAnalyticsController, PublicDesignShareController];
+const publicController = [
+  PublicCampaignController,
+  PublicAnalyticsController,
+  PublicDesignShareController,
+  PublicCalendarShareController,
+];
 @Module({
   imports: [UploadModule],
   controllers: [...authenticatedController, ...publicController],

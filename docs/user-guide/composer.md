@@ -94,7 +94,7 @@ crop, or media count.
 The first-comment feature auto-posts an additional comment immediately after the main post is
 published. This is commonly used for:
 
-- X/Twitter: Posting a follow-up thread or link in the first reply.
+- X: Posting a follow-up thread or link in the first reply.
 - LinkedIn: Adding a call-to-action comment.
 - Threads/Bluesky: Appending context that exceeded the character limit.
 

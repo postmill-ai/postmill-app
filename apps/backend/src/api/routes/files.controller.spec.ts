@@ -260,6 +260,46 @@ describe('FilesController', () => {
       );
     });
 
+    it.each(['uploadSimple', 'uploadServer'] as const)('forwards Designer provenance from %s', async (method) => {
+      const controller = makeController();
+
+      await controller[method](
+        org,
+        { originalname: 'launch.png', mimetype: 'image/png', size: 100 } as any,
+        { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 } as any,
+      );
+
+      expect(mockSaveFile.mock.calls[0][6]).toEqual(expect.objectContaining({
+        designId: 'design-1',
+        outputId: 'output-1',
+        formatId: 'ig-portrait',
+        pageNumber: 0,
+      }));
+    });
+
+    it('forwards source design provenance for small and large Designer exports', async () => {
+      const controller = makeController();
+      const file = { originalname: 'feed.png', mimetype: 'image/png', size: 100 } as any;
+      const body = { sourceDesignName: 'Summer Launch' } as any;
+
+      await controller.uploadSimple(org, file, body);
+      await controller.uploadServer(org, file, body);
+
+      const options = {
+        internal: undefined,
+        source: 'designer',
+        sourceDesignName: 'Summer Launch',
+      };
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        1, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
+        expect.objectContaining(options),
+      );
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        2, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
+        options,
+      );
+    });
+
     it('never enqueues on the preventSave path (no File row exists)', async () => {
       const controller = makeController();
 

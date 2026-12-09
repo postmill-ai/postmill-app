@@ -62,11 +62,19 @@ describe('ElementsPanel', () => {
     expect(screen.getByRole('textbox', { name: 'photos query' })).toHaveProperty('value', 'mountains');
   });
 
-  it('offers every Content Pack category', () => {
+  it('offers every Content Pack category in a wrapping tab bar', () => {
     render(<ElementsPanel onInsertMedia={vi.fn()} />);
-    for (const name of ['Photos', 'Videos', 'Vectors', 'Icons', 'Stickers', 'Audio']) {
+    const names = ['Photos', 'Videos', 'Vectors', 'Icons', 'Stickers', 'Audio'];
+    for (const name of names) {
       expect(screen.getAllByRole('tab', { name, exact: true }).length).toBeGreaterThan(0);
     }
+
+    const tablist = screen.getByRole('tablist', { name: 'Asset types' });
+    expect(tablist.className).toContain('overflow-visible');
+    expect(tablist.firstElementChild?.className).toContain('flex-wrap');
+    expect(
+      [...tablist.querySelectorAll('[data-overflow-slot]')].map((element) => element.textContent)
+    ).toEqual(names);
   });
 
   it('normalizes click selections for the shared insertion callback', () => {
