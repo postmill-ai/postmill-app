@@ -204,7 +204,6 @@
   "connect_telegram": "Hubungkan Telegram",
   "please_add_the_following_command_in_your_chat": "Harap tambahkan perintah berikut di obrolan Anda:",
   "copy": "Salin",
-  "add_to_post": "Tambahkan ke postingan",
   "replace_post_text": "Ganti teks postingan",
   "settings": "Pengaturan",
   "integrations": "Integrasi",
@@ -5547,5 +5546,8 @@
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
   "sell_status_unknown": "Status tidak diketahui",
-  "channel_will_crop_image_to_4_5": "{{channel}} akan memangkas gambar ini ke rasio 4:5"
+  "channel_will_crop_image_to_4_5": "{{channel}} akan memangkas gambar ini ke rasio 4:5",
+  "next_days": "Hari berikutnya",
+  "previous_days": "Hari sebelumnya",
+  "schedule_timeline_region": "Jadwal akan datang"
 }

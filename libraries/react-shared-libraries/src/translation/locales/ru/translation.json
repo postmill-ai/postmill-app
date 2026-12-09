@@ -96,7 +96,7 @@
   "add_selected_media_count": "Добавить медиа ({{count}})",
   "add_to_campaign": "Добавить в кампанию",
   "add_to_campaign_count": "Добавить в кампанию ({{count}})",
-  "add_to_post": "Добавить в публикацию",
+  "add_to_post": "Добавить в пост",
   "add_to_post_count": "Добавить в публикацию ({{count}})",
   "insert_media": "Вставить медиа",
   "design_media": "Оформить медиа",
@@ -203,7 +203,6 @@
   "connect_telegram": "Подключить Telegram",
   "please_add_the_following_command_in_your_chat": "Пожалуйста, добавьте следующую команду в ваш чат:",
   "copy": "Копировать",
-  "add_to_post": "Добавить в пост",
   "replace_post_text": "Заменить текст поста",
   "settings": "Настройки",
   "integrations": "Интеграции",
@@ -5568,5 +5567,8 @@
   "sell_mode_image": "Дизайн изображения",
   "sell_mode_video": "Дизайн видео",
   "sell_status_unknown": "Неизвестный статус",
-  "channel_will_crop_image_to_4_5": "{{channel}} обрежет это изображение до соотношения сторон 4:5"
+  "channel_will_crop_image_to_4_5": "{{channel}} обрежет это изображение до соотношения сторон 4:5",
+  "next_days": "Следующие дни",
+  "previous_days": "Предыдущие дни",
+  "schedule_timeline_region": "Предстоящее расписание"
 }

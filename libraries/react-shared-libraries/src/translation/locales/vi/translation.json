@@ -203,7 +203,6 @@
   "connect_telegram": "Kết nối Telegram",
   "please_add_the_following_command_in_your_chat": "Vui lòng thêm lệnh sau vào cuộc trò chuyện của bạn:",
   "copy": "Sao chép",
-  "add_to_post": "Thêm vào bài đăng",
   "replace_post_text": "Thay thế văn bản bài đăng",
   "settings": "Cài đặt",
   "integrations": "Tích hợp",
@@ -5548,5 +5547,8 @@
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
   "sell_status_unknown": "Trạng thái không xác định",
-  "channel_will_crop_image_to_4_5": "{{channel}} sẽ cắt hình ảnh này theo tỷ lệ 4:5"
+  "channel_will_crop_image_to_4_5": "{{channel}} sẽ cắt hình ảnh này theo tỷ lệ 4:5",
+  "next_days": "Ngày sau",
+  "previous_days": "Ngày trước",
+  "schedule_timeline_region": "Lịch trình sắp tới"
 }

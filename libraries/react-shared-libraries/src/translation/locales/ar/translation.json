@@ -203,7 +203,6 @@
   "connect_telegram": "ربط التليجرام",
   "please_add_the_following_command_in_your_chat": "يرجى إضافة الأمر التالي في الدردشة الخاصة بك:",
   "copy": "نسخ",
-  "add_to_post": "إضافة إلى المنشور",
   "replace_post_text": "استبدال نص المنشور",
   "settings": "الإعدادات",
   "integrations": "التكاملات",
@@ -5588,5 +5587,8 @@
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
   "sell_status_unknown": "حالة غير معروفة",
-  "channel_will_crop_image_to_4_5": "سيقص {{channel}} هذه الصورة إلى نسبة 4:5"
+  "channel_will_crop_image_to_4_5": "سيقص {{channel}} هذه الصورة إلى نسبة 4:5",
+  "next_days": "الأيام التالية",
+  "previous_days": "الأيام السابقة",
+  "schedule_timeline_region": "الجدول القادم"
 }

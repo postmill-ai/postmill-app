@@ -203,7 +203,6 @@
   "connect_telegram": "Connecter Telegram",
   "please_add_the_following_command_in_your_chat": "Veuillez ajouter la commande suivante dans votre chat :",
   "copy": "Copier",
-  "add_to_post": "Ajouter à la publication",
   "replace_post_text": "Remplacer le texte de la publication",
   "settings": "Paramètres",
   "integrations": "Intégrations",
@@ -5549,5 +5548,8 @@
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
   "sell_status_unknown": "Statut inconnu",
-  "channel_will_crop_image_to_4_5": "{{channel}} recadrera cette image au format 4:5"
+  "channel_will_crop_image_to_4_5": "{{channel}} recadrera cette image au format 4:5",
+  "next_days": "Jours suivants",
+  "previous_days": "Jours précédents",
+  "schedule_timeline_region": "Programmation à venir"
 }

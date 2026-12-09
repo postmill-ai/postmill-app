@@ -203,7 +203,6 @@
   "connect_telegram": "Telegramを接続",
   "please_add_the_following_command_in_your_chat": "チャットに次のコマンドを追加してください：",
   "copy": "コピー",
-  "add_to_post": "投稿に追加",
   "replace_post_text": "投稿テキストを置き換える",
   "settings": "設定",
   "integrations": "連携",
@@ -5548,5 +5547,8 @@
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
   "sell_status_unknown": "不明なステータス",
-  "channel_will_crop_image_to_4_5": "{{channel}}ではこの画像が4:5にトリミングされます"
+  "channel_will_crop_image_to_4_5": "{{channel}}ではこの画像が4:5にトリミングされます",
+  "next_days": "次の日",
+  "previous_days": "前の日",
+  "schedule_timeline_region": "今後の予定"
 }

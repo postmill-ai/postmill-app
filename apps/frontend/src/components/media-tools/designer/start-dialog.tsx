@@ -6,8 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
-import { fitWithin } from './panels/fit-within';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
 
@@ -336,8 +335,6 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <div className="grid grid-cols-3 xs:grid-cols-2 gap-2.5">
                 {presets.map((p) => {
                   const active = selected.includes(p.id);
-                  // Generic (no provider) formats get an aspect-ratio shape cue.
-                  const gf = fitWithin(p.width, p.height, 26, 26);
                   return (
                     <button
                       key={p.id}
@@ -356,20 +353,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                         </span>
                       )}
                       <div className="w-[44px] h-[44px] rounded-xl bg-newBgColor border border-studioBorder flex items-center justify-center overflow-hidden">
-                        {p.provider ? (
-                          <SafeImage
-                            src={`/icons/platforms/${p.provider}.png`}
-                            alt={p.provider}
-                            width={28}
-                            height={28}
-                            className="w-[28px] h-[28px] object-contain"
-                          />
-                        ) : (
-                          <span
-                            className="rounded-[2px] border-2 border-textColor/40"
-                            style={{ width: Math.max(gf.width, 12), height: Math.max(gf.height, 12) }}
-                          />
-                        )}
+                        <FormatIcon provider={p.provider} width={p.width} height={p.height} />
                       </div>
                       <span className="text-[11.5px] font-medium text-textColor text-center leading-tight line-clamp-2">
                         {p.name}

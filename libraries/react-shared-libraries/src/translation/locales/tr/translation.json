@@ -203,7 +203,6 @@
   "connect_telegram": "Telegram'ı bağla",
   "please_add_the_following_command_in_your_chat": "Lütfen sohbetinize aşağıdaki komutu ekleyin:",
   "copy": "Kopyala",
-  "add_to_post": "Gönderiye ekle",
   "replace_post_text": "Gönderi metnini değiştir",
   "settings": "Ayarlar",
   "integrations": "Entegrasyonlar",
@@ -5548,5 +5547,8 @@
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
   "sell_status_unknown": "Bilinmeyen durum",
-  "channel_will_crop_image_to_4_5": "{{channel}} bu görseli 4:5 oranına kırpacak"
+  "channel_will_crop_image_to_4_5": "{{channel}} bu görseli 4:5 oranına kırpacak",
+  "next_days": "Sonraki günler",
+  "previous_days": "Önceki günler",
+  "schedule_timeline_region": "Yaklaşan program"
 }

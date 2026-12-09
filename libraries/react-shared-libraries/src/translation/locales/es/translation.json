@@ -96,7 +96,7 @@
   "add_selected_media_count": "Agregar {{count}} elementos multimedia",
   "add_to_campaign": "Agregar a la campaña",
   "add_to_campaign_count": "Agregar {{count}} a la campaña",
-  "add_to_post": "Agregar a la publicación",
+  "add_to_post": "Añadir a la publicación",
   "add_to_post_count": "Agregar {{count}} a la publicación",
   "insert_media": "Insertar medios",
   "design_media": "Diseñar medios",
@@ -203,7 +203,6 @@
   "connect_telegram": "Conectar Telegram",
   "please_add_the_following_command_in_your_chat": "Por favor agrega el siguiente comando en tu chat:",
   "copy": "Copiar",
-  "add_to_post": "Añadir a la publicación",
   "replace_post_text": "Reemplazar el texto de la publicación",
   "settings": "Configuración",
   "integrations": "Integraciones",
@@ -5549,5 +5548,8 @@
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
   "sell_status_unknown": "Estado desconocido",
-  "channel_will_crop_image_to_4_5": "{{channel}} recortará esta imagen a una proporción de 4:5"
+  "channel_will_crop_image_to_4_5": "{{channel}} recortará esta imagen a una proporción de 4:5",
+  "next_days": "Días siguientes",
+  "previous_days": "Días anteriores",
+  "schedule_timeline_region": "Programación próxima"
 }

@@ -97,7 +97,7 @@
   "add_selected_media_count": "{{count}} media-items toevoegen",
   "add_to_campaign": "Aan campagne toevoegen",
   "add_to_campaign_count": "{{count}} aan campagne toevoegen",
-  "add_to_post": "Aan bericht toevoegen",
+  "add_to_post": "Toevoegen aan bericht",
   "add_to_post_count": "{{count}} aan bericht toevoegen",
   "insert_media": "Media invoegen",
   "design_media": "Media ontwerpen",
@@ -204,7 +204,6 @@
   "connect_telegram": "Telegram koppelen",
   "please_add_the_following_command_in_your_chat": "Voeg het volgende commando toe in je chat:",
   "copy": "Kopiëren",
-  "add_to_post": "Toevoegen aan bericht",
   "replace_post_text": "Berichttekst vervangen",
   "settings": "Instellingen",
   "integrations": "Integraties",
@@ -5547,5 +5546,8 @@
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
   "sell_status_unknown": "Onbekende status",
-  "channel_will_crop_image_to_4_5": "{{channel}} snijdt deze afbeelding bij tot een verhouding van 4:5"
+  "channel_will_crop_image_to_4_5": "{{channel}} snijdt deze afbeelding bij tot een verhouding van 4:5",
+  "next_days": "Volgende dagen",
+  "previous_days": "Vorige dagen",
+  "schedule_timeline_region": "Aankomend schema"
 }
