@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useState } from 'react';
+import { FC, ReactEventHandler, useState } from 'react';
 import { clsx } from 'clsx';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
@@ -14,7 +14,9 @@ export const ComposerMediaPreview: FC<{
   media: { id: string; path: string };
   className?: string;
   controlsClassName?: string;
-}> = ({ media, className, controlsClassName }) => {
+  onLoad?: ReactEventHandler<HTMLImageElement>;
+  onLoadedMetadata?: ReactEventHandler<HTMLVideoElement>;
+}> = ({ media, className, controlsClassName, onLoad, onLoadedMetadata }) => {
   const mediaDirectory = useMediaDirectory();
   const modals = useModals();
   const t = useT();
@@ -63,6 +65,8 @@ export const ComposerMediaPreview: FC<{
         showControls
         controlsClassName={controlsClassName}
         suspendPlayback={previewOpen}
+        onLoad={onLoad}
+        onLoadedMetadata={onLoadedMetadata}
         src={mediaDirectory.set(media.path)}
       />
       <button

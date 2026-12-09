@@ -1,4 +1,4 @@
-import { FC } from 'react';
+import { FC, ReactEventHandler } from 'react';
 import { clsx } from 'clsx';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { VideoWithControls } from './video.with.controls';
@@ -11,6 +11,8 @@ export const VideoOrImage: FC<{
   showControls?: boolean;
   controlsClassName?: string;
   suspendPlayback?: boolean;
+  onLoad?: ReactEventHandler<HTMLImageElement>;
+  onLoadedMetadata?: ReactEventHandler<HTMLVideoElement>;
 }> = (props) => {
   const {
     src,
@@ -21,6 +23,8 @@ export const VideoOrImage: FC<{
     showControls,
     controlsClassName,
     suspendPlayback,
+    onLoad,
+    onLoadedMetadata,
   } = props;
   if (isVideoPath(src)) {
     if (showControls) {
@@ -31,6 +35,7 @@ export const VideoOrImage: FC<{
           videoClassName={videoClassName}
           controlsClassName={controlsClassName}
           suspendPlayback={suspendPlayback}
+          onLoadedMetadata={onLoadedMetadata}
         />
       );
     }
@@ -41,6 +46,7 @@ export const VideoOrImage: FC<{
         className={clsx('w-full h-full', videoClassName)}
         muted={true}
         loop={true}
+        onLoadedMetadata={onLoadedMetadata}
       />
     );
   }
@@ -54,6 +60,7 @@ export const VideoOrImage: FC<{
       )}
       src={src}
       alt="Media preview"
+      onLoad={onLoad}
     />
   );
 };

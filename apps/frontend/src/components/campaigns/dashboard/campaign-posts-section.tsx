@@ -7,7 +7,6 @@ import useSWR, { mutate as swrMutate } from 'swr';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { Button } from '@postmill-ai/react/form/button';
@@ -158,7 +157,6 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
         <div className="relative w-full h-full">
           <CloseModalButton onClick={close} />
           <Composer
-            date={newDayjs()}
             integrations={integrations || []}
             allIntegrations={integrations || []}
             reopenModal={() => undefined}

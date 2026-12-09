@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useEffect, useRef, useState } from 'react';
+import { FC, ReactEventHandler, useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -10,12 +10,14 @@ export const VideoWithControls: FC<{
   videoClassName?: string;
   controlsClassName?: string;
   suspendPlayback?: boolean;
+  onLoadedMetadata?: ReactEventHandler<HTMLVideoElement>;
 }> = ({
   src,
   autoplay,
   videoClassName,
   controlsClassName,
   suspendPlayback,
+  onLoadedMetadata,
 }) => {
   const t = useT();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -71,7 +73,10 @@ export const VideoWithControls: FC<{
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onVolumeChange={(event) => setMuted(event.currentTarget.muted)}
-        onLoadedMetadata={updateDuration}
+        onLoadedMetadata={(event) => {
+          updateDuration();
+          onLoadedMetadata?.(event);
+        }}
         onDurationChange={updateDuration}
         onTimeUpdate={(event) =>
           setCurrentTime(event.currentTarget.currentTime)
