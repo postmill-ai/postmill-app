@@ -153,13 +153,13 @@ export const CampaignCommentsSection: FC<CampaignCommentsSectionProps> = ({
 
       {error && (error as Error).message === 'UPGRADE_REQUIRED' && (
         <div className="text-[13px] text-newTableText py-[24px] text-center">
-          {t('comment_inbox.upgrade_required', 'Replies not available on your current plan')}
+          {t('campaign_comments.upgrade_required', 'Replies not available on your current plan')}
         </div>
       )}
 
       {error && (error as Error).message !== 'UPGRADE_REQUIRED' && (
         <div className="text-[13px] text-red-500 py-[24px] text-center">
-          {t('comment_inbox.failed_to_load', 'Failed to load replies')}
+          {t('campaign_comments.failed_to_load', 'Failed to load replies')}
         </div>
       )}
 

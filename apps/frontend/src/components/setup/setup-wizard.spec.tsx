@@ -13,7 +13,11 @@ let summaryData: any = { aiProviderActive: false };
 // a FAILED fetch (loaded but unresolved) — the backend-restart case.
 let permissionsData: any = null;
 let permissionsError = false;
+let setupCompleted = false;
 
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
+  useUser: () => ({ setupCompleted }),
+}));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
 }));
@@ -69,6 +73,7 @@ describe('SetupWizard', () => {
     summaryData = { aiProviderActive: false };
     permissionsData = null;
     permissionsError = false;
+    setupCompleted = false;
     window.sessionStorage.clear();
   });
 
@@ -124,6 +129,13 @@ describe('SetupWizard', () => {
       { revalidate: true }
     );
     expect(mockReplace).toHaveBeenCalledWith('/dashboard');
+  });
+
+  it('redirects a completed organization away from the one-time wizard', async () => {
+    setupCompleted = true;
+    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    render(<SetupWizard />);
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
   });
 
   it('ejects a resolved member to /dashboard (dead-end wizard guard)', async () => {

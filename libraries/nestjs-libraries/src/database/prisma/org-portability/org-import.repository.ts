@@ -168,6 +168,18 @@ export class OrgImportRepository {
     return tx.user.findUnique({ where: { id }, select: { id: true, email: true } });
   }
 
+  /** The destination organization's actual owner, used for imported ownership fallbacks. */
+  organizationOwner(tx: OrgImportTransaction, organizationId: string) {
+    return tx.userOrganization.findFirst({
+      where: {
+        organizationId,
+        disabled: false,
+        roleRef: { key: 'owner', isSystem: true },
+      },
+      select: { userId: true, user: { select: { email: true } } },
+    });
+  }
+
   systemRoles(tx: OrgImportTransaction) {
     return tx.appRole.findMany({
       where: { organizationId: null, isSystem: true },
