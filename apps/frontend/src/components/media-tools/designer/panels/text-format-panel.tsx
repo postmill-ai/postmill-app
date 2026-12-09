@@ -15,6 +15,8 @@ import {
   Stepper,
 } from '../controls';
 import { fittedFontSize, growBoxFor } from '../measure-text';
+import { serializedContentText, serializedOffsetBefore } from '../text-serialization';
+import { alignEditorTexts, domToStoreOffset } from '../text-run-map';
 import { useBrandColors } from './use-brand-colors';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import type { MeasureText } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
@@ -187,16 +189,44 @@ const getSelectionOffsets = (elementId: string): { start: number; end: number } 
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+  const editor = document.querySelector<HTMLElement>(
+    `[data-text-editor-id="${elementId}"]`
+  );
   if (!editor || !editor.contains(range.commonAncestorContainer)) return null;
 
-  const pre = document.createRange();
-  pre.selectNodeContents(editor);
-  pre.setEnd(range.startContainer, range.startOffset);
-  const start = pre.toString().length;
-  const end = start + range.toString().length;
+  const start = serializedOffsetBefore(editor, range.startContainer, range.startOffset);
+  const end = serializedOffsetBefore(editor, range.endContainer, range.endOffset);
   if (start === end) return null;
   return { start, end };
+};
+
+/** The text applyStyleToRuns will slice: run text when present, else flat text. */
+const runsTextOf = (el: DesignerElement): string =>
+  el.richText?.length ? el.richText.map((run) => run.text).join('') : (el.text ?? '');
+
+/**
+ * Selection offsets measured against the live editor DOM, translated into the
+ * element's run text. While an edit is in progress the DOM can carry
+ * characters the store has not seen yet (typing commits on blur), so offsets
+ * measured in DOM text would style the wrong slice of the store runs; the
+ * alignment maps them across the divergence instead.
+ */
+export const selectionForElement = (
+  el: DesignerElement,
+  selection: { start: number; end: number }
+): { start: number; end: number } => {
+  const editor = document.querySelector<HTMLElement>(
+    `[data-text-editor-id="${el.id}"]`
+  );
+  if (!editor) return selection;
+  const domText = serializedContentText(editor);
+  const storeText = runsTextOf(el);
+  if (domText === storeText) return selection;
+  const align = alignEditorTexts(domText, storeText);
+  return {
+    start: domToStoreOffset(align, selection.start),
+    end: domToStoreOffset(align, selection.end),
+  };
 };
 
 // 100/200 included: the hairline cuts are the whole reason a condensed
@@ -323,9 +353,16 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         const elementUpdates = fitBox && updates.fontSize
           ? buildFontSizeUpdate(el, updates.fontSize, { width: out.width, height: out.height })
           : updates;
+        // The overlay measures DOM selection offsets while uncommitted typing
+        // can make the DOM text differ from the store runs; map them onto the
+        // run text buildTextElementPatch will slice.
+        const mappedSelection =
+          selection && textElements.length === 1
+            ? selectionForElement(el, selection)
+            : selection;
         store
           .getState()
-          .updateElement(el.id, buildTextElementPatch(el, elementUpdates, selection));
+          .updateElement(el.id, buildTextElementPatch(el, elementUpdates, mappedSelection));
       }
       // Continuous controls (sliders) pass commit=false during the drag and push a
       // single history entry on release.
