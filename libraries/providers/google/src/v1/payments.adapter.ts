@@ -183,8 +183,13 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
         return 'past_due';
       case 'SUBSCRIPTION_STATE_PENDING':
         return 'incomplete';
-      default:
+      case 'SUBSCRIPTION_STATE_EXPIRED':
+      case 'SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED':
         return 'canceled';
+      default:
+        // UNSPECIFIED or a state added after this adapter shipped: never tear
+        // down a live entitlement on a guess (same policy as the Apple adapter).
+        return 'incomplete';
     }
   }
 
@@ -202,6 +207,9 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
     const status = this._toStatus(purchase.subscriptionState);
     const phase = (item as { offerPhase?: { freeTrial?: unknown } }).offerPhase;
     const isTrialing = !!phase?.freeTrial;
+    const priceChange = item.autoRenewingPlan?.priceChangeDetails;
+    const nextPrice = priceChange?.priceChangeState === 'CONFIRMED' ? priceChange.newPrice : null;
+    const nextUnits = nextPrice?.units == null ? null : Number(nextPrice.units);
     return {
       tier: plan.tier,
       period: plan.period,
@@ -212,6 +220,16 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       cancelAt: !autoRenew || purchase.subscriptionState === 'SUBSCRIPTION_STATE_CANCELED' ? expiresAt : null,
       pendingTier: null,
       expiresAt,
+      trialEndsAt: isTrialing ? expiresAt : null,
+      currentPeriodEnd: expiresAt,
+      ...(nextUnits !== null && Number.isFinite(nextUnits)
+        ? {
+            upcomingAmountCents: Math.round(nextUnits * 100 + (nextPrice?.nanos || 0) / 10_000_000),
+          }
+        : {}),
+      ...(nextPrice?.currencyCode
+        ? { upcomingCurrency: nextPrice.currencyCode.toLowerCase() }
+        : {}),
     };
   }
 

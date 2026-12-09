@@ -12,7 +12,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/org-portability/org-import-upload.dto';
 
 @ApiTags('Organization portability')
-@RequirePermission('organization', 'manage')
+// `organization:update`, not `:manage` — the system admin role deliberately
+// lacks the manage wildcard because it implies organization deletion. Import
+// still narrows to actual owner/admin members in OrgImportService.
+@RequirePermission('organization', 'update')
 @Controller('/org-portability/import-uploads')
 export class OrgImportController {
   constructor(private readonly _import: OrgImportService) {}

@@ -351,6 +351,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       <ManageModal
         {...props}
         date={props.date || newDayjs()}
+        dateExplicit={!!props.date}
         customClose={props.customClose ?? (() => router.push('/posts'))}
         mutate={props.mutate ?? (() => router.refresh())}
         reopenModal={props.reopenModal ?? (() => {})}

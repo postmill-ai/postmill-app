@@ -91,9 +91,38 @@ describe('verifyPurchase', () => {
           cancelAt: null,
           pendingTier: null,
           expiresAt: new Date('2030-01-01T00:00:00Z'),
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2030-01-01T00:00:00Z'),
         },
       },
     ]);
+  });
+
+  it('maps a scheduled Play price change to the upcoming normalized charge', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.team.yearly',
+            expiryTime: '2030-01-15T00:00:00Z',
+            autoRenewingPlan: {
+              autoRenewEnabled: true,
+              priceChangeDetails: {
+                priceChangeState: 'CONFIRMED',
+                newPrice: { currencyCode: 'USD', units: '49', nanos: 500000000 },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({
+      state: {
+        currentPeriodEnd: new Date('2030-01-15T00:00:00Z'),
+        upcomingAmountCents: 4950,
+        upcomingCurrency: 'usd',
+      },
+    });
   });
 
   it('does not re-acknowledge, and rejects a missing or foreign account id (the app must tag the purchase)', async () => {
@@ -123,6 +152,14 @@ describe('verifyPurchase', () => {
     expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({ state: { status: 'past_due' } });
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED' }) });
     expect(await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } })).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
+  });
+
+  it('does not cancel an entitlement on an unspecified or unknown Play subscription state', async () => {
+    for (const subscriptionState of ['SUBSCRIPTION_STATE_UNSPECIFIED', 'SUBSCRIPTION_STATE_SOMETHING_NEW']) {
+      api.get.mockResolvedValue({ data: purchase({ subscriptionState }) });
+      const events = await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } });
+      expect(events[0]).toMatchObject({ type: 'subscription.activated', state: { status: 'incomplete' } });
+    }
   });
 
   it('accepts product.basePlan ids and ignores foreign products', async () => {
@@ -240,7 +277,8 @@ describe('hooks', () => {
     expect(await adapter.manageUrl()).toBe('https://play.google.com/store/account/subscriptions?package=ai.postmill.app');
   });
 
-  it('reports trialing when the line item is in the freeTrial offer phase', async () => {
+  it('reports trialing and trialEndsAt when the line item is in the freeTrial offer phase', async () => {
+    const expiry = '2030-01-15T00:00:00Z';
     api.get.mockResolvedValue({
       data: purchase({
         lineItems: [
@@ -248,16 +286,18 @@ describe('hooks', () => {
             productId: 'postmill.pro',
             offerDetails: { basePlanId: 'monthly' },
             offerPhase: { freeTrial: {} },
-            expiryTime: '2030-01-01T00:00:00Z',
+            expiryTime: expiry,
             autoRenewingPlan: { autoRenewEnabled: true },
           },
         ],
       }),
     });
-    expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.isTrialing).toBe(true);
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(true);
+    expect(state?.trialEndsAt).toEqual(new Date(expiry));
   });
 
-  it('does not report trialing when the line item has moved to the basePrice phase', async () => {
+  it('does not report trialing or trialEndsAt when the line item has moved to the basePrice phase', async () => {
     api.get.mockResolvedValue({
       data: purchase({
         lineItems: [
@@ -271,6 +311,8 @@ describe('hooks', () => {
         ],
       }),
     });
-    expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.isTrialing).toBe(false);
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(false);
+    expect(state?.trialEndsAt).toBeNull();
   });
 });

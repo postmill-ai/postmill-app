@@ -1,11 +1,14 @@
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
+import { addBrandLogo } from './brand-actions';
 import { createDesignerStore } from '../designer.store';
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
 const fetchMock = vi.fn();
+const swrMock = vi.fn();
+const swrData = vi.hoisted(() => ({ results: [] as Array<{ id: string; path: string; name: string }> }));
 const activeBrand = vi.hoisted(() => ({
   id: 'brand-1',
   name: 'Acme',
@@ -51,7 +54,12 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
-vi.mock('swr', () => ({ default: () => ({ data: { pages: 1, results: [] }, mutate: vi.fn() }) }));
+vi.mock('swr', () => ({
+  default: (key: string, load: () => Promise<unknown>) => {
+    swrMock(key, load);
+    return { data: { pages: 1, results: swrData.results }, mutate: vi.fn() };
+  },
+}));
 vi.mock('../brand-kit-context', () => ({ useBrandKit: () => brandKit }));
 vi.mock('./use-brand-fonts', () => ({
   useUploadCustomFont: () => ({ uploadMany: vi.fn(), uploading: false }),
@@ -102,5 +110,27 @@ describe('BrandPanel visual role persistence', () => {
     expect(body.logoFileIds).toEqual([{ fileId: 'f1', role: 'main' }, 'f2']);
     expect(body.fontFamilies).toEqual(['Legacy Sans']);
     expect(body.enforcement).toEqual({ enabled: true });
+  });
+});
+
+describe('BrandPanel referenced files', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    swrData.results = [{ id: 'f1', path: '/old-logo.png', name: 'Old logo' }];
+    fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ results: swrData.results }) });
+  });
+
+  it('loads saved files by id and inserts a logo outside the first Files page', async () => {
+    const store = createDesignerStore();
+    render(<BrandPanel store={store} />);
+
+    const call = swrMock.mock.calls.find(([key]) => String(key).startsWith('brand-files-'));
+    expect(call).toBeDefined();
+    expect(call![0]).toContain('f1,f2');
+    await call![1]();
+    expect(fetchMock).toHaveBeenCalledWith('/files/by-ids?ids=f1%2Cf2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Old logo' }));
+    expect(addBrandLogo).toHaveBeenCalledWith(store, expect.objectContaining({ id: 'f1', path: '/old-logo.png' }));
   });
 });
