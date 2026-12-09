@@ -14,6 +14,23 @@ export class SocialCommentsRepository {
     private _post: PrismaRepository<'post'>,
   ) {}
 
+  private _cursorWhere(cursor?: string, cursorId?: string) {
+    if (!cursor) return {};
+    if (!dayjs(cursor).isValid()) throw new BadRequestException('Invalid cursor format');
+
+    const cursorDate = new Date(cursor);
+    if (!cursorId) {
+      return { platformCreatedAt: { lt: cursorDate } };
+    }
+
+    return {
+      OR: [
+        { platformCreatedAt: { lt: cursorDate } },
+        { platformCreatedAt: cursorDate, id: { lt: cursorId } },
+      ],
+    };
+  }
+
   async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
     const where: any = {
       organizationId: orgId,
@@ -54,10 +71,7 @@ export class SocialCommentsRepository {
       where.priority = filters.priority;
     }
 
-    if (filters.cursor) {
-      if (!dayjs(filters.cursor).isValid()) throw new BadRequestException('Invalid cursor format');
-      where.platformCreatedAt = { lt: new Date(filters.cursor) };
-    }
+    Object.assign(where, this._cursorWhere(filters.cursor, filters.cursorId));
 
     // Page size is caller-controllable (the MCP inbox tool asks for smaller pages);
     // absent → 50 keeps the REST route byte-identical to the old fixed behaviour.
@@ -81,6 +95,7 @@ export class SocialCommentsRepository {
 
     const hasMore = comments.length > pageSize;
     const items = hasMore ? comments.slice(0, pageSize) : comments;
+    const lastChronologicalItem = items[items.length - 1];
 
     // Optional high-priority-first ordering within the returned page. Cursor
     // pagination stays anchored to platformCreatedAt; this only reorders the
@@ -95,13 +110,16 @@ export class SocialCommentsRepository {
       });
     }
 
-    // nextCursor is derived from the last RETURNED item, so it's correct by
-    // construction for any pageSize (no more skipped items 26-50).
-    const nextCursor = hasMore && items.length
-      ? items[items.length - 1].platformCreatedAt.toISOString()
+    // The cursor pair comes from the chronological page boundary captured before
+    // display sorting, so every subsequent predicate matches the database order.
+    const nextCursor = hasMore && lastChronologicalItem
+      ? lastChronologicalItem.platformCreatedAt.toISOString()
+      : undefined;
+    const nextCursorId = hasMore && lastChronologicalItem
+      ? lastChronologicalItem.id
       : undefined;
 
-    return { comments: items, nextCursor };
+    return { comments: items, nextCursor, nextCursorId };
   }
 
   /**
@@ -129,13 +147,13 @@ export class SocialCommentsRepository {
     });
   }
 
-  getComments(orgId: string, postId: string, cursor?: string, limit: number = 50) {
+  getComments(orgId: string, postId: string, cursor?: string, limit: number = 50, cursorId?: string) {
     return this._socialComment.model.socialComment.findMany({
       where: {
         postId,
         deletedAt: null,
         post: { organizationId: orgId },
-        ...(cursor ? { platformCreatedAt: { lt: new Date(cursor) } } : {}),
+        ...this._cursorWhere(cursor, cursorId),
       },
       orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,

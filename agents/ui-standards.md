@@ -11,6 +11,7 @@ Source of truth is `apps/frontend/src/app/colors.scss` — CSS custom properties
 | Surfaces | `newBgColor` (--new-bgColor, page bg), `newBgColorInner` (card bg), `third` (alias of newBgColorInner), `newBackdrop` (--new-back-drop), `boxHover` (--new-box-hover), `newSettings` (--new-settings) | `primary`/`secondary` are legacy aliases of newBgColor/newBgColorInner |
 | Borders / lines | `newBorder` (--new-border), `newSep` (--new-sep), `newBgLineColor`, `newTableBorder`, `tableBorder` (same var), `blockSeparator` | `newTableBorder` is the default card/table border |
 | Text | `textColor` (--new-btn-text, primary text), `newTextColor` (RGB triplet — alpha-aware: `text-newTextColor/70`), `textItemFocused`, `textItemBlur`, `inputText`, `newTableText` (secondary), `newTableTextFocused`, `gray` | `newTableText` = muted/secondary text on cards |
+| Headings | `headingTitle` (--heading-h1), `headingAccent` (--heading-accent) | Page titles and explicit eyebrow labels; other headings use their component-owned text color |
 | Brand / action | `btnPrimary` (#2b5cd3), `btnPrimaryAccent` (theme-adjusted variant of btnPrimary for text on tinted chips — use it instead of `text-btnPrimary` on `bg-btnPrimary/15` surfaces for AA), `btnSimple`, `btnText`, `dangerText` (theme-adjusted error text), `ai`, `promo`, `badge` | `dangerText` flips light-red/deep-red per theme; do not use raw `text-red-*` for themed danger copy |
 | Semantic metrics | `positive` / `negative` (theme-adjusted green/red for up/down metrics, AA-tuned per theme) | Chart/delta colors; also redeclared unthemed at `:root` — the themed `.dark`/`.light` values win |
 | Priority | `priorityHigh`, `priorityMedium`, `priorityLow` | |
@@ -23,6 +24,7 @@ Rules:
 - **Avoid legacy aliases** `primary`, `secondary`, `third`, `forth`, `fifth`, `sixth`, `seventh`, `input` for new work; use the `new*`/`btn*` names they alias.
 - **`--color-custom*` vars are deprecated/removed — never use.**
 - **Every new token gets both a `.dark` and a `.light` value** in `colors.scss`, plus the mapping in `tailwind.config.cjs`.
+- **Headings inherit Plus Jakarta Sans** from the layout body; do not add bare `h1`/`h2`/`h3` font or color overrides. Use the shared `.eyebrow-label` class for small uppercase accent labels instead of relying on heading selectors.
 - **Standard card recipe** (used by `EmptyState`, `DataTable`, `SectionCard`):
   ```
   bg-newBgColorInner border border-newTableBorder rounded-[12px]
@@ -80,6 +82,10 @@ a ⋮ menu**; at desktop widths everything stays inline.
 
 - Pick `semantics` by what the bar *does*: swaps an in-page panel (`tabs`), navigates (`nav`), or
   filters (`toolbar`). Don't put `role="tab"` on a `<Link>` that changes the route.
+- Default-rendered `tabs` have roving focus: Left/Right arrows select the previous/next tab with
+  wrapping, and Home/End select the first/last. The selected tab is scrolled fully into view. Set
+  item `id` and `panelId` to connect each tab to its labelled `tabpanel` with
+  `aria-controls`/`aria-labelledby`.
 - **The active item is always one of the three visible** — the component swaps it forward. Never
   re-implement `items.slice(0, 3)` by hand; two copies of that had already drifted apart.
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
@@ -135,7 +141,7 @@ Name collisions to be aware of:
 
 Notes on the v9 line (very different from the old v5 behavior):
 
-- **Styles are plain CSS, not emotion** — `@mantine/core/styles.css` and `@mantine/dates/styles.css` are imported once in `apps/frontend/src/app/(app)/layout.tsx` (before `global.scss`). No `MantineProvider` anywhere.
+- **Styles are plain CSS, not emotion** — `@mantine/core/styles.layer.css` and `@mantine/dates/styles.css` are imported once in `apps/frontend/src/app/(app)/layout.tsx` (after `tailwind.css`, before `global.scss`). Keep Mantine core on the layered build so its form-element reset cannot override Tailwind utilities. The layer order (`theme, base, mantine, components, utilities`) is established at the top of `apps/frontend/src/app/tailwind.css` so it is parsed before any Mantine or Tailwind layer, placing Mantine above Tailwind's preflight but below utilities. No `MantineProvider` anywhere.
 - **Date values are `'YYYY-MM-DD'` strings, not `Date`** — `DatePicker`/`TimeInput` `value`/`onChange` hand back strings (`TimeInput` is a native `input[type=time]`, `'HH:mm'`).
 - **`RangeCalendar` and `dayClassName` are gone** — range picking is `<DatePicker type="range" allowSingleDateInRange />`; day states (selected/weekend/outside/in-range) are styled with Tailwind `data-[selected]:` / `data-[outside]:` / `data-[in-range]:` variant classes in `classNames.day`, not a callback.
 - `@mantine/dates` needs `dayjs` as a peer — it is a declared `apps/frontend` dependency.
@@ -147,7 +153,7 @@ Notes on the v9 line (very different from the old v5 behavior):
 | `DataTable<T>` + `StatusPill` + `AvatarCell` | `data-table.tsx` | Generic table: `columns: Column<T>[]` (`key`, `header`, `align`, `width`, `sortable`, `render`), `data`, `keyExtractor`, optional `loading` (built-in skeleton), `error`+`onRetry`, sorting, row selection, pagination, `emptyState`, `onRowClick`, `leadingRows`, `rowProps`. Handles its own loading/error/empty states. `StatusPill`: `status: 'green'\|'blue'\|'amber'\|'red'`. |
 | `EmptyState` | `empty-state.tsx` | **Canonical** empty state: `icon?`, `title`, `description?`, `action?`, `className?`. Standard-card styled. |
 | `PageHeader` | `page-header.tsx` | `title`, `description?`, `action?`. The standard page top — use it (current adoption is low; it is still the standard). |
-| `KebabMenu` / `KebabMenuItem` | `kebab-menu.tsx` | `items` (label/onClick, or `href`+`download`, `divider`, `danger`), `ariaLabel` (required), `align`, `width`, `insideLink`, `active`, `size`, `triggerClassName`. Anchors to its own trigger — for pointer-anchored menus use `ContextMenu`. |
+| `KebabMenu` / `KebabMenuItem` | `kebab-menu.tsx` | `items` (label/onClick, or `href`+`download`, `divider`, `danger`), `ariaLabel` (required), `align`, `width`, `insideLink`, `active`, `size`, `triggerClassName`. Anchors to its own trigger — for pointer-anchored menus use `ContextMenu`. Opening focuses an item; Arrow Up/Down and Home/End navigate, Tab closes without stealing focus, and Escape/selection restore trigger focus. |
 | `ContextMenu` / `ContextMenuItem` | `context-menu.tsx` | Pointer-anchored menu for right-click and long-press: `x`, `y`, `items` (label/onClick, `divider`, `danger`, `disabled`), `onClose`, `ariaLabel` (required), `width`. Portals to `document.body` (a `fixed` menu is otherwise clipped by scrolling or transformed ancestors), closes on outside **mousedown** (not click — click would swallow the first click of the action underneath), Escape, scroll and resize; clamps to the viewport on all four edges; `role="menu"` with arrow/Home/End roving focus and focus restored to the opener on close. |
 | `useContextMenu<T>()` | `use-context-menu.ts` | `{ menu, openAt, close }` — tracks `{x, y, target}` for a `ContextMenu`. `openAt` falls back to the element's bounding rect when `clientX/Y` are 0, so keyboard invocation (Shift+F10 / Menu key) anchors correctly. |
 | `useLongPress<T>()` | `use-long-press.ts` | Touch equivalent of right-click: `bind(payload)` returns the touch handlers for one element, so a single instance can serve a whole list. 500ms hold, cancelled by >10px drift. Its `onClickCapture` **swallows the synthetic click** touchend emits after firing — without it the underlying tile handler runs beneath the menu. Pair with `select-none` + `WebkitTouchCallout: 'none'` and `preventDefault()` in `onContextMenu` for iOS Safari. |
