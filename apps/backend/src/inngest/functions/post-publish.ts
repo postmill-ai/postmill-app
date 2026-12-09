@@ -55,8 +55,32 @@ const taskQueueLimits = providerModules.reduce((acc, mod) => {
 
 const runPostPublish = (postActivity: PostActivity) =>
   async ({ step, event }: any) => {
-    const { postId, organizationId, taskQueue, maxConcurrentJob, postNow = false } = event.data;
+    const {
+      postId,
+      organizationId,
+      taskQueue,
+      maxConcurrentJob,
+      postNow = false,
+      repeat = false,
+      scheduledAt,
+      occurrenceDate,
+    } = event.data;
     const startTime = new Date();
+    const isPaused = (checkpoint: string) =>
+      step.run(`check-pause-${checkpoint}`, () =>
+        postActivity.isOrganizationPaused(organizationId)
+      );
+    const waitForResume = async (checkpoint: string) => {
+      if (!(await isPaused(checkpoint))) {
+        return false;
+      }
+      await step.waitForEvent(`wait-for-resume-${checkpoint}`, {
+        event: 'post/resume',
+        if: 'async.data.organizationId == event.data.organizationId',
+        timeout: '365d',
+      });
+      return isPaused(`after-resume-${checkpoint}`);
+    };
 
     const firstPost = await step.run('get-post', () =>
       postActivity.getPost(organizationId, postId)
@@ -66,6 +90,14 @@ const runPostPublish = (postActivity: PostActivity) =>
       await step.run('mark-error-no-post', () =>
         postActivity.changeState(postId, 'ERROR', organizationId, 'No Post')
       );
+      return;
+    }
+
+    if (
+      !(firstPost as any).publishDate ||
+      !(firstPost as any).integrationId ||
+      !(firstPost as any).integration
+    ) {
       return;
     }
 
@@ -95,9 +127,22 @@ const runPostPublish = (postActivity: PostActivity) =>
       await step.sleep('wait-until-publish-date', sleepMs);
     }
 
+    if (repeat && scheduledAt) {
+      const scheduledDate = dayjs(scheduledAt);
+      const sleepMs = scheduledDate.isBefore(dayjs())
+        ? 0
+        : scheduledDate.diff(dayjs(), 'millisecond');
+      await step.sleep('wait-resume-repeat-date', sleepMs);
+    }
+
+    if (await isPaused('before-claim')) {
+      return;
+    }
+
     // 0.7 — atomic publish claim. Repeat-posts re-enter the postNow path on an
     // already-PUBLISHED post, so they skip the QUEUE-requiring claim.
-    const { repeat = false } = event.data;
+    const currentOccurrenceDate =
+      occurrenceDate || (firstPost as any).publishDate;
     if (!repeat) {
       const claimed = await step.run('claim-publish', () =>
         postActivity.claimForPublish(postId, organizationId)
@@ -196,6 +241,10 @@ const runPostPublish = (postActivity: PostActivity) =>
                 'wait-comment-delay',
                 60000 * Math.min(1440, Math.max(0, Number(postsList[i].delay ?? 0)))
               );
+            }
+
+            if (await waitForResume(`comment-${i}`)) {
+              return;
             }
 
             const result = await step.run('post-comment', () =>
@@ -321,6 +370,10 @@ const runPostPublish = (postActivity: PostActivity) =>
     // against FRESH settings (not the pre-publish snapshot). The record step is
     // NOT swallowed — a failed write surfaces so a re-run can't double-post
     // (the memoized post-first-comment step will not re-execute the comment).
+    if (await waitForResume('first-comment')) {
+      return;
+    }
+
     const firstCommentPosted = await step.run(
       'post-first-comment',
       async () => {
@@ -438,6 +491,14 @@ const runPostPublish = (postActivity: PostActivity) =>
       const currentIndex = plugIndex++;
       await step.sleep(`wait-plug-delay-${currentIndex}`, Math.max(0, Number(todo.delay ?? 0)));
 
+      if (todo.type === 'repeat-post') {
+        if (await isPaused(`repeat-${currentIndex}`)) {
+          return;
+        }
+      } else if (await waitForResume(`plug-${currentIndex}`)) {
+        return;
+      }
+
       if (todo.type === 'internal-plug') {
         await step.run(`process-internal-plug-${currentIndex}`, async () => {
           let integration = post.integration;
@@ -506,6 +567,11 @@ const runPostPublish = (postActivity: PostActivity) =>
       }
 
       if (todo.type === 'repeat-post') {
+        const nextOccurrence = dayjs(currentOccurrenceDate).add(
+          post.intervalInDays,
+          'day'
+        );
+        const nextOccurrenceDate = nextOccurrence.toISOString();
         await step.sendEvent(`repeat-post-${currentIndex}`, {
           name: 'post/publish',
           data: {
@@ -516,11 +582,11 @@ const runPostPublish = (postActivity: PostActivity) =>
             postNow: true,
             // 0.7 — the post is already PUBLISHED here; skip the QUEUE-requiring claim.
             repeat: true,
+            occurrenceDate: nextOccurrenceDate,
           },
-          // 4.4f — deterministic id so an executor retry can't emit a second event.
-          // Uses the post creation timestamp rather than startTime so the id is
-          // stable across retries and Inngest memoization boundaries.
-          id: `post_${post.id}_repeat_${currentIndex}_${post.createdAt.getTime()}`,
+          // Stable for this occurrence across executor retries, but distinct from
+          // every earlier and later occurrence of the same recurring post.
+          id: `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}`,
         });
       }
     }

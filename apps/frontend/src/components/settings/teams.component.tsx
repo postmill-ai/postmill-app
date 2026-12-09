@@ -55,7 +55,7 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
 
   return (
     <FormProvider {...form}>
-      <form onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-[10px] p-[16px] pt-0">
+      <form method="post" onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-[10px] p-[16px] pt-0">
         <Input label={t('email', 'Email')} name="email" placeholder={t('enter_email', 'Enter email')} />
         <Input label={t('password', 'Password')} name="password" type="password" placeholder={t('enter_password', 'Enter password')} />
         <Select label={t('role', 'Role')} name="roleId">

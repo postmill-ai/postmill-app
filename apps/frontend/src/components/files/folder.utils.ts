@@ -137,6 +137,8 @@ export function useFolderDelete(opts: {
             'Delete folder and move contents to All Files?'
           ),
           approveLabel: t('delete', 'Delete'),
+          cancelLabel: t('cancel', 'Cancel'),
+          approveDanger: true,
         });
         if (!confirmed) return;
         force = true;

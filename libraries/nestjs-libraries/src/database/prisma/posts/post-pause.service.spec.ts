@@ -1,0 +1,190 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const sendMock = vi.fn().mockResolvedValue(undefined);
+vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
+  inngest: { send: (...args: any[]) => sendMock(...args) },
+  isInngestEnabled: () => true,
+}));
+
+import { PostPauseService } from './post-pause.service';
+
+const futurePost = (id: string, integrationId = 'int-1') => ({
+  id,
+  integrationId,
+  content: `Post ${id}`,
+  publishDate: new Date('2026-06-12T12:00:00.000Z'),
+  state: 'QUEUE',
+  pausedAt: null,
+  intervalInDays: null,
+  integration: {
+    name: 'Main channel',
+    picture: null,
+    providerIdentifier: 'x',
+    providerVersion: 'v1',
+  },
+});
+
+const build = (overrides: Record<string, any> = {}) => {
+  const organization = {
+    id: 'org-1',
+    name: 'Sunny Bakery',
+    pausedAt: null as Date | null,
+    pausedById: null as string | null,
+    pausedBy: {
+      profile: { name: 'Joanna', lastName: 'Guzman-Lastimosa' },
+    },
+    ...overrides.organization,
+  };
+  const postsRepository = {
+    getFutureQueuedPosts: vi.fn().mockResolvedValue([
+      futurePost('post-1'),
+      futurePost('post-2'),
+    ]),
+    getHeldPosts: vi.fn().mockResolvedValue([]),
+    markMissedQueuedPosts: vi.fn().mockResolvedValue(1),
+    getRecurringPublishedPosts: vi.fn().mockResolvedValue([]),
+    markPostPaused: vi.fn().mockResolvedValue(1),
+    ...overrides.postsRepository,
+  };
+  const postsService = {
+    startWorkflow: vi.fn().mockResolvedValue(undefined),
+    startRepeatWorkflow: vi.fn().mockResolvedValue(undefined),
+  };
+  const organizationService = {
+    getPauseState: vi.fn(async () => organization),
+    pause: vi.fn().mockResolvedValue(1),
+    resume: vi.fn().mockImplementation(async () => {
+      organization.pausedAt = null;
+      organization.pausedById = null;
+      return 1;
+    }),
+    getTeam: vi.fn().mockResolvedValue({
+      users: [
+        { disabled: false, roleRef: { key: 'owner' }, user: { id: 'owner', activated: true } },
+        { disabled: false, roleRef: { key: 'admin' }, user: { id: 'admin', activated: true } },
+        { disabled: false, roleRef: { key: 'editor' }, user: { id: 'editor', activated: true } },
+      ],
+    }),
+  };
+  const auditService = { record: vi.fn().mockResolvedValue(undefined) };
+  const notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
+  const service = new PostPauseService(
+    postsRepository as any,
+    postsService as any,
+    organizationService as any,
+    auditService as any,
+    notificationService as any
+  );
+  return {
+    service,
+    organization,
+    postsRepository,
+    postsService,
+    organizationService,
+    auditService,
+    notificationService,
+  };
+};
+
+describe('PostPauseService', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-10T12:00:00.000Z'));
+  });
+
+  it('returns live scheduled and distinct channel counts with pause actor metadata', async () => {
+    const { service } = build();
+
+    const status = await service.getStatus('org-1');
+
+    expect(status.scheduledCount).toBe(2);
+    expect(status.channelCount).toBe(1);
+    expect(status.pausedByName).toBe('Joanna Guzman-Lastimosa');
+  });
+
+  it('audits a real pause and notifies only active owners and admins', async () => {
+    const { service, auditService, notificationService } = build();
+
+    await service.pause('org-1', 'editor');
+
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        userId: 'editor',
+        action: 'pause',
+        resource: 'organization',
+      })
+    );
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'announcements',
+        targetUserIds: ['owner', 'admin'],
+      })
+    );
+  });
+
+  it('does not audit or notify when pause is already active', async () => {
+    const { service, organizationService, auditService, notificationService } = build();
+    organizationService.pause.mockResolvedValue(0);
+
+    await service.pause('org-1', 'editor');
+
+    expect(auditService.record).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('holds missed posts, redispatches future work, and resumes only the next future repeat', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const recurring = {
+      id: 'repeat-1',
+      publishDate: pausedAt,
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, postsRepository, postsService, organizationService } = build({
+      organization: { pausedAt, pausedById: 'editor' },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsRepository.markMissedQueuedPosts).toHaveBeenCalledWith(
+      'org-1',
+      new Date('2026-06-10T12:00:00.000Z'),
+      pausedAt
+    );
+    expect(postsService.startWorkflow).toHaveBeenCalledTimes(2);
+    expect(postsRepository.markPostPaused).toHaveBeenCalledWith(
+      'repeat-1',
+      'org-1',
+      pausedAt
+    );
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledWith(
+      'x',
+      'repeat-1',
+      'org-1',
+      '2026-06-11T00:00:00.000Z',
+      'v1'
+    );
+    expect(organizationService.resume).toHaveBeenCalledWith('org-1');
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'post/resume',
+        data: { organizationId: 'org-1' },
+      })
+    );
+  });
+
+  it('returns immediately without side effects when the organization is not paused', async () => {
+    const { service, postsRepository, postsService, organizationService } = build();
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsRepository.markMissedQueuedPosts).not.toHaveBeenCalled();
+    expect(postsService.startWorkflow).not.toHaveBeenCalled();
+    expect(organizationService.resume).not.toHaveBeenCalled();
+  });
+});

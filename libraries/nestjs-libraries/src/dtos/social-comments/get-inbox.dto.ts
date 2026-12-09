@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 
@@ -22,6 +23,10 @@ export class GetInboxDto {
   cursor?: string;
 
   @IsOptional()
+  @IsUUID()
+  cursorId?: string;
+
+  @IsOptional()
   @IsBoolean()
   @Transform(({ value }) => value === 'true')
   unreadOnly?: boolean;
@@ -33,6 +38,11 @@ export class GetInboxDto {
   @IsOptional()
   @IsString()
   integrationId?: string;
+
+  // Comma-separated brand ids. Absent/empty = all brands.
+  @IsOptional()
+  @IsString()
+  brandId?: string;
 
   @IsOptional()
   @IsNumber()

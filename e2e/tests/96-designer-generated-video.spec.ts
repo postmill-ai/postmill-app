@@ -2,6 +2,8 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { PNG } from 'pngjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as ts from 'typescript';
+import Module from 'node:module';
 import { buildFramePage } from '../../libraries/nestjs-libraries/src/media/design-render/frame-page';
 import { escapeForScriptTag, FRAME_RENDERER_SCRIPT } from '../../libraries/nestjs-libraries/src/media/design-render/frame-renderer-script';
 import { interpolateClipWithMotionPath } from '../../libraries/nestjs-libraries/src/media/designer-doc/motion-path';
@@ -475,6 +477,12 @@ class DesignerMocks {
         await json(route, { role: 'owner', permissions: [], isSuperAdmin: true });
         return;
       }
+      // The narrow-window bottom bar (visible in the mobile projects) requests its
+      // Inbox badge; this harness runs with no backend behind the mocked routes.
+      if (method === 'GET' && pathname === '/posts/inbox/unread-count') {
+        await json(route, { unreadCount: 0 });
+        return;
+      }
       if (method === 'GET' && pathname === '/user/organizations') {
         await json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
         return;
@@ -868,6 +876,13 @@ class DesignerMocks {
         return;
       }
 
+      if (pathname === '/media/designs/render' && method === 'POST') {
+        const body = request.postDataJSON();
+        const png = await renderStaticExportMock(body);
+        await route.fulfill({ status: 200, contentType: 'image/png', body: png });
+        return;
+      }
+
       if (pathname === '/media/designs/render-video' && method === 'POST') {
         const body = request.postDataJSON() as Record<string, unknown>;
         this.renderRequests.push(body);
@@ -908,6 +923,11 @@ class DesignerMocks {
 
       if (pathname === '/files' && method === 'GET' && request.resourceType() !== 'document') {
         await json(route, { results: [this.renderFile], total: 1 });
+        return;
+      }
+
+      if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+        await json(route, { success: true, recorded: true });
         return;
       }
 
@@ -1109,8 +1129,11 @@ async function generateFromDefaultProvider(page: Page, prompt: string) {
 }
 
 async function saveDesign(page: Page) {
-  await page.getByRole('button', { name: 'Save (Ctrl+S)' }).click();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  // The top-bar Save button collapses below 1400 px (KAN-40), but the shortcut
+  // is a supported path at every width, so use it instead of a viewport-
+  // dependent locator.
+  await page.keyboard.press('Control+s');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
 }
 
 async function canvasFingerprint(page: Page): Promise<string> {
@@ -1864,13 +1887,15 @@ test.describe('Designer animated stock media (local non-paid fixture)', () => {
       naturalWidth: 720,
       naturalHeight: 1280,
     });
-    // The sticker is centred on document point (400, 500). Drag events report
-    // whole client pixels, and at the fitted ~0.2 zoom one screen pixel spans
-    // ~5 document pixels, so both axes allow one screen pixel of truncation.
-    expect(mocks.savedClips()[0].x).toBeGreaterThanOrEqual(35);
-    expect(mocks.savedClips()[0].x).toBeLessThanOrEqual(45);
-    expect(mocks.savedClips()[0].y).toBeGreaterThanOrEqual(-145);
-    expect(mocks.savedClips()[0].y).toBeLessThanOrEqual(-135);
+    // The sticker is centred on document point (400, 500), so its top-left is
+    // (40, -140). Drag events report whole client pixels; at the current
+    // fit-to-screen zoom one client pixel spans 1/zoom document pixels, so
+    // allow one screen pixel of truncation on each axis.
+    const oneScreenPixel = Math.ceil(1 / (await canvasFit(page, 1080, 1920)).zoom);
+    expect(mocks.savedClips()[0].x).toBeGreaterThanOrEqual(40 - oneScreenPixel);
+    expect(mocks.savedClips()[0].x).toBeLessThanOrEqual(40 + oneScreenPixel);
+    expect(mocks.savedClips()[0].y).toBeGreaterThanOrEqual(-140 - oneScreenPixel);
+    expect(mocks.savedClips()[0].y).toBeLessThanOrEqual(-140 + oneScreenPixel);
     expect(mocks.doc.outputs[0].tracks.some((track) => track.type === 'image')).toBe(false);
 
     await expectRealPlayback(page);
@@ -2541,6 +2566,15 @@ async function fitDesignerCanvas(page: Page) {
   }));
 }
 
+async function canvasFit(page: Page, outputWidth: number, outputHeight: number) {
+  const stage = await page.locator('.konvajs-content').first().boundingBox();
+  expect(stage).not.toBeNull();
+  return {
+    stage: stage!,
+    zoom: Math.min(stage!.width / outputWidth, stage!.height / outputHeight) * 0.85,
+  };
+}
+
 async function canvasDocumentPoint(
   page: Page,
   outputWidth: number,
@@ -2548,12 +2582,10 @@ async function canvasDocumentPoint(
   x: number,
   y: number
 ) {
-  const stage = await page.locator('.konvajs-content').first().boundingBox();
-  expect(stage).not.toBeNull();
-  const zoom = Math.min(stage!.width / outputWidth, stage!.height / outputHeight) * 0.85;
+  const { stage, zoom } = await canvasFit(page, outputWidth, outputHeight);
   return {
-    x: stage!.x + (stage!.width - outputWidth * zoom) / 2 + x * zoom,
-    y: stage!.y + (stage!.height - outputHeight * zoom) / 2 + y * zoom,
+    x: stage.x + (stage.width - outputWidth * zoom) / 2 + x * zoom,
+    y: stage.y + (stage.height - outputHeight * zoom) / 2 + y * zoom,
   };
 }
 
@@ -2665,6 +2697,92 @@ async function renderedFrameRgba(
   }, { x: Math.round(x * renderScale), y: Math.round(y * renderScale) });
 }
 
+// Loaded by hand instead of a plain `import { DesignRenderService }` for two measured
+// reasons (a probe spec confirms both):
+// 1. The service decorates constructor parameters with legacy Nest decorators
+//    (`@Optional()` on _fileService/_storageService). Playwright's TypeScript transpile
+//    runs in standard-decorator mode, so importing this file normally throws
+//    "Decorators cannot be used to decorate parameters" before any module resolution.
+//    The transpileModule call below compiles with experimentalDecorators +
+//    emitDecoratorMetadata, which NestJS DI metadata requires.
+// 2. Its `@postmill-ai/nestjs-libraries/*` imports only exist through the monorepo
+//    tsconfig paths (the package has no exports map and the e2e job never builds the
+//    backend library), so Node's resolver cannot see them either. The _resolveFilename
+//    patch maps them to src/ for the duration of _compile.
+let designRenderServiceClass:
+  | (new (fontLoader: unknown) => {
+      renderPage(doc: unknown, outputIndex?: number, opts?: unknown): Promise<Buffer>;
+    })
+  | undefined;
+
+function loadDesignRenderService() {
+  if (designRenderServiceClass) return designRenderServiceClass;
+  const filename = path.join(__dirname, '../../libraries/nestjs-libraries/src/media/design-render/design-render.service.ts');
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      experimentalDecorators: true,
+      emitDecoratorMetadata: true,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const rendererModule = new Module(filename);
+  rendererModule.filename = filename;
+  rendererModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  const originalResolve = Module._resolveFilename;
+  const originalLoad = (Module as any)._load;
+  // DesignRenderService imports FileService and StorageService only for Nest DI;
+  // the static render path never constructs them (the mock calls the constructor
+  // with a font loader and no repositories). Loading FileService through
+  // Playwright's standard-decorator transform throws on the `@Optional()`
+  // constructor parameter added in #638, so hand these modules inert stubs while
+  // the service compiles. FileService's real optional-repository behaviour is
+  // untouched for the backend.
+  const inertStubs: Record<string, unknown> = {
+    '@postmill-ai/nestjs-libraries/database/prisma/file/file.service': {
+      FileService: class FileServiceStub {},
+    },
+    '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service': {
+      StorageService: class StorageServiceStub {},
+    },
+  };
+  Module._resolveFilename = function (request: string, ...args: any[]) {
+    const resolved = request.startsWith('@postmill-ai/nestjs-libraries/')
+      ? path.join(__dirname, '../../libraries/nestjs-libraries/src', request.slice('@postmill-ai/nestjs-libraries/'.length))
+      : request;
+    return originalResolve.call(this, resolved, ...args);
+  };
+  (Module as any)._load = function (request: string, ...args: any[]) {
+    if (request in inertStubs) return inertStubs[request];
+    return originalLoad.call(this, request, ...args);
+  };
+  try {
+    rendererModule._compile(output, filename);
+  } finally {
+    Module._resolveFilename = originalResolve;
+    (Module as any)._load = originalLoad;
+  }
+  designRenderServiceClass = rendererModule.exports.DesignRenderService;
+  return designRenderServiceClass;
+}
+
+async function renderStaticExportMock(body: {
+  doc: any;
+  outputIndex?: number;
+  scale?: number;
+}) {
+  const image = fs.readFileSync(path.join(__dirname, '../fixtures/asymmetric-8x2.png'));
+  const imageUrl = `data:image/png;base64,${image.toString('base64')}`;
+  const doc = JSON.parse(JSON.stringify(body.doc).replaceAll(ASYMMETRIC_URL, imageUrl));
+  const DesignRenderService = loadDesignRenderService();
+  const renderer = new DesignRenderService({
+    loadCuratedFonts: async () => undefined,
+    loadOrgFonts: async () => undefined,
+  } as any);
+  return renderer.renderPage(doc, body.outputIndex ?? 0, { pixelRatio: body.scale ?? 1 });
+}
+
 async function cropFromRightHandle(
   page: Page,
   outputWidth: number,
@@ -2758,7 +2876,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2767,7 +2885,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -2840,6 +2958,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'Style', exact: true }).click();
 
     await page.getByRole('button', { name: 'Mono', exact: true }).click();
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.filters).toEqual(['grayscale']);
@@ -2886,6 +3005,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
 
     await page.getByRole('button', { name: 'Image to Image', exact: true }).click();
     const prompt = page.getByRole('textbox', { name: 'Image to Image', exact: true });
@@ -2901,7 +3021,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.src).toBe(REPLACEMENT_IMAGE_URL);
 
     await page.getByRole('button', { name: 'Upscale', exact: true }).click();
-    await page.getByLabel('Upscale', { exact: true }).selectOption('4');
+    await page.getByRole('combobox', { name: 'Upscale', exact: true }).selectOption('4');
     await page.getByRole('button', { name: 'Generate', exact: true }).click();
     await expect.poll(() => mocks.directImagePosts.length).toBe(2);
     expect(mocks.directImagePosts[1]).toEqual({
@@ -2923,7 +3043,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const clipCenter = await canvasDocumentPoint(page, 400, 300, 150, 90);
     await page.mouse.click(clipCenter.x, clipCenter.y);
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
+    await page.getByRole('button', { name: 'Crop on canvas', exact: true }).click();
     await cropFromRightHandle(page, 400, 300, 250, 90, 150);
     await page.keyboard.press('Enter');
 
@@ -3661,8 +3781,10 @@ test.describe('Designer mobile workspace', () => {
     await expect(designCanvas).toBeVisible();
     const halfCanvasHeight = (await designCanvas.boundingBox())!.height;
     const halfSheetHeight = await canvasSheet.evaluate((element) => element.getBoundingClientRect().height);
-    expect(halfCanvasHeight).toBeGreaterThan(100);
-    expect(halfCanvasHeight + halfSheetHeight).toBeLessThanOrEqual(viewportHeight);
+    // Overlay contract: the canvas keeps the viewport height and the half
+    // sheet overlays it, leaving a visible canvas strip above the sheet.
+    expect(halfCanvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - halfSheetHeight).toBeGreaterThanOrEqual(100);
 
     await canvasSheet.getByRole('button', { name: 'Expand', exact: true }).click();
     await expect(canvasSheet).toHaveClass(/h-\[65dvh\]/);
@@ -3671,8 +3793,8 @@ test.describe('Designer mobile workspace', () => {
     const expandedHeight = await canvasSheet.evaluate((element) => element.getBoundingClientRect().height);
     await expect(designCanvas).toBeVisible();
     const expandedCanvasHeight = (await designCanvas.boundingBox())!.height;
-    expect(expandedCanvasHeight).toBeGreaterThan(100);
-    expect(expandedCanvasHeight + expandedHeight).toBeLessThanOrEqual(viewportHeight);
+    expect(expandedCanvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - expandedHeight).toBeGreaterThanOrEqual(100);
 
     const resizeHandle = canvasSheet.getByRole('button', { name: 'Resize Canvas panel', exact: true });
     await resizeHandle.focus();
@@ -3721,7 +3843,8 @@ test.describe('Designer mobile workspace', () => {
     await expect.poll(() => brandSheet.evaluate((element) => element.getBoundingClientRect().height))
       .toBeCloseTo(viewportHeight * 0.65, 0);
     const brandExpandedHeight = await brandSheet.evaluate((element) => element.getBoundingClientRect().height);
-    expect((await designCanvas.boundingBox())!.height + brandExpandedHeight).toBeLessThanOrEqual(viewportHeight);
+    expect((await designCanvas.boundingBox())!.height).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - brandExpandedHeight).toBeGreaterThanOrEqual(100);
     await brandSheet.getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
     await page.getByRole('button', { name: 'Zoom to fit', exact: true }).click();
@@ -3752,8 +3875,8 @@ test.describe('Designer mobile workspace', () => {
     const inspectorHeight = await inspector.evaluate((element) => element.getBoundingClientRect().height);
     const canvasHeight = (await page.getByRole('application', { name: 'Design canvas', exact: true }).boundingBox())!.height;
     expect(inspectorHeight).toBeCloseTo(viewportHeight * 0.65, 0);
-    expect(canvasHeight).toBeGreaterThan(100);
-    expect(inspectorHeight + canvasHeight).toBeLessThanOrEqual(viewportHeight);
+    expect(canvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    expect(viewportHeight - inspectorHeight).toBeGreaterThanOrEqual(100);
 
     const inspectorContent = inspector.locator(':scope > div').last();
     expect(await inspectorContent.evaluate((element) => element.scrollHeight)).toBeGreaterThan(
@@ -3767,10 +3890,11 @@ test.describe('Designer mobile workspace', () => {
     await expect(inspector).toHaveClass(/h-\[65dvh\]/);
     await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-    const layers = page.getByRole('dialog', { name: 'Layers', exact: true });
+    const layers = page.getByRole('region', { name: 'Layers', exact: true });
     await expect(layers).toBeVisible();
-    await expect(inspector).toHaveClass(/h-\[65dvh\]/);
-    await layers.getByRole('button', { name: 'Close', exact: true }).click();
+    // Sheets are exclusive on mobile: opening Layers dismisses the Inspector.
+    await expect(inspector).toHaveCount(0);
+    await layers.getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
     await page.getByRole('button', { name: 'Tools', exact: true }).click();
     await page.getByRole('region', { name: 'Tools', exact: true })
@@ -4060,8 +4184,10 @@ test.describe('Designer non-destructive cutout refinement', () => {
 
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 50)).toEqual([0, 0, 0, 255]);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 125)).toEqual([255, 0, 0, 255]);
+    // The cutout's red row ends at document y≈175; sample far enough below the
+    // antialiased boundary that a sub-pixel layout shift cannot pick up red.
     await expect.poll(async () => {
-      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 175);
+      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 190);
       return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 2 && rgba[3] === 255;
     }).toBe(true);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 250)).toEqual([0, 0, 0, 255]);
@@ -4347,8 +4473,8 @@ const pathfinderDoc = (count = 3): DesignerDocSnapshot => {
 
 async function selectPathfinderShapes(page: Page, count: number) {
   if (count < 2) throw new Error('Pathfinder tests require at least two shapes');
-  await page.getByRole('menuitem', { name: 'Select', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'All Layers', exact: false }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Select All Layers/ }).click();
 }
 
 async function runPathfinder(page: Page, operation: string) {
