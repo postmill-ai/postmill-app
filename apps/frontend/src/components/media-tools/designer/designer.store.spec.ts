@@ -4284,6 +4284,16 @@ describe('unique output names', () => {
   });
 });
 
+describe('pending tools', () => {
+  it('does not activate Perspective Crop directly or retain it as last used', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('crop');
+    store.getState().setActiveTool('crop-perspective');
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+});
+
 describe('scoped element deletion and restoration', () => {
   const makeElement = (id: string, type: 'text' | 'image' = 'text') => ({
     id, type, x: 20, y: 30, width: 200, height: 100, rotation: 0, opacity: 1,
