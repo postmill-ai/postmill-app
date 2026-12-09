@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   loginArgs: [] as any[],
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
+  getAuthorFeedMock: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -74,6 +75,13 @@ vi.mock('@atproto/api', () => ({
     async uploadBlob() {
       return { data: { blob: { $link: 'blob-ref' } } };
     }
+    app = {
+      bsky: {
+        feed: {
+          getAuthorFeed: h.getAuthorFeedMock,
+        },
+      },
+    };
     com = {
       atproto: {
         server: {
@@ -135,6 +143,7 @@ beforeEach(() => {
   h.agentOpts.length = 0;
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
+  h.getAuthorFeedMock.mockReset();
 
   installPorts();
 });
