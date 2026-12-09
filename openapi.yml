@@ -3163,6 +3163,32 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/pause:
+    get:
+      operationId: PostsController_getPauseStatus
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+    post:
+      operationId: PostsController_pausePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
+  /posts/resume:
+    post:
+      operationId: PostsController_resumePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
   /posts/drafts/undated:
     get:
       operationId: PostsController_getUndatedDrafts

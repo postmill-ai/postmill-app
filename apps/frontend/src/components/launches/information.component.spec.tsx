@@ -106,6 +106,28 @@ describe('InformationComponent character counters', () => {
     ).toBeTruthy();
   });
 
+  it('opens single-channel details with the disclosure button and closes with Escape', () => {
+    renderCounter({ current: facebook.id });
+
+    const trigger = screen.getByRole('button', { name: 'Details' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(trigger);
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('character-details').className).toContain('flex');
+    expect(
+      screen.getByText(
+        'Your post should have at least one character or one image.'
+      )
+    ).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('keeps global empty counters neutral and labels every selected platform', () => {
     renderCounter({ channels: [facebook, instagram] });
 

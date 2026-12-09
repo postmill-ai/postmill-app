@@ -137,8 +137,10 @@ describe('HealthSection', () => {
         row({ integrationId: 'disconnected', refreshNeeded: true, stale: true }),
       ],
     });
-    const { container } = render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    const { container } = render(<HealthSection onContentStatus={onContentStatus} />);
 
+    expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getAllByTestId('channel-identity')[0].textContent).toBe('Instagram / Postmill AI');
     expect(within(screen.getByTestId('health-row-fresh')).getByText('Up to date')).toBeTruthy();
     expect(within(screen.getByTestId('health-row-stale')).getByText('Not updated for 3 days')).toBeTruthy();
