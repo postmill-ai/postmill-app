@@ -91,6 +91,7 @@ const CalendarColumn: FC<{
     posts,
     undatedPosts,
     changeDate,
+    clearDateOverride,
     display,
     reloadCalendarView,
     sets,
@@ -278,6 +279,7 @@ const CalendarColumn: FC<{
             // non-JSON error body — keep the generic message
           }
           toaster.show(message, 'warning');
+          clearDateOverride(item.id);
           reloadCalendarView();
           return;
         }
@@ -299,13 +301,14 @@ const CalendarColumn: FC<{
           t('network_error_try_again', 'Network error, please try again'),
           'warning'
         );
+        clearDateOverride(item.id);
         reloadCalendarView();
       }
     },
     collect: (monitor) => ({
       canDrop: isBeforeNow || !canUpdatePosts ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, undatedPosts, isBeforeNow, canUpdatePosts, changeDate, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
+  }), [posts, undatedPosts, isBeforeNow, canUpdatePosts, changeDate, clearDateOverride, getDate, display, fetch, modal, toaster, t, reloadCalendarView, editPost]);
 
   const router = useRouter();
   const addModal = useCallback(async () => {
