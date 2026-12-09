@@ -5154,6 +5154,7 @@
   "designer_bulk_source": "Quelle: {{name}}",
   "designer_bulk_open_batch": "Batch öffnen",
   "designer_back_to_batch": "← Zurück zum Batch",
+  "designer_back_to_designs": "Zurück zu den Designs",
   "my_designs_panel_all_designs": "← Alle Designs",
   "my_designs_panel_batch_failed": "Batch konnte nicht geladen werden",
   "my_designs_panel_variation_count_one": "{{count}} Variante",

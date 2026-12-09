@@ -5154,6 +5154,7 @@
   "designer_bulk_source": "ソース: {{name}}",
   "designer_bulk_open_batch": "バッチを開く",
   "designer_back_to_batch": "← バッチに戻る",
+  "designer_back_to_designs": "デザインに戻る",
   "my_designs_panel_all_designs": "← すべてのデザイン",
   "my_designs_panel_batch_failed": "バッチを読み込めませんでした",
   "my_designs_panel_variation_count_one": "{{count}}件のバリエーション",

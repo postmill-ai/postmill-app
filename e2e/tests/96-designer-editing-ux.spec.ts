@@ -196,6 +196,8 @@ async function installMocks(
     bulkRequests: [] as any[],
     batchStarted: false,
     designCreates: 0,
+    createdDesigns: [] as any[],
+    designSaveFailures: 0,
   };
   const templateDoc = structuredClone(initialDoc);
   templateDoc.outputs[0].children[1].name = 'Product hero';
@@ -266,7 +268,8 @@ async function installMocks(
     if (catalog === 'gallery' && method === 'GET' && pathname === '/media/designs') {
       const query = (url.searchParams.get('query') || '').toLowerCase();
       const sort = url.searchParams.get('sort') || 'newest';
-      const filtered = galleryDesigns.filter((design) => !query || design.name.toLowerCase().includes(query));
+      const allDesigns = [...state.createdDesigns, ...galleryDesigns];
+      const filtered = allDesigns.filter((design) => !query || design.name.toLowerCase().includes(query));
       const ordered = [...filtered].sort((a, b) => {
         if (sort === 'name') return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
         if (sort === 'recent') {
@@ -320,8 +323,8 @@ async function installMocks(
     if (method === 'GET' && /^\/media\/designs\/gallery-design-/.test(pathname)) {
       const id = pathname.split('/').pop()!;
       state.recentDesignIds = [id, ...state.recentDesignIds.filter((entry) => entry !== id)];
-      const design = galleryDesigns.find((entry) => entry.id === id)!;
-      return json(route, { id, name: design.name, doc: initialDoc });
+      const design = [...state.createdDesigns, ...galleryDesigns].find((entry) => entry.id === id)!;
+      return json(route, { id, name: design.name, doc: design.doc || initialDoc });
     }
     if (method === 'GET' && /^\/media\/design-templates\/gallery-template-/.test(pathname)) {
       const id = pathname.split('/').pop()!;
@@ -332,10 +335,15 @@ async function installMocks(
     }
     if (catalog === 'gallery' && method === 'POST' && pathname === '/media/designs') {
       const body = request.postDataJSON() as { name: string; doc: unknown; sourceTemplateId?: string };
+      state.designCreates++;
+      state.createdDesigns.unshift({
+        id: 'gallery-design-created', name: body.name, doc: body.doc, mode: 'image',
+        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', previewUrl: PNG_DATA_URL,
+      });
       if (body.sourceTemplateId) {
         state.recentTemplateIds = [body.sourceTemplateId, ...state.recentTemplateIds.filter((id) => id !== body.sourceTemplateId)];
       }
-      return json(route, { id: 'gallery-created-design', name: body.name, doc: body.doc }, 201);
+      return json(route, { id: 'gallery-design-created', name: body.name, doc: body.doc }, 201);
     }
     if (method === 'GET' && pathname === '/media/designs/batches') {
       return json(route, {
@@ -408,6 +416,10 @@ async function installMocks(
       return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
     }
     if (method === 'PUT' && pathname === `/media/designs/${DESIGN_ID}`) {
+      if (state.designSaveFailures > 0) {
+        state.designSaveFailures--;
+        return json(route, { message: 'Injected save failure' }, 500);
+      }
       const body = request.postDataJSON() as { doc?: typeof state.doc };
       if (body.doc) {
         state.saveDocs.push(body.doc);
@@ -2957,6 +2969,113 @@ async function openTemplateGallery(page: Page) {
   await page.getByRole('menuitem', { name: 'Browse Templates…', exact: true }).click();
   return page.getByRole('dialog', { name: 'Browse templates', exact: true });
 }
+
+type DesignerStartSource = 'New Photo' | 'Template' | 'Recent Design';
+type DesignerReturnControl = 'top bar' | 'Designer nav';
+
+async function openDesignerStartSource(page: Page, source: DesignerStartSource) {
+  await page.goto('/media/designer');
+  const dialog = page.getByRole('dialog');
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+
+  if (source === 'New Photo') {
+    await dialog.getByRole('button', { name: /New Photo/ }).click();
+    await dialog.getByRole('button', { name: /1080 × 1080/ }).first().click();
+    await dialog.getByRole('button', { name: /^Create \(\d+\)$/ }).click();
+    await expect(dialog).toHaveCount(0);
+    return 'Untitled Design';
+  }
+
+  if (source === 'Template') {
+    await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Apply template Gallery template 01', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery template 01');
+    await expect(dialog).toHaveCount(0);
+    return 'Gallery template 01';
+  }
+
+  await dialog.getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery design 01');
+  await expect(dialog).toHaveCount(0);
+  return 'Gallery design 01';
+}
+
+async function returnToDesignerStart(page: Page, control: DesignerReturnControl, expectedRecentName: string) {
+  if (control === 'top bar') {
+    await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  } else {
+    await page.getByRole('link', { name: 'Designer', exact: true }).first().click();
+  }
+
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/media\/designer$/);
+  await expect(page.getByText('Discard unsaved changes? Your current design will be replaced.')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByText(expectedRecentName, { exact: true }).first()).toBeVisible();
+}
+
+for (const source of ['New Photo', 'Template', 'Recent Design'] as const) {
+  for (const control of ['top bar', 'Designer nav'] as const) {
+    test(`Designer start navigation returns from ${source} via ${control}`, async ({ page }) => {
+      const state = await installMocks(page);
+      let recentName = await openDesignerStartSource(page, source);
+      if (source === 'New Photo') {
+        recentName = `New Photo via ${control}`;
+        await page.getByRole('textbox', { name: 'Design name' }).fill(recentName);
+      }
+
+      await returnToDesignerStart(page, control, recentName);
+      expect(state.designCreates).toBe(source === 'Recent Design' ? 0 : 1);
+    });
+  }
+}
+
+test('Designer start navigation returns from Recent Design via mobile Designer nav', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMocks(page);
+  const recentName = await openDesignerStartSource(page, 'Recent Design');
+  await expect(page.getByRole('button', { name: 'Back to designs', exact: true })).toBeVisible();
+  await returnToDesignerStart(page, 'Designer nav', recentName);
+});
+
+test('Designer start navigation replaces the editor history entry', async ({ page }) => {
+  await installMocks(page);
+  await page.goto('/media');
+  await page.getByRole('link', { name: 'Designer', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
+  await expect(page).toHaveURL(/designId=gallery-design-1/);
+
+  await returnToDesignerStart(page, 'top bar', 'Gallery design 01');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/media$/);
+  await expect(page.getByText('Start a design', { exact: true })).toHaveCount(0);
+});
+
+test('Designer start navigation keeps failed unsaved work until discard is approved', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  const nameInput = page.getByRole('textbox', { name: 'Design name' });
+  await nameInput.fill('Unsaved return attempt');
+  state.designSaveFailures = 10;
+
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  let decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
+  await expect(decision).toBeVisible();
+  await decision.getByRole('button', { name: 'No', exact: true }).click();
+  await expect(decision).toHaveCount(0);
+  await expect(nameInput).toHaveValue('Unsaved return attempt');
+  await expect(page).toHaveURL(new RegExp(`designId=${DESIGN_ID}`));
+  await expect(page.getByText('Start a design', { exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
+  await expect(decision).toBeVisible();
+  await decision.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/media\/designer$/);
+  expect(state.saveDocs).toHaveLength(0);
+  await expect(page.getByRole('dialog').getByText('Gallery design 01', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('Unsaved return attempt', { exact: true })).toHaveCount(0);
+});
 
 const galleryColumnCount = (list: Locator) => list.evaluate((element) =>
   getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length

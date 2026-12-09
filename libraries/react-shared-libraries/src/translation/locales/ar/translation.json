@@ -5162,6 +5162,7 @@
   "designer_bulk_source": "المصدر: {{name}}",
   "designer_bulk_open_batch": "فتح المجموعة",
   "designer_back_to_batch": "← العودة إلى المجموعة",
+  "designer_back_to_designs": "العودة إلى التصاميم",
   "my_designs_panel_all_designs": "← كل التصميمات",
   "my_designs_panel_batch_failed": "فشل تحميل المجموعة",
   "my_designs_panel_variation_count_zero": "{{count}} تصميمات",

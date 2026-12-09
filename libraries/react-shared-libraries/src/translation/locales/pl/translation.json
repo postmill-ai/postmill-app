@@ -5199,6 +5199,7 @@
   "designer_bulk_source": "Źródło: {{name}}",
   "designer_bulk_open_batch": "Otwórz partię",
   "designer_back_to_batch": "← Wróć do partii",
+  "designer_back_to_designs": "Wróć do projektów",
   "my_designs_panel_all_designs": "← Wszystkie projekty",
   "my_designs_panel_batch_failed": "Nie udało się wczytać partii",
   "my_designs_panel_variation_count_one": "{{count}} wariant",

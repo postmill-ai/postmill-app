@@ -5154,6 +5154,7 @@
   "designer_bulk_source": "Kaynak: {{name}}",
   "designer_bulk_open_batch": "Partiyi aç",
   "designer_back_to_batch": "← Partiye dön",
+  "designer_back_to_designs": "Tasarımlara dön",
   "my_designs_panel_all_designs": "← Tüm tasarımlar",
   "my_designs_panel_batch_failed": "Parti yüklenemedi",
   "my_designs_panel_variation_count_one": "{{count}} varyasyon",

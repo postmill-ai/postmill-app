@@ -5154,6 +5154,7 @@
   "designer_bulk_source": "Nguồn: {{name}}",
   "designer_bulk_open_batch": "Mở lô",
   "designer_back_to_batch": "← Quay lại lô",
+  "designer_back_to_designs": "Quay lại thiết kế",
   "my_designs_panel_all_designs": "← Tất cả thiết kế",
   "my_designs_panel_batch_failed": "Không thể tải lô",
   "my_designs_panel_variation_count_one": "{{count}} biến thể",
