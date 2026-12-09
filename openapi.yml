@@ -3166,6 +3166,26 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/{id}/metadata:
+    put:
+      operationId: PostsController_updatePostMetadata
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePostMetadataDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
   /posts/{id}/date:
     put:
       operationId: PostsController_changeDate
@@ -12115,6 +12135,31 @@ components:
           pattern: ^#?([0-9A-F]{3}|[0-9A-F]{4}|[0-9A-F]{6}|[0-9A-F]{8})$
       required:
         - color
+    PostMetadataTagDto:
+      type: object
+      properties:
+        value:
+          type: string
+          description: Tag value/slug.
+        label:
+          type: string
+          description: Human-readable tag label.
+      required:
+        - value
+        - label
+    UpdatePostMetadataDto:
+      type: object
+      properties:
+        campaignId:
+          type: string
+          nullable: true
+          description: Campaign id to apply to the whole post group, or null to clear it.
+        tags:
+          maxItems: 3
+          description: Replacement tag list for every channel root in the post group.
+          type: array
+          items:
+            $ref: "#/components/schemas/PostMetadataTagDto"
     ChangePostDateDto:
       type: object
       properties:

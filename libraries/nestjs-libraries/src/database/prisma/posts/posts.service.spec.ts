@@ -662,6 +662,9 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostById: vi.fn(),
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn(),
+    getTags: vi.fn().mockResolvedValue([]),
+    hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
+    updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
@@ -1249,6 +1252,117 @@ describe('1.7 — reject scheduling in the past', () => {
     await expect(
       service.validateAndCreatePost('org-1', { type: 'schedule', date: past }, 'WEB' as any),
     ).rejects.toThrow('Cannot schedule a post in the past');
+  });
+});
+
+describe('published post edit restrictions and metadata', () => {
+  const updateBody = {
+    type: 'update',
+    date: '2024-01-15T12:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        group: 'group-1',
+        integration: { id: 'int-1' },
+        settings: {},
+        value: [{ id: 'post-1', content: 'Changed', image: [] }],
+      },
+    ],
+  } as any;
+
+  it('rejects a composer update for a group containing a published post before validation or mutation', async () => {
+    const { service, postRepository } = makePostsService();
+    vi.spyOn(service, 'mapTypeToPost').mockResolvedValue(updateBody);
+    const validateSpy = vi.spyOn(service, 'validatePosts');
+    const createSpy = vi.spyOn(service, 'createPost');
+    postRepository.hasPublishedPostForUpdate.mockResolvedValue(true);
+
+    await expect(service.validateAndCreatePost('org-1', updateBody, 'WEB')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(postRepository.hasPublishedPostForUpdate).toHaveBeenCalledWith(
+      'org-1',
+      ['post-1'],
+      ['group-1']
+    );
+    expect(validateSpy).not.toHaveBeenCalled();
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps composer updates available for non-published groups', async () => {
+    const { service, postRepository } = makePostsService();
+    vi.spyOn(service, 'mapTypeToPost').mockResolvedValue(updateBody);
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([]);
+    const createSpy = vi.spyOn(service, 'createPost').mockResolvedValue([]);
+
+    await service.validateAndCreatePost('org-1', updateBody, 'WEB');
+
+    expect(postRepository.hasPublishedPostForUpdate).toHaveBeenCalled();
+    expect(createSpy).toHaveBeenCalled();
+  });
+
+  it('updates only campaign and validated tag metadata for the group', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1' });
+    postRepository.getTags.mockResolvedValue([
+      { id: 'tag-1', name: 'Launch' },
+      { id: 'tag-2', name: 'Evergreen' },
+    ]);
+
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', {
+        campaignId: 'campaign-1',
+        tags: [
+          { value: 'Launch', label: 'Launch' },
+          { value: 'Evergreen', label: 'Evergreen' },
+        ],
+      })
+    ).resolves.toEqual({ success: true, group: 'group-1', channels: 1 });
+    expect(postRepository.updatePostMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'post-1',
+      'campaign-1',
+      ['tag-1', 'tag-2']
+    );
+  });
+
+  it('allows clearing campaign and tags without changing delivery fields', async () => {
+    const { service, postRepository } = makePostsService();
+
+    await service.updatePostMetadata('org-1', 'post-1', { campaignId: null, tags: [] });
+
+    expect(postRepository.updatePostMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'post-1',
+      null,
+      []
+    );
+  });
+
+  it('rejects a foreign campaign or unknown tag before writing metadata', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue(null);
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', { campaignId: 'foreign' })
+    ).rejects.toMatchObject({ status: 404 });
+    expect(postRepository.updatePostMetadata).not.toHaveBeenCalled();
+
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', {
+        tags: [{ value: 'Missing', label: 'Missing' }],
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(postRepository.updatePostMetadata).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the post group no longer exists', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.updatePostMetadata.mockResolvedValue(null);
+
+    await expect(
+      service.updatePostMetadata('org-1', 'missing', { campaignId: null })
+    ).rejects.toMatchObject({ status: 404, message: 'Post not found' });
   });
 });
 
