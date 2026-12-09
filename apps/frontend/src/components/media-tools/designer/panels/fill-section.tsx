@@ -16,13 +16,14 @@ type FillFields = {
 
 export const FillSection: FC<{
   element: FillFields;
-  set: (patch: Partial<FillFields>) => void;
+  set: (patch: Partial<FillFields>, commit?: boolean) => void;
+  onCommit?: () => void;
   label?: string;
   defaultColor?: string;
   brandColors?: string[];
   brandEnforcement?: boolean;
   colorTriggerRef?: React.RefObject<HTMLButtonElement | null>;
-}> = ({ element, set, label, defaultColor = '#2B5CD3', brandColors, brandEnforcement, colorTriggerRef }) => {
+}> = ({ element, set, onCommit, label, defaultColor = '#2B5CD3', brandColors, brandEnforcement, colorTriggerRef }) => {
   const t = useT();
   const isGradient = !!element.fillGradient?.stops?.length;
 
@@ -54,7 +55,8 @@ export const FillSection: FC<{
       {isGradient ? (
         <GradientEditor
           value={element.fillGradient as DesignerGradient}
-          onChange={(fillGradient) => set({ fillGradient })}
+          onChange={(fillGradient) => set({ fillGradient }, false)}
+          onCommit={onCommit}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />

@@ -160,6 +160,8 @@ export interface ProviderSurfaceDescriptor<Meta = any> {
   };
 
   capabilityMeta: Record<string, CapabilityMeta>;
+  /** Plain-language labels used only by the opt-in setup presentation. */
+  setupCapabilityMeta?: Record<string, CapabilityMeta>;
 
   form: {
     instanceName?: boolean;

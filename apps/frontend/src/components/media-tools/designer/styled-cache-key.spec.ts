@@ -52,7 +52,22 @@ describe('styledLeafCacheKey', () => {
     // StyledLeaf passes no src for non-image layers, so `image` stays null
     // and nothing forces a re-cache for them.
     expect(styledLeafCacheKey(shape, null)).toBe(styledLeafCacheKey(shape, null));
-    expect(styledLeafCacheKey(shape, null)).toBe('shape-1:pending:0,0,200,200,0,0,0:unmasked:mask-ready');
+    expect(styledLeafCacheKey(shape, null)).toBe('shape-1:pending:0,0,200,200,0,0,0:fill-[null,null,null]:unmasked:mask-ready');
+  });
+
+  it.each([
+    ['solid fill', { fill: '#112233' }],
+    ['gradient fill', { fillGradient: {
+      type: 'linear' as const, angle: 45,
+      stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+    } }],
+    ['fill-layer style', { fillStyle: {
+      type: 'gradient' as const,
+      gradient: { type: 'linear' as const, stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }] },
+    } }],
+  ])('turns over when the %s changes', (_name, patch) => {
+    const before = styledLeafCacheKey(styledImage, null);
+    expect(styledLeafCacheKey({ ...styledImage, ...patch }, null)).not.toBe(before);
   });
 
   it('turns over when the painted mask changes or is disabled', () => {
