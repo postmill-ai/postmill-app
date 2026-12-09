@@ -1946,6 +1946,7 @@ const DesignerContent: FC<
                 onAiRemoveBg={ctx.onAiRemoveBg}
                 onAiUpscale={ctx.onAiUpscale}
                 onAiInpaint={ctx.onAiInpaint}
+                panelOpen={!mobileLayout && !inspectorCollapsed}
               />
               <CollaborationCursors
                 connectedCount={connectedCount}

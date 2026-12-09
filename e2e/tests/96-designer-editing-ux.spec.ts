@@ -3624,6 +3624,31 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
   });
 });
 
+
+test('floating selection Delete remains clickable beside the docked workspace', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="drop-target"]').click();
+  const deleteAction = page.getByRole('button', { name: 'Delete', exact: true }).first();
+  await expect(deleteAction).toBeVisible();
+  const firstPanelTab = page.getByRole('tab').first();
+  await expect(firstPanelTab).toBeVisible();
+
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await page.evaluate(() => { document.dir = 'rtl'; });
+  await expect(deleteAction).toBeVisible();
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await deleteAction.click();
+
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveCount(0);
+  await expect(page.locator('[data-element-id="body-copy"]')).toBeVisible();
+});
+
 test('selection toolbar stays inside the available canvas beside the desktop panel', async ({ page }) => {
   await installMocks(page);
   await openDesigner(page);
