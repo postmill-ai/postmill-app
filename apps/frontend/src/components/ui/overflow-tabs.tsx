@@ -11,23 +11,25 @@ import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/ke
  * Every bar used to overflow on mobile by hiding its tail behind a scrollbar
  * that is itself hidden by CSS — on /analytics two tabs were clipped with no
  * affordance at all, and the /settings and /media strips pushed 1000-1500px of
- * items off-screen. Below `mobile:` (≤1025px) this shows three items inline and
- * folds the rest into a ⋮ menu; at desktop widths everything stays inline.
+ * items off-screen. By default, below `mobile:` (≤1025px) this shows three items
+ * inline and folds the rest into a ⋮ menu; at desktop widths everything stays
+ * inline. Container-aware bars use their own inline size instead, so a narrow
+ * docked panel folds even on a wide viewport.
  *
- * The split is pure CSS (`mobile:hidden` on the tail, `hidden mobile:flex` on
- * the kebab) rather than a `matchMedia` hook, so it is SSR-safe and can't flash
- * or mismatch on hydration. `display:none` also removes the desktop-only copies
- * from the a11y tree, so no tab is ever announced twice.
+ * The split is pure CSS rather than a `matchMedia` hook, so it is SSR-safe and
+ * can't flash or mismatch on hydration. `display:none` also removes the
+ * desktop-only copies from the a11y tree, so no tab is ever announced twice.
  *
- * TESTING NOTE: jsdom loads no Tailwind, so `mobile:hidden` does nothing there
- * and BOTH copies are queryable. Assert against `data-overflow-slot` (or the
- * pure `splitOverflowItems` below) rather than visibility — do not "fix" a spec
- * by mocking matchMedia, the component deliberately doesn't use it.
+ * TESTING NOTE: jsdom loads no Tailwind, so the responsive classes do nothing
+ * there and BOTH copies are queryable. Assert against `data-overflow-slot` (or
+ * the pure `splitOverflowItems` below) rather than visibility — do not "fix" a
+ * spec by mocking matchMedia, the component deliberately doesn't use it.
  */
 
 export interface OverflowTabItem {
   key: string;
   label: ReactNode;
+  ariaLabel?: string;
   /** Stable tab id, used by a tabpanel's aria-labelledby. */
   id?: string;
   /** Associated tabpanel id. */
@@ -58,16 +60,16 @@ export interface OverflowTabsProps {
   listAriaLabel?: string;
   /**
    * Replace the default item rendering (bars with a bespoke selected style).
-   * `className` already carries the mobile-hide class — a bespoke look must
-   * compose it (or use `hiddenOnMobile`), or its overflow items would stay
-   * visible on mobile and defeat the whole component.
+   * `className` already carries the responsive-hide class — a bespoke look must
+   * compose it (or use `hiddenOnOverflow`), or its overflow items would stay
+   * visible in the folded layout and defeat the whole component.
    */
   renderItem?: (
     item: OverflowTabItem,
     state: {
       active: boolean;
       className: string;
-      hiddenOnMobile: boolean;
+      hiddenOnOverflow: boolean;
       slotProps: { 'data-overflow-slot': string; className: string };
     }
   ) => ReactNode;
@@ -77,10 +79,24 @@ export interface OverflowTabsProps {
    * that could never be seen.
    */
   mobileOnly?: boolean;
+  /** Fold according to this bar's width instead of the viewport width. */
+  containerAware?: boolean;
+  /** Let pill items wrap onto additional rows instead of scrolling sideways. */
+  wrap?: boolean;
+  /**
+   * Render `section` as an inline label in the row, not just as a heading in the
+   * ⋮ menu.
+   *
+   * Off by default: the settings and media nav rails use `section` purely to
+   * group their overflow menus, and would sprout labels they were never
+   * designed around. The media picker opts in so its bar can say "Stock:" once
+   * instead of prefixing five tabs with it.
+   */
+  showSectionLabels?: boolean;
   className?: string;
 }
 
-/** How many items stay inline on mobile. */
+/** How many items stay inline in the folded layout. */
 export const VISIBLE_ON_MOBILE = 3;
 
 /**
@@ -113,8 +129,8 @@ const toMenuItems = (
 ): KebabMenuItem[] =>
   items.flatMap((item, i) => {
     const entry: KebabMenuItem = item.href
-      ? { label: item.label, href: item.href }
-      : { label: item.label, onClick: () => select(item) };
+      ? { label: item.label, ariaLabel: item.ariaLabel, href: item.href }
+      : { label: item.label, ariaLabel: item.ariaLabel, onClick: () => select(item) };
     const startsSection = !!item.section && item.section !== items[i - 1]?.section;
     return startsSection ? [{ header: item.section }, entry] : [entry];
   });
@@ -129,10 +145,17 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
   listAriaLabel,
   renderItem,
   mobileOnly,
+  containerAware = false,
+  wrap = false,
+  showSectionLabels,
   className,
 }) => {
   const { visible, overflow } = splitOverflowItems(items, activeKey);
   const visibleKeys = new Set(visible.map((i) => i.key));
+  const hiddenItemClass = containerAware ? '@max-[1025px]:hidden' : 'mobile:hidden';
+  const overflowMenuClass = containerAware
+    ? 'hidden @max-[1025px]:flex'
+    : 'hidden mobile:flex';
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const trackRef = useRef<HTMLDivElement>(null);
   const tabbableKey = items.some((item) => item.key === activeKey)
@@ -211,19 +234,19 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     );
   };
 
-  const renderOne = (item: OverflowTabItem, hideOnMobile: boolean) => {
+  const renderOne = (item: OverflowTabItem, hideOnOverflow: boolean) => {
     const active = item.key === activeKey;
-    const cls = clsx(itemClass(active), hideOnMobile && 'mobile:hidden');
+    const cls = clsx(itemClass(active), hideOnOverflow && hiddenItemClass);
     if (renderItem) {
       return (
         <Fragment key={item.key}>
           {renderItem(item, {
             active,
             className: cls,
-            hiddenOnMobile: hideOnMobile,
+            hiddenOnOverflow: hideOnOverflow,
             slotProps: {
-              'data-overflow-slot': hideOnMobile ? 'desktop-only' : 'inline',
-              className: hideOnMobile ? 'mobile:hidden' : '',
+              'data-overflow-slot': hideOnOverflow ? 'desktop-only' : 'inline',
+              className: hideOnOverflow ? hiddenItemClass : '',
             },
           })}
         </Fragment>
@@ -252,10 +275,17 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           ? { 'aria-pressed': active }
           : { 'aria-current': active ? ('page' as const) : undefined };
     // jsdom renders both copies (no CSS), so specs need this to tell them apart.
-    const slot = { 'data-overflow-slot': hideOnMobile ? 'desktop-only' : 'inline' };
+    const slot = { 'data-overflow-slot': hideOnOverflow ? 'desktop-only' : 'inline' };
 
     return item.href ? (
-      <Link key={item.key} href={item.href} className={cls} {...a11y} {...slot}>
+      <Link
+        key={item.key}
+        href={item.href}
+        aria-label={item.ariaLabel}
+        className={cls}
+        {...a11y}
+        {...slot}
+      >
         {inner}
       </Link>
     ) : (
@@ -266,6 +296,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           else tabRefs.current.delete(item.key);
         }}
         type="button"
+        aria-label={item.ariaLabel}
         onClick={() => select(item)}
         onKeyDown={semantics === 'tabs' ? (event) => onTabKeyDown(event, item) : undefined}
         tabIndex={semantics === 'tabs' ? (item.key === tabbableKey ? 0 : -1) : undefined}
@@ -282,6 +313,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     <div
       className={clsx(
         'flex items-stretch',
+        containerAware && '@container',
         variant === 'underline' && 'border-b border-newTableBorder',
         className
       )}
@@ -290,12 +322,17 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
         role="tablist" belongs to the scrolling track, never the wrapper — the
         kebab is a role="menu", which is not a valid child of a tablist. Keeping
         it outside also stops the popup being clipped by overflow-x.
-        The track stays scrollable as a safety valve: three long translated
-        labels can still exceed a 390px row.
+        The default track stays scrollable as a safety valve: three long
+        translated labels can still exceed a 390px row. Wrapping pills opt out.
       */}
       <div
         ref={trackRef}
-        className="flex-1 overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden"
+        className={clsx(
+          'flex-1',
+          wrap
+            ? 'min-w-0 overflow-visible'
+            : 'overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden'
+        )}
         data-slot="tabs-track"
         {...(semantics === 'tabs'
           ? { role: 'tablist' as const, 'aria-label': listAriaLabel }
@@ -304,19 +341,48 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
             : { role: 'navigation' as const, 'aria-label': listAriaLabel })}
       >
         {/*
-          Rendered in the ORIGINAL order with the overflow marked `mobile:hidden`,
+          Rendered in the ORIGINAL order with the overflow responsively hidden,
           not as "visible then overflow" — otherwise pulling the active item
-          forward would visibly reshuffle the tab order on desktop, where every
-          item is inline.
+          forward would visibly reshuffle the tab order in the expanded layout,
+          where every item is inline.
         */}
-        <div role="presentation" className="flex items-center gap-[2px] min-w-max">
-          {(mobileOnly ? visible : items).map((item) =>
-            renderOne(item, !visibleKeys.has(item.key))
+        <div
+          role="presentation"
+          className={clsx(
+            'flex items-center gap-[2px]',
+            wrap ? 'min-w-0 flex-wrap' : 'min-w-max'
           )}
+        >
+          {(mobileOnly ? visible : items).map((item, i, list) => {
+            // A run of items sharing a `section` gets one inline label at its
+            // head, so the bar says "Stock:" once instead of every tab
+            // repeating it. Mirrors what `toMenuItems` does for the ⋮ menu.
+            const startsSection =
+              !!showSectionLabels && !!item.section && item.section !== list[i - 1]?.section;
+            const tab = renderOne(item, !visibleKeys.has(item.key));
+            if (!startsSection) return tab;
+            return (
+              <Fragment key={`section-${item.section}-${item.key}`}>
+                <span
+                  aria-hidden="true"
+                  data-slot="tabs-section"
+                  className={clsx(
+                    'shrink-0 whitespace-nowrap text-[12px] font-[600] text-newTextColor/50 ps-[10px] pe-[4px]',
+                    // The label belongs to the items after it; when they are all
+                    // desktop-only it must hide with them.
+                    !visibleKeys.has(item.key) && hiddenItemClass
+                  )}
+                >
+                  {item.section}:
+                </span>
+                {tab}
+              </Fragment>
+            );
+          })}
         </div>
       </div>
       {overflow.length > 0 && (
-        <div className="hidden mobile:flex items-center shrink-0 ps-[8px]">
+        <div className={clsx(overflowMenuClass, 'items-center shrink-0 ps-[8px]')}>
           {/* No `active` tint and no radio semantics: the active item is always
               pulled into the visible three, so the menu never holds it. */}
           <KebabMenu ariaLabel={ariaLabel} align="right" items={toMenuItems(overflow, select)} />

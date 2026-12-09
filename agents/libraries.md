@@ -158,7 +158,8 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Reseed results include before/after consistency
   counts. `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
   system templates, plus an exact organization when supplied, and atomically writes a sanitized
-  mode-`0600` JSON report of rotated off-canvas text geometry, visible primary origins missing from
+  mode-`0600` JSON report of rotated off-canvas text geometry, visible content intersecting blocking
+  safe-zone obstructions (excluding full-bleed backgrounds), visible primary origins missing from
   linked page-1 outputs, and unsupported/unassessed rows. It never writes template documents, text
   content, asset URLs, or user Designs. The shared rules live in `designer-doc/format-consistency.ts`;
   browser preflight supplies measured text bounds while the CLI checks authored geometry. Only the

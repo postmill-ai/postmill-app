@@ -383,6 +383,50 @@ describe('MediaSelectorModal selection', () => {
     await waitFor(() => expect(onConfirm).toHaveBeenCalled());
     expect(onConfirm.mock.calls[0][0]).toHaveLength(1);
   });
+
+  it('records only after the asynchronous action succeeds', async () => {
+    let finish: (value: boolean) => void = () => {};
+    const onSelect = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    render(<MediaSelectorModal open onClose={noop} onSelect={onSelect} />);
+
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(onSelect).toHaveBeenCalled());
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    finish(true);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(
+      '/files/file-1/usage', expect.objectContaining({ method: 'POST' })
+    ));
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).action).toBe('insert');
+  });
+
+  it('does not record a rejected action and supports replacement semantics', async () => {
+    const rejected = vi.fn().mockResolvedValue(false);
+    const { unmount } = render(<MediaSelectorModal open onClose={noop} onSelect={rejected} />);
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(rejected).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockFetch).not.toHaveBeenCalled();
+    unmount();
+
+    mockFetch.mockReset();
+    render(<MediaSelectorModal open onClose={noop} onSelect={vi.fn()} usageAction="replace" />);
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).action).toBe('replace');
+  });
+
+  it('records only the successful IDs returned by a partial batch', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(['successful-file']);
+    render(<MediaSelectorModal open onClose={noop} multiple onConfirm={onConfirm} />);
+
+    fireEvent.click(screen.getByTestId('my-file'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 1 selected media' }));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(mockFetch.mock.calls[0][0]).toBe('/files/successful-file/usage');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('MediaSelectorModal uploads', () => {
@@ -657,7 +701,11 @@ describe('MediaSelectorModal requireFile', () => {
     fireEvent.click(screen.getByTestId('my-file'));
 
     await waitFor(() => expect(onSelect).toHaveBeenCalled());
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalledWith('/files/import', expect.anything());
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(
+      '/files/file-1/usage',
+      expect.objectContaining({ method: 'POST' })
+    ));
   });
 
   it('keeps the dialog open and warns when the import fails', async () => {

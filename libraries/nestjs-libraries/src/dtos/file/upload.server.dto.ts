@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class UploadServerBodyDto {
@@ -16,6 +16,27 @@ export class UploadServerBodyDto {
   @IsOptional()
   @IsIn(['design-preview', 'design-asset'])
   internal?: 'design-preview' | 'design-asset';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  designId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  outputId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  formatId?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === '' || value == null ? undefined : Number(value))
+  @IsInt()
+  @Min(0)
+  pageNumber?: number;
 
   @IsOptional()
   @IsString()
