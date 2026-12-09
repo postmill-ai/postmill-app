@@ -3043,7 +3043,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const clipCenter = await canvasDocumentPoint(page, 400, 300, 150, 90);
     await page.mouse.click(clipCenter.x, clipCenter.y);
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
+    await page.getByRole('button', { name: 'Crop on canvas', exact: true }).click();
     await cropFromRightHandle(page, 400, 300, 250, 90, 150);
     await page.keyboard.press('Enter');
 

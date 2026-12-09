@@ -56,6 +56,37 @@ const REVIEW_KEYS = [
 ];
 const OBSOLETE_REVIEW_KEYS = ['designer_action_deselect_deselect', 'designer_select_all_lower'];
 
+const stickerKeys = [
+  'brand_kit_section_stickers',
+  'brand_sticker',
+  'brand_sticker_caption',
+  'brand_stickers',
+  'brand_stickers_empty',
+  'brand_stickers_hint',
+  'designer_add_sticker_to_canvas',
+  'designer_add_to_design',
+  'designer_couldnt_load_stickers',
+  'designer_preparing_preview',
+  'designer_save_as_sticker',
+  'designer_sticker',
+  'designer_sticker_choose_brand',
+  'designer_sticker_dimensions_failed',
+  'designer_sticker_follow_cutout',
+  'designer_sticker_outline_color',
+  'designer_sticker_preview_unavailable',
+  'designer_sticker_read_only_brand',
+  'designer_sticker_save_failed',
+  'designer_sticker_saved',
+  'designer_sticker_shadow',
+  'designer_sticker_shape',
+  'designer_sticker_thickness',
+  'designer_stickers',
+  'designer_stickers_choose_brand',
+  'designer_stickers_empty',
+  'designer_turn_into_sticker',
+];
+const updatedStickerKeys = ['designer_brand_empty_state'];
+
 describe('Designer title and status translation catalogs', () => {
   const keys = [
     'designer_applying_filters',
@@ -327,6 +358,34 @@ describe('Background removal translation catalogs', () => {
         .toEqual(placeholders(english[key]));
       if (locale !== 'en') {
         expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
+
+describe('Sticker translation catalogs', () => {
+  it('mentions stickers in the brand empty state', () => {
+    expect(english.designer_brand_empty_state).toMatch(/sticker/i);
+  });
+
+  it('has every new sticker key in every locale with matching placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of stickerKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of updatedStickerKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
       }
     }
   });

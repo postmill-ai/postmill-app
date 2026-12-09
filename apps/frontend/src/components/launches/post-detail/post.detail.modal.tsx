@@ -24,6 +24,7 @@ import {
   getTimezoneAbbr,
   newDayjs,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { useCalendar } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
@@ -569,6 +570,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onChangeColor,
 }) => {
   const t = useT();
+  const { timezone, userTimezone } = useCalendar();
   const { mutate } = useSWRConfig();
   const modal = useModals();
   const toaster = useToaster();
@@ -1217,11 +1219,20 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           </div>
           {!isDraft && activePost?.publishDate && (
             <div className="text-[12px] opacity-80 leading-[16px]">
-              {newDayjs(activePost.publishDate)
-                .local()
-                .format(
-                  isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm',
+              <div>
+                {newDayjs(activePost.publishDate, timezone).format(
+                  isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
                 )}
+              </div>
+              {timezone !== userTimezone && (
+                <div>
+                  {t('your_time', '{{time}} your time', {
+                    time: newDayjs(activePost.publishDate, userTimezone).format(
+                      isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
+                    ),
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
