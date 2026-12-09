@@ -155,6 +155,19 @@ describe('usePromptModal', () => {
     );
   });
 
+  it('resolves null when dismissed with Escape while the input is focused', async () => {
+    renderHarness('https://example.com');
+    await openPrompt();
+
+    const input = screen.getByRole('textbox');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('null')
+    );
+  });
+
   it('gives the input its visible label as an accessible name', async () => {
     renderHarness('Custom size');
     await openPrompt();
@@ -250,4 +263,68 @@ describe('askClose callbacks', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Guarded modal' })).toBeNull());
     expect(askClose).toHaveBeenCalledTimes(2);
   });
+});
+
+let closeEscapeHandledModals: (() => void) | null = null;
+
+// A control inside the modal (autocomplete, dropdown) that handles Escape
+// itself typically calls preventDefault() without stopPropagation(). One
+// keypress must not close both the control and the whole modal.
+const EscapeHandledHarness: FC<{ mode: 'preventDefault' | 'stopPropagation' }> = ({ mode }) => {
+  const { openModal, closeAll } = useModals();
+  useEffect(() => {
+    closeEscapeHandledModals = closeAll;
+    return () => {
+      closeEscapeHandledModals = null;
+    };
+  }, [closeAll]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => openModal({
+        title: 'Autocomplete modal',
+        children: (
+          <input
+            aria-label="Search"
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return;
+              if (mode === 'preventDefault') {
+                e.preventDefault();
+              } else {
+                e.stopPropagation();
+              }
+            }}
+          />
+        ),
+      })}
+    >
+      open {mode}
+    </button>
+  );
+};
+
+describe('Escape handled by a control inside the modal', () => {
+  afterEach(() => {
+    act(() => closeEscapeHandledModals?.());
+  });
+
+  it.each(['preventDefault', 'stopPropagation'] as const)(
+    'keeps the modal open when the focused input handles Escape via %s',
+    async (mode) => {
+      render(
+        <ModalManager>
+          <EscapeHandledHarness mode={mode} />
+        </ModalManager>
+      );
+      fireEvent.click(screen.getByRole('button', { name: `open ${mode}` }));
+      const dialog = await screen.findByRole('dialog', { name: 'Autocomplete modal' });
+
+      const input = within(dialog).getByRole('textbox', { name: 'Search' });
+      input.focus();
+      fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
+
+      expect(screen.getByRole('dialog', { name: 'Autocomplete modal' })).toBeTruthy();
+    }
+  );
 });
