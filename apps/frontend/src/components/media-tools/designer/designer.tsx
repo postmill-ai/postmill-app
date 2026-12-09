@@ -69,6 +69,7 @@ import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
 import { BackgroundRemovalDialog } from './background-removal-dialog';
+import { saveStickerToBrand } from './sticker-export';
 import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
@@ -1250,10 +1251,12 @@ const DesignerContent: FC<
       return;
     }
 
-    for (const outline of data.elements) {
-      store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
-    }
-    store.getState().removeElements([el.id], { includeLocked: true, notify: false, scope: 'current' });
+    store.getState().replaceElements(
+      [el.id],
+      data.elements.map((outline) => ({ id: '', ...outline }) as DesignerElement),
+      'convert_to_outlines',
+      { scope: 'current' }
+    );
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
@@ -1546,18 +1549,29 @@ const DesignerContent: FC<
             title: translate('designer_review_background_removal', 'Review background removal'),
             size: 720,
             children: (close: () => void) => (
-              <BackgroundRemovalDialog
-                originalUrl={candidate.before.src!}
-                asset={candidate.asset}
-                onCancel={close}
-                onApply={async (fit) => {
-                  const state = store.getState();
-                  const output = state.doc.outputs[state.currentOutput];
-                  const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch });
-                  if (applied) close();
-                  else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-                }}
-              />
+              <BrandKitModalProvider store={store}>
+                <BackgroundRemovalDialog
+                  originalUrl={candidate.before.src!}
+                  asset={candidate.asset}
+                  onCancel={close}
+                  onApply={async (fit, sticker) => {
+                    const state = store.getState();
+                    const output = state.doc.outputs[state.currentOutput];
+                    const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker });
+                    if (applied) close();
+                    else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+                  }}
+                  onSaveSticker={async (settings, brand) => {
+                    await saveStickerToBrand({
+                      fetch,
+                      doc: store.getState().doc,
+                      asset: candidate.asset,
+                      settings,
+                      brand,
+                    });
+                  }}
+                />
+              </BrandKitModalProvider>
             ),
           });
         }, translate('background_removal_failed', 'Background removal failed')),

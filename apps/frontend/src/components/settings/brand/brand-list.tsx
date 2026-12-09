@@ -196,7 +196,7 @@ export const BrandList = () => {
               <EmptyState
                 title={t('no_brands_yet_title', 'No brands yet')}
                 description={t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
-                action={canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create Brand')}</Button> : undefined}
+                action={canCreate ? <Button onClick={openCreate}>{t('create_first_brand', 'Create your first brand')}</Button> : undefined}
               />
             </div>
           ) : null}
@@ -298,7 +298,7 @@ export const BrandList = () => {
                     </div>
                     <div className="grid grid-cols-2 gap-x-[12px] gap-y-[5px] border-t border-newTableBorder pt-[8px] text-[12px]">
                       {[
-                        [t('assets_lower', 'assets'), brand.assets?.length || 0],
+                        [t('assets_lower', 'assets'), brand.assets?.filter((asset) => asset.kind !== 'sticker').length || 0],
                         [t('fonts_lower', 'fonts'), getBrandFontCount(brand)],
                         [t('formats_lower', 'formats'), brand.preferredFormats?.length || 0],
                         [t('templates_lower', 'templates'), brand.templateCount || 0],

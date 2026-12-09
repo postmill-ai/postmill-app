@@ -15,7 +15,7 @@ import { PostsEmptyState } from './posts-empty-state';
 export const ListView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts } = useCalendar();
+  const { integrations, loading, posts, timezone } = useCalendar();
 
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
@@ -25,15 +25,14 @@ export const ListView = () => {
   const groupedPosts = useMemo(() => {
     const groups: { [key: string]: any[] } = {};
     posts.forEach((post) => {
-      // newDayjs renders in the user's timezone, so days group by the user's local date.
-      const dateKey = newDayjs(post.publishDate).format('YYYY-MM-DD');
+      const dateKey = newDayjs(post.publishDate, timezone).format('YYYY-MM-DD');
       if (!groups[dateKey]) {
         groups[dateKey] = [];
       }
       groups[dateKey].push(post);
     });
     return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-  }, [posts]);
+  }, [posts, timezone]);
 
   // Client-side pagination over the current window: one week (7 days) of dates
   // per page. Does not touch the window/filters — a month window just spans
@@ -66,7 +65,8 @@ export const ListView = () => {
             pageGroups.map(([dateKey, datePosts]) => (
               <Fragment key={dateKey}>
                 <div className="text-start px-[10px] text-[14px] min-h-[21px] text-textColor font-[600] mt-[10px] mb-[6px]">
-                  {newDayjs(dateKey).format('dddd')}, {formatDisplayDate(newDayjs(dateKey))}
+                  {newDayjs(dateKey, timezone).format('dddd')},{' '}
+                  {formatDisplayDate(newDayjs(dateKey, timezone))}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-[10px] mb-[20px] px-[10px] items-start">
                   {datePosts.map((post) => (
@@ -74,7 +74,7 @@ export const ListView = () => {
                       key={post.id}
                       display="day"
                       isBeforeNow={false}
-                      date={newDayjs(post.publishDate)}
+                      date={newDayjs(post.publishDate, timezone)}
                       state={post.state}
                       statistics={openStatistics(post.id)}
                       missingRelease={openMissingRelease(post.id)}

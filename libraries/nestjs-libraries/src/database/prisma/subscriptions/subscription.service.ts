@@ -322,6 +322,10 @@ export class SubscriptionService {
     return this._subscriptionRepository.findStaleStripeCancellations(before, sampleLimit);
   }
 
+  markStaleStripeChecked(organizationId: string, checkedAt: Date) {
+    return this._subscriptionRepository.markStaleStripeChecked(organizationId, checkedAt);
+  }
+
   async updateAddonQuantities(
     organizationId: string,
     quantities: Partial<Record<AddonExtraColumn, number>>
