@@ -209,6 +209,19 @@ facets, and totals are server-driven across the full result set; never sort or f
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
 
+## Designer identity, folders, and save status
+
+`designer-title.tsx` owns the editable name, folder/move control, and adjacent save status. New drafts use
+`defaultDesignName` (`<selected format or Custom size> · <local MMM D>`); loading a design or template never
+regenerates its name. The same store `designName` feeds autosave, Open design, static/`.pdesign` exports, and
+the video-render `designName` payload, which becomes the sanitized design/output artifact base name.
+
+Designs use the org's existing `FileFolder` tree through nullable `Design.folderId`; folder-only PUTs validate
+ownership through `FileService`, do not touch the document or clear share approval, and autosave omits `folderId`.
+Folder deletion counts live designs as contents; forced deletion unfiles them. `designFolder` and `lastSaved` are
+editor metadata, never document/history data. Loaded designs derive `lastSaved` from `updatedAt`, while successful
+writes use `markSaved()`. Blank-design retention relies on the `Design.isUserNamed` flag and `isBlankDoc`, so generated default titles are still swept while user-named or background-only designs are preserved.
+
 ## Designer: four renderers, one document
 
 `/media/designer` draws every document **four times**:
