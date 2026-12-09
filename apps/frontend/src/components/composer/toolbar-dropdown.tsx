@@ -71,6 +71,8 @@ export const ToolbarDropdown: FC<{
     setPos({ left, bottom: window.innerHeight - r.top + 8 });
   }, []);
 
+  const close = useCallback(() => setOpen(false), []);
+
   const toggle = useCallback(() => {
     setOpen((o) => {
       if (!o) place();
@@ -120,6 +122,15 @@ export const ToolbarDropdown: FC<{
         createPortal(
           <div
             ref={popoverRef}
+            role="menu"
+            aria-label={label}
+            tabIndex={-1}
+            onClick={close}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                close();
+              }
+            }}
             style={{
               position: 'fixed',
               left: pos.left,

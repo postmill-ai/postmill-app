@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ThreadsProvider } from './social.adapter';
 
@@ -67,5 +68,22 @@ describe('ThreadsProvider.checkLoaded', () => {
       /Threads media container container-3 did not finish processing after 60 attempts/
     );
     expect(fetchMock).toHaveBeenCalledTimes(60);
+  });
+});
+
+describe('ThreadsProvider plug metadata', () => {
+  it('uses corrected auto-plug copy and field labels', () => {
+    const plugs = Reflect.getMetadata(
+      'custom:plug',
+      ThreadsProvider.prototype
+    ) as any[];
+    const plug = plugs.find((p) => p.methodName === 'autoPlugPost');
+
+    expect(plug.description).toBe(
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion'
+    );
+    expect(
+      plug.fields.find((field: any) => field.name === 'likesAmount').description
+    ).toBe('The amount of likes to trigger the plug');
   });
 });

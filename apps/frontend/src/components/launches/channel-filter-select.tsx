@@ -34,7 +34,14 @@ export const ChannelFilterSelect: FC<{
   selectedIds: string[];
   onToggle: (integration: Integrations) => void;
   menuAbsolute?: boolean;
-}> = ({ integrations, selectedIds, onToggle, menuAbsolute = false }) => {
+  forceDropdown?: boolean;
+}> = ({
+  integrations,
+  selectedIds,
+  onToggle,
+  menuAbsolute = false,
+  forceDropdown = false,
+}) => {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -99,7 +106,8 @@ export const ChannelFilterSelect: FC<{
     [selectableIntegrations, selectedIds]
   );
 
-  const useDropdown = selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD;
+  const useDropdown =
+    forceDropdown || selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD;
 
   if (useDropdown) {
     return (
@@ -165,7 +173,7 @@ export const ChannelFilterSelect: FC<{
             className={clsx(
               'w-full max-h-[300px] bg-newBgColor border border-newBorder rounded-[12px] shadow-lg flex flex-col',
               menuAbsolute
-                ? 'absolute top-full left-0 mt-[8px] z-50'
+                ? 'absolute top-full inset-s-0 mt-[8px] z-50'
                 : 'mt-[8px]'
             )}
           >

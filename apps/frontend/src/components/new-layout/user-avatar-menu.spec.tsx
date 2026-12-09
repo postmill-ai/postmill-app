@@ -72,7 +72,9 @@ vi.mock('../layout/chrome.extension.component', () => ({
 }));
 
 vi.mock('./sentry.feedback.component', () => ({
-  AttachToFeedbackIcon: () => null,
+  AttachToFeedbackIcon: () => (
+    <button type="button">Help &amp; report a problem</button>
+  ),
 }));
 
 import { UserAvatarMenu } from './user-avatar-menu';
@@ -98,6 +100,9 @@ describe('UserAvatarMenu', () => {
     expect(screen.getByText('Profile')).toBeDefined();
     expect(screen.getByText('Settings')).toBeDefined();
     expect(screen.getByText('Logout')).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Help & report a problem' })
+    ).toBeDefined();
   });
 
   it('hides Settings when the user lacks settings:read', () => {

@@ -10,7 +10,7 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFireEvents } from '@postmill-ai/helpers/utils/use.fire.events';
-import { Calendar } from './calendar';
+import { Calendar, UndatedDraftsTray } from './calendar';
 import { DNDProvider } from '@postmill-ai/frontend/components/launches/helpers/dnd.provider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
@@ -219,6 +219,7 @@ export const LaunchesComponent = () => {
         <LaunchesAgentContext />
         <PostDeepLink />
         <div className="bg-newBgColorInner flex-1 flex-col flex p-[20px] mobile:p-[12px] gap-[12px]">
+          <UndatedDraftsTray />
           {error ? (
             <div className="flex-1 flex items-center justify-center">
               <div className="flex flex-col gap-[12px] text-center p-[16px]">
