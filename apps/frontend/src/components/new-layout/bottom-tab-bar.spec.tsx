@@ -199,24 +199,24 @@ describe('BottomTabBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(
-      screen.getByRole('menuitem', { name: 'New Post' }).getAttribute('href')
+      screen.getByRole('menuitem', { name: 'New post' }).getAttribute('href')
     ).toBe('/posts/post');
     expect(
-      screen.getByRole('menuitem', { name: 'New Design' }).getAttribute('href')
+      screen.getByRole('menuitem', { name: 'New design' }).getAttribute('href')
     ).toBe('/media/designer');
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Campaign' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New campaign' }));
     expect(screen.queryByRole('dialog', { name: 'Create' })).toBeNull();
     expect(mockOpenModal).toHaveBeenCalledTimes(1);
-    expect(mockOpenModal.mock.calls[0][0].title).toBe('New Campaign');
+    expect(mockOpenModal.mock.calls[0][0].title).toBe('New campaign');
 
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Bulk Import' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Bulk import posts' }));
     expect(mockOpenModal).toHaveBeenCalledTimes(2);
-    expect(mockOpenModal.mock.calls[1][0].title).toBe('Bulk Import');
+    expect(mockOpenModal.mock.calls[1][0].title).toBe('Bulk import posts');
 
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Channel' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Connect a channel' }));
     expect(mockOpenChannel).toHaveBeenCalledTimes(1);
   });
 
@@ -225,8 +225,8 @@ describe('BottomTabBar', () => {
     renderBar();
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
-    expect(screen.queryByRole('menuitem', { name: 'New Channel' })).toBeNull();
-    expect(screen.getByRole('menuitem', { name: 'New Post' })).toBeDefined();
+    expect(screen.queryByRole('menuitem', { name: 'Connect a channel' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'New post' })).toBeDefined();
   });
 
   it.each([
@@ -331,6 +331,15 @@ describe('BottomTabBar', () => {
 
     expect(homeLink.className).toContain('text-btnPrimary');
     expect(homeLink.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('labels the inbox as Inbox in the More sheet without changing its route', () => {
+    render(<BottomTabBar />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+    expect(screen.getByRole('link', { name: 'Inbox' }).getAttribute('href')).toBe('/replies');
+    expect(screen.queryByRole('link', { name: 'Replies' })).toBeNull();
   });
 
   it('gets out of the way while a modal or studio is open', () => {

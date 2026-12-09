@@ -23,15 +23,15 @@ Every step except **LLM** and the final **VPN** step has a **Skip** button (the 
 ## The Import step
 
 The wizard opens on **Import**. If you are starting fresh, choose **Skip**. To move an existing
-organization, the owner selects the export ZIP, enters the archive passphrase (at least 12
+organization, an owner or admin selects the export ZIP, enters the archive passphrase (at least 12
 characters), and chooses **Upload and verify archive**. Once the archive is verified, a summary
 shows the source organization (and any files that were already missing at export); choose
 **Import organization** to start the background import. Keep the page open — when the import
 finishes, setup is marked complete and you are taken to `/dashboard`, so the remaining steps are
 not needed. If verification is interrupted, **Retry verification** resumes without re-uploading.
 
-Only an organization owner can import, and only into an empty organization whose setup is not yet
-complete. See [Organization export](./organization-export.md) for what is and is not restored.
+Only an organization owner or admin can import, and only into an empty organization whose setup is
+not yet complete. See [Organization export](./organization-export.md) for what is and is not restored.
 
 ## The LLM step
 

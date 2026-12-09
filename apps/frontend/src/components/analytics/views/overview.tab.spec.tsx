@@ -151,6 +151,30 @@ describe('OverviewTab', () => {
     expect(screen.getByText('2.5K')).toBeTruthy();
   });
 
+  it('explains that Overview includes activity outside Postmill', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(
+      screen.getByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeTruthy();
+  });
+
+  it('omits the channel-activity note for campaign-scoped post metrics', () => {
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, scope: 'campaign-posts' }}
+      />
+    );
+    expect(
+      screen.queryByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeNull();
+  });
+
   it('renders chart containers', () => {
     const { container } = render(
       <OverviewTab {...baseProps} loading={false} data={sampleData} />

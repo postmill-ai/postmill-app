@@ -2,6 +2,8 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { PNG } from 'pngjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as ts from 'typescript';
+import Module from 'node:module';
 import { buildFramePage } from '../../libraries/nestjs-libraries/src/media/design-render/frame-page';
 import { escapeForScriptTag, FRAME_RENDERER_SCRIPT } from '../../libraries/nestjs-libraries/src/media/design-render/frame-renderer-script';
 import { interpolateClipWithMotionPath } from '../../libraries/nestjs-libraries/src/media/designer-doc/motion-path';
@@ -871,6 +873,13 @@ class DesignerMocks {
         };
         this.customFonts.push(entry);
         await json(route, { uploaded: entry });
+        return;
+      }
+
+      if (pathname === '/media/designs/render' && method === 'POST') {
+        const body = request.postDataJSON();
+        const png = await renderStaticExportMock(body);
+        await route.fulfill({ status: 200, contentType: 'image/png', body: png });
         return;
       }
 
@@ -2671,6 +2680,71 @@ async function renderedFrameRgba(
   }, { x: Math.round(x * renderScale), y: Math.round(y * renderScale) });
 }
 
+// Loaded by hand instead of a plain `import { DesignRenderService }` for two measured
+// reasons (a probe spec confirms both):
+// 1. The service decorates constructor parameters with legacy Nest decorators
+//    (`@Optional()` on _fileService/_storageService). Playwright's TypeScript transpile
+//    runs in standard-decorator mode, so importing this file normally throws
+//    "Decorators cannot be used to decorate parameters" before any module resolution.
+//    The transpileModule call below compiles with experimentalDecorators +
+//    emitDecoratorMetadata, which NestJS DI metadata requires.
+// 2. Its `@postmill-ai/nestjs-libraries/*` imports only exist through the monorepo
+//    tsconfig paths (the package has no exports map and the e2e job never builds the
+//    backend library), so Node's resolver cannot see them either. The _resolveFilename
+//    patch maps them to src/ for the duration of _compile.
+let designRenderServiceClass:
+  | (new (fontLoader: unknown) => {
+      renderPage(doc: unknown, outputIndex?: number, opts?: unknown): Promise<Buffer>;
+    })
+  | undefined;
+
+function loadDesignRenderService() {
+  if (designRenderServiceClass) return designRenderServiceClass;
+  const filename = path.join(__dirname, '../../libraries/nestjs-libraries/src/media/design-render/design-render.service.ts');
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      experimentalDecorators: true,
+      emitDecoratorMetadata: true,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const rendererModule = new Module(filename);
+  rendererModule.filename = filename;
+  rendererModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  const originalResolve = Module._resolveFilename;
+  Module._resolveFilename = function (request: string, ...args: any[]) {
+    const resolved = request.startsWith('@postmill-ai/nestjs-libraries/')
+      ? path.join(__dirname, '../../libraries/nestjs-libraries/src', request.slice('@postmill-ai/nestjs-libraries/'.length))
+      : request;
+    return originalResolve.call(this, resolved, ...args);
+  };
+  try {
+    rendererModule._compile(output, filename);
+  } finally {
+    Module._resolveFilename = originalResolve;
+  }
+  designRenderServiceClass = rendererModule.exports.DesignRenderService;
+  return designRenderServiceClass;
+}
+
+async function renderStaticExportMock(body: {
+  doc: any;
+  outputIndex?: number;
+  scale?: number;
+}) {
+  const image = fs.readFileSync(path.join(__dirname, '../fixtures/asymmetric-8x2.png'));
+  const imageUrl = `data:image/png;base64,${image.toString('base64')}`;
+  const doc = JSON.parse(JSON.stringify(body.doc).replaceAll(ASYMMETRIC_URL, imageUrl));
+  const DesignRenderService = loadDesignRenderService();
+  const renderer = new DesignRenderService({
+    loadCuratedFonts: async () => undefined,
+    loadOrgFonts: async () => undefined,
+  } as any);
+  return renderer.renderPage(doc, body.outputIndex ?? 0, { pixelRatio: body.scale ?? 1 });
+}
+
 async function cropFromRightHandle(
   page: Page,
   outputWidth: number,
@@ -2846,6 +2920,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'Style', exact: true }).click();
 
     await page.getByRole('button', { name: 'Mono', exact: true }).click();
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.filters).toEqual(['grayscale']);
@@ -2892,6 +2967,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
 
     await page.getByRole('button', { name: 'Image to Image', exact: true }).click();
     const prompt = page.getByRole('textbox', { name: 'Image to Image', exact: true });
@@ -2907,7 +2983,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.src).toBe(REPLACEMENT_IMAGE_URL);
 
     await page.getByRole('button', { name: 'Upscale', exact: true }).click();
-    await page.getByLabel('Upscale', { exact: true }).selectOption('4');
+    await page.getByRole('combobox', { name: 'Upscale', exact: true }).selectOption('4');
     await page.getByRole('button', { name: 'Generate', exact: true }).click();
     await expect.poll(() => mocks.directImagePosts.length).toBe(2);
     expect(mocks.directImagePosts[1]).toEqual({
@@ -4066,8 +4142,10 @@ test.describe('Designer non-destructive cutout refinement', () => {
 
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 50)).toEqual([0, 0, 0, 255]);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 125)).toEqual([255, 0, 0, 255]);
+    // The cutout's red row ends at document y≈175; sample far enough below the
+    // antialiased boundary that a sub-pixel layout shift cannot pick up red.
     await expect.poll(async () => {
-      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 175);
+      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 190);
       return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 2 && rgba[3] === 255;
     }).toBe(true);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 250)).toEqual([0, 0, 0, 255]);

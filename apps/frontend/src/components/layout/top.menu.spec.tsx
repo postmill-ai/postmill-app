@@ -54,6 +54,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 
 import { TopMenu, useMenuItem } from './top.menu';
+import { Title } from './title';
 
 describe('TopMenu', () => {
   describe('Posts rename (was Schedule/Launches)', () => {
@@ -138,18 +139,47 @@ describe('TopMenu', () => {
       };
     });
 
-    it('hides Replies when comments:read is denied', () => {
+    it('hides Inbox when comments:read is denied', () => {
       mockPermissions.hasPermission = (resource) => resource !== 'comments';
       render(<TopMenu />);
-      expect(screen.queryByTitle('Replies')).toBeNull();
+      expect(screen.queryByTitle('Inbox')).toBeNull();
     });
 
-    it('keeps Replies visible while permissions load', () => {
+    it('keeps Inbox visible while permissions load', () => {
       mockPermissions.isResolved = false;
       mockPermissions.isLoaded = false;
       mockPermissions.hasPermission = () => false;
       render(<TopMenu />);
-      expect(screen.getByTitle('Replies')).toBeDefined();
+      expect(screen.getByTitle('Inbox')).toBeDefined();
+    });
+  });
+
+  describe('Inbox navigation', () => {
+    beforeEach(() => {
+      mockIsGeneral = true;
+      mockBillingEnabled = false;
+    });
+
+    it('uses the inbox translation key and keeps the /replies route', () => {
+      const { result } = renderHook(() => useMenuItem());
+      const inbox = result.current.all.find((item) => item.path === '/replies');
+
+      expect(inbox?.name).toBe('Inbox');
+      expect(mockT).toHaveBeenCalledWith('inbox', 'Inbox');
+    });
+
+    it('renders Inbox instead of Replies in the desktop menu', () => {
+      render(<TopMenu />);
+
+      expect(screen.getByTitle('Inbox').getAttribute('href')).toBe('/replies');
+      expect(screen.queryByTitle('Replies')).toBeNull();
+    });
+
+    it('derives the top-bar title from the Inbox menu item', () => {
+      mockPathname = '/replies';
+      render(<Title />);
+
+      expect(screen.getByRole('heading', { name: 'Inbox' })).toBeDefined();
     });
   });
 
