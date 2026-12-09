@@ -371,6 +371,23 @@ describe('ManageModal', () => {
     (h.fetchImpl as any).mock.calls.filter((c: any[]) => c[0] === '/posts')
       .length;
 
+  it('opens collapsed footer options through the More menu', () => {
+    renderModal();
+    const options = [
+      ['Tags', 'Tags'],
+      ['Post color', 'Post color'],
+      ['Repeat: Never', 'Repeat: Never'],
+    ];
+
+    for (const [item, title] of options) {
+      fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
+      fireEvent.click(screen.getByRole('menuitem', { name: item, exact: true }));
+      expect(h.openModal).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title })
+      );
+    }
+  });
+
   const validationCases = [
     {
       kind: 'empty content',

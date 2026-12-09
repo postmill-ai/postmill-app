@@ -45,6 +45,8 @@ interface KebabMenuProps {
    * Replaces the kebab icon — e.g. a labelled "New Design" button. `size` and
    * the icon-button styling are skipped, so `triggerClassName` owns the look.
    */
+  /** Open above the trigger for controls pinned to the bottom of the viewport. */
+  openDirection?: 'up' | 'down';
   trigger?: ReactNode;
 }
 
@@ -69,6 +71,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
   className,
   size = 28,
   triggerClassName,
+  openDirection = 'down',
   triggerDataAttributes,
   trigger,
 }) => {
@@ -179,7 +182,10 @@ export const KebabMenu: FC<KebabMenuProps> = ({
           className={clsx(
             // Capped and scrollable: a grouped overflow menu can hold 40+ entries,
             // which would otherwise run straight off the bottom of a phone.
-            'absolute top-[calc(100%+4px)] z-50 py-[4px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg max-h-[70vh] overflow-y-auto',
+            'absolute z-50 py-[4px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg max-h-[70vh] overflow-y-auto',
+            openDirection === 'up'
+              ? 'bottom-[calc(100%+4px)]'
+              : 'top-[calc(100%+4px)]',
             align === 'right' ? 'right-0' : 'left-0'
           )}
         >

@@ -1,0 +1,57 @@
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommandPalette } from './command-palette';
+import type { DesignerAction } from './actions';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
+afterEach(() => vi.restoreAllMocks());
+
+const actions = (run = vi.fn()): DesignerAction[] => [
+  {
+    id: 'select-all-layers',
+    label: 'Select All Layers',
+    menu: 'edit',
+    shortcut: '⌥⌘A',
+    keywords: ['select all layers'],
+    run,
+  },
+  { id: 'save', label: 'Save', menu: 'file', shortcut: '⌘S', run: vi.fn() },
+];
+
+describe('CommandPalette', () => {
+  it('opens with Ctrl+K, finds moved commands, shows Ctrl labels, and executes them', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    const run = vi.fn();
+    render(<CommandPalette actions={actions(run)} />);
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = screen.getByPlaceholderText('Type a command...');
+    fireEvent.change(input, { target: { value: 'select all layers' } });
+
+    const command = screen.getByRole('button', { name: /Select All Layers/ });
+    expect(command.textContent).toContain('Alt + Ctrl + A');
+    expect(command.textContent).toContain('Edit');
+    expect(command.textContent).not.toContain('⌘');
+    fireEvent.click(command);
+
+    expect(run).toHaveBeenCalledOnce();
+    expect(screen.queryByPlaceholderText('Type a command...')).toBeNull();
+  });
+
+  it('shows Command shortcuts on macOS and retains Meta+K handling', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    render(<CommandPalette actions={actions()} />);
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    fireEvent.change(screen.getByPlaceholderText('Type a command...'), {
+      target: { value: 'save' },
+    });
+
+    expect(await screen.findByText('⌘S')).toBeDefined();
+    expect(screen.queryByText('Ctrl + S')).toBeNull();
+  });
+});

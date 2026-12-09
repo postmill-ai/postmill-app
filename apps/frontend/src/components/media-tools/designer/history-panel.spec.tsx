@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import React from 'react';
 import { HistoryPanel } from './panels/history-panel';
+import { Stepper } from './controls';
 import { createDesignerStore, type DesignerElement } from './designer.store';
 
 /**
@@ -32,12 +33,12 @@ const shape = (name: string): DesignerElement =>
 describe('history labels', () => {
   it('starts with the document being opened', () => {
     const store = createDesignerStore();
-    expect(store.getState().historyLabels).toEqual(['Open']);
+    expect(store.getState().historyLabels).toEqual(['open']);
   });
 
   it('stays exactly as long as the snapshot list', () => {
     const store = createDesignerStore();
-    store.getState().pushHistory('Add shape');
+    store.getState().pushHistory('add_shape');
     store.getState().pushHistory('Move');
     expect(store.getState().historyLabels).toHaveLength(store.getState().history.length);
   });
@@ -45,7 +46,7 @@ describe('history labels', () => {
   it('falls back to a generic label — no caller is forced to name its edit', () => {
     const store = createDesignerStore();
     store.getState().pushHistory();
-    expect(store.getState().historyLabels[1]).toBe('Edit');
+    expect(store.getState().historyLabels[1]).toBe('edit');
   });
 
   it('truncates the redo tail with the snapshots, not separately', () => {
@@ -55,7 +56,7 @@ describe('history labels', () => {
     store.getState().undo();
     store.getState().pushHistory('Three');
 
-    expect(store.getState().historyLabels).toEqual(['Open', 'One', 'Three']);
+    expect(store.getState().historyLabels).toEqual(['open', 'One', 'Three']);
     expect(store.getState().history).toHaveLength(3);
   });
 
@@ -63,7 +64,7 @@ describe('history labels', () => {
     const store = createDesignerStore();
     store.getState().pushHistory('One');
     store.getState().reset();
-    expect(store.getState().historyLabels).toEqual(['New']);
+    expect(store.getState().historyLabels).toEqual(['new']);
   });
 });
 
@@ -112,7 +113,7 @@ describe('jumpToHistory', () => {
 describe('HistoryPanel', () => {
   const withHistory = () => {
     const store = createDesignerStore();
-    store.getState().pushHistory('Add shape');
+    store.getState().pushHistory('add_shape');
     store.getState().pushHistory('Move');
     return store;
   };
@@ -147,5 +148,62 @@ describe('HistoryPanel', () => {
     store.getState().undo();
     render(<HistoryPanel store={store} />);
     expect(screen.getAllByRole('option')).toHaveLength(3);
+  });
+
+  it('labels Current without calling a never-persisted draft Saved', () => {
+    const store = createDesignerStore();
+    render(<HistoryPanel store={store} />);
+    const option = screen.getByRole('option');
+    expect(option.textContent).toContain('Current');
+    expect(option.textContent).not.toContain('Saved');
+  });
+
+  it('shows Current and Saved independently when they are on different entries', () => {
+    const store = withHistory();
+    store.setState({ designId: 'design-1' });
+    store.getState().markSaved();
+    store.getState().undo();
+    render(<HistoryPanel store={store} />);
+    const options = screen.getAllByRole('option');
+    expect(options[1].textContent).toContain('Current');
+    expect(options[1].textContent).not.toContain('Saved');
+    expect(options[2].textContent).toContain('Saved');
+    expect(options[2].textContent).not.toContain('Current');
+  });
+
+  it('shows both badges on the saved current entry and removes Saved after branching', () => {
+    const store = withHistory();
+    store.setState({ designId: 'design-1' });
+    store.getState().markSaved();
+    const { rerender } = render(<HistoryPanel store={store} />);
+    const current = screen.getAllByRole('option')[2];
+    expect(current.textContent).toContain('Current');
+    expect(current.textContent).toContain('Saved');
+
+    act(() => {
+      store.getState().undo();
+      store.getState().addElement(shape('branch'));
+    });
+    rerender(<HistoryPanel store={store} />);
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(screen.getByText('Current')).not.toBeNull();
+  });
+});
+
+
+describe('Stepper history commits', () => {
+  it('commits once when focus leaves through a sibling step button', () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn();
+    render(<Stepper label="X" value={40} onChange={onChange} onCommit={onCommit} />);
+    const input = screen.getByRole('spinbutton', { name: 'X' });
+    const increase = screen.getByRole('button', { name: 'Increase' });
+
+    fireEvent.change(input, { target: { value: '90' } });
+    fireEvent.focusOut(input, { relatedTarget: increase });
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.focusOut(increase, { relatedTarget: null });
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
   });
 });
