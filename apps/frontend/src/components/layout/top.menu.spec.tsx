@@ -130,6 +130,36 @@ describe('TopMenu', () => {
     });
   });
 
+  describe('Inbox permission gating', () => {
+    beforeEach(() => {
+      mockIsGeneral = true;
+      mockPermissions = {
+        isLoaded: true,
+        isResolved: true,
+        role: 'member',
+        isSuperAdmin: false,
+        isOwner: false,
+        isAdmin: false,
+        hasPermission: () => true,
+        refresh: vi.fn(),
+      };
+    });
+
+    it('hides Inbox when comments:read is denied', () => {
+      mockPermissions.hasPermission = (resource) => resource !== 'comments';
+      render(<TopMenu />);
+      expect(screen.queryByTitle('Inbox')).toBeNull();
+    });
+
+    it('keeps Inbox visible while permissions load', () => {
+      mockPermissions.isResolved = false;
+      mockPermissions.isLoaded = false;
+      mockPermissions.hasPermission = () => false;
+      render(<TopMenu />);
+      expect(screen.getByTitle('Inbox')).toBeDefined();
+    });
+  });
+
   describe('Inbox navigation', () => {
     beforeEach(() => {
       mockIsGeneral = true;
@@ -205,5 +235,22 @@ describe('TopMenu', () => {
       );
       expect(screen.queryByTitle('Abrechnung')).toBeNull();
     });
+  });
+});
+
+
+describe('Campaigns navigation icon', () => {
+  it('is distinct from the Files folder icon', () => {
+    const { result } = renderHook(() => useMenuItem());
+    const campaigns = result.current.firstMenu.find((item) => item.path === '/campaigns');
+    const files = result.current.firstMenu.find((item) => item.path === '/files');
+
+    const campaignsIcon = render(<>{campaigns?.icon}</>);
+    const filesIcon = render(<>{files?.icon}</>);
+
+    expect(campaignsIcon.container.innerHTML).not.toBe(filesIcon.container.innerHTML);
+    expect(campaignsIcon.container.querySelector('path')?.getAttribute('d')).toContain(
+      'm3 11 18-5v12'
+    );
   });
 });

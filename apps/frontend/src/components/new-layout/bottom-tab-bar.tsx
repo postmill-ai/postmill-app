@@ -1,60 +1,122 @@
 'use client';
 
-import { FC, useState } from 'react';
+import { FC, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import clsx from 'clsx';
+import useSWR from 'swr';
+import { useMediaQuery } from '@mantine/hooks';
+import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useMenuItem } from '@postmill-ai/frontend/components/layout/top.menu';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useHasOpenModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useFullscreen } from '@postmill-ai/frontend/components/media-tools/use-fullscreen';
 import { MenuItemRow } from './menu-item-row';
+import { CreateMenuItems } from './create-menu-items';
 
-// Primary destinations pinned to the bottom bar. Home is always first; the remaining
-// primary items are rendered alphabetically (Analytics, Campaigns, Media). Everything
-// else — including Schedule — goes into the "More" sheet.
-const PRIMARY_PATHS = ['/dashboard', '/analytics', '/campaigns', '/media'];
+const NAVIGATION_PATHS = [
+  '/dashboard',
+  '/posts',
+  '/replies',
+  '/analytics',
+  '/campaigns',
+  '/media',
+  '/agents',
+  '/files',
+  '/brands',
+];
+
+const tabClass =
+  'flex flex-1 min-w-0 flex-col items-center justify-center gap-[3px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-btnPrimary';
+const tabLabelClass = 'text-[10px] font-[600] leading-none';
 
 const MoreIcon = (
-  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <line x1="3" y1="6" x2="21" y2="6" />
     <line x1="3" y1="12" x2="21" y2="12" />
     <line x1="3" y1="18" x2="21" y2="18" />
   </svg>
 );
 
-// Mobile-only bottom tab bar: 4 primary tabs + a "More" tab that opens a sheet
-// with every remaining nav item. Reuses useMenuItem() so the items, icons and
-// permission/billing gating stay in one place.
+const CreateIcon = (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <line x1="12" y1="5" x2="12" y2="19" />
+    <line x1="5" y1="12" x2="19" y2="12" />
+  </svg>
+);
+
+const useInboxUnreadCount = (enabled: boolean) => {
+  const fetch = useFetch();
+  const load = useCallback(
+    async (url: string): Promise<{ unreadCount: number }> => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Failed to load inbox unread count');
+      return res.json();
+    },
+    [fetch]
+  );
+  return useSWR(enabled ? '/posts/inbox/unread-count' : null, load);
+};
+
+// Narrow-window bar: three visible destinations around a fixed Create action,
+// with every remaining destination in More. Menu visibility stays centralized.
 export const BottomTabBar: FC = () => {
   const { firstMenu, secondMenu } = useMenuItem();
   const { billingEnabled } = useVariables();
   const user = useUser();
+  const permissions = usePermissions();
   const t = useT();
   const pathname = usePathname();
   const hasOpenModals = useHasOpenModals();
-  const [moreOpen, setMoreOpen] = useState(false);
-
-  // Hide the bar while a studio is expanded — the media studios / Designer fill
-  // the browser window for an immersive edit surface, and a fixed bottom bar
-  // would cover their footer controls (e.g. the Designer's video timeline).
+  const [sheet, setSheet] = useState<'more' | 'create' | null>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
   const { isFullscreen } = useFullscreen();
+  // Must stay in lockstep with the `mobile:` Tailwind variant (tailwind.css) that
+  // shows this bar. On desktop the bar is only hidden with CSS, so without this
+  // gate every desktop page view would fetch a badge it never displays.
+  const isNarrow = useMediaQuery('(max-width: 1025px)');
 
-  // Close the sheet whenever the route changes (derived-state-during-render —
-  // https://react.dev/learn/you-might-not-need-an-effect).
+  const visible = (item: { hide?: boolean; requireBilling?: boolean }) =>
+    !item.hide && !(item.requireBilling && !billingEnabled);
+  const inboxVisible = [...firstMenu, ...secondMenu].some(
+    (item) => item.path === '/replies' && visible(item)
+  );
+  const { data: unread } = useInboxUnreadCount(
+    isNarrow &&
+      inboxVisible &&
+      permissions.isResolved &&
+      permissions.hasPermission('comments', 'read') &&
+      !hasOpenModals &&
+      !isFullscreen
+  );
+  const unreadCount = unread?.unreadCount ?? 0;
+
   const [lastPath, setLastPath] = useState(pathname);
   if (pathname !== lastPath) {
     setLastPath(pathname);
-    if (moreOpen) setMoreOpen(false);
+    if (sheet) setSheet(null);
   }
 
-  // Hide the bar while a modal is open so a full-screen modal's footer isn't covered.
-  if (hasOpenModals || isFullscreen) return null;
+  useEffect(() => {
+    if (!sheet) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSheet(null);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    sheetRef.current
+      ?.querySelector<HTMLElement>('a[href], button:not([disabled])')
+      ?.focus();
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      previousFocus?.focus();
+    };
+  }, [sheet]);
 
-  const visible = (f: { hide?: boolean; requireBilling?: boolean }) =>
-    !f.hide && !(f.requireBilling && !billingEnabled);
+  if (hasOpenModals || isFullscreen) return null;
 
   // Apply the same Billing -> Lifetime relabel/path swap as the desktop menu.
   // Key off the path, not the label: the label is translated per locale.
@@ -64,23 +126,65 @@ export const BottomTabBar: FC = () => {
     return {
       ...item,
       path: isLifetimeBilling ? '/billing/lifetime' : item.path,
-      name: isLifetimeBilling ? t('lifetime', 'Lifetime') : item.name,
+      name:
+        item.path === '/replies'
+          ? t('inbox', 'Inbox')
+          : isLifetimeBilling
+            ? t('lifetime', 'Lifetime')
+            : item.name,
     };
   };
 
   const all = [...firstMenu, ...secondMenu].filter(visible).map(resolve);
-  const primary = (PRIMARY_PATHS.map((p) => all.find((i) => i.path === p)).filter(
-    Boolean
-  ) as any[]).sort((a, b) => a.name.localeCompare(b.name));
-  const homePrimaryIndex = primary.findIndex((i) => i.path === '/dashboard');
-  if (homePrimaryIndex > 0) {
-    const [home] = primary.splice(homePrimaryIndex, 1);
-    primary.unshift(home);
-  }
-  const primaryPaths = new Set(primary.map((i) => i.path));
-  const rest = all.filter((i) => !primaryPaths.has(i.path));
-
+  const prioritized = NAVIGATION_PATHS.map((path) =>
+    all.find((item) => item.path === path)
+  ).filter(Boolean) as any[];
+  const primary = [
+    ...prioritized,
+    ...all.filter((item) => !NAVIGATION_PATHS.includes(item.path)),
+  ].slice(0, 3);
+  const primaryPaths = new Set(primary.map((item) => item.path));
+  const rest = all.filter((item) => !primaryPaths.has(item.path));
   const isActive = (path: string) => path !== '#' && pathname.indexOf(path) === 0;
+
+  const renderNavigationItem = (item: any) => {
+    const showBadge = item.path === '/replies' && unreadCount > 0;
+    return (
+      <Link
+        key={item.path}
+        href={item.path}
+        aria-label={
+          showBadge
+            ? t('inbox_unread_count', 'Inbox, {{count}} unread', {
+                count: unreadCount,
+              })
+            : item.name
+        }
+        aria-current={isActive(item.path) ? 'page' : undefined}
+        className={clsx(
+          tabClass,
+          isActive(item.path)
+            ? 'text-btnPrimaryAccent'
+            : 'text-textItemBlur hover:text-newTextColor'
+        )}
+      >
+        <span className="relative flex h-[22px] w-[22px] items-center justify-center">
+          {item.icon}
+          {showBadge && (
+            <span
+              aria-hidden="true"
+              className="absolute -end-[12px] -top-[7px] flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-btnPrimary px-[4px] text-[9px] font-[600] leading-none text-white"
+            >
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          )}
+        </span>
+        <span className={clsx(tabLabelClass, 'max-w-full truncate px-[2px]')}>
+          {item.name}
+        </span>
+      </Link>
+    );
+  };
 
   return (
     <>
@@ -88,72 +192,92 @@ export const BottomTabBar: FC = () => {
         className="hidden mobile:flex fixed bottom-0 inset-x-0 z-200 bg-newBgColorInner border-t border-newTableBorder pb-[env(safe-area-inset-bottom)]"
         aria-label={t('primary', 'Primary')}
       >
-        <div className="flex flex-1 items-stretch h-[60px]">
-          {primary.map((item) => (
-            <Link
-              key={item.path}
-              href={item.path}
-              className={clsx(
-                'flex flex-1 flex-col items-center justify-center gap-[3px] text-[10px] font-[600] min-w-0',
-                isActive(item.path)
-                  ? 'text-btnPrimaryAccent'
-                  : 'text-textItemBlur hover:text-newTextColor'
-              )}
-            >
-              <span className="w-[22px] h-[22px] flex items-center justify-center">
-                {item.icon}
-              </span>
-              <span className="leading-none truncate max-w-full px-[2px]">
-                {item.name}
-              </span>
-            </Link>
-          ))}
+        <div className="flex h-[60px] flex-1 items-stretch">
+          {primary.slice(0, 2).map(renderNavigationItem)}
           <button
             type="button"
-            onClick={() => setMoreOpen(true)}
-            aria-expanded={moreOpen}
-            aria-haspopup="true"
+            onClick={() => setSheet('create')}
+            aria-expanded={sheet === 'create'}
+            aria-haspopup="dialog"
+            aria-controls="bottom-create-sheet"
             className={clsx(
-              'flex flex-1 flex-col items-center justify-center gap-[3px] text-[10px] font-[600]',
-              moreOpen ? 'text-btnPrimaryAccent' : 'text-textItemBlur hover:text-newTextColor'
+              tabClass,
+              sheet === 'create'
+                ? 'text-btnPrimaryAccent'
+                : 'text-textItemBlur hover:text-newTextColor'
             )}
           >
-            <span className="w-[22px] h-[22px] flex items-center justify-center">
+            <span className="flex h-[40px] w-[40px] items-center justify-center rounded-full bg-linear-to-br from-btnPrimary to-ai text-white shadow-menu">
+              {CreateIcon}
+            </span>
+            <span className={tabLabelClass}>{t('create', 'Create')}</span>
+          </button>
+          {primary[2] && renderNavigationItem(primary[2])}
+          <button
+            type="button"
+            onClick={() => setSheet('more')}
+            aria-expanded={sheet === 'more'}
+            aria-haspopup="dialog"
+            aria-controls="bottom-more-sheet"
+            className={clsx(
+              tabClass,
+              sheet === 'more'
+                ? 'text-btnPrimaryAccent'
+                : 'text-textItemBlur hover:text-newTextColor'
+            )}
+          >
+            <span className="flex h-[22px] w-[22px] items-center justify-center">
               {MoreIcon}
             </span>
-            <span className="leading-none">{t('more', 'More')}</span>
+            <span className={tabLabelClass}>{t('more', 'More')}</span>
           </button>
         </div>
       </nav>
 
-      {moreOpen && (
+      {sheet && (
         <div className="mobile:block hidden fixed inset-0 z-210">
           <button
             type="button"
             aria-label={t('close_menu', 'Close menu')}
             className="absolute inset-0 bg-black/50"
-            onClick={() => setMoreOpen(false)}
+            onClick={() => setSheet(null)}
           />
-          <div className="absolute bottom-0 inset-x-0 max-h-[78vh] overflow-y-auto bg-newBgColorInner rounded-t-[16px] p-[12px] pb-[calc(env(safe-area-inset-bottom)+12px)] shadow-[0_-8px_24px_rgba(0,0,0,0.25)]">
+          <div
+            ref={sheetRef}
+            id={sheet === 'create' ? 'bottom-create-sheet' : 'bottom-more-sheet'}
+            role="dialog"
+            aria-modal="true"
+            aria-label={sheet === 'create' ? t('create', 'Create') : t('more', 'More')}
+            className="absolute bottom-0 inset-x-0 max-h-[78vh] overflow-y-auto bg-newBgColorInner rounded-t-[16px] p-[12px] pb-[calc(env(safe-area-inset-bottom)+12px)] shadow-[0_-8px_24px_rgba(0,0,0,0.25)]"
+          >
             <div className="mx-auto mb-[10px] h-[4px] w-[40px] rounded-full bg-newTableBorder" />
-            <div className="flex flex-col gap-[2px]">
-              {rest.map((item) => (
-                <MenuItemRow
-                  key={item.path + item.name}
-                  label={item.name}
-                  icon={item.icon}
-                  path={item.onClick ? undefined : item.path}
-                  onClick={
-                    item.onClick
-                      ? () => {
-                          setMoreOpen(false);
-                          item.onClick();
-                        }
-                      : undefined
-                  }
+            {sheet === 'create' ? (
+              <div role="menu" aria-label={t('create', 'Create')}>
+                <CreateMenuItems
+                  onSelect={() => setSheet(null)}
+                  showChannel={permissions.isAdmin}
                 />
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-[2px]">
+                {rest.map((item) => (
+                  <MenuItemRow
+                    key={item.path + item.name}
+                    label={item.name}
+                    icon={item.icon}
+                    path={item.onClick ? undefined : item.path}
+                    onClick={
+                      item.onClick
+                        ? () => {
+                            setSheet(null);
+                            item.onClick();
+                          }
+                        : undefined
+                    }
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
