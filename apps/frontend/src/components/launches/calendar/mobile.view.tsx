@@ -33,6 +33,7 @@ export const MobileView = () => {
   const {
     editPost,
     deletePost,
+    deletePostFromPlatforms,
     copyDebugJson,
     openStatistics,
     openMissingRelease,
@@ -221,6 +222,7 @@ export const MobileView = () => {
                     platformNames={platformNames}
                     integrations={integrations}
                     deletePost={deletePost(post)}
+                    deletePostFromPlatforms={deletePostFromPlatforms(post)}
                     retryPost={() => retryPost(post.id)}
                     reconnectChannel={() => reconnectChannel(post.integration)}
                     showTime={true}

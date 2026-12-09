@@ -118,9 +118,22 @@ export interface SocialAuthenticator {
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
 }
 
+export type SocialDeletePostDetails = {
+  id: string;
+  releaseId: string;
+  parentReleaseId?: string;
+  settings?: any;
+  releaseURL?: string | null;
+};
+
+export type SocialDeletePostResult = {
+  status: 'deleted' | 'already_deleted';
+};
+
 export interface SocialMediaIntegration {
   post(id: string, accessToken: string, postDetails: SocialPostDetails[], integration: any, clientInformation?: SocialClientInformation): Promise<SocialPostResponse[]>;
   comment?(id: string, postId: string, lastCommentId: string | undefined, accessToken: string, postDetails: SocialPostDetails[], integration: any, clientInformation?: SocialClientInformation): Promise<SocialPostResponse[]>;
+  deletePost?(id: string, accessToken: string, postDetails: SocialDeletePostDetails, integration: any, clientInformation?: SocialClientInformation): Promise<SocialDeletePostResult>;
 }
 
 export interface SocialCommentsIntegration {

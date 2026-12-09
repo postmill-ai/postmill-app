@@ -139,6 +139,53 @@ describe('XProvider analytics pagination', () => {
   });
 });
 
+
+describe('XProvider.deletePost', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('deletes the stored tweet id', async () => {
+    const deleteTweet = vi.fn().mockResolvedValue({ data: { deleted: true } });
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { deleteTweet } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.deletePost(
+      'account',
+      'access:secret',
+      { id: 'post-1', releaseId: 'tweet-1' },
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(deleteTweet).toHaveBeenCalledWith('tweet-1');
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps a missing tweet to already_deleted', async () => {
+    const deleteTweet = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { status: 404 }));
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { deleteTweet } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.deletePost(
+      'account',
+      'access:secret',
+      { id: 'post-1', releaseId: 'tweet-1' },
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
 describe('XProvider plug metadata', () => {
   it('uses corrected repost and auto-plug copy', () => {
     const plugs = Reflect.getMetadata(

@@ -3149,6 +3149,25 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/group/{group}/deletion-capabilities:
+    get:
+      operationId: PostsController_getDeletionCapabilities
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: Check platform deletion support for every release in a post group
+      tags:
+        - Posts
   /posts/group/{group}:
     get:
       operationId: PostsController_getPostsByGroup
@@ -3265,6 +3284,25 @@ paths:
       responses:
         "201":
           description: ""
+      tags:
+        - Posts
+  /posts/{group}/remote:
+    delete:
+      operationId: PostsController_deletePostFromPlatforms
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: Delete published releases from supported platforms and Postmill
       tags:
         - Posts
   /posts/{group}:

@@ -107,7 +107,7 @@ const CalendarColumn: FC<{
   const toaster = useToaster();
   const fetch = useFetch();
 
-  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
+  const { editPost, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
   const postList = useMemo(() => {
     return posts.filter((post) => {
       const pList = newDayjs(post.publishDate, timezone);
@@ -465,6 +465,7 @@ const CalendarColumn: FC<{
                     platformNames={platformNames}
                     integrations={integrations}
                     deletePost={deletePost(card.post)}
+                    deletePostFromPlatforms={deletePostFromPlatforms(card.post)}
                     retryPost={() => retryPost(card.post.id)}
                     reconnectChannel={() => reconnectChannel(card.post.integration)}
                   />

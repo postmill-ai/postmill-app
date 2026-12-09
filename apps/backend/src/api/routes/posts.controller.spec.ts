@@ -18,11 +18,20 @@ vi.mock('@postmill-ai/nestjs-libraries/short-linking/short.link.service', () => 
   },
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service', () => ({
+  PostDeletionService: class MockPostDeletionService {
+    getCapabilities = vi.fn();
+    deleteRemote = vi.fn();
+  },
+}));
+
 import { PostsController } from './posts.controller';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
+import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
 describe('PostsController', () => {
   let controller: PostsController;
@@ -33,6 +42,7 @@ describe('PostsController', () => {
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
   };
+  let postDeletionService: PostDeletionService;
   let postPauseService: any;
 
   beforeEach(() => {
@@ -44,6 +54,7 @@ describe('PostsController', () => {
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
     };
+    postDeletionService = new (PostDeletionService as any)();
     postPauseService = {
       getStatus: vi.fn().mockResolvedValue({ paused: false }),
       pause: vi.fn().mockResolvedValue({ paused: true }),
@@ -54,6 +65,7 @@ describe('PostsController', () => {
       postPauseService,
       {} as AgentGraphService,
       shortLinkService,
+      postDeletionService,
     );
   });
 
@@ -150,6 +162,40 @@ describe('PostsController', () => {
       const result = await controller.shouldShortlink(org, body);
 
       expect(result).toEqual({ ask: false });
+    });
+  });
+
+  describe('remote deletion', () => {
+    it('delegates the capability preview to PostDeletionService', async () => {
+      vi.mocked(postDeletionService.getCapabilities).mockResolvedValue({} as any);
+
+      await controller.getDeletionCapabilities({ id: 'org-1' } as any, 'group-1');
+
+      expect(postDeletionService.getCapabilities).toHaveBeenCalledWith('org-1', 'group-1');
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, PostsController.prototype.getDeletionCapabilities)).toEqual({
+        resource: 'posts',
+        action: 'delete',
+      });
+    });
+
+    it('delegates remote deletion with org and user ids', async () => {
+      vi.mocked(postDeletionService.deleteRemote).mockResolvedValue({} as any);
+
+      await controller.deletePostFromPlatforms(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        'group-1'
+      );
+
+      expect(postDeletionService.deleteRemote).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        'user-1'
+      );
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, PostsController.prototype.deletePostFromPlatforms)).toEqual({
+        resource: 'posts',
+        action: 'delete',
+      });
     });
   });
 

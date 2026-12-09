@@ -680,3 +680,29 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 });
+
+
+describe('CalendarItem deletion actions', () => {
+  it('keeps remote and Postmill-only actions distinct', () => {
+    const deletePost = vi.fn();
+    const deletePostFromPlatforms = vi.fn();
+    render(<CalendarItem {...baseProps({ deletePost, deletePostFromPlatforms })} />);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Delete from platforms too'));
+    expect(deletePostFromPlatforms).toHaveBeenCalledTimes(1);
+    expect(deletePost).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    fireEvent.click(screen.getByText('Remove from Postmill only'));
+    expect(deletePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides deletion actions when permission callbacks are unavailable', () => {
+    render(<CalendarItem {...baseProps({ deletePost: undefined, deletePostFromPlatforms: undefined })} />);
+
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    expect(screen.queryByText('Delete from platforms too')).toBeNull();
+    expect(screen.queryByText('Remove from Postmill only')).toBeNull();
+  });
+});

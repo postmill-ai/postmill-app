@@ -30,9 +30,7 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     _refreshIntegrationService: {},
     _webhookService: {},
     _subscriptionService: {},
-    _orgProviderConfigService: {},
-    _orgVpnConfigService: {},
-    _vpnDispatcherService: {},
+    _channelEgressService: { resolve: vi.fn().mockResolvedValue(undefined) },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
     ...over,
@@ -46,9 +44,7 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     deps._refreshIntegrationService,
     deps._webhookService,
     deps._subscriptionService,
-    deps._orgProviderConfigService,
-    deps._orgVpnConfigService,
-    deps._vpnDispatcherService,
+    deps._channelEgressService,
     deps._campaignsRepository,
     deps._postsRepository
   );

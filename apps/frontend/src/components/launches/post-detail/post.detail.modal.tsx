@@ -57,6 +57,7 @@ interface PostDetailModalProps {
   onEdit?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
+  onDeleteFromPlatforms?: () => void;
   onChangeColor?: () => void;
 }
 
@@ -567,6 +568,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onEdit,
   onDuplicate,
   onDelete,
+  onDeleteFromPlatforms,
   onChangeColor,
 }) => {
   const t = useT();
@@ -1165,7 +1167,16 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           },
         ]
       : []),
-    ...(onDelete ? [{ divider: true as const }] : []),
+    ...(onDelete || onDeleteFromPlatforms ? [{ divider: true as const }] : []),
+    ...(onDeleteFromPlatforms
+      ? [
+          {
+            label: t('delete_from_platforms_menu', 'Delete from platforms too'),
+            onClick: runAndClose(onDeleteFromPlatforms),
+            danger: true,
+          },
+        ]
+      : []),
     ...(onDelete
       ? [
           {

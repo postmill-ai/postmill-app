@@ -99,6 +99,7 @@ vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: mocks.editPost,
     deletePost: () => vi.fn(),
+    deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
     openStatistics: () => vi.fn(),
     openMissingRelease: () => vi.fn(),
