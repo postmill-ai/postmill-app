@@ -35,8 +35,9 @@ import {
   computeContainerBoxes,
   computeGroupBoxes,
   computeTextStackBoxes,
+  reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
-import { seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
+import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -55,7 +56,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -152,6 +153,23 @@ export interface AnimationPasteResult {
   skipped: AnimationSkipDetail[];
 }
 
+export interface ElementMutationResult {
+  affectedOutputs: number[];
+  skippedFrozenOutputs: number[];
+}
+
+export interface ElementMutationNotice extends ElementMutationResult {
+  id: number;
+  kind: 'add' | 'remove';
+}
+
+export interface ElementMutationOptions {
+  notify?: boolean;
+  scope?: 'current' | 'all';
+  /** Internal actions (replace-in-place, detach symbol) may delete locked layers. */
+  includeLocked?: boolean;
+}
+
 export interface DesignerState {
   doc: DesignerDoc;
   selectedIds: string[];
@@ -240,6 +258,7 @@ export interface DesignerState {
   /** In-memory, organization-bound animation snapshot; never persisted in the document. */
   animationClipboard: { orgId: string; snapshot: AnimationSnapshot } | null;
   linkedUpdateFlash: Record<number, number>;
+  elementMutationNotice: ElementMutationNotice | null;
   // View prefs / canvas requests (menu-driven)
   snapEnabled: boolean;
   /** Timeline clip/marker snapping — a view pref like `snapEnabled`, not document content. */
@@ -301,7 +320,7 @@ export interface DesignerActions {
   setDesignName: (name: string) => void;
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
-  addElement: (element: DesignerElement, beforeId?: string) => void;
+  addElement: (element: DesignerElement, beforeId?: string, options?: ElementMutationOptions) => ElementMutationResult;
   updateElement: (id: string, updates: Partial<DesignerElement>) => boolean;
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
@@ -326,8 +345,9 @@ export interface DesignerActions {
   commitActivePage: (children: DesignerElement[], selectedIds: string[], label: string) => boolean;
   /** Atomically replace a video output through the freeze guard and commit one history entry. */
   commitVideoOutput: (outputIndex: number, output: VideoOutput, label: string) => boolean;
-  removeElement: (id: string) => void;
-  removeElements: (ids: string[]) => void;
+  removeElement: (id: string, options?: ElementMutationOptions) => ElementMutationResult;
+  removeElements: (ids: string[], options?: ElementMutationOptions) => ElementMutationResult;
+  restoreMissingElements: (outputIndex: number) => number;
   applyMagicGrab: (id: string, background: DesignerElement, subject: DesignerElement) => boolean;
   applyMagicGrabClip: (
     target: { outputIndex: number; trackId: string; clipId: string },
@@ -365,7 +385,7 @@ export interface DesignerActions {
   setCurrentOutput: (index: number) => void;
   addOutput: (
     preset: { formatId: string; name: string; width: number; height: number },
-    opts?: { linkContent?: boolean }
+    opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
@@ -623,6 +643,14 @@ export const createDesignerStore = (
       rawSet(updater);
       return accepted;
     };
+    let mutationNoticeId = 0;
+    const mutationNotice = (
+      kind: ElementMutationNotice['kind'],
+      result: ElementMutationResult,
+      options?: ElementMutationOptions
+    ): Partial<DesignerStore> => options?.notify === false ? {} : {
+      elementMutationNotice: { id: ++mutationNoticeId, kind, ...result },
+    };
 
     const initialDoc = createEmptyDoc(width, height, attribution);
     const active = () => get().doc.outputs[get().currentOutput] as DesignerOutput | VideoOutput;
@@ -729,6 +757,7 @@ export const createDesignerStore = (
       keyframeClipboard: null,
       animationClipboard: null,
       linkedUpdateFlash: {},
+      elementMutationNotice: null,
       snapEnabled: true,
       timelineSnap: true,
       timelineHeight: 240,
@@ -792,8 +821,9 @@ export const createDesignerStore = (
       setDesignId: (id) => mutate({ designId: id }),
       setTemplateId: (id) => mutate({ templateId: id }),
 
-      addElement: (element, beforeId) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
+      addElement: (element, beforeId, options) => {
+        const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
+        if (isVideoMode() || isOutputFrozen(activeImage())) return result;
         get().clearElementPreview();
         const { doc, currentOutput, currentPage, editFormatOnly } = get();
         const originId = element.originId || genId();
@@ -816,38 +846,54 @@ export const createDesignerStore = (
         // Cross-format seeding is a PAGE-1 behavior: an element added on a
         // later page or with format-local editing exists on the active
         // output/page only. Seeded siblings follow content-link groups below.
-        if (currentPage > 0 || editFormatOnly) {
-          mutate({
+        if (currentPage > 0 || options?.scope === 'current' ||
+            (options?.scope !== 'all' && editFormatOnly)) {
+          result.affectedOutputs = [currentOutput];
+          const accepted = mutate({
             doc: {
               ...doc,
               outputs: withActiveChildren(insert(sourceChildren, baseEl)),
             },
             isDirty: true,
             selectedIds: [baseEl.id],
+            ...mutationNotice('add', result, options),
           });
-          get().pushHistory();
-          if (baseEl.type === 'image' && baseEl.src) {
-            attachFocalPoint(baseEl.id, baseEl.src, currentPage);
+          if (accepted) {
+            get().pushHistory();
+            if (baseEl.type === 'image' && baseEl.src) {
+              attachFocalPoint(baseEl.id, baseEl.src, currentPage);
+            }
           }
-          return;
+          return result;
         }
         const copyIds = new Map<number, string>();
         const outs = doc.outputs.map((out, i) => {
           if (i === currentOutput) {
+            result.affectedOutputs.push(i);
             return { ...out, children: insert((out as DesignerOutput).children, baseEl) };
           }
           const target = out as DesignerOutput;
-          if (!outputsLinkedForInsertion(sourceOutput, target) || isOutputFrozen(out)) return out;
+          if (!outputsLinkedForInsertion(sourceOutput, target)) return out;
+          if (isOutputFrozen(out)) {
+            result.skippedFrozenOutputs.push(i);
+            return out;
+          }
           const copy = seedCopy(baseEl, sourceOutput, target, originId);
           copyIds.set(i, copy.id);
+          result.affectedOutputs.push(i);
           return { ...out, children: insert(target.children, copy) };
         });
-        mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: [baseEl.id] });
-        get().pushHistory();
-
-        if (baseEl.type === 'image' && baseEl.src) {
-          attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
+        const accepted = mutate({
+          doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: [baseEl.id],
+          ...mutationNotice('add', result, options),
+        });
+        if (accepted) {
+          get().pushHistory();
+          if (baseEl.type === 'image' && baseEl.src) {
+            attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
+          }
         }
+        return result;
       },
 
       updateElement: (id, updates) => {
@@ -1046,28 +1092,119 @@ export const createDesignerStore = (
         if (mutate({ doc: nextDoc, isDirty: true, linkedUpdateFlash })) get().pushHistory(label);
       },
 
-      removeElement: (id) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
-        const { selectedIds } = get();
-        mutate({
-          doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => el.id !== id)) },
-          isDirty: true, selectedIds: selectedIds.filter((s) => s !== id),
+      removeElement: (id, options) => get().removeElements([id], options),
+      removeElements: (ids, options) => {
+        const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
+        if (isVideoMode() || isOutputFrozen(activeImage()) || !ids.length) return result;
+        const { doc, currentOutput, currentPage, selectedIds } = get();
+        const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
+        const sourceChildren = pageChildren(sourceOutput, currentPage);
+
+        // Static/locked layers are not deletable from the user surface. A group
+        // that contains a locked member is protected as a whole (deleting it
+        // would otherwise orphan the locked child). Internal replace-in-place
+        // and detach actions opt out with `includeLocked`.
+        const protectedIds = new Set<string>();
+        if (!options?.includeLocked) {
+          for (const el of sourceChildren.filter((child) => ids.includes(child.id))) {
+            if (el.type === 'group') {
+              const subtree = [el.id, ...descendantIds(sourceChildren, el.id)];
+              if (subtree.some((id) => {
+                const member = sourceChildren.find((candidate) => candidate.id === id);
+                return member && isEffectivelyLocked(sourceChildren, member);
+              })) {
+                subtree.forEach((id) => protectedIds.add(id));
+              }
+            } else if (isEffectivelyLocked(sourceChildren, el)) {
+              protectedIds.add(el.id);
+            }
+          }
+        }
+
+        const remove = new Set(ids.filter((id) => !protectedIds.has(id)));
+        // Deleting a group takes its whole subtree with it (one undoable edit).
+        for (const id of [...remove]) {
+          const el = sourceChildren.find((child) => child.id === id);
+          if (el?.type === 'group') {
+            descendantIds(sourceChildren, id).forEach((childId) => remove.add(childId));
+          }
+        }
+        if (!remove.size) return result;
+        const origins = new Set(
+          sourceChildren.flatMap((element) => remove.has(element.id) && element.originId
+            ? [element.originId]
+            : [])
+        );
+        const removedIds: string[] = [];
+        let nextOutputs: (DesignerOutput | VideoOutput)[];
+
+        if (currentPage > 0 || options?.scope !== 'all') {
+          nextOutputs = [...doc.outputs];
+          const children = sourceChildren.filter((element) => {
+            const keep = !remove.has(element.id);
+            if (!keep) removedIds.push(element.id);
+            return keep;
+          });
+          if (removedIds.length) result.affectedOutputs.push(currentOutput);
+          nextOutputs[currentOutput] = withPageChildren(sourceOutput, currentPage, children);
+        } else {
+          nextOutputs = doc.outputs.map((output, outputIndex) => {
+            if (!('children' in output)) return output;
+            if (outputIndex !== currentOutput &&
+                !outputsLinkedForInsertion(sourceOutput, output)) return output;
+            const matches = (element: DesignerElement) => outputIndex === currentOutput
+              ? remove.has(element.id)
+              : !!element.originId && origins.has(element.originId);
+            if (isOutputFrozen(output)) {
+              if (output.children.some(matches)) result.skippedFrozenOutputs.push(outputIndex);
+              return output;
+            }
+            const children = output.children.filter((element) => {
+              const keep = !matches(element);
+              if (!keep) removedIds.push(element.id);
+              return keep;
+            });
+            if (children.length !== output.children.length) {
+              result.affectedOutputs.push(outputIndex);
+              return { ...output, children };
+            }
+            return output;
+          });
+        }
+
+        if (!removedIds.length) return result;
+        const accepted = mutate({
+          doc: { ...doc, outputs: nextOutputs },
+          isDirty: true, selectedIds: selectedIds.filter((id) => !remove.has(id)),
+          ...mutationNotice('remove', result, options),
         });
-        get().pushHistory();
-        disposeElementBuffers(id);
+        if (accepted) {
+          get().pushHistory();
+          removedIds.forEach(disposeElementBuffers);
+        }
+        return result;
       },
 
-      removeElements: (ids) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
-        if (!ids.length) return;
-        const remove = new Set(ids);
-        const { selectedIds } = get();
+      restoreMissingElements: (outputIndex) => {
+        if (isVideoMode() || outputIndex <= 0) return 0;
+        const { doc } = get();
+        const primary = doc.outputs[0];
+        const target = doc.outputs[outputIndex];
+        if (!primary || !target || !('children' in primary) || !('children' in target) ||
+            isOutputFrozen(target) || !outputsLinkedForInsertion(primary, target)) return 0;
+        const restored = restoreMissingPrimaryElements(primary, target);
+        if (!restored.restored) return 0;
         mutate({
-          doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => !remove.has(el.id))) },
-          isDirty: true, selectedIds: selectedIds.filter((s) => !remove.has(s)),
+          doc: {
+            ...doc,
+            outputs: doc.outputs.map((output, index) =>
+              index === outputIndex ? restored.output : output
+            ),
+          },
+          isDirty: true,
         });
-        get().pushHistory();
-        ids.forEach(disposeElementBuffers);
+        get().pushHistory('Add missing elements');
+        return restored.restored;
       },
 
       applyMagicGrab: (id, background, subject) => {
@@ -1679,8 +1816,9 @@ export const createDesignerStore = (
         const linkContent = opts?.linkContent ?? true;
         const name = uniqueOutputName(doc.outputs, preset.name);
         const namedPreset = { ...preset, name };
+        const sourceIndex = opts?.sourceIndex ?? currentOutput;
         if (isVideoMode()) {
-          const source = doc.outputs[currentOutput] as VideoOutput;
+          const source = doc.outputs[sourceIndex] as VideoOutput;
           if (!source || !('tracks' in source)) return false;
           if (
             linkContent && isOutputFrozen(source) &&
@@ -1694,7 +1832,7 @@ export const createDesignerStore = (
             }));
           }
           const outs = doc.outputs.map((o, i) =>
-            i === currentOutput
+            i === sourceIndex
               ? { ...(o as VideoOutput), tracks: linkContent ? sourceTracks : source.tracks }
               : o
           );
@@ -1712,7 +1850,7 @@ export const createDesignerStore = (
           get().pushHistory('Add format');
           return true;
         }
-        const source = doc.outputs[currentOutput] as DesignerOutput;
+        const source = doc.outputs[sourceIndex] as DesignerOutput;
         if (!source || !('children' in source)) return false;
         if (linkContent && isOutputFrozen(source) && source.children.some((el) => !el.originId)) {
           return false;
@@ -1740,7 +1878,7 @@ export const createDesignerStore = (
         const legacyLinkedIndexes = new Set<number>();
         let contentLinkGroup = linkContent ? source.contentLinkGroup : undefined;
         if (linkContent && !contentLinkGroup) {
-          if (!isOutputFrozen(source)) legacyLinkedIndexes.add(currentOutput);
+          if (!isOutputFrozen(source)) legacyLinkedIndexes.add(sourceIndex);
           for (let index = 0; index < doc.outputs.length; index++) {
             const output = doc.outputs[index] as DesignerOutput;
             if (outputsLinkedForInsertion(source, output)) {
@@ -1753,13 +1891,14 @@ export const createDesignerStore = (
         const newOutput: DesignerOutput = {
           id: genId(), formatId: namedPreset.formatId, name: namedPreset.name,
           width: namedPreset.width, height: namedPreset.height,
-          background: source.background, bg: source.bg, contentLinkGroup, children,
+          background: source.background, bg: reflowBackground(source.bg, namedPreset), contentLinkGroup,
+          typeBudget: source.typeBudget, children,
           ...(pages?.length ? { pages } : {}),
         };
         const outs = doc.outputs.map((o, i) => ({
           ...o,
           ...(legacyLinkedIndexes.has(i) ? { contentLinkGroup } : {}),
-          ...(i === currentOutput ? { children: sourceChildren } : {}),
+          ...(i === sourceIndex ? { children: sourceChildren } : {}),
         })) as DesignerOutput[];
         outs.push(newOutput);
         const accepted = mutate({ doc: { ...doc, outputs: outs }, currentOutput: outs.length - 1, selectedIds: [], isDirty: true });
@@ -2031,7 +2170,7 @@ export const createDesignerStore = (
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
-        if (!t) return;
+        if (!t || t.pending) return;
         mutate({
           activeTool: toolId,
           lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },
@@ -2185,6 +2324,7 @@ export const createDesignerStore = (
           motionPathPointIndex: null,
           selectedClips: [],
           linkedUpdateFlash: {},
+          elementMutationNotice: null,
           assistantSuggestions: {},
         });
       },
@@ -2215,6 +2355,7 @@ export const createDesignerStore = (
           motionPathPointIndex: null,
           selectedClips: [],
           linkedUpdateFlash: {},
+          elementMutationNotice: null,
           brandAdminOverride: false,
           assistantSuggestions: {},
         });

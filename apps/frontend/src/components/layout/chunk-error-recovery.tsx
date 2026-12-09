@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { FC, useEffect } from 'react';
 
@@ -11,12 +12,21 @@ import { FC, useEffect } from 'react';
 const RELOAD_FLAG = 'chunk-reload-attempted';
 
 const isChunkError = (value: unknown): boolean => {
+  // A rejected dynamic import arrives as a PromiseRejectionEvent with the
+  // Error in `.reason`; a runtime failure arrives as an ErrorEvent with the
+  // Error in `.error` (or only a message). Playwright/browser shims may pass
+  // the Error itself.
+  const nested =
+    (value as { reason?: unknown })?.reason ??
+    (value as { error?: unknown })?.error;
   const err =
     value instanceof Error
       ? value
-      : (value as { reason?: unknown })?.reason instanceof Error
-        ? ((value as { reason: Error }).reason as Error)
-        : null;
+      : nested instanceof Error
+        ? nested
+        : typeof (value as { message?: unknown })?.message === 'string'
+          ? new Error((value as { message: string }).message)
+          : null;
   if (!err) return false;
   return (
     err.name === 'ChunkLoadError' ||
@@ -28,8 +38,12 @@ export const ChunkErrorRecovery: FC = () => {
   useEffect(() => {
     const handler = (event: Event): void => {
       if (!isChunkError(event)) return;
-      if (sessionStorage.getItem(RELOAD_FLAG)) return;
-      sessionStorage.setItem(RELOAD_FLAG, '1');
+      if (storageGet('session', RELOAD_FLAG)) return;
+      storageSet('session', RELOAD_FLAG, '1');
+      // If the guard could not be persisted (storage blocked or quota full) a
+      // reload would repeat on every load of the same failing chunk. Leave the
+      // page to its error boundary instead of looping.
+      if (!storageGet('session', RELOAD_FLAG)) return;
       window.location.reload();
     };
     window.addEventListener('error', handler);
