@@ -28,14 +28,18 @@ describe('RecommendationsTab', () => {
 
   it('renders the error state', () => {
     mockUseRecommendations.mockReturnValue({ data: undefined, isLoading: false, error: new Error('x') });
-    render(<RecommendationsTab />);
+    const onContentStatus = vi.fn();
+    render(<RecommendationsTab onContentStatus={onContentStatus} />);
     expect(screen.getByText(/Failed to load recommendations/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('error');
   });
 
   it('renders the empty state', () => {
     mockUseRecommendations.mockReturnValue({ data: { recommendations: [] }, isLoading: false, error: undefined });
-    render(<RecommendationsTab />);
+    const onContentStatus = vi.fn();
+    render(<RecommendationsTab onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No recommendations yet/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
   it('renders items with priority labels and navigates on action click', () => {
@@ -49,8 +53,10 @@ describe('RecommendationsTab', () => {
       isLoading: false,
       error: undefined,
     });
-    render(<RecommendationsTab />);
+    const onContentStatus = vi.fn();
+    render(<RecommendationsTab onContentStatus={onContentStatus} />);
     expect(screen.getByText('Post earlier')).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getByText('best time')).toBeTruthy();
     expect(screen.getByText('High')).toBeTruthy();
     expect(screen.getByText('Info')).toBeTruthy(); // priority 9 → fallback label

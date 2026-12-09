@@ -83,6 +83,13 @@ export interface NormalizedSubscriptionState {
   pendingTier?: PaymentsTier | null;
   /** Store-side entitlement expiry, when the vendor exposes it. */
   expiresAt?: Date | null;
+  /** End of the current free trial, when the vendor exposes it. */
+  trialEndsAt?: Date | null;
+  /** End of the current paid billing period, when the vendor exposes it. */
+  currentPeriodEnd?: Date | null;
+  /** Vendor-reported next charge; the orchestrator falls back to the plan price. */
+  upcomingAmountCents?: number;
+  upcomingCurrency?: string;
 }
 
 interface NormalizedEventBase {
@@ -146,7 +153,17 @@ export type NormalizedPaymentEvent =
       type: 'payment.failed';
       providerSubscriptionRef?: string;
     })
-  | (NormalizedEventBase & { type: 'addons.changed' });
+  | (NormalizedEventBase & { type: 'addons.changed' })
+  | (NormalizedEventBase & {
+      type: 'subscription.renewal_upcoming';
+      kind: 'trial_end' | 'renewal';
+      amountCents: number;
+      currency: string;
+      chargeDate: Date;
+      tier: PaymentsTier;
+      period: PaymentsPeriod;
+      providerSubscriptionRef?: string;
+    });
 
 export interface WebhookReceipt {
   /** Vendor event id — recorded for idempotency (Stripe `evt_…`, PayPal `WH-…`, Apple notificationUUID, Pub/Sub messageId). */
