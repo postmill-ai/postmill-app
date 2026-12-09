@@ -4991,7 +4991,7 @@
   "designer_style_underline": "Underline",
   "designer_style_strikethrough": "Strikethrough",
   "designer_label_decoration": "Decoration",
-  "tool_opt_ratio_free": "Free",
+  "tool_opt_ratio_free": "자유",
   "tool_pending_hint": "{{tool}}는 아직 사용할 수 없습니다",
   "designer_video_split_clip": "Split clip at playhead",
   "designer_video_freeze_frame": "Freeze frame at playhead",
