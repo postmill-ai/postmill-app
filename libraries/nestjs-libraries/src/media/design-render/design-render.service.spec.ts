@@ -101,6 +101,28 @@ describe('DesignRenderService', () => {
     expect(safeFetch).not.toHaveBeenCalled();
   });
 
+  it('accepts and renders an uploaded image larger than 25 MiB', async () => {
+    const png = await sharp({
+      create: { width: 2, height: 2, channels: 4, background: '#ff0000' },
+    }).png().toBuffer();
+    const uploaded = Buffer.alloc(30 * 1024 * 1024);
+    png.copy(uploaded);
+    const fileService = {
+      getFileById: vi.fn(async () => ({ id: 'bg-large', folderId: 'folder-1', path: '/uploads/bg-large.png' })),
+    };
+    const storageService = {
+      resolveAdapterForFolder: vi.fn(async () => ({ readFile: async () => uploaded })),
+    };
+    const service = makeService(fileService, storageService);
+    const doc = makeDoc();
+    doc.outputs[0].bg = { type: 'image', fileId: 'bg-large' };
+
+    await expect(service.assertVisualAssets(doc, 0, { orgId: 'org-1' })).resolves.toBeUndefined();
+    const rendered = await service.renderPage(doc, 0, { orgId: 'org-1' });
+    const { data } = await sharp(rendered).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect([...data.slice(0, 3)]).toEqual([255, 0, 0]);
+  });
+
   it('retries a remote background after a transient load failure', async () => {
     const png = await sharp({
       create: { width: 1, height: 1, channels: 4, background: '#00ff00' },
