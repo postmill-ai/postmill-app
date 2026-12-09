@@ -19,8 +19,11 @@ export const SafeContent: FC<{
   content: string;
   className?: string;
   as?: 'div' | 'span';
-} & HTMLAttributes<HTMLElement>> = ({ content, className, as: Tag = 'div', ...rest }) => {
-  const sanitized = DOMPurify.sanitize(content, {
+  // Applied before sanitization so any markup the transform adds is validated
+  // together with the source content.
+  transform?: (content: string) => string;
+} & HTMLAttributes<HTMLElement>> = ({ content, className, as: Tag = 'div', transform, ...rest }) => {
+  const sanitized = DOMPurify.sanitize(transform ? transform(content) : content, {
     ALLOWED_TAGS,
     ALLOWED_ATTR,
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/|#)/i,
