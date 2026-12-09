@@ -115,6 +115,8 @@ describe('BrandAssets', () => {
     renderAssets();
     expect(screen.getByText('Brand fonts')).toBeTruthy();
     expect(screen.getByText('Preferred formats')).toBeTruthy();
+    expect(screen.getByText('Your brand colors')).toBeTruthy();
+    expect(screen.getByText(/uses colors or fonts outside your brand/)).toBeTruthy();
     expect(screen.getByText('Legacy Sans')).toBeTruthy();
     expect(screen.getByText('Uploaded Sans')).toBeTruthy();
     // Every section the nav offers must have a scroll target, so a new
@@ -126,7 +128,7 @@ describe('BrandAssets', () => {
       expect(document.getElementById(section), `#${section} target`).not.toBeNull();
     }
 
-    const colorRole = screen.getByRole('combobox', { name: 'Colour role for #111111' });
+    const colorRole = screen.getByRole('combobox', { name: 'Color role for #111111' });
     fireEvent.change(colorRole, { target: { value: 'primary' } });
     expect(screen.getByRole('status', { name: 'Brand Kit save status' }).textContent).toBe('Unsaved changes');
     fireEvent.click(screen.getByRole('button', { name: 'Fonts' }));
