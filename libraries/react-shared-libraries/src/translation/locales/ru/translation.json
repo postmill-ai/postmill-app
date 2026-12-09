@@ -191,6 +191,7 @@
   "post_deleted_successfully": "Пост успешно удалён",
   "delete_post": "Удалить пост",
   "save_as_draft": "Сохранить как черновик",
+  "choose_draft_date": "Выберите дату перед сохранением этого черновика",
   "post_now": "Опубликовать сейчас",
   "please_add": "Пожалуйста, добавьте",
   "to_your_telegram_group_channel_and_click_here": "в вашу группу/канал Telegram и нажмите здесь:",

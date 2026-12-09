@@ -191,6 +191,7 @@
   "post_deleted_successfully": "帖子删除成功",
   "delete_post": "删除帖子",
   "save_as_draft": "保存为草稿",
+  "choose_draft_date": "请选择日期后再保存此草稿",
   "post_now": "立即发布",
   "please_add": "请添加",
   "to_your_telegram_group_channel_and_click_here": "到您的Telegram群组/频道并点击这里：",

@@ -191,6 +191,7 @@
   "post_deleted_successfully": "Publication supprimée avec succès",
   "delete_post": "Supprimer le post",
   "save_as_draft": "Enregistrer comme brouillon",
+  "choose_draft_date": "Choisissez une date avant d’enregistrer ce brouillon",
   "post_now": "Publier maintenant",
   "please_add": "Veuillez ajouter",
   "to_your_telegram_group_channel_and_click_here": "à votre groupe / canal Telegram et cliquez ici :",

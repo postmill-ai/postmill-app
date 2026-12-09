@@ -191,6 +191,7 @@
   "post_deleted_successfully": "Gönderi başarıyla silindi",
   "delete_post": "Gönderiyi sil",
   "save_as_draft": "Taslak olarak kaydet",
+  "choose_draft_date": "Bu taslağı kaydetmeden önce bir tarih seçin",
   "post_now": "Şimdi paylaş",
   "please_add": "Lütfen ekleyin",
   "to_your_telegram_group_channel_and_click_here": "Telegram grup/kanalınıza ekleyin ve buraya tıklayın:",
