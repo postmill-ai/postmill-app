@@ -1,5 +1,5 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
 import { addBrandLogo } from './brand-actions';
@@ -8,7 +8,10 @@ import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-
 
 const fetchMock = vi.fn();
 const swrMock = vi.fn();
-const swrData = vi.hoisted(() => ({ results: [] as Array<{ id: string; path: string; name: string }> }));
+const swrData = vi.hoisted(() => ({
+  results: [] as Array<{ id: string; path: string; name: string }>,
+  stickerResults: [] as Array<{ id: string; path: string; name: string }>,
+}));
 const activeBrand = vi.hoisted(() => ({
   id: 'brand-1',
   name: 'Acme',
@@ -57,7 +60,8 @@ vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ defaul
 vi.mock('swr', () => ({
   default: (key: string, load: () => Promise<unknown>) => {
     swrMock(key, load);
-    return { data: { pages: 1, results: swrData.results }, mutate: vi.fn() };
+    const results = String(key).startsWith('brand-sticker-files-') ? swrData.stickerResults : swrData.results;
+    return { data: { pages: 1, results }, mutate: vi.fn() };
   },
 }));
 vi.mock('../brand-kit-context', () => ({ useBrandKit: () => brandKit }));
@@ -113,6 +117,7 @@ describe('BrandPanel visual role persistence', () => {
   });
 });
 
+
 describe('BrandPanel referenced files', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -132,5 +137,53 @@ describe('BrandPanel referenced files', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Old logo' }));
     expect(addBrandLogo).toHaveBeenCalledWith(store, expect.objectContaining({ id: 'f1', path: '/old-logo.png' }));
+  });
+});
+
+describe('BrandPanel stickers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    swrData.results = [];
+    swrData.stickerResults = [{ id: 'sticker-file', path: '/sunny.png', name: 'Sunny Bakery' }];
+    activeBrand.assets = [
+      { fileId: 'reference-file', url: '/reference.png', caption: 'Reference' },
+      { fileId: 'sticker-file', url: '/sunny.png', caption: 'Sunny Bakery', kind: 'sticker' },
+    ];
+    fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ results: swrData.stickerResults }) });
+  });
+
+  afterEach(() => {
+    activeBrand.assets = [];
+    brandKit.activeBrand = activeBrand;
+  });
+
+  it('lists only stickers and loads their Files by id for one-click insertion', async () => {
+    const store = createDesignerStore();
+    render(<BrandPanel store={store} />);
+
+    expect(screen.getByRole('button', { name: 'Sunny Bakery' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Reference' })).toBeNull();
+    const call = swrMock.mock.calls.find(([key]) => String(key).startsWith('brand-sticker-files-'));
+    expect(call![0]).toContain('sticker-file');
+    expect(call![0]).not.toContain('reference-file');
+    await call![1]();
+    expect(fetchMock).toHaveBeenCalledWith('/files/by-ids?ids=sticker-file');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sunny Bakery' }));
+    expect(addBrandLogo).toHaveBeenCalledWith(store, expect.objectContaining({ id: 'sticker-file', path: '/sunny.png' }));
+  });
+
+  it('shows newly saved stickers after brand data refreshes', () => {
+    brandKit.activeBrand = { ...activeBrand, assets: [] };
+    const store = createDesignerStore();
+    const { rerender } = render(<BrandPanel store={store} />);
+    expect(screen.getByText('No stickers yet. Remove a background, then choose Save as sticker.')).toBeTruthy();
+
+    brandKit.activeBrand = {
+      ...activeBrand,
+      assets: [{ fileId: 'sticker-file', url: '/sunny.png', caption: 'Sunny Bakery', kind: 'sticker' }],
+    };
+    rerender(<BrandPanel store={store} />);
+    expect(screen.getByRole('button', { name: 'Sunny Bakery' })).toBeTruthy();
   });
 });

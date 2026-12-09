@@ -37,6 +37,26 @@ describe('the menu bar', () => {
     expect(MENU_ORDER.length - 4).toBe(5);
   });
 
+  it('lists the restored layer and format commands in the Edit menu', () => {
+    const store = createDesignerStore();
+    const { result } = renderHook(() =>
+      useDesignerActions(store, {} as DesignerActionCtx)
+    );
+    const edit = result.current.filter((action) => action.menu === 'edit');
+    expect(edit.map((action) => action.id)).toEqual(
+      expect.arrayContaining([
+        'select-all-layers',
+        'select-deselect-layers',
+        'opt-format-only',
+        'opt-brand',
+      ])
+    );
+    expect(edit.find((action) => action.id === 'select-all-layers')).toMatchObject({
+      label: 'Select All Layers',
+      shortcut: '⌥⌘A',
+    });
+  });
+
   it('keeps View display-only and restores Icons and Share under Tools ▸ Workspace', () => {
     const store = createDesignerStore();
     const onTogglePanel = vi.fn();

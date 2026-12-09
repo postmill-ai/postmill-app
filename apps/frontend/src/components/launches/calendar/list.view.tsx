@@ -16,15 +16,14 @@ import { PostsEmptyState } from './posts-empty-state';
 export const ListView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, platformNames, campaigns, loading, posts, listState } = useCalendar();
-  const emptyMessage =
-    listState === 'scheduled'
-      ? t('no_upcoming_posts', 'No upcoming posts scheduled')
-      : listState === 'draft'
-      ? t('no_draft_posts', 'No draft posts')
-      : listState === 'published'
-      ? t('no_published_posts', 'No published posts')
-      : t('no_posts', 'No posts');
+  const {
+    integrations,
+    platformNames,
+    campaigns,
+    loading,
+    posts,
+    timezone,
+  } = useCalendar();
 
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
@@ -34,8 +33,7 @@ export const ListView = () => {
   const groupedPosts = useMemo(() => {
     const groups: { [key: string]: any[] } = {};
     posts.forEach((post) => {
-      // newDayjs renders in the user's timezone, so days group by the user's local date.
-      const dateKey = newDayjs(post.publishDate).format('YYYY-MM-DD');
+      const dateKey = newDayjs(post.publishDate, timezone).format('YYYY-MM-DD');
       if (!groups[dateKey]) {
         groups[dateKey] = [];
       }
@@ -47,7 +45,7 @@ export const ListView = () => {
         ([dateKey, datePosts]) =>
           [dateKey, groupCalendarPosts(datePosts)] as [string, CalendarCardModel[]]
       );
-  }, [posts]);
+  }, [posts, timezone]);
 
   // Client-side pagination over the current window: one week (7 days) of dates
   // per page. Does not touch the window/filters — a month window just spans
@@ -80,7 +78,8 @@ export const ListView = () => {
             pageGroups.map(([dateKey, dateCards]) => (
               <Fragment key={dateKey}>
                 <div className="text-start px-[10px] text-[14px] min-h-[21px] text-textColor font-[600] mt-[10px] mb-[6px]">
-                  {newDayjs(dateKey).format('dddd')}, {formatDisplayDate(newDayjs(dateKey))}
+                  {newDayjs(dateKey, timezone).format('dddd')},{' '}
+                  {formatDisplayDate(newDayjs(dateKey, timezone))}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-[10px] mb-[20px] px-[10px] items-start">
                   {dateCards.map((card) => (
@@ -88,7 +87,7 @@ export const ListView = () => {
                       key={card.key}
                       display="day"
                       isBeforeNow={false}
-                      date={newDayjs(card.post.publishDate)}
+                      date={newDayjs(card.post.publishDate, timezone)}
                       state={card.post.state}
                       statistics={openStatistics(card.post.id)}
                       missingRelease={openMissingRelease(card.post.id)}

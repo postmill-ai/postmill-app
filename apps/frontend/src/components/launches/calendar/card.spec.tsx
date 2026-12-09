@@ -3,7 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 
-const calendarState = { pauseStatus: null as any };
+const calendarState = {
+  pauseStatus: null as any,
+  timezone: undefined as string | undefined,
+  userTimezone: undefined as string | undefined,
+};
 vi.mock('./context', () => ({
   useCalendar: () => calendarState,
 }));
@@ -43,10 +47,6 @@ vi.mock('@postmill-ai/helpers/utils/strip.html.validation', () => ({
 
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
   CreationMethodBadge: () => <div data-testid="creation-method-badge" />,
-}));
-
-vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  newDayjs: (...args: any[]) => dayjs(...args),
 }));
 
 // Heavy transitive deps of ./helpers — mocked so the card renders in isolation.
@@ -139,6 +139,8 @@ describe('CalendarItem card layout (C2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     calendarState.pauseStatus = null;
+    calendarState.timezone = undefined;
+    calendarState.userTimezone = undefined;
   });
 
   describe('post with content and stats', () => {
@@ -191,6 +193,21 @@ describe('CalendarItem card layout (C2)', () => {
       expect(container.querySelector('span[title="Likes"]')).toBeTruthy();
       expect(container.querySelector('span[title="Replies"]')).toBeTruthy();
     });
+  });
+
+  it('shows the client time and the exact user time under an override', () => {
+    window.localStorage.setItem('isUS', 'US');
+    calendarState.timezone = 'Australia/Sydney';
+    calendarState.userTimezone = 'Asia/Manila';
+    render(
+      <CalendarItem
+        {...baseProps({ showTime: true })}
+        post={basePost({ publishDate: '2026-12-06T22:00:00.000Z' })}
+      />
+    );
+
+    expect(screen.getByText('09:00 AM')).toBeTruthy();
+    expect(screen.getByText('06:00 AM your time')).toBeTruthy();
   });
 
   describe('mini post identity', () => {

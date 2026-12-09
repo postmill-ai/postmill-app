@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({
-  date: null as string | null,
+  params: {} as Record<string, string>,
   composerProps: undefined as any,
 }));
 
@@ -16,7 +16,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
-  useSearchParams: () => ({ get: (key: string) => key === 'date' ? h.date : null }),
+  useSearchParams: () => ({
+    get: (key: string) => h.params[key] ?? null,
+  }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -81,7 +83,7 @@ function stubPermissions(over: any = {}) {
 describe('CreatePostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    h.date = null;
+    h.params = {};
     h.composerProps = undefined;
     stubPermissions();
   });
@@ -108,10 +110,31 @@ describe('CreatePostPage', () => {
   });
 
   it('passes an explicitly supplied calendar date to the composer', () => {
-    h.date = '2030-01-02T10:30:00';
+    h.params = { date: '2030-01-02T10:30:00' };
     stubSWR({ data: [{ id: 'int-1' }] });
     render(<CreatePostPage />);
-    expect(h.composerProps.date.format('YYYY-MM-DDTHH:mm:ss')).toBe(h.date);
+    expect(h.composerProps.date.format('YYYY-MM-DDTHH:mm:ss')).toBe(
+      h.params.date
+    );
+  });
+
+  it('passes the calendar instant, brand, and explicit zone to the composer', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    h.params = {
+      date: '2026-12-06T22:00:00.000Z',
+      timezone: 'Australia/Sydney',
+      brandId: 'brand-1',
+    };
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps).toEqual(
+      expect.objectContaining({
+        timezone: 'Australia/Sydney',
+        brandId: 'brand-1',
+      })
+    );
+    expect(h.composerProps.date.format()).toBe('2026-12-07T09:00:00+11:00');
   });
 
   it('renders the composer and an Add Channel prompt when no channels exist', () => {
@@ -121,7 +144,9 @@ describe('CreatePostPage', () => {
     expect(screen.getByTestId('composer')).toBeTruthy();
     expect(screen.getByText('No channels connected')).toBeTruthy();
     expect(
-      screen.getByText('Connect a channel to schedule or publish. You can still save this as a draft.')
+      screen.getByText(
+        'Connect a channel to schedule or publish. You can still save this as a draft.'
+      )
     ).toBeTruthy();
     fireEvent.click(screen.getByText('Add Channel'));
     expect(mockAddChannel).toHaveBeenCalled();
@@ -134,7 +159,9 @@ describe('CreatePostPage', () => {
 
     expect(screen.getByTestId('composer')).toBeTruthy();
     expect(
-      screen.getByText('Ask an admin to connect a channel to schedule or publish. You can still save this as a draft.')
+      screen.getByText(
+        'Ask an admin to connect a channel to schedule or publish. You can still save this as a draft.'
+      )
     ).toBeTruthy();
     expect(screen.queryByText('Add Channel')).toBeNull();
   });
