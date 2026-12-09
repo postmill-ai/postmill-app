@@ -49,6 +49,26 @@ describe('BarChart', () => {
     expect(lastConfig().options.scales.x.ticks.callback(1200)).toBe('1.2K');
   });
 
+  it('uses integer precision on the vertical numeric count axis', () => {
+    render(<BarChart labels={['A']} values={[0.2]} format="count" />);
+    const config = lastConfig();
+    expect(config.options.scales.y.ticks.precision).toBe(0);
+    expect(config.options.scales.x.ticks.precision).toBeUndefined();
+  });
+
+  it('uses integer precision on the horizontal numeric axis and preserves labels', () => {
+    render(<BarChart labels={['Instagram']} values={[0.2]} format="count" horizontal />);
+    const config = lastConfig();
+    expect(config.options.indexAxis).toBe('y');
+    expect(config.options.scales.x.ticks.precision).toBe(0);
+    expect(config.options.scales.y.ticks.precision).toBeUndefined();
+    expect(config.options.scales.y.ticks.callback(0)).toBe('Instagram');
+  });
+
+  it('leaves rate axes decimal-capable', () => {
+    render(<BarChart labels={['A']} values={[0.2]} format="percent" horizontal />);
+    expect(lastConfig().options.scales.x.ticks.precision).toBeUndefined();
+  });
   it('keeps every channel label and permits rotation in narrow containers', () => {
     render(
       <BarChart

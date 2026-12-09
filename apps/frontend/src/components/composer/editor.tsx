@@ -1,4 +1,5 @@
 'use client';
+import { storageGet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, {
   FC,
@@ -18,8 +19,13 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel/domains/social-capabilities';
 import EmojiPicker from 'emoji-picker-react';
 import { Theme } from 'emoji-picker-react';
-import { BoldText } from '@postmill-ai/frontend/components/composer/bold.text';
-import { UText } from '@postmill-ai/frontend/components/composer/u.text';
+import { TextStylePicker } from '@postmill-ai/frontend/components/composer/text-style-picker';
+import {
+  ItalicMark,
+  MonospaceMark,
+  SocialTextStyleMark,
+  StrikeMark,
+} from '@postmill-ai/frontend/components/composer/text-style.marks';
 import { SignatureBox } from '@postmill-ai/frontend/components/signature';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -32,11 +38,7 @@ import {
   insertContentToolsResult,
 } from '@postmill-ai/frontend/components/composer/content-tools-insert';
 import { AddPostButton } from '@postmill-ai/frontend/components/composer/add.post.button';
-import {
-  ToolbarDropdown,
-  MenuItem,
-  FormatIcon,
-} from '@postmill-ai/frontend/components/composer/toolbar-dropdown';
+import { MenuItem } from '@postmill-ai/frontend/components/composer/toolbar-dropdown';
 import { MultiFileComponent } from '@postmill-ai/frontend/components/files/file.component';
 import { UpDownArrow } from '@postmill-ai/frontend/components/launches/up.down.arrow';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
@@ -52,7 +54,6 @@ import Link from '@tiptap/extension-link';
 import {
   useEditor,
   EditorContent,
-  Extension,
   mergeAttributes,
 } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -95,34 +96,6 @@ const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
 // means supported, so an unknown/unlisted provider defaults to supported.
 export const supportsRichTextFormatting = (identifier?: string) =>
   PROVIDER_CAPABILITIES[identifier || '']?.richText ?? true;
-
-const InterceptBoldShortcut = Extension.create({
-  name: 'preventBoldWithUnderline',
-
-  addKeyboardShortcuts() {
-    return {
-      'Mod-b': () => {
-        // For example, toggle bold while removing underline
-        this?.editor?.commands?.unsetUnderline();
-        return this?.editor?.commands?.toggleBold();
-      },
-    };
-  },
-});
-
-const InterceptUnderlineShortcut = Extension.create({
-  name: 'preventUnderlineWithUnderline',
-
-  addKeyboardShortcuts() {
-    return {
-      'Mod-u': () => {
-        // For example, toggle bold while removing underline
-        this?.editor?.commands?.unsetBold();
-        return this?.editor?.commands?.toggleUnderline();
-      },
-    };
-  },
-});
 
 export const EditorWrapper: FC<{
   totalPosts: number;
@@ -930,22 +903,7 @@ export const Editor: FC<{
                         appendImages={appendImages}
                       />
                       {editorType !== 'none' && (
-                        <ToolbarDropdown
-                          label={t('format', 'Format')}
-                          icon={<FormatIcon />}
-                        >
-                          <MenuItem label={t('underline', 'Underline')}>
-                            <UText
-                              editor={editorInstance}
-                              currentValue={props.value!}
-                            />
-                          </MenuItem>
-                          <MenuItem label={t('bold', 'Bold')}>
-                            <BoldText
-                              editor={editorInstance}
-                              currentValue={props.value!}
-                            />
-                          </MenuItem>
+                        <TextStylePicker editor={editorInstance}>
                           {(editorType === 'markdown' ||
                             editorType === 'html') &&
                             supportsRichTextFormatting(identifier) && (
@@ -970,7 +928,7 @@ export const Editor: FC<{
                                 </MenuItem>
                               </>
                             )}
-                        </ToolbarDropdown>
+                        </TextStylePicker>
                       )}
                       <button
                         type="button"
@@ -999,7 +957,7 @@ export const Editor: FC<{
                             <EmojiPicker
                               height={400}
                               theme={
-                                (localStorage.getItem('mode') as Theme) ||
+                                (storageGet('local', 'mode') as Theme) ||
                                 Theme.DARK
                               }
                               onEmojiClick={(e) => {
@@ -1086,8 +1044,10 @@ export const OnlyEditor = forwardRef<
       Text,
       Underline,
       Bold,
-      InterceptBoldShortcut,
-      InterceptUnderlineShortcut,
+      ItalicMark,
+      StrikeMark,
+      MonospaceMark,
+      SocialTextStyleMark,
       BulletList,
       ListItem,
       Placeholder.configure({

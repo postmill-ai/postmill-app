@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -45,7 +46,7 @@ const STEP_COMPONENTS: Record<SetupStepId, React.FC<ActiveStepProps>> = {
 
 const restoreStepIndex = (): number => {
   if (typeof window === 'undefined') return 0;
-  const saved = window.sessionStorage.getItem('setup:step');
+  const saved = storageGet('session', 'setup:step');
   if (!saved) return 0;
   if (/^\d+$/.test(saved)) {
     const legacyId = LEGACY_STEP_IDS[Number(saved)];
@@ -127,7 +128,7 @@ export function SetupWizard() {
   const currentStepId = STEP_IDS[currentStep];
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem('setup:step', currentStepId);
+      storageSet('session', 'setup:step', currentStepId);
     }
   }, [currentStepId]);
 
@@ -187,8 +188,8 @@ export function SetupWizard() {
         { revalidate: true }
       );
       if (typeof window !== 'undefined') {
-        window.sessionStorage.removeItem('setup:step');
-        window.sessionStorage.removeItem('setup:extras:open');
+        storageRemove('session', 'setup:step');
+        storageRemove('session', 'setup:extras:open');
       }
       router.replace('/dashboard');
     } catch (err) {

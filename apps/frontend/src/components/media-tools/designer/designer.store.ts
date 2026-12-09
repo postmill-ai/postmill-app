@@ -56,7 +56,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -166,6 +166,8 @@ export interface ElementMutationNotice extends ElementMutationResult {
 export interface ElementMutationOptions {
   notify?: boolean;
   scope?: 'current' | 'all';
+  /** Internal actions (replace-in-place, detach symbol) may delete locked layers. */
+  includeLocked?: boolean;
 }
 
 export interface DesignerState {
@@ -1091,14 +1093,43 @@ export const createDesignerStore = (
       },
 
       removeElement: (id, options) => get().removeElements([id], options),
-
       removeElements: (ids, options) => {
         const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
         if (isVideoMode() || isOutputFrozen(activeImage()) || !ids.length) return result;
         const { doc, currentOutput, currentPage, selectedIds } = get();
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
-        const remove = new Set(ids);
+
+        // Static/locked layers are not deletable from the user surface. A group
+        // that contains a locked member is protected as a whole (deleting it
+        // would otherwise orphan the locked child). Internal replace-in-place
+        // and detach actions opt out with `includeLocked`.
+        const protectedIds = new Set<string>();
+        if (!options?.includeLocked) {
+          for (const el of sourceChildren.filter((child) => ids.includes(child.id))) {
+            if (el.type === 'group') {
+              const subtree = [el.id, ...descendantIds(sourceChildren, el.id)];
+              if (subtree.some((id) => {
+                const member = sourceChildren.find((candidate) => candidate.id === id);
+                return member && isEffectivelyLocked(sourceChildren, member);
+              })) {
+                subtree.forEach((id) => protectedIds.add(id));
+              }
+            } else if (isEffectivelyLocked(sourceChildren, el)) {
+              protectedIds.add(el.id);
+            }
+          }
+        }
+
+        const remove = new Set(ids.filter((id) => !protectedIds.has(id)));
+        // Deleting a group takes its whole subtree with it (one undoable edit).
+        for (const id of [...remove]) {
+          const el = sourceChildren.find((child) => child.id === id);
+          if (el?.type === 'group') {
+            descendantIds(sourceChildren, id).forEach((childId) => remove.add(childId));
+          }
+        }
+        if (!remove.size) return result;
         const origins = new Set(
           sourceChildren.flatMap((element) => remove.has(element.id) && element.originId
             ? [element.originId]
@@ -2139,7 +2170,7 @@ export const createDesignerStore = (
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
-        if (!t) return;
+        if (!t || t.pending) return;
         mutate({
           activeTool: toolId,
           lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },
