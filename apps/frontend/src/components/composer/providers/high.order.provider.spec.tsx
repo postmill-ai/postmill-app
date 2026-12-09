@@ -9,7 +9,9 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import dayjs from 'dayjs';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { withProvider } from './high.order.provider';
 
@@ -54,9 +56,27 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   }),
 }));
 
-vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
-  GeneralPreviewComponent: () => <div data-testid="preview" />,
-}));
+vi.mock(
+  '@postmill-ai/frontend/components/launches/general.preview.component',
+  async () => {
+    const ReactActual = await import('react');
+    const { IntegrationContext } = await import(
+      '@postmill-ai/frontend/components/launches/helpers/use.integration'
+    );
+    return {
+      GeneralPreviewComponent: () => {
+        const { date, postState } = ReactActual.useContext(IntegrationContext);
+        return (
+          <div
+            data-testid="preview"
+            data-date={date.toISOString()}
+            data-post-state={postState}
+          />
+        );
+      },
+    };
+  }
+);
 
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
   InternalChannels: () => null,
@@ -238,5 +258,39 @@ describe('withProvider selection lifecycle', () => {
     );
     expect(mocks.openModal).not.toHaveBeenCalled();
     expect(mocks.mutate).toHaveBeenCalled();
+  });
+
+  it('provides the existing post state and current composer date to the preview', () => {
+    const initialDate = dayjs('2026-11-20T10:00:00');
+    act(() => {
+      useLaunchStore.getState().setCurrent(channel.id);
+      useLaunchStore.getState().setDate(initialDate);
+      useLaunchStore.getState().setGlobalValue([
+        { id: 'post-1', content: 'Main post', delay: 0, media: [] },
+      ]);
+    });
+
+    const { getByTestId } = render(
+      <ExistingDataContextProvider
+        value={{
+          integration: channel.id,
+          posts: [{ id: 'post-1', state: 'DRAFT' }],
+          settings: {},
+        }}
+      >
+        <TestProvider id={channel.id} />
+      </ExistingDataContextProvider>
+    );
+
+    expect(getByTestId('preview').getAttribute('data-post-state')).toBe('DRAFT');
+    expect(getByTestId('preview').getAttribute('data-date')).toBe(
+      initialDate.toISOString()
+    );
+
+    const nextDate = dayjs('2026-11-21T16:05:00');
+    act(() => useLaunchStore.getState().setDate(nextDate));
+    expect(getByTestId('preview').getAttribute('data-date')).toBe(
+      nextDate.toISOString()
+    );
   });
 });

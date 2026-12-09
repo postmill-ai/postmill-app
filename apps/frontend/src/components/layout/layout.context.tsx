@@ -129,7 +129,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
       }
 
       if (response.status === 402) {
-        const paymentMessage = (await response.json()).message;
+        const paymentMessage = (await response.clone().json()).message;
         if (
           await deleteDialog(
             t('payment_required_message', '{{message}}', {

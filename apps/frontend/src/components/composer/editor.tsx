@@ -27,6 +27,10 @@ import {
   useLaunchStore,
 } from '@postmill-ai/frontend/components/composer/store';
 import { useShallow } from 'zustand/react/shallow';
+import {
+  ContentToolsInsertMode,
+  insertContentToolsResult,
+} from '@postmill-ai/frontend/components/composer/content-tools-insert';
 import { AddPostButton } from '@postmill-ai/frontend/components/composer/add.post.button';
 import {
   ToolbarDropdown,
@@ -77,9 +81,12 @@ import {
   EmojiIcon,
   DelayIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
+import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
+const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
 
 // Rich-text formatting (links / bullets / headings) in the markdown/html editor
 // is gated on the shared provider-capabilities matrix (`richText`) rather than an
@@ -196,6 +203,33 @@ export const EditorWrapper: FC<{
     return current === 'global' || !!internal;
   }, [current, internal]);
 
+  const followUpDeleteCopy = useMemo(() => {
+    if (postComment === PostComment.ALL) {
+      return {
+        title: t(
+          'delete_this_comment_or_post_title',
+          'Delete this comment or post?'
+        ),
+        action: t('delete_comment_or_post_action', 'Delete comment or post'),
+      };
+    }
+
+    if (postComment === PostComment.POST) {
+      return {
+        title: t(
+          'delete_this_post_title',
+          'Delete this post from the thread?'
+        ),
+        action: t('delete_post_action', 'Delete post from thread'),
+      };
+    }
+
+    return {
+      title: t('delete_this_comment_title', 'Delete this comment?'),
+      action: t('delete_comment_action', 'Delete comment'),
+    };
+  }, [postComment, t]);
+
   const items = useMemo(() => {
     if (internal) {
       return internal.integrationValue;
@@ -203,6 +237,14 @@ export const EditorWrapper: FC<{
 
     return global;
   }, [internal, global]);
+
+  const unsupportedCommentPlatforms = useMemo(
+    () =>
+      getUnsupportedScheduledCommentPlatforms(
+        selectedIntegration.map((selected) => selected.integration)
+      ),
+    [selectedIntegration]
+  );
 
   const setValue = useCallback(
     (value: string[]) => {
@@ -321,13 +363,41 @@ export const EditorWrapper: FC<{
 
   const deletePost = useCallback(
     (index: number) => async () => {
-      if (
-        !(await deleteDialog(
-          t(
+      const isFollowUp = index > 0;
+      const followUpText = isFollowUp
+        ? stripHtmlValidation('none', items[index]?.content || '').trim()
+        : '';
+      const followUpCharacters = Array.from(followUpText);
+      const quotedFollowUpText =
+        followUpCharacters.length > MAX_FOLLOW_UP_QUOTE_LENGTH
+          ? `${followUpCharacters
+              .slice(0, MAX_FOLLOW_UP_QUOTE_LENGTH)
+              .join('')}…`
+          : followUpText;
+      const message = isFollowUp
+        ? quotedFollowUpText
+          ? t(
+              'delete_follow_up_description',
+              '"{{text}}"\n\nThe main post stays.',
+              {
+                text: quotedFollowUpText,
+                interpolation: { escapeValue: false },
+              }
+            )
+          : t('delete_follow_up_empty_description', 'The main post stays.')
+        : t(
             'are_you_sure_delete_this_post',
             'Are you sure you want to delete this post?'
-          ),
-          t('yes_delete_it', 'Yes, delete it!')
+          );
+
+      if (
+        !(await deleteDialog(
+          message,
+          isFollowUp
+            ? followUpDeleteCopy.action
+            : t('yes_delete_it', 'Yes, delete it!'),
+          isFollowUp ? followUpDeleteCopy.title : undefined,
+          isFollowUp ? t('cancel', 'Cancel') : undefined
         ))
       ) {
         return;
@@ -340,7 +410,15 @@ export const EditorWrapper: FC<{
       }
       setMountKey((k) => k + 1);
     },
-    [current, internal, t, deleteInternalValue, deleteGlobalValue]
+    [
+      current,
+      internal,
+      items,
+      t,
+      followUpDeleteCopy,
+      deleteInternalValue,
+      deleteGlobalValue,
+    ]
   );
 
   if (!loadedState) {
@@ -507,10 +585,11 @@ export const EditorWrapper: FC<{
                   <TrashIcon
                     onClick={deletePost(index)}
                     data-tooltip-id="tooltip"
-                    data-tooltip-content={t(
-                      'delete_post_tooltip',
-                      'Delete Post'
-                    )}
+                    data-tooltip-content={
+                      index > 0
+                        ? followUpDeleteCopy.action
+                        : t('delete_post_tooltip', 'Delete Post')
+                    }
                     className="cursor-pointer text-[#FF3F3F]"
                   />
                 )}
@@ -520,6 +599,17 @@ export const EditorWrapper: FC<{
               </div>
             )}
           </div>
+          {index > 0 &&
+            current === 'global' &&
+            unsupportedCommentPlatforms.length > 0 && (
+              <p className="-mt-[12px] px-[12px] text-[12px] leading-[18px] text-newTableText">
+                {t(
+                  'comments_not_posted_to_platforms',
+                  'Not posted to {{platforms}}: these platforms do not accept comments from Postmill',
+                  { platforms: unsupportedCommentPlatforms.join(', ') }
+                )}
+              </p>
+            )}
         </div>
       ))}
       </div>
@@ -717,6 +807,12 @@ export const Editor: FC<{
     [editorInstance]
   );
 
+  const insertFromContentTools = useCallback(
+    (content: string, mode: ContentToolsInsertMode) =>
+      insertContentToolsResult(editorInstance, content, mode),
+    [editorInstance]
+  );
+
   return (
     <Fragment key={editorType}>
       <div className="flex flex-col gap-[20px] flex-1 min-w-0">
@@ -790,6 +886,7 @@ export const Editor: FC<{
                   mediaNotAvailable={num > 0 && comments === 'no-media'}
                   allData={allValues}
                   text={valueWithoutHtml}
+                  onContentToolsInsert={insertFromContentTools}
                   label={t('attachments', 'Attachments')}
                   description=""
                   value={props.pictures}

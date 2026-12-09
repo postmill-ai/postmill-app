@@ -29,6 +29,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 
 // ── Types + context (relocated from the retired components/plugs/plugs.context.ts) ──
 interface PlugSettings {
@@ -100,36 +101,56 @@ const TextArea: FC<{
 }> = (props) => {
   const form = useFormContext();
   const id = useId();
+  const aiActive = useAiActive();
   const { onChange, onBlur, ...all } = form.register(props.name);
   const value = form.watch(props.name);
+  const className = clsx(
+    'min-h-40! max-h-80! p-[24px] overflow-hidden bg-newBgColorInner outline-hidden rounded-[4px] border-newTableBorder border'
+  );
   return (
     <>
       <label htmlFor={id} className="block mb-[6px] text-[14px]">
         {props.label}
       </label>
       <textarea className="hidden" {...all}></textarea>
-      <CopilotTextarea
-        id={id}
-        aria-label={props.label}
-        disableBranding={true}
-        placeholder={props.placeHolder}
-        value={value}
-        className={clsx(
-          'min-h-40! max-h-80! p-[24px] overflow-hidden bg-newBgColorInner outline-hidden rounded-[4px] border-newTableBorder border'
-        )}
-        onChange={(e) => {
-          onChange({
-            target: {
-              name: props.name,
-              value: e.target.value,
-            },
-          });
-        }}
-        autosuggestionsConfig={{
-          textareaPurpose: `Assist me in writing social media posts.`,
-          chatApiConfigs: {},
-        }}
-      />
+      {aiActive ? (
+        <CopilotTextarea
+          id={id}
+          aria-label={props.label}
+          disableBranding={true}
+          placeholder={props.placeHolder}
+          value={value ?? ''}
+          className={className}
+          onChange={(e) => {
+            onChange({
+              target: {
+                name: props.name,
+                value: e.target.value,
+              },
+            });
+          }}
+          autosuggestionsConfig={{
+            textareaPurpose: `Assist me in writing social media posts.`,
+            chatApiConfigs: {},
+          }}
+        />
+      ) : (
+        <textarea
+          id={id}
+          aria-label={props.label}
+          placeholder={props.placeHolder}
+          value={value ?? ''}
+          className={clsx(className, 'w-full text-textColor')}
+          onChange={(e) => {
+            onChange({
+              target: {
+                name: props.name,
+                value: e.target.value,
+              },
+            });
+          }}
+        />
+      )}
       <div className="text-dangerText text-[12px]">
         {form?.formState?.errors?.[props.name]?.message as string}
       </div>
@@ -382,7 +403,7 @@ const Plug = () => {
           mutate();
         },
         size: '500px',
-        title: t('auto_plug_title', 'Auto Plug: {{title}}', { title: p.title }),
+        title: t('auto_plug_title', 'Auto Plug: {{title}}', { title: p.title, interpolation: { escapeValue: false } }),
         children: (
           <PlugPop
             plug={p}
