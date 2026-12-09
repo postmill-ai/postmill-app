@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useCalendar } from './context';
 import { CalendarItem } from './card';
+import { CalendarCardModel, groupCalendarPosts } from './model';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { formatDisplayDateTime } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { usePostActions } from './helpers';
@@ -20,7 +21,15 @@ const DAYS_PER_PAGE = 7;
 export const MobileView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts, listState, timezone } = useCalendar();
+  const {
+    integrations,
+    platformNames,
+    campaigns,
+    loading,
+    posts,
+    listState,
+    timezone,
+  } = useCalendar();
   const {
     editPost,
     deletePost,
@@ -60,11 +69,13 @@ export const MobileView = () => {
         ([dateKey, list]) =>
           [
             dateKey,
-            [...list].sort(
-              (p1, p2) =>
-                +new Date(p1.publishDate) - +new Date(p2.publishDate)
+            groupCalendarPosts(
+              [...list].sort(
+                (p1, p2) =>
+                  +new Date(p1.publishDate) - +new Date(p2.publishDate)
+              )
             ),
-          ] as [string, any[]]
+          ] as [string, CalendarCardModel[]]
       );
   }, [posts, timezone]);
 
@@ -100,10 +111,15 @@ export const MobileView = () => {
 
   // Flatten the current page to a card list, marking the first card of each day.
   const flat = useMemo(() => {
-    const out: { post: any; dateKey: string; isFirstOfDay: boolean }[] = [];
+    const out: {
+      post: any;
+      card: CalendarCardModel;
+      dateKey: string;
+      isFirstOfDay: boolean;
+    }[] = [];
     pageGroups.forEach(([dateKey, list]) => {
-      list.forEach((post, i) =>
-        out.push({ post, dateKey, isFirstOfDay: i === 0 })
+      list.forEach((card, i) =>
+        out.push({ post: card.post, card, dateKey, isFirstOfDay: i === 0 })
       );
     });
     return out;
@@ -172,8 +188,8 @@ export const MobileView = () => {
               {emptyMessage}
             </div>
           ) : (
-            flat.map(({ post, isFirstOfDay }, index) => (
-              <React.Fragment key={post.id}>
+            flat.map(({ post, card, isFirstOfDay }, index) => (
+              <React.Fragment key={card.key}>
                 {/* Muted, non-sticky day boundary — a thin hairline (NOT a header);
                     the authoritative date lives in the floating label above. */}
                 {isFirstOfDay && index > 0 && (
@@ -197,6 +213,13 @@ export const MobileView = () => {
                     openPostDetail={openPostDetail(post)}
                     changeColor={changeColor(post)}
                     post={post}
+                    card={card}
+                    campaignName={
+                      campaigns.find(
+                        (campaign) => campaign.id === post.campaignId
+                      )?.name
+                    }
+                    platformNames={platformNames}
                     integrations={integrations}
                     deletePost={deletePost(post)}
                     deletePostFromPlatforms={deletePostFromPlatforms(post)}

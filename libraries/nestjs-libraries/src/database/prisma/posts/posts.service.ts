@@ -2017,6 +2017,71 @@ export class PostsService {
     return newDate;
   }
 
+  async changeGroupDate(
+    orgId: string,
+    group: string,
+    date: string,
+    action: 'schedule' | 'update' = 'schedule'
+  ) {
+    const posts = await this._postRepository.getPostRootsByGroup(orgId, group);
+    if (!posts.length) {
+      throw new NotFoundException('Post not found');
+    }
+    if (action === 'schedule' && posts.some((post) => post.state === 'PUBLISHED')) {
+      throw new BadRequestException('Cannot reschedule a published post');
+    }
+    // A PUBLISHING row is already claimed by an in-flight publish run. Re-queuing
+    // it would let a second run claim and publish it again.
+    if (
+      action === 'schedule' &&
+      posts.some((post) => post.state === 'PUBLISHING')
+    ) {
+      throw new BadRequestException(
+        'This post is currently being published; try again in a moment'
+      );
+    }
+    if (
+      action === 'schedule' &&
+      posts.some((post) => post.state !== 'DRAFT' && !post.integration)
+    ) {
+      throw new BadRequestException('All posts must have an integration id');
+    }
+
+    const updated = await this._postRepository
+      .changeGroupDate(orgId, posts, date, action)
+      .catch((err: unknown) => {
+        if (
+          action === 'schedule' &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2025'
+        ) {
+          throw new BadRequestException(
+            'This post is already published or being published; it cannot be rescheduled'
+          );
+        }
+        throw err;
+      });
+
+    if (action === 'schedule') {
+      for (const post of posts) {
+        if (!post.integration) {
+          continue;
+        }
+        try {
+          await this.startWorkflow(
+            post.integration.providerIdentifier,
+            post.id,
+            orgId,
+            post.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
+            post.integration.providerVersion ?? undefined
+          );
+        } catch (err) {}
+      }
+    }
+
+    return updated;
+  }
+
   async generatePostsDraft(orgId: string, body: CreateGeneratedPostsDto) {
     const getAllIntegrations = (
       await this._integrationService.getIntegrationsList(orgId)

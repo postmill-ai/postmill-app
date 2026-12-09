@@ -435,6 +435,22 @@ export class PostsController {
     return this._postsService.setGroupColor(org.id, group, body.color || null);
   }
 
+  @Put('/group/:group/date')
+  @RequirePermission('posts', 'update')
+  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  changeGroupDate(
+    @GetOrgFromRequest() org: Organization,
+    @Param('group') group: string,
+    @Body() body: ChangePostDateDto
+  ) {
+    return this._postsService.changeGroupDate(
+      org.id,
+      group,
+      body.date,
+      body.action ?? 'schedule'
+    );
+  }
+
   @Put('/:id/metadata')
   @RequirePermission('posts', 'update')
   updatePostMetadata(
