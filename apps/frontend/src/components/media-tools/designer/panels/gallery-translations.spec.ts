@@ -6,6 +6,13 @@ const localeRoot = path.resolve(
   __dirname,
   '../../../../../../../libraries/react-shared-libraries/src/translation/locales',
 );
+const previewKeys = [
+  'designer_rendering_preview',
+  'templates_panel_more_formats',
+  'templates_panel_preview_formats',
+  'templates_panel_preview_load_failed',
+  'templates_panel_preview_render_failed',
+];
 const keys = [
   'gallery_sort_newest',
   'gallery_sort_name',
@@ -30,6 +37,7 @@ const keys = [
   'templates_panel_preview_template',
   'templates_panel_more_actions',
   'template_folder_unfiled',
+  ...previewKeys,
 ];
 const placeholders = (value: string) => [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
 const readCatalog = (locale: string) => JSON.parse(
@@ -44,6 +52,9 @@ describe('Designer gallery translation catalogs', () => {
       for (const key of keys) {
         expect(catalog[key], `${locale} ${key}`).toBeTruthy();
         expect(placeholders(catalog[key]), `${locale} ${key} placeholders`).toEqual(placeholders(english[key]));
+        if (locale !== 'en' && previewKeys.includes(key)) {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
       }
       expect(catalog.template_folder_unfiled.toLowerCase(), locale).not.toContain('unfiled');
     }

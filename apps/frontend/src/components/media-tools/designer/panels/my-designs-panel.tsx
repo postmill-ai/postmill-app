@@ -79,7 +79,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
       if (!res.ok) throw new Error('Failed to load designs');
       return res.json();
     },
-    { keepPreviousData: true }
+    { keepPreviousData: true, revalidateOnMount: true, dedupingInterval: 0 }
   );
   const {
     data: batchData,
@@ -203,7 +203,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
           onClick={() => setSelectedBatchId(null)}
           className="mb-3 text-[12px] text-btnPrimaryAccent hover:underline"
         >
-          {t('my_designs_panel_all_designs', '← All designs')}
+          {t('my_designs_panel_all_designs', 'All designs')}
         </button>
         {activeBatchLoading && !activeBatch ? (
           <PanelSkeletonGrid count={6} columnsClassName="grid-cols-3" aspectClassName="aspect-square" />
