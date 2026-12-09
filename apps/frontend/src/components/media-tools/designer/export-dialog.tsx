@@ -46,7 +46,7 @@ import {
   DesignerExportError,
   emptyStaticExportBatch,
   isUncertainUpload,
-  MAX_UPLOAD_BYTES,
+  MAX_SIMPLE_UPLOAD_BYTES,
   renderOutputWithFallback,
   renderPdfWithDiagnostics,
   runStaticExportBatch,
@@ -635,6 +635,17 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [pageSelection]
   );
 
+  // Every output as PDF exports one combined PDF (see the allPdf branch below).
+  const allPdfOutputs =
+    selectedOutputs.length > 0 &&
+    selectedOutputs.every((output) => (outputFormats[output.id] || 'png') === 'pdf');
+  const exportFileCount = allPdfOutputs
+    ? 1
+    : selectedOutputs.reduce((total, output) => {
+        const format = outputFormats[output.id] || 'png';
+        return total + (format === 'pdf' || !('children' in output) ? 1 : pagesForOutput(output).length);
+      }, 0);
+
   const preflight = useMemo(
     () => analyzeDesignerPreflight(
       doc,
@@ -1009,7 +1020,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             posterUrl: posterUrl || undefined,
             posterTimeMs,
             folderId: selectedFolderId || undefined,
-            designName: store.getState().designName,
+            sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
           }),
         });
         if (!res.ok) {
@@ -1299,13 +1310,23 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       formData.append('file', blob, task.fileName);
       // Attribution fields are deliberately not sent: the upload DTOs don't
       // declare them, so the global validation pipe (forbidNonWhitelisted)
-      // rejected the whole request — and saveFile has no metadata parameter, so
-      // they were never stored anyway. The Unsplash download obligation is
-      // discharged separately by pingDownload().
+      // would reject the whole request. The Unsplash download obligation is
+      // discharged separately by pingDownload(). Designer provenance is
+      // independent metadata supported by both upload DTOs.
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
+      const designId = store.getState().designId;
+      const output = doc.outputs.find((candidate) => candidate.id === task.outputId);
+      if (designId && output?.formatId) {
+        formData.append('designId', designId);
+        formData.append('outputId', output.id);
+        formData.append('formatId', output.formatId);
+        formData.append('pageNumber', String(task.pageNumber));
+      }
+      const sourceDesignName = store.getState().designName.trim().slice(0, 200);
+      if (sourceDesignName) formData.append('sourceDesignName', sourceDesignName);
 
-      // upload-simple is capped at 10 MB; fall back to the server-side endpoint for larger files.
-      const endpoint = blob.size > MAX_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
+      // Keep buffered uploads small; disk-spool larger files through the server endpoint.
+      const endpoint = blob.size > MAX_SIMPLE_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
       staticRequestPhaseRef.current = 'upload';
       try {
         const saved = await uploadExportBlob(endpoint, formData, fetch, {
@@ -1326,7 +1347,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         }
       }
     },
-    [fetch, selectedFolderId]
+    [fetch, selectedFolderId, store, doc.outputs]
   );
 
   // --- Server-side PDF render ---
@@ -1377,7 +1398,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         : diagnostic.format.toUpperCase();
       message = t(
         'designer_export_reduce_failed',
-        'Could not reduce {{label}} under 10 MB. Choose a smaller scale or JPEG.',
+        'Could not reduce {{label}} under 50 MB. Choose a smaller scale or JPEG.',
         { label },
       );
     }
@@ -1568,7 +1589,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                   toaster.show(
                     t(
                       'designer_export_reduced_to_fit',
-                      'Export reduced to {{reduction}} to stay under 10 MB; the selected format was preserved.',
+                      'Export reduced to {{reduction}} to stay under 50 MB; the selected format was preserved.',
                       { reduction }
                     ),
                     'warning'
@@ -1939,7 +1960,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             >
               {isCreatePost
                 ? t('designer_next_choose_channels', 'Next: Choose Channels')
-                : t('designer_next_export_n_files', 'Next: Export {{count}} file', { count: outputCount })}
+                : t('designer_next_export_n_files', 'Next: Export {{count}} file', { count: exportFileCount })}
             </button>
           </div>
         </>
@@ -2010,7 +2031,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       {step === 'export' && (
         <>
           <div className="text-[13px] font-medium text-textColor">
-            {t('designer_export_n_files', 'Export {{count}} file', { count: outputCount })}
+            {t('designer_export_n_files', 'Export {{count}} file', { count: exportFileCount })}
             {outputCount === 1
               ? ` (${(outputFormats[selectedOutputs[0].id] || 'png').toUpperCase()}${outputFormats[selectedOutputs[0].id] !== 'pdf' ? `, ${scale}x` : ''})`
               : ''}
@@ -2163,7 +2184,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                     ? t('designer_creating_drafts_ellipsis', 'Creating drafts...')
                     : isCreatePost
                       ? t('designer_save_and_create_post', 'Save & Create Post')
-                      : t('designer_export_n_files', 'Export {{count}} file', { count: outputCount })}
+                      : t('designer_export_n_files', 'Export {{count}} file', { count: exportFileCount })}
               </button>
             )}
           </div>

@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -73,7 +74,8 @@ export class RenderVideoDesignDto {
 
   @IsOptional()
   @IsString()
-  designName?: string;
+  @MaxLength(200)
+  sourceDesignName?: string;
 }
 
 export class RenderVideoStatusDto {

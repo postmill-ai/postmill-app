@@ -436,3 +436,33 @@ describe('DesignRepository — share approval invalidation', () => {
     });
   });
 });
+
+describe('DesignRepository — targeted template preview regeneration', () => {
+  it('keeps targeted runs scoped to the caller organization by default', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findTemplatesForPreviewRegen('org-1', ['system-template']);
+
+    expect(model.designTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        deletedAt: null,
+        id: { in: ['system-template'] },
+        organizationId: 'org-1',
+      },
+    }));
+  });
+
+  it('includes system rows only through the explicit maintenance opt-in', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findTemplatesForPreviewRegen('org-1', ['system-template'], true);
+
+    expect(model.designTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        deletedAt: null,
+        id: { in: ['system-template'] },
+        OR: [{ organizationId: 'org-1' }, { isSystem: true }],
+      },
+    }));
+  });
+});
