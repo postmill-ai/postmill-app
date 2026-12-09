@@ -1895,35 +1895,37 @@ const DesignerContent: FC<
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto">
           <div className={`relative flex-1 flex min-h-[240px] min-w-0 mobile:min-h-0 ${mobileWorkspaceSheetOpen ? 'mobile:grid mobile:flex-none mobile:grid-rows-[120px_auto] mobile:overflow-hidden' : 'mobile:flex-[1_0_auto]'}`}>
-            <DesignerCanvas
-              store={store}
-              mobileSheetOpen={mobileWorkspaceSheetOpen}
-              showSafeZones={showSafeZones}
-              showRulers={showRulers}
-              safeZonePreset={safeZonePreset}
-              touchpadMode={touchpadMode}
-              onAddImage={onOpenMedia}
-              onInsertMedia={insertMedia}
-              sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
-            />
-            <SelectionToolbar
-              store={store}
-              aiActive={aiActive}
-              onAiRemoveBg={ctx.onAiRemoveBg}
-              onAiUpscale={ctx.onAiUpscale}
-              onAiInpaint={ctx.onAiInpaint}
-            />
-            <CollaborationCursors
-              connectedCount={connectedCount}
-              peers={docMode === 'video' ? peerTimelines : undefined}
-              peerImages={docMode === 'image' ? peerImages : undefined}
-              mode={docMode}
-              durationMs={currentOutputDurationMs}
-              store={store}
-            />
+            <div className="relative flex flex-1 min-w-0 min-h-0" data-designer-canvas-area>
+              <DesignerCanvas
+                store={store}
+                mobileSheetOpen={mobileWorkspaceSheetOpen}
+                showSafeZones={showSafeZones}
+                showRulers={showRulers}
+                safeZonePreset={safeZonePreset}
+                touchpadMode={touchpadMode}
+                onAddImage={onOpenMedia}
+                onInsertMedia={insertMedia}
+                sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
+              />
+              <SelectionToolbar
+                store={store}
+                aiActive={aiActive}
+                onAiRemoveBg={ctx.onAiRemoveBg}
+                onAiUpscale={ctx.onAiUpscale}
+                onAiInpaint={ctx.onAiInpaint}
+              />
+              <CollaborationCursors
+                connectedCount={connectedCount}
+                peers={docMode === 'video' ? peerTimelines : undefined}
+                peerImages={docMode === 'image' ? peerImages : undefined}
+                mode={docMode}
+                durationMs={currentOutputDurationMs}
+                store={store}
+              />
+            </div>
 
-            {/* Desktop docks over the canvas edge; mobile is an inline sheet so
-                its height participates in layout and leaves the canvas visible. */}
+            {/* Desktop participates in layout so the canvas and its actions keep
+                the remaining width; mobile stays an inline sheet. */}
             {!mobileLayout && (
               <DesktopWorkspacePanel
                 store={store}
