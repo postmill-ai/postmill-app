@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "Nennen Sie uns den Grund",
   "cancellation_email_manage_subscription": "Abonnement verwalten",
   "channels_needing_details": "Kanäle, die Angaben benötigen",
-  "channels_selected_count": "{{count}} ausgewählt",
   "customize_for_platform": "Für {{platform}} anpassen",
   "platform_details": "{{platform}}-Details",
   "platform_needs_details_one": "{{platform}} benötigt {{count}} Angabe",

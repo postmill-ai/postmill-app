@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "Расскажите почему",
   "cancellation_email_manage_subscription": "Управление подпиской",
   "channels_needing_details": "Каналы, требующие дополнительных сведений",
-  "channels_selected_count": "Выбрано: {{count}}",
   "customize_for_platform": "Настроить для {{platform}}",
   "platform_details": "Сведения о {{platform}}",
   "platform_needs_details_one": "Для {{platform}} требуется {{count}} дополнительная деталь",

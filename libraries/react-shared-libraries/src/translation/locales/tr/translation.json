@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "Nedenini bize bildirin",
   "cancellation_email_manage_subscription": "Aboneliği yönet",
   "channels_needing_details": "Ayrıntı gerektiren kanallar",
-  "channels_selected_count": "{{count}} seçildi",
   "customize_for_platform": "{{platform}} için özelleştir",
   "platform_details": "{{platform}} ayrıntıları",
   "platform_needs_details_one": "{{platform}} için {{count}} ayrıntı gerekiyor",

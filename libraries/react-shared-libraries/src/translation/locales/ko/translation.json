@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "이유 알려주기",
   "cancellation_email_manage_subscription": "구독 관리",
   "channels_needing_details": "세부 정보가 필요한 채널",
-  "channels_selected_count": "{{count}}개 선택됨",
   "customize_for_platform": "{{platform}}에 맞게 사용자 지정",
   "platform_details": "{{platform}} 세부 정보",
   "platform_needs_details_one": "{{platform}}에 세부 정보 {{count}}개가 필요합니다",

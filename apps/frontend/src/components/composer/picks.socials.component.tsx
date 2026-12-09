@@ -484,7 +484,7 @@ export const PicksSocialsComponent: FC<{
             {transactional && (
               <div className="flex items-center gap-[8px] border-t border-newTableBorder p-[12px]">
                 <span className="flex-1 text-[13px] text-newTableText">
-                  {t('channels_selected_count', '{{count}} selected', {
+                  {t('n_selected_count', '{{count}} selected', {
                     count: draftSelectedIds.size,
                   })}
                 </span>
