@@ -1634,7 +1634,14 @@ export class PostsService {
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
     const newDate = await this._postRepository
-      .changeDate(orgId, id, date, getPostById.state === 'DRAFT', action)
+      .changeDate(
+        orgId,
+        id,
+        date,
+        getPostById.state === 'DRAFT',
+        action,
+        getPostById.state === 'PUBLISHED'
+      )
       .catch((err: unknown) => {
         if (
           action === 'schedule' &&
