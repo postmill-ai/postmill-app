@@ -242,7 +242,11 @@ describe('OverflowTabs', () => {
       { key: 'e', label: 'E', section: 'AI Media' },
       { key: 'f', label: 'F', section: 'Content Pack' },
     ];
-    render(<OverflowTabs items={sectioned} activeKey="a" ariaLabel="More tools" />);
+    const { container } = render(
+      <OverflowTabs items={sectioned} activeKey="a" ariaLabel="More tools" />
+    );
+    expect(container.querySelector('[data-slot="tabs-section"]')).toBeNull();
+    expect(screen.queryByText('AI Media:')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
 
     const menu = screen.getByRole('menu');
