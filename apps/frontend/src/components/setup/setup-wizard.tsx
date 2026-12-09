@@ -214,35 +214,35 @@ export function SetupWizard() {
         </div>
       )}
 
-      <div className="shrink-0 h-[64px] px-[24px] border-t border-newBorder flex items-center justify-between bg-primary">
-        <div className="flex items-center gap-[20px]">
+      <div className="shrink-0 h-[64px] px-[24px] border-t border-newBorder flex items-center justify-between bg-primary mobile:h-auto mobile:flex-col mobile:items-stretch mobile:gap-[8px] mobile:py-[8px]">
+        <div className="flex items-center gap-[20px] mobile:flex-col mobile:items-stretch mobile:gap-[8px]">
           <Button
             type="button"
             onClick={handleBack}
             disabled={currentStep === 0}
-            className="bg-transparent! border border-newTableBorder text-textColor"
+            className="bg-transparent! border border-newTableBorder text-textColor mobile:self-start"
           >
             {t('back', 'Back')}
           </Button>
-          <div className="flex items-center gap-[16px] text-[12px]">
+          <div className="flex items-center gap-[16px] text-[12px] mobile:justify-between mobile:text-[11px]">
             <a
               href="https://docs.postmill.ai/user-guide/first-run-setup"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-btnPrimaryAccent hover:underline"
+              className="text-btnPrimaryAccent hover:underline whitespace-nowrap"
             >
               {t('setup_help_guide', 'Need help? Read the setup guide')} ↗
             </a>
             <a
               href="mailto:support@postmill.ai"
-              className="text-btnPrimaryAccent hover:underline"
+              className="text-btnPrimaryAccent hover:underline whitespace-nowrap"
             >
               {t('setup_help_support', 'Contact support')}
             </a>
           </div>
         </div>
 
-        <div className="flex items-center gap-[12px]">
+        <div className="flex items-center gap-[12px] mobile:justify-end">
           {currentStep !== 1 && !isLastStep && (
             <Button
               type="button"
