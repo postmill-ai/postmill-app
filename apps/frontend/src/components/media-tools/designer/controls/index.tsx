@@ -42,7 +42,11 @@ const addRecent = (color: string, orgId?: string | null) => {
     normalized,
     ...getRecents(orgId).filter((c) => c !== normalized),
   ].slice(0, MAX_RECENTS);
-  localStorage.setItem(recentsKey(orgId), JSON.stringify(recents));
+  try {
+    localStorage.setItem(recentsKey(orgId), JSON.stringify(recents));
+  } catch {
+    // Storage unavailable: recent colors are a nicety, don't crash the picker.
+  }
 };
 
 /** Default preset swatches offered in the ColorSwatch popover. */

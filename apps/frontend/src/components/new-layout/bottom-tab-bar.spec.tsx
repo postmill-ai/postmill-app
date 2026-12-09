@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 let mockIsGeneral = true;
@@ -112,6 +112,15 @@ describe('BottomTabBar', () => {
     const homeLink = getPrimaryLinks(container)[0];
 
     expect(homeLink.className).toContain('text-btnPrimary');
+  });
+
+  it('labels the inbox as Inbox in the More sheet without changing its route', () => {
+    render(<BottomTabBar />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+    expect(screen.getByRole('link', { name: 'Inbox' }).getAttribute('href')).toBe('/replies');
+    expect(screen.queryByRole('link', { name: 'Replies' })).toBeNull();
   });
 
   it('gets out of the way while a studio is expanded', () => {

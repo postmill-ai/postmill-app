@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useMemo } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DesignerElement,
   TextRun,
@@ -9,6 +9,8 @@ import { FillSection } from './fill-section';
 import { FontFamilyPicker } from './font-family-picker';
 import { SegmentedControl } from '../controls';
 import { fittedFontSize, growBoxFor } from '../measure-text';
+import { serializedContentText, serializedOffsetBefore } from '../text-serialization';
+import { alignEditorTexts, domToStoreOffset } from '../text-run-map';
 import { useBrandColors } from './use-brand-colors';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import type { MeasureText } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
@@ -59,6 +61,17 @@ export const buildTextElementPatch = (
   const merged: Partial<DesignerElement> = { ...elUpdate };
   if (!Object.keys(runUpdate).length) return merged;
   if (!el.richText?.length) {
+    if (selection) {
+      return {
+        ...merged,
+        richText: applyStyleToRuns(
+          [{ text: el.text ?? '' }],
+          selection.start,
+          selection.end,
+          runUpdate
+        ),
+      };
+    }
     const decorations = Object.keys(runUpdate).filter((k) => DECORATION_KEYS.has(k));
     if (decorations.length) {
       // Flat text becomes a one-run rich text so the decoration has somewhere
@@ -156,16 +169,44 @@ const getSelectionOffsets = (elementId: string): { start: number; end: number } 
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+  const editor = document.querySelector<HTMLElement>(
+    `[data-text-editor-id="${elementId}"]`
+  );
   if (!editor || !editor.contains(range.commonAncestorContainer)) return null;
 
-  const pre = document.createRange();
-  pre.selectNodeContents(editor);
-  pre.setEnd(range.startContainer, range.startOffset);
-  const start = pre.toString().length;
-  const end = start + range.toString().length;
+  const start = serializedOffsetBefore(editor, range.startContainer, range.startOffset);
+  const end = serializedOffsetBefore(editor, range.endContainer, range.endOffset);
   if (start === end) return null;
   return { start, end };
+};
+
+/** The text applyStyleToRuns will slice: run text when present, else flat text. */
+const runsTextOf = (el: DesignerElement): string =>
+  el.richText?.length ? el.richText.map((run) => run.text).join('') : (el.text ?? '');
+
+/**
+ * Selection offsets measured against the live editor DOM, translated into the
+ * element's run text. While an edit is in progress the DOM can carry
+ * characters the store has not seen yet (typing commits on blur), so offsets
+ * measured in DOM text would style the wrong slice of the store runs; the
+ * alignment maps them across the divergence instead.
+ */
+export const selectionForElement = (
+  el: DesignerElement,
+  selection: { start: number; end: number }
+): { start: number; end: number } => {
+  const editor = document.querySelector<HTMLElement>(
+    `[data-text-editor-id="${el.id}"]`
+  );
+  if (!editor) return selection;
+  const domText = serializedContentText(editor);
+  const storeText = runsTextOf(el);
+  if (domText === storeText) return selection;
+  const align = alignEditorTexts(domText, storeText);
+  return {
+    start: domToStoreOffset(align, selection.start),
+    end: domToStoreOffset(align, selection.end),
+  };
 };
 
 // 100/200 included: the hairline cuts are the whole reason a condensed
@@ -205,6 +246,52 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
   }, [selectedIds, out, currentPage]);
 
   const element = textElements[0] ?? null;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [savedSelection, setSavedSelection] = useState<{
+    elementId: string;
+    start: number;
+    end: number;
+  } | null>(null);
+  const elementId = element?.id;
+
+  useEffect(() => {
+    if (!elementId) return;
+    const captureSelection = () => {
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || !editor) return;
+      const range = selection.getRangeAt(0);
+      if (!editor.contains(range.commonAncestorContainer)) return;
+      if (range.collapsed) {
+        setSavedSelection(null);
+        return;
+      }
+      const offsets = getSelectionOffsets(elementId);
+      if (offsets) setSavedSelection({ elementId, ...offsets });
+    };
+    const clearOutsideEdit = (target: EventTarget | null) => {
+      const node = target as Node | null;
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      if (!node || (!editor?.contains(node) && !panelRef.current?.contains(node))) {
+        setSavedSelection(null);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => clearOutsideEdit(event.target);
+    const handleFocusOut = (event: FocusEvent) => {
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      const from = event.target as Node | null;
+      if (!from || !editor?.contains(from)) return;
+      clearOutsideEdit(event.relatedTarget);
+    };
+    document.addEventListener('selectionchange', captureSelection);
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('focusout', handleFocusOut);
+    return () => {
+      document.removeEventListener('selectionchange', captureSelection);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [elementId]);
 
   const brandColors = useBrandColors();
   const brandEnforcement = store((s) => s.brandEnforcement);
@@ -225,22 +312,33 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
 
       const selection =
         textElements.length === 1 && element
-          ? getSelectionOffsets(element.id)
+          ? getSelectionOffsets(element.id) ?? (
+              savedSelection?.elementId === element.id
+                ? { start: savedSelection.start, end: savedSelection.end }
+                : null
+            )
           : null;
 
       for (const el of textElements) {
         const elementUpdates = fitBox && updates.fontSize
           ? buildFontSizeUpdate(el, updates.fontSize, { width: out.width, height: out.height })
           : updates;
+        // The overlay measures DOM selection offsets while uncommitted typing
+        // can make the DOM text differ from the store runs; map them onto the
+        // run text buildTextElementPatch will slice.
+        const mappedSelection =
+          selection && textElements.length === 1
+            ? selectionForElement(el, selection)
+            : selection;
         store
           .getState()
-          .updateElement(el.id, buildTextElementPatch(el, elementUpdates, selection));
+          .updateElement(el.id, buildTextElementPatch(el, elementUpdates, mappedSelection));
       }
       // Continuous controls (sliders) pass commit=false during the drag and push a
       // single history entry on release.
       if (commit) store.getState().pushHistory();
     },
-    [store, textElements, element, out.width, out.height]
+    [store, textElements, element, out.width, out.height, savedSelection]
   );
 
   const toggleAutoFit = useCallback(() => {
@@ -284,6 +382,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
 
   return (
     <div
+      ref={panelRef}
       className="flex flex-col gap-4"
       role="region"
       aria-label={t('designer_text_formatting', 'Text formatting')}
@@ -444,6 +543,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         <FillSection
           element={element}
           set={update}
+          onCommit={() => store.getState().pushHistory()}
           colorTriggerRef={colorTriggerRef}
           label={t('color', 'Color')}
           defaultColor="#000000"
