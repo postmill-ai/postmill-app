@@ -11,6 +11,7 @@ import type {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { activateGradientTool } from '../gradient-draft';
 
 /**
  * The settings of a fill layer.
@@ -40,6 +41,14 @@ export const FillLayerInspector: FC<{
 
   return (
     <InspectorTabGroup for="style" active={tab}>
+      <button
+        type="button"
+        onClick={() => activateGradientTool(store, element)}
+        disabled={element.locked || element.hidden}
+        className="mb-2 min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover disabled:opacity-40"
+      >
+        {t('designer_draw_gradient', 'Draw on canvas')}
+      </button>
       <SegmentedControl
         value={style.type}
         options={[
