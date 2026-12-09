@@ -1,15 +1,46 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import i18next from 'i18next';
+import en from '@postmill-ai/react/translation/locales/en/translation.json';
+import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
+
+const translation = vi.hoisted(() => ({
+  t: ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
+    vars
+      ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k] ?? ''))
+      : fallback) as (
+    key: string,
+    fallback: string,
+    vars?: Record<string, unknown>
+  ) => string,
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars
-        ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k] ?? ''))
-        : fallback,
+  useT: () => translation.t,
 }));
+
+const catalogs = { en, ru } as const;
+const instances = {
+  en: i18next.createInstance(),
+  ru: i18next.createInstance(),
+};
+
+function useCatalog(lng: keyof typeof catalogs) {
+  translation.t = (key, fallback, vars) =>
+    instances[lng].t(key, { defaultValue: fallback, ...vars }) as string;
+}
+
+beforeAll(async () => {
+  for (const [lng, catalog] of Object.entries(catalogs)) {
+    await instances[lng as keyof typeof catalogs].init({
+      lng,
+      fallbackLng: 'en',
+      defaultNS: 'translation',
+      resources: { [lng]: { translation: catalog } },
+    });
+  }
+});
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -89,8 +120,9 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: () => false,
 }));
 
+let mockOverview: any = { data: undefined, isLoading: false };
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
-  useOverview: () => ({ data: undefined, isLoading: false }),
+  useOverview: () => mockOverview,
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
@@ -98,16 +130,28 @@ vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', (
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/charts/line.chart', () => ({
-  LineChart: () => <div data-testid="line-chart">LineChart</div>,
+  LineChart: ({ series }: { series: Array<{ date: string }> }) => (
+    <div data-testid="line-chart" data-dates={series.map((point) => point.date).join(',')} />
+  ),
+}));
+
+vi.mock('./widgets/channels.widget', () => ({
+  ChannelsWidget: () => <div data-testid="channels-widget">Channels widget</div>,
+}));
+
+vi.mock('./widgets/kpi.strip', () => ({
+  KpiStrip: () => <div data-testid="kpi-strip" />,
 }));
 
 import { DashboardComponent } from './dashboard.component';
 
 describe('DashboardComponent shell', () => {
   beforeEach(() => {
+    useCatalog('en');
     localStorage.clear();
     mockPermissions.isResolved = true;
     mockPermissions.hasPermission.mockReturnValue(true);
+    mockOverview = { data: undefined, isLoading: false };
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -123,13 +167,15 @@ describe('DashboardComponent shell', () => {
     });
   });
 
-  it('renders the header, setup, attention, kpi, trend, schedule, campaigns, inbox, media, usage, and recommendations sections', () => {
+  it('renders the header, setup, attention, channels, kpi, trend, schedule, campaigns, inbox, media, usage, and recommendations sections', () => {
     render(<DashboardComponent />);
 
     expect(screen.getByText(/Rick/)).toBeTruthy();
     expect(screen.getByLabelText('Customize dashboard')).toBeTruthy();
     expect(screen.getByText('Welcome to Postmill')).toBeTruthy();
     expect(screen.getByText('Needs attention')).toBeTruthy();
+    expect(screen.getByText('Your channels')).toBeTruthy();
+    expect(screen.getByTestId('channels-widget')).toBeTruthy();
     expect(screen.getByText('At a glance')).toBeTruthy();
     expect(screen.getByText('7-day engagement')).toBeTruthy();
     expect(screen.getByText('Next 7 days')).toBeTruthy();
@@ -159,5 +205,33 @@ describe('DashboardComponent shell', () => {
     expect(screen.getByText('Next 7 days')).toBeTruthy();
     expect(screen.queryByText('Usage & budget')).toBeNull();
     expect(screen.queryByText('Media queue')).toBeNull();
+    expect(screen.queryByText('Your channels')).toBeNull();
+  });
+
+  it('formats Home chart dates through the real English catalog', () => {
+    mockOverview = {
+      data: {
+        kpis: [{ metric: 'views', format: 'number' }],
+        series: { views: [{ date: '2026-11-17', value: 1 }] },
+      },
+      isLoading: false,
+    };
+    render(<DashboardComponent />);
+
+    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('Nov 17');
+  });
+
+  it('formats Home chart dates through the real Russian catalog without dayjs month names', () => {
+    mockOverview = {
+      data: {
+        kpis: [{ metric: 'views', format: 'number' }],
+        series: { views: [{ date: '2026-11-17', value: 1 }] },
+      },
+      isLoading: false,
+    };
+    useCatalog('ru');
+    render(<DashboardComponent />);
+
+    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('17.11');
   });
 });

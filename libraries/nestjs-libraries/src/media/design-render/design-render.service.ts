@@ -41,6 +41,7 @@ import { pointsForShape, starPoints } from '../designer-doc/shape-geometry';
 import { warpedOutlines, warpPadding } from '../designer-doc/warp';
 import { cornerRadii, hasCornerRadius } from '../designer-doc/shape-geometry';
 import { arcBaselineY, arcGeometry, arcVerticalOffset } from '../designer-doc/curved-text';
+import { projectTextOrientation } from '../designer-doc/text-orientation';
 import { arrowHeadPoints, strokeEndpoints } from '../designer-doc/stroke-style';
 import { pathContours, tracePathContours } from '../designer-doc/path-geometry';
 import { buildLayerTree, groupBounds, type LayerNode } from '../designer-doc/layer-tree';
@@ -2499,7 +2500,8 @@ export class DesignRenderService {
     }
   }
 
-  private drawText(ctx: any, el: DesignerElement): void {
+  private drawText(ctx: any, sourceEl: DesignerElement): void {
+    const el = projectTextOrientation(sourceEl);
     const text = el.text ?? '';
     const rich = el.richText;
     if (!text && !rich?.length) return;
@@ -2528,7 +2530,9 @@ export class DesignRenderService {
         // below — with `top` a curved rich line exported half a font size
         // lower than the canvas drew it.
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = canvasColor(el.fill || '#000000');
+        ctx.fillStyle = el.fillGradient?.stops?.length
+          ? buildStyleGradient(ctx, el.fillGradient, el.width, el.height)
+          : canvasColor(el.fill || '#000000');
         if (el.textStroke && el.textStroke.width > 0) {
           ctx.strokeStyle = canvasColor(el.textStroke.color);
           ctx.lineWidth = el.textStroke.width;
@@ -2981,7 +2985,26 @@ export class DesignRenderService {
       const cy = arcBaselineY(geometry, midAngle) + verticalOffset;
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate(geometry.up ? midAngle : -midAngle);
+      const glyphRotation = geometry.up ? midAngle : -midAngle;
+      ctx.rotate(glyphRotation);
+      if (el.fillGradient?.stops?.length) {
+        const cosine = Math.cos(glyphRotation);
+        const sine = Math.sin(glyphRotation);
+        ctx.fillStyle = buildStyleGradient(
+          ctx,
+          el.fillGradient,
+          el.width,
+          el.height,
+          (point) => {
+            const dx = point.x - cx;
+            const dy = point.y - cy;
+            return {
+              x: cosine * dx + sine * dy,
+              y: -sine * dx + cosine * dy,
+            };
+          }
+        );
+      }
       if (el.textStroke && el.textStroke.width > 0) {
         ctx.strokeStyle = canvasColor(el.textStroke.color);
         ctx.lineWidth = el.textStroke.width;
