@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { seedChildren } from './seed-copy';
-import type { DesignerElement } from './designer-doc.schema';
+import { restoreMissingPrimaryElements, seedChildren } from './seed-copy';
+import type { DesignerElement, DesignerOutput } from './designer-doc.schema';
 import { computeMediaDraw } from './media-geometry';
 
 const expectDrawInsideCrop = (
@@ -199,5 +199,58 @@ describe('seedChildren rich-text reflow', () => {
     );
 
     expect(copy.fitMode).toBe('contain');
+  });
+});
+
+describe('restoreMissingPrimaryElements', () => {
+  const baseElement = (id: string, patch: Partial<DesignerElement> = {}): DesignerElement => ({
+    id, originId: id, type: 'image', src: `/${id}.png`, x: 20, y: 20, width: 100, height: 100,
+    rotation: 0, opacity: 1, locked: false, hidden: false, ...patch,
+  } as DesignerElement);
+  const baseOutput = (id: string, children: DesignerElement[]): DesignerOutput => ({
+    id, formatId: id, name: id, width: 1000, height: 500, background: '#fff',
+    contentLinkGroup: 'linked', children,
+  });
+
+  it('restores only absent origins in primary z-order and preserves existing target geometry', () => {
+    const primary = baseOutput('primary', [
+      baseElement('headline', { type: 'text', text: 'Sale' }),
+      baseElement('qr'),
+      baseElement('logo'),
+    ]);
+    const existing = baseElement('target-headline', {
+      type: 'text', text: 'Sale', originId: 'headline', x: 7, y: 11, width: 333,
+    });
+    const target = baseOutput('target', [existing]);
+    const before = structuredClone(primary);
+
+    const result = restoreMissingPrimaryElements(primary, target);
+
+    expect(result.restored).toBe(2);
+    expect(result.output.children.map((element) => element.originId)).toEqual(['headline', 'qr', 'logo']);
+    expect(result.output.children[0]).toBe(existing);
+    expect(result.output.children[0]).toMatchObject({ x: 7, y: 11, width: 333 });
+    expect(result.output.children.slice(1).map((element) => element.id)).not.toContain('qr');
+    expect(result.output.children.slice(1).map((element) => element.id)).not.toContain('logo');
+    expect(primary).toEqual(before);
+  });
+
+  it('remaps a restored parent and leaves hidden primary elements absent', () => {
+    const primary = baseOutput('primary', [
+      baseElement('headline', { type: 'text', text: 'Sale' }),
+      baseElement('folder', { type: 'group', width: 0, height: 0 }),
+      baseElement('qr', { parentId: 'folder' }),
+      baseElement('hidden', { hidden: true }),
+    ]);
+    const target = baseOutput('target', [
+      baseElement('target-headline', { type: 'text', originId: 'headline' }),
+    ]);
+
+    const result = restoreMissingPrimaryElements(primary, target);
+    const parent = result.output.children.find((element) => element.originId === 'folder')!;
+    const child = result.output.children.find((element) => element.originId === 'qr')!;
+    expect(result.restored).toBe(2);
+    expect(child.parentId).toBe(parent.id);
+    expect(result.output.children.some((element) => element.originId === 'hidden')).toBe(false);
   });
 });

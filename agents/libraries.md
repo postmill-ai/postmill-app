@@ -155,8 +155,15 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   from the unchanged primary, with per-format element-change counts, targeted previews and no Design
   writes). Dry runs make no files or writes. Apply atomically saves each old document as mode-`0600`
   JSON before updating it, logs the recovery path, and defaults to `$TMPDIR/postmill-template-reseed`
-  (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Only this command may explicitly include system
-  rows in targeted preview regeneration; ordinary targeted HTTP regeneration stays org-scoped. The command module imports the same `@Global` module set
+  (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Reseed results include before/after consistency
+  counts. `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
+  system templates, plus an exact organization when supplied, and atomically writes a sanitized
+  mode-`0600` JSON report of rotated off-canvas text geometry, visible primary origins missing from
+  linked page-1 outputs, and unsupported/unassessed rows. It never writes template documents, text
+  content, asset URLs, or user Designs. The shared rules live in `designer-doc/format-consistency.ts`;
+  browser preflight supplies measured text bounds while the CLI checks authored geometry. Only the
+  reseed command may explicitly include system rows in targeted preview regeneration; ordinary
+  targeted HTTP regeneration stays org-scoped. The command module imports the same `@Global` module set
   as the backend app module (minus `ChatModule`) plus `ProvidersBootstrap` — without those,
   `DatabaseModule` services and kernel resolution (`storage/local@v1`, …) fail standalone.
   **Run a command against the COMPILED dist with the path register** — the kernel and provider
