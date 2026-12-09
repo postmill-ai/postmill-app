@@ -20,6 +20,7 @@ import dayjs from 'dayjs';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
+import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -28,7 +29,7 @@ interface DraftItem {
   group: string;
   content: string;
   state: string;
-  publishDate: string;
+  publishDate: string | null;
   integration?: {
     id: string;
     name: string;
@@ -226,11 +227,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                 .map((line: string) => `<p>${line}</p>`)
                 .join(''),
         delay: v.delay || 0,
-        media: (v.image || v.media || []).map((m: any) => ({
-          id: m.id,
-          path: m.path,
-          thumbnail: m.thumbnail,
-        })),
+        media: (v.image || v.media || []).map(serializeComposerMedia),
       }));
 
       setGlobalValue(
@@ -416,7 +413,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                         {draft.integration?.name || t('no_channel', 'No channel')}
                       </span>
                       <span className="text-[12px] text-newTableText">
-                        · {dayjs(draft.publishDate).format('MMM D, YYYY')}
+                        · {draft.publishDate
+                          ? dayjs(draft.publishDate).format('MMM D, YYYY')
+                          : t('no_date', 'No date')}
                       </span>
                     </div>
                   </div>

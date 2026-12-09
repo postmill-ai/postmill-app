@@ -6,9 +6,11 @@ import {
   IsDefined,
   IsOptional,
   IsString,
+  Validate,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IntegrationRequiredUnlessDraft } from './create.post.dto';
 
 /**
  * Lenient DTO for `POST /posts/valid` and `POST /posts/preflight`.
@@ -38,10 +40,10 @@ export class ValidatePost {
   @IsString()
   type?: string;
 
-  @IsDefined()
+  @IsOptional()
   @Type(() => ValidateIntegration)
   @ValidateNested()
-  integration: ValidateIntegration;
+  integration?: ValidateIntegration;
 
   // Content/media are validated per-provider inside the service, not here.
   // Kept loose (no nested @Type) so item keys (id/content/delay/image/alt) survive whitelisting.
@@ -102,6 +104,7 @@ export class ValidatePostsDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(50)
+  @Validate(IntegrationRequiredUnlessDraft)
   @Type(() => ValidatePost)
   @ValidateNested({ each: true })
   posts: ValidatePost[];
