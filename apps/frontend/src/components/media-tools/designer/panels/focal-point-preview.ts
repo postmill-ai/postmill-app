@@ -75,6 +75,70 @@ export const sourcePointForFocalPoint = (
   };
 };
 
+type FocalTarget = PreviewSize & Pick<DesignerElement, 'crop' | 'focalPoint' | 'fitMode'>;
+type DesignerCrop = NonNullable<DesignerElement['crop']>;
+type FocalPatch = Pick<DesignerElement, 'crop' | 'focalPoint' | 'fitMode'>;
+
+const focalAxisForCrop = (origin: number, sourceSize: number, cropSize: number) => {
+  const slack = sourceSize - cropSize;
+  return slack > 0 ? clamp01(origin / slack) : 0.5;
+};
+
+const focalPointForCrop = (crop: DesignerCrop, source: PreviewSize): PreviewPoint => ({
+  x: focalAxisForCrop(crop.x, source.width, crop.width),
+  y: focalAxisForCrop(crop.y, source.height, crop.height),
+});
+
+export const effectiveFocalPoint = (
+  target: Pick<DesignerElement, 'crop' | 'focalPoint'>,
+  source: PreviewSize
+): PreviewPoint => target.crop
+  ? focalPointForCrop(target.crop, source)
+  : target.focalPoint || { x: 0.5, y: 0.5 };
+
+const focalPatchForCrop = (crop: DesignerCrop, source: PreviewSize): FocalPatch => {
+  const bounded = {
+    ...crop,
+    x: Math.min(Math.max(0, source.width - crop.width), Math.max(0, crop.x)),
+    y: Math.min(Math.max(0, source.height - crop.height), Math.max(0, crop.y)),
+  };
+  return { crop: bounded, focalPoint: focalPointForCrop(bounded, source) };
+};
+
+const focalPatchWithoutCrop = (focalPoint: PreviewPoint, target: FocalTarget): FocalPatch => ({
+  ...(target.fitMode ? {} : { fitMode: 'cover' as const }),
+  focalPoint,
+});
+
+export const focalPatchForPosition = (
+  position: PreviewPoint,
+  source: PreviewSize,
+  target: FocalTarget
+): FocalPatch => {
+  const focalPoint = { x: clamp01(position.x), y: clamp01(position.y) };
+  if (!target.crop) return focalPatchWithoutCrop(focalPoint, target);
+  return focalPatchForCrop({
+    ...target.crop,
+    x: (source.width - target.crop.width) * focalPoint.x,
+    y: (source.height - target.crop.height) * focalPoint.y,
+  }, source);
+};
+
+export const focalPatchForSourcePoint = (
+  point: PreviewPoint,
+  source: PreviewSize,
+  target: FocalTarget
+): FocalPatch => {
+  if (!target.crop) {
+    return focalPatchWithoutCrop(focalPointForSourcePoint(point, source, target), target);
+  }
+  return focalPatchForCrop({
+    ...target.crop,
+    x: clamp01(point.x) * source.width - target.crop.width / 2,
+    y: clamp01(point.y) * source.height - target.crop.height / 2,
+  }, source);
+};
+
 export const sourcePointForPreviewPointer = (
   pointer: PreviewPoint,
   imageRect: MediaRect,
