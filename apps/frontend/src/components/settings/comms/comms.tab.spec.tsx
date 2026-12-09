@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach } from 'vitest';
 import { SWRConfig } from 'swr';
 import { commsConfigFixture as configData } from './comms.test-fixture';
 import {
@@ -54,10 +55,44 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
   </SWRConfig>
 );
 
+const localStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+const sessionStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+const createMemoryStorage = () => {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+    clear: () => values.clear(),
+  };
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: createMemoryStorage(),
+  });
+  Object.defineProperty(window, 'sessionStorage', {
+    configurable: true,
+    value: createMemoryStorage(),
+  });
+  window.history.replaceState({}, '', '/');
   mockFetchFn.mockImplementation(defaultFetchImpl);
   mockHasPermission.mockReturnValue(true);
+});
+
+afterEach(() => {
+  if (localStorageDescriptor) {
+    Object.defineProperty(window, 'localStorage', localStorageDescriptor);
+  }
+  if (sessionStorageDescriptor) {
+    Object.defineProperty(window, 'sessionStorage', sessionStorageDescriptor);
+  }
 });
 
 describe('CommsTab', () => {

@@ -5,6 +5,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
 import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
+import { Button } from '@postmill-ai/react/form/button';
 
 interface CampaignChannel {
   id: string;
@@ -27,20 +28,22 @@ export const CampaignChannelsSection: FC<{
     <div className="flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
       <div className="flex items-center justify-between gap-[12px]">
         <div className="flex flex-col">
-          <h2 className="text-[16px] font-semibold text-textColor">
+          <h3 className="text-[16px] font-semibold text-textColor">
             {t('channels', 'Channels')}
-          </h2>
+          </h3>
           <span className="text-[12px] text-newTableText">
             {t('campaign_channels_hint', 'Channels this campaign publishes to')}
           </span>
         </div>
-        <KebabMenu
-          ariaLabel={t('channel_actions', 'Channel actions')}
-          items={[
-            { label: t('add_channel', 'Add Channel'), onClick: addChannel },
-            { label: t('invite_client', 'Invite Client'), onClick: inviteClient },
-          ]}
-        />
+        <div className="flex items-center gap-[8px]">
+          <Button onClick={addChannel} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('campaign_add_channel', 'Add channel')}
+          </Button>
+          <KebabMenu
+            ariaLabel={t('channel_actions', 'Channel actions')}
+            items={[{ label: t('invite_client', 'Invite Client'), onClick: inviteClient }]}
+          />
+        </div>
       </div>
 
       {channels.length === 0 ? (

@@ -57,6 +57,8 @@ export const addImageElementFromMedia = (store: Store, item: MediaImageItem): vo
       fileId: item.fileId,
       naturalWidth: natW,
       naturalHeight: natH,
+      fitMode: 'cover',
+      focalPoint: { x: 0.5, y: 0.5 },
     });
     return { w, h };
   };
