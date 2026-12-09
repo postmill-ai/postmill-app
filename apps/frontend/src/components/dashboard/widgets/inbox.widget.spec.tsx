@@ -40,7 +40,21 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: () => <div data-testid="tab-skeleton">Loading</div>,
-  EmptyState: () => <div data-testid="empty-state">Empty</div>,
+  EmptyState: ({
+    title,
+    description,
+    action,
+  }: {
+    title: string;
+    description: string;
+    action?: React.ReactNode;
+  }) => (
+    <div data-testid="empty-state">
+      <div>{title}</div>
+      <div>{description}</div>
+      {action}
+    </div>
+  ),
 }));
 
 const mockUseInboxPreview = vi.mocked(useInboxPreview);
@@ -57,6 +71,7 @@ const makeComment = (overrides: Partial<Parameters<typeof useInboxPreview>[0]> =
     integration: {
       name: 'Test Channel',
       providerIdentifier: 'test-provider',
+      providerName: 'Test Platform',
       picture: null,
     },
   },
@@ -86,15 +101,19 @@ describe('InboxWidget', () => {
     expect(screen.getByTestId('tab-skeleton')).toBeTruthy();
   });
 
-  it('returns null when there are no unread comments', () => {
+  it('shows a friendly empty message and an Inbox link when there are no unread comments', () => {
     mockUseInboxPreview.mockReturnValue({
       data: { comments: [] },
       isLoading: false,
     } as ReturnType<typeof useInboxPreview>);
 
-    const { container } = render(<InboxWidget />);
+    render(<InboxWidget />);
 
-    expect(container.firstChild).toBeNull();
+    expect(screen.getByText("You're all caught up")).toBeTruthy();
+    expect(
+      screen.getByText('No unread messages. Open Inbox to review older conversations.')
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Inbox' }).getAttribute('href')).toBe('/replies');
   });
 
   it('renders unread count, author, content, time and channel for each comment', () => {
@@ -131,7 +150,7 @@ describe('InboxWidget', () => {
     expect(screen.getByText('First comment')).toBeTruthy();
     expect(screen.getByText('Second comment')).toBeTruthy();
     expect(screen.getAllByText(/a few seconds ago/)).toHaveLength(2);
-    expect(screen.getByText('Test Channel')).toBeTruthy();
+    expect(screen.getByText('Test Platform · Test Channel')).toBeTruthy();
     expect(screen.queryByText('No channel')).toBeNull();
   });
 
@@ -154,8 +173,24 @@ describe('InboxWidget', () => {
     expect(screen.getByText(`${'a'.repeat(60)}…`)).toBeTruthy();
   });
 
-  it('shows "showing 4" helper when there are more than four unread comments', () => {
-    const comments = Array.from({ length: 5 }, (_, i) =>
+  it('shows the true unread total and the preview hint when the API has more', () => {
+    const comments = Array.from({ length: 4 }, (_, i) =>
+      makeComment({ id: `c-${i}`, authorName: `User ${i}`, content: `Comment ${i}` })
+    );
+
+    mockUseInboxPreview.mockReturnValue({
+      data: { comments, nextCursor: 'next-page' },
+      isLoading: false,
+    } as ReturnType<typeof useInboxPreview>);
+
+    render(<InboxWidget unreadCount={10} />);
+
+    expect(screen.getByText('10 unread')).toBeTruthy();
+    expect(screen.getByText('showing 4')).toBeTruthy();
+  });
+
+  it('hides the preview hint when the preview contains the last unread comments', () => {
+    const comments = Array.from({ length: 4 }, (_, i) =>
       makeComment({ id: `c-${i}`, authorName: `User ${i}`, content: `Comment ${i}` })
     );
 
@@ -164,10 +199,10 @@ describe('InboxWidget', () => {
       isLoading: false,
     } as ReturnType<typeof useInboxPreview>);
 
-    render(<InboxWidget />);
+    render(<InboxWidget unreadCount={4} />);
 
-    expect(screen.getByText('5 unread')).toBeTruthy();
-    expect(screen.getByText('showing 4')).toBeTruthy();
+    expect(screen.getByText('4 unread')).toBeTruthy();
+    expect(screen.queryByText('showing 4')).toBeNull();
   });
 
   it('opens that reply in the inbox when a comment row is clicked', () => {

@@ -1,14 +1,17 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { Slider } from '@postmill-ai/react/form/slider';
+import { Button } from '@postmill-ai/react/form/button';
+import { UtcToLocalDateRender } from '@postmill-ai/react/helpers/utc.date.render';
 import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
 interface RagStatus {
   enabled: boolean;
@@ -45,20 +48,20 @@ interface RagSearchHit {
 const scopeQuery = (brandId?: string, legacy = false) =>
   legacy ? 'scope=unassigned' : brandId ? `brandId=${encodeURIComponent(brandId)}` : '';
 
-const useRagStatus = (brandId?: string, legacy = false) => {
+const useRagStatus = (orgId: string | undefined, brandId?: string, legacy = false) => {
   const fetch = useFetch();
   const load = useCallback(async () => {
     const res = await fetch(`/rag/status?${scopeQuery(brandId, legacy)}`);
     if (!res.ok) throw new Error('Failed to load Knowledge status');
     return res.json();
   }, [fetch, brandId, legacy]);
-  return useSWR<RagStatus>(`rag-status-${legacy ? 'legacy' : brandId || 'org'}`, load, {
+  return useSWR<RagStatus>(orgId ? `rag-status-${orgId}-${legacy ? 'legacy' : brandId || 'org'}` : null, load, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
   });
 };
 
-const useRagItems = (brandId: string | undefined, legacy: boolean, sourceType?: string, offset = 0, limit = 20) => {
+const useRagItems = (orgId: string | undefined, brandId: string | undefined, legacy: boolean, sourceType?: string, offset = 0, limit = 20) => {
   const fetch = useFetch();
   const paramsStr = React.useMemo(() => {
     const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
@@ -72,7 +75,7 @@ const useRagItems = (brandId: string | undefined, legacy: boolean, sourceType?: 
     if (!res.ok) throw new Error('Failed to load Knowledge items');
     return res.json();
   }, [fetch, paramsStr]);
-  return useSWR<RagItemsResponse>(`rag-items-${paramsStr}`, load, {
+  return useSWR<RagItemsResponse>(orgId ? `rag-items-${orgId}-${paramsStr}` : null, load, {
     revalidateOnFocus: false,
   });
 };
@@ -83,13 +86,25 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   const toaster = useToaster();
   const user = useUser();
   const permissions = usePermissions();
+  const { mutate: globalMutate } = useSWRConfig();
+  const { data: brands, isLoading: brandsLoading } = useBrands();
+  const selectedBrand = brandId ? brands?.find((brand) => brand.id === brandId) : undefined;
+  const orgId = user?.orgId;
   const canEdit = !permissions.isResolved || permissions.hasPermission('brands', 'update');
   const canConfigure = !permissions.isResolved || permissions.hasPermission('ai-config', 'update');
   const canPlatformConfigure = !!user?.isSuperAdmin;
   const [enabling, setEnabling] = useState(false);
-  const { data: status, error: statusError, isLoading: statusLoading, mutate: mutateStatus } = useRagStatus(brandId, legacy);
+  const { data: status, error: statusError, isLoading: statusLoading, mutate: mutateStatus } = useRagStatus(orgId, brandId, legacy);
   const [itemsPage, setItemsPage] = useState(0);
-  const { data: itemsData, isLoading: itemsLoading, mutate: mutateItems } = useRagItems(brandId, legacy, undefined, itemsPage * 20, 20);
+  const { data: itemsData, isLoading: itemsLoading, mutate: mutateItems } = useRagItems(orgId, brandId, legacy, undefined, itemsPage * 20, 20);
+  const knowledgeEnabled = !!status?.enabled && (!brandId || selectedBrand?.enabled !== false);
+  const refreshKnowledge = useCallback(async (allOrganizations = false) => {
+    await globalMutate((key) => {
+      if (typeof key !== 'string') return false;
+      const orgPrefix = allOrganizations ? '' : `${orgId}-`;
+      return key.startsWith(`rag-status-${orgPrefix}`) || key.startsWith(`rag-items-${orgPrefix}`);
+    }, undefined, { revalidate: true });
+  }, [globalMutate, orgId]);
 
   const [showAddContent, setShowAddContent] = useState(false);
   const [addSourceType, setAddSourceType] = useState<'text' | 'url' | 'file'>('text');
@@ -101,6 +116,13 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   const [searching, setSearching] = useState(false);
 
   const [backfilling, setBackfilling] = useState(false);
+
+  useEffect(() => {
+    if (status && !knowledgeEnabled) {
+      setShowAddContent(false);
+      setSearchResults(null);
+    }
+  }, [status, knowledgeEnabled]);
 
   const [vectorStore, setVectorStore] = useState('pgvector');
   const [qdrantUrl, setQdrantUrl] = useState('');
@@ -118,21 +140,11 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   const [pineconeConfigured, setPineconeConfigured] = useState(false);
   const [qdrantConfigured, setQdrantConfigured] = useState(false);
   const [embeddingDimension, setEmbeddingDimension] = useState(1536);
-  const [chunkStrategy, setChunkStrategy] = useState('fixed-size');
   const [chunkSize, setChunkSize] = useState(500);
   const [chunkOverlap, setChunkOverlap] = useState(100);
-  const [fusionStrategy, setFusionStrategy] = useState('rrf');
-  const [rrfK, setRrfK] = useState(60);
-  const [vectorWeight, setVectorWeight] = useState(0.5);
-  const [bm25Weight, setBm25Weight] = useState(0.5);
-  const [bm25K1, setBm25K1] = useState(1.2);
-  const [bm25B, setBm25B] = useState(0.75);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  // Tucks the technical cards (Vector Database, Auto-Index) away from beginners.
+  // Tucks the technical vector settings away from beginners.
   const [kbAdvancedOpen, setKbAdvancedOpen] = useState(false);
-  const [autoIndex, setAutoIndex] = useState(false);
-  const [autoIndexSources, setAutoIndexSources] = useState<string[]>([]);
-  const [newAutoIndexSource, setNewAutoIndexSource] = useState('');
   const [vecSaving, setVecSaving] = useState(false);
   const [vecTesting, setVecTesting] = useState(false);
   const [vecTestResult, setVecTestResult] = useState<{ ok: boolean; error?: string } | null>(null);
@@ -154,17 +166,8 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
     setPineconeHost(data.pineconeHost || '');
     setPineconeConfigured(!!data.pineconeConfigured);
     setEmbeddingDimension(data.embeddingDimension || 1536);
-    setChunkStrategy(data.chunkStrategy || 'fixed-size');
     setChunkSize(data.chunkSize || 500);
     setChunkOverlap(data.chunkOverlap || 100);
-    setFusionStrategy(data.fusionStrategy || 'rrf');
-    setRrfK(data.rrfK || 60);
-    setVectorWeight(data.vectorWeight ?? 0.5);
-    setBm25Weight(data.bm25Weight ?? 0.5);
-    setBm25K1(data.bm25K1 ?? 1.2);
-    setBm25B(data.bm25B ?? 0.75);
-    setAutoIndex(!!data.autoIndex);
-    setAutoIndexSources(Array.isArray(data.autoIndexSources) ? data.autoIndexSources : []);
   }, [fetch, canPlatformConfigure]);
   useEffect(() => { loadVecSettings(); }, [loadVecSettings]);
   const handleSaveVecSettings = useCallback(async () => {
@@ -185,31 +188,22 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
           pineconeIndex: vectorStore === 'pinecone' ? pineconeIndex : undefined,
           pineconeHost: vectorStore === 'pinecone' ? pineconeHost : undefined,
           embeddingDimension,
-          chunkStrategy,
           chunkSize,
           chunkOverlap,
-          fusionStrategy,
-          rrfK: fusionStrategy === 'rrf' ? rrfK : undefined,
-          vectorWeight: fusionStrategy === 'weighted-sum' ? vectorWeight : undefined,
-          bm25Weight: fusionStrategy === 'weighted-sum' ? bm25Weight : undefined,
-      bm25K1,
-      bm25B,
-      autoIndex,
-      autoIndexSources,
-    }),
+        }),
       });
       if (!res.ok) {
         toaster.show(t('failed_to_save_vector_store_settings', 'Failed to save vector store settings'), 'warning');
         return;
       }
+      await refreshKnowledge(true);
       toaster.show(t('vec_settings_saved', 'Vector store settings saved'), 'success');
-      mutateStatus();
     } catch {
       toaster.show(t('failed_to_save_vector_store_settings', 'Failed to save vector store settings'), 'warning');
     } finally {
       setVecSaving(false);
     }
-  }, [fetch, globalEnabled, vectorStore, qdrantUrl, qdrantApiKey, qdrantCollection, distance, pgUrl, pgTable, pineconeApiKey, pineconeIndex, pineconeHost, embeddingDimension, chunkStrategy, chunkSize, chunkOverlap, fusionStrategy, rrfK, vectorWeight, bm25Weight, bm25K1, bm25B, autoIndex, autoIndexSources, toaster, t, mutateStatus]);
+  }, [fetch, globalEnabled, vectorStore, qdrantUrl, qdrantApiKey, qdrantCollection, distance, pgUrl, pgTable, pineconeApiKey, pineconeIndex, pineconeHost, embeddingDimension, chunkSize, chunkOverlap, toaster, t, refreshKnowledge]);
   const handleTestConnection = useCallback(async () => {
     setVecTesting(true);
     setVecTestResult(null);
@@ -240,7 +234,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   }, [fetch, vectorStore, qdrantUrl, qdrantApiKey, qdrantCollection, distance, pgUrl, pgTable, pineconeApiKey, pineconeIndex, pineconeHost, embeddingDimension, t]);
 
   const handleEnable = useCallback(async () => {
-    if (!canConfigure || !status?.globalEnabled) return;
+    if (!canConfigure || !status?.globalEnabled || selectedBrand?.enabled === false) return;
     setEnabling(true);
     try {
       const res = await fetch('/rag/enabled', {
@@ -252,15 +246,17 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         toaster.show(err.message || t('failed_to_enable_knowledge', 'Failed to enable Knowledge'), 'warning');
         return;
       }
-      await mutateStatus();
+      setShowAddContent(false);
+      setSearchResults(null);
+      await refreshKnowledge();
       toaster.show(t('knowledge_enabled', 'Knowledge enabled for this organization'), 'success');
     } finally {
       setEnabling(false);
     }
-  }, [fetch, canConfigure, status?.globalEnabled, mutateStatus, toaster, t]);
+  }, [fetch, canConfigure, status?.globalEnabled, selectedBrand?.enabled, refreshKnowledge, toaster, t]);
 
   const handleAddContent = useCallback(async () => {
-    if (!addContent.trim() || !status?.enabled || !canEdit) return;
+    if (!addContent.trim() || !knowledgeEnabled || !canEdit) return;
     setAdding(true);
     try {
       const res = await fetch('/rag/index', {
@@ -273,20 +269,19 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       });
       if (!res.ok) {
         const err = await res.json();
-        toaster.show(err.message || t('failed_to_index_content', 'Failed to index content'), 'warning');
+        toaster.show(err.message || t('failed_to_add_content', 'Could not add content'), 'warning');
         return;
       }
-      toaster.show(t('content_indexed', 'Content indexed successfully'), 'success');
+      toaster.show(t('content_added', 'Added to Knowledge'), 'success');
       setShowAddContent(false);
       setAddContent('');
-      mutateStatus();
-      mutateItems();
+      await Promise.all([mutateStatus(), mutateItems()]);
     } catch {
-      toaster.show(t('failed_to_index_content', 'Failed to index content'), 'warning');
+      toaster.show(t('failed_to_add_content', 'Could not add content'), 'warning');
     } finally {
       setAdding(false);
     }
-  }, [addContent, addSourceType, brandId, canEdit, status?.enabled, fetch, toaster, t, mutateStatus, mutateItems]);
+  }, [addContent, addSourceType, brandId, canEdit, knowledgeEnabled, fetch, toaster, t, mutateStatus, mutateItems]);
 
   const handleDelete = useCallback(async (sourceType: string, sourceId: string) => {
     if (!canEdit) return;
@@ -299,15 +294,14 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         return;
       }
       toaster.show(t('item_deleted', 'Item deleted'), 'success');
-      mutateStatus();
-      mutateItems();
+      await Promise.all([mutateStatus(), mutateItems()]);
     } catch {
       toaster.show(t('failed_to_delete_item', 'Failed to delete item'), 'warning');
     }
   }, [brandId, legacy, canEdit, fetch, toaster, t, mutateStatus, mutateItems]);
 
   const handleSearch = useCallback(async () => {
-    if (!searchQuery.trim() || !status?.enabled) return;
+    if (!searchQuery.trim() || !knowledgeEnabled) return;
     setSearching(true);
     setSearchResults(null);
     try {
@@ -327,10 +321,10 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
     } finally {
       setSearching(false);
     }
-  }, [brandId, searchQuery, status?.enabled, fetch, toaster, t]);
+  }, [brandId, searchQuery, knowledgeEnabled, fetch, toaster, t]);
 
   const handleBackfill = useCallback(async () => {
-    if (!status?.enabled || !canEdit) return;
+    if (!knowledgeEnabled || !canEdit) return;
     setBackfilling(true);
     try {
       const res = await fetch('/rag/backfill', {
@@ -338,26 +332,25 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         body: JSON.stringify({ brandId }),
       });
       if (!res.ok) {
-        toaster.show(t('backfill_failed', 'Backfill failed'), 'warning');
+        toaster.show(t('backfill_failed_plain', 'Could not learn from your posts'), 'warning');
         return;
       }
       const data = await res.json();
       toaster.show(
-        t('backfill_completed', 'Backfill completed — indexed {{count}} new sources', {
+        t('backfill_completed_plain', 'Finished learning from your posts — added {{count}} new items', {
           count: data.indexed || 0,
         }),
         'success',
       );
-      mutateStatus();
-      mutateItems();
+      await Promise.all([mutateStatus(), mutateItems()]);
     } catch {
-      toaster.show(t('backfill_failed', 'Backfill failed'), 'warning');
+      toaster.show(t('backfill_failed_plain', 'Could not learn from your posts'), 'warning');
     } finally {
       setBackfilling(false);
     }
-  }, [brandId, canEdit, status?.enabled, fetch, toaster, t, mutateStatus, mutateItems]);
+  }, [brandId, canEdit, knowledgeEnabled, fetch, toaster, t, mutateStatus, mutateItems]);
 
-  if (statusLoading) {
+  if (statusLoading || (brandId && brandsLoading)) {
     return (
       <div className="my-[16px] bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px]">
         <div className="animate-pulse">{t('loading', 'Loading')}</div>
@@ -394,25 +387,26 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             </div>
           </div>
           {!legacy && (
-            <button
-              className="bg-btnPrimary text-white rounded-[8px] px-[12px] py-[6px] text-[13px] hover:opacity-90 disabled:opacity-50 shrink-0"
+            <Button
+              className="shrink-0"
               onClick={handleBackfill}
-              disabled={backfilling || !status?.enabled || !canEdit}
+              loading={backfilling}
+              disabled={!knowledgeEnabled || !canEdit}
               title={t('backfill_tip', 'Learn from your best-performing past posts automatically')}
             >
-              {backfilling ? t('indexing', 'Learning...') : t('backfill', 'Learn from my posts')}
-            </button>
+              {t('backfill', 'Learn from my posts')}
+            </Button>
           )}
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-[16px]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-[16px]">
           <div className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[16px] flex flex-col gap-[4px]">
             <span className="text-[11px] text-newTableText uppercase tracking-wider">
               {t('status', 'Status:')}
             </span>
             <span className="text-[14px] font-semibold">
-              {status?.enabled ? (
-                <span className="text-green-500">{t('enabled', 'Enabled')}</span>
+              {knowledgeEnabled ? (
+                <span className="text-positive">{t('enabled', 'Enabled')}</span>
               ) : (
                 <span className="text-newTableText">{t('disabled', 'Disabled')}</span>
               )}
@@ -420,46 +414,51 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
           </div>
           <div className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[16px] flex flex-col gap-[4px]">
             <span className="text-[11px] text-newTableText uppercase tracking-wider">
-              {t('indexed_items', 'Indexed Items')}
+              {t('items_ai_learned', 'Items the AI learned')}
             </span>
             <span className="text-[14px] font-semibold">{status?.indexedItems || 0}</span>
           </div>
           <div className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[16px] flex flex-col gap-[4px]">
             <span className="text-[11px] text-newTableText uppercase tracking-wider">
-              {t('last_indexed', 'Last Indexed')}
+              {t('last_learned', 'Last learned')}
             </span>
             <span className="text-[14px] font-semibold">
               {status?.lastIndexed
-                ? new Date(status.lastIndexed).toLocaleDateString()
+                ? <UtcToLocalDateRender date={status.lastIndexed} format="L" />
                 : t('never', 'Never')}
-            </span>
-          </div>
-          <div className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[16px] flex flex-col gap-[4px]">
-            <span className="text-[11px] text-newTableText uppercase tracking-wider">
-              {t('embedding_model', 'Embedding Model')}
-            </span>
-            <span className="text-[14px] font-semibold break-all">
-              {status?.embeddingModel || '—'}
             </span>
           </div>
         </div>
       </div>
 
-      {!status?.enabled && (
-        <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px] flex items-center justify-between gap-[16px]">
-          <div className="text-[13px] text-newTableText">
-            {status?.globalEnabled
-              ? t('knowledge_disabled_explanation', 'Knowledge is disabled for this organization. Enable it to add and search brand knowledge.')
-              : t('knowledge_operator_disabled', 'Knowledge is disabled by the platform operator. An administrator cannot enable it for this organization until platform-wide Knowledge is enabled.')}
+      {!knowledgeEnabled && (
+        <div role="alert" className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px] flex flex-col sm:flex-row sm:items-center justify-between gap-[16px]">
+          <div className="text-[13px] text-newTableText leading-relaxed">
+            {!status?.globalEnabled
+              ? canPlatformConfigure
+                ? t('knowledge_operator_disabled_admin', 'Knowledge is turned off for this deployment. Open Advanced settings to allow it, then enable it for this organization.')
+                : t('knowledge_operator_disabled', 'Knowledge is turned off for this deployment. Contact the platform operator to turn it on.')
+              : selectedBrand?.enabled === false
+                ? canEdit
+                  ? t('knowledge_brand_disabled_admin', 'This Brand Kit is turned off. Turn it on from Voice & Tone to add to or search its Knowledge.')
+                  : t('knowledge_brand_disabled_read_only', 'This Brand Kit is turned off. Ask an administrator to turn it on from Voice & Tone.')
+                : canConfigure
+                  ? t('knowledge_disabled_explanation', 'Knowledge is turned off for this organization. Enable it to add, search, and learn from content.')
+                  : t('knowledge_disabled_no_permission', 'Knowledge is turned off for this organization. Ask an administrator with AI settings permission to enable it.')}
           </div>
-          <button
-            type="button"
-            onClick={handleEnable}
-            disabled={enabling || !canConfigure || !status?.globalEnabled}
-            className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[13px] disabled:opacity-50"
-          >
-            {enabling ? t('enabling', 'Enabling…') : t('enable_knowledge', 'Enable Knowledge')}
-          </button>
+          {!status?.globalEnabled && canPlatformConfigure ? (
+            <Button secondary className="shrink-0" onClick={() => setKbAdvancedOpen(true)}>
+              {t('open_advanced_settings', 'Open Advanced settings')}
+            </Button>
+          ) : status?.globalEnabled && selectedBrand?.enabled === false && canEdit && brandId ? (
+            <Link href={`/brands/${brandId}/voice`} className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[13px] text-center hover:opacity-90 shrink-0">
+              {t('open_voice_tone', 'Open Voice & Tone')}
+            </Link>
+          ) : status?.globalEnabled && selectedBrand?.enabled !== false && canConfigure ? (
+            <Button className="shrink-0" onClick={handleEnable} loading={enabling}>
+              {t('enable_knowledge', 'Enable Knowledge')}
+            </Button>
+          ) : null}
         </div>
       )}
 
@@ -482,6 +481,10 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
           <input type="checkbox" checked={globalEnabled} onChange={(event) => setGlobalEnabled(event.target.checked)} />
           {t('knowledge_platform_enabled', 'Allow Knowledge on this deployment')}
         </label>
+        <div className="flex flex-wrap items-center justify-between gap-[8px] text-[12px]">
+          <span className="text-newTableText">{t('embedding_model', 'Embedding model')}</span>
+          <span className="text-textColor break-all">{status?.embeddingModel || '—'}</span>
+        </div>
         <div className="text-[14px]">{t('vector_store', 'Vector Database')}</div>
         <div className="text-[12px] text-newTableText">
           {t('vector_store_description_v2', "Where your knowledge is stored. The default (Postmill) works for everyone — only change this if your team runs its own database.")}
@@ -633,20 +636,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         {vectorStore !== 'pgvector' && showAdvanced && (
           <div className="flex flex-col gap-[16px]">
             <div className="text-[13px] font-medium">{t('chunking', 'Chunking')}</div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-[16px]">
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('chunk_strategy', 'Strategy')}</label>
-                <select
-                  value={chunkStrategy}
-                  onChange={(e) => setChunkStrategy(e.target.value)}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                >
-                  <option value="fixed-size">{t('chunk_strategy_fixed_size', 'Fixed Size')}</option>
-                  <option value="semantic">{t('chunk_strategy_semantic', 'Semantic')}</option>
-                  <option value="recursive">{t('chunk_strategy_recursive', 'Recursive')}</option>
-                  <option value="sliding-window">{t('chunk_strategy_sliding_window', 'Sliding Window')}</option>
-                </select>
-              </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
               <div className="flex flex-col gap-[4px]">
                 <label className="text-[12px] text-newTableText">{t('chunk_size', 'Chunk Size')}</label>
                 <input
@@ -667,91 +657,6 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
                   className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
                   value={chunkOverlap}
                   onChange={(e) => setChunkOverlap(parseInt(e.target.value, 10) || 100)}
-                />
-              </div>
-            </div>
-
-            <div className="text-[13px] font-medium">{t('fusion', 'Fusion')}</div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-[16px]">
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('fusion_strategy', 'Strategy')}</label>
-                <select
-                  value={fusionStrategy}
-                  onChange={(e) => setFusionStrategy(e.target.value)}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                >
-                  <option value="rrf">{t('fusion_strategy_rrf', 'Reciprocal Rank Fusion (RRF)')}</option>
-                  <option value="weighted-sum">{t('fusion_strategy_weighted_sum', 'Weighted Sum')}</option>
-                  <option value="normalized">{t('fusion_strategy_normalized', 'Normalized Score')}</option>
-                </select>
-              </div>
-              {fusionStrategy === 'rrf' && (
-                <div className="flex flex-col gap-[4px]">
-                  <label className="text-[12px] text-newTableText">{t('rrf_k', 'RRF K')}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={200}
-                    className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                    value={rrfK}
-                    onChange={(e) => setRrfK(parseInt(e.target.value, 10) || 60)}
-                  />
-                </div>
-              )}
-              {fusionStrategy === 'weighted-sum' && (
-                <>
-                  <div className="flex flex-col gap-[4px]">
-                    <label className="text-[12px] text-newTableText">{t('vector_weight', 'Vector Weight')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                      value={vectorWeight}
-                      onChange={(e) => setVectorWeight(parseFloat(e.target.value) || 0.5)}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-[4px]">
-                    <label className="text-[12px] text-newTableText">{t('bm25_weight', 'BM25 Weight')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                      value={bm25Weight}
-                      onChange={(e) => setBm25Weight(parseFloat(e.target.value) || 0.5)}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="text-[13px] font-medium">{t('bm25', 'BM25')}</div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('bm25_k1', 'k1')}</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={5}
-                  step={0.05}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                  value={bm25K1}
-                  onChange={(e) => setBm25K1(parseFloat(e.target.value) || 1.2)}
-                />
-              </div>
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('bm25_b', 'b')}</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                  value={bm25B}
-                  onChange={(e) => setBm25B(parseFloat(e.target.value) || 0.75)}
                 />
               </div>
             </div>
@@ -783,64 +688,6 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         </div>
       </div>
 
-      <div className="bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] flex flex-col gap-[16px]">
-        <div className="text-[14px] font-medium">{t('auto_index', 'Auto-Index')}</div>
-        <p className="text-[12px] text-newTableText">
-          {t('auto_index_description', 'Enable automatic indexing of content from specified URL patterns during crawl/sync operations.')}
-        </p>
-        <div className="flex items-center gap-[12px]">
-          <Slider value={autoIndex ? 'on' : 'off'} onChange={(val) => setAutoIndex(val === 'on')} />
-          <span className="text-[13px]">
-            {autoIndex ? t('auto_index_enabled', 'Enabled') : t('auto_index_disabled', 'Disabled')}
-          </span>
-        </div>
-        {autoIndex && (
-          <div className="flex flex-col gap-[8px]">
-            <div className="text-[13px]">{t('auto_index_sources', 'URL Patterns')}</div>
-            <div className="flex gap-[8px]">
-              <input
-                type="text"
-                className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px] flex-1"
-                placeholder={t('auto_index_source_placeholder', 'e.g. https://example.com/blog/*')}
-                value={newAutoIndexSource}
-                onChange={(e) => setNewAutoIndexSource(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && newAutoIndexSource.trim()) {
-                    setAutoIndexSources([...autoIndexSources, newAutoIndexSource.trim()]);
-                    setNewAutoIndexSource('');
-                  }
-                }}
-              />
-              <button
-                className="bg-btnPrimary text-white rounded-[8px] px-[12px] py-[8px] text-[13px] hover:opacity-90"
-                onClick={() => {
-                  if (newAutoIndexSource.trim()) {
-                    setAutoIndexSources([...autoIndexSources, newAutoIndexSource.trim()]);
-                    setNewAutoIndexSource('');
-                  }
-                }}
-              >
-                {t('add', 'Add')}
-              </button>
-            </div>
-            {autoIndexSources.length > 0 && (
-              <div className="flex flex-col gap-[4px]">
-                {autoIndexSources.map((src) => (
-                  <div key={src} className="flex items-center justify-between bg-newBgColorInner rounded-[8px] px-[12px] py-[6px] text-[13px]">
-                    <code className="text-textColor">{src}</code>
-                    <button
-                      className="text-red-600 dark:text-red-500 hover:underline ml-[8px] text-[12px]"
-                      onClick={() => setAutoIndexSources(autoIndexSources.filter((s) => s !== src))}
-                    >
-                      {t('remove', 'Remove')}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
         </>
       )}
 
@@ -848,16 +695,16 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       <div className="bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] flex flex-col gap-[16px]">
         <div className="flex items-center justify-between">
           <div className="text-[14px]">{t('add_content', 'Teach the AI something')}</div>
-          <button
-            className="text-[13px] text-textColor hover:underline disabled:opacity-50"
+          <Button
+            secondary
             onClick={() => setShowAddContent(!showAddContent)}
-            disabled={!status?.enabled || !canEdit}
+            disabled={!knowledgeEnabled || !canEdit}
           >
             {showAddContent ? t('cancel', 'Cancel') : t('add_content_button', '+ Add Content')}
-          </button>
+          </Button>
         </div>
 
-        {showAddContent && status?.enabled && canEdit && (
+        {showAddContent && knowledgeEnabled && canEdit && (
           <div className="flex flex-col gap-[12px] bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[16px]">
             <div className="flex gap-[8px]">
               <button
@@ -895,7 +742,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             {addSourceType === 'url' && (
               <input
                 className="bg-newBgColor border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                placeholder={t('url_placeholder', 'Enter URL to index...')}
+                placeholder={t('url_placeholder_plain', 'Enter a web page URL...')}
                 value={addContent}
                 onChange={(e) => setAddContent(e.target.value)}
               />
@@ -904,7 +751,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             {addSourceType === 'text' && (
               <textarea
                 className="bg-newBgColor border border-newTableBorder rounded-[8px] min-h-[100px] p-[8px] text-textColor text-[13px] resize-y"
-                placeholder={t('text_placeholder', 'Paste or type content to index...')}
+                placeholder={t('text_placeholder_plain', 'Paste or type something for the AI to learn...')}
                 value={addContent}
                 onChange={(e) => setAddContent(e.target.value)}
               />
@@ -928,20 +775,20 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
                 />
                 {addContent && (
                   <div className="text-[12px] text-newTableText">
-                    {t('file_loaded', 'File loaded:')} {addContent.length} {t('chars', 'chars')}
+                    {t('file_loaded', 'File loaded:')} {addContent.length} {t('characters', 'Characters')}
                   </div>
                 )}
               </div>
             )}
 
             <div className="flex justify-end">
-              <button
-                className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[13px] hover:opacity-90 disabled:opacity-50"
+              <Button
                 onClick={handleAddContent}
-                disabled={adding || !addContent.trim()}
+                loading={adding}
+                disabled={!addContent.trim() || !knowledgeEnabled}
               >
-                {adding ? t('indexing', 'Indexing...') : t('index', 'Index')}
-              </button>
+                {t('add_to_knowledge', 'Add to Knowledge')}
+              </Button>
             </div>
           </div>
         )}
@@ -961,13 +808,13 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
                 {sourceTypeLabels[item.sourceType] || item.sourceType}
               </span>
             )},
-            { key: 'chunks', header: t('chunks', 'Chunks'), render: (item: RagItem) => item.chunkCount },
-            { key: 'chars', header: t('chars', 'Chars'), render: (item: RagItem) => item.charCount.toLocaleString() },
-            { key: 'indexedDate', header: t('indexed_date', 'Indexed Date'), render: (item: RagItem) => (
-              <span className="text-newTableText">{new Date(item.indexedDate).toLocaleDateString()}</span>
+            { key: 'chunks', header: t('sections', 'Sections'), render: (item: RagItem) => item.chunkCount },
+            { key: 'chars', header: t('characters', 'Characters'), render: (item: RagItem) => item.charCount.toLocaleString() },
+            { key: 'indexedDate', header: t('learned_on', 'Learned on'), render: (item: RagItem) => (
+              <span className="text-newTableText"><UtcToLocalDateRender date={item.indexedDate} format="L" /></span>
             )},
             { key: 'actions', header: t('actions', 'Actions'), align: 'right', render: (item: RagItem) => canEdit ? (
-              <button className="text-[12px] text-red-600 dark:text-red-500 hover:underline" onClick={() => handleDelete(item.sourceType, item.sourceId)}>
+              <button className="text-[12px] text-dangerText hover:underline" onClick={() => handleDelete(item.sourceType, item.sourceId)}>
                 {t('delete', 'Delete')}
               </button>
             ) : null},
@@ -979,7 +826,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
           total={itemsData?.total || 0}
           limit={20}
           onPageChange={(p) => setItemsPage(p - 1)}
-          emptyState={{ title: t('no_indexed_content', 'No indexed content yet') }}
+          emptyState={{ title: t('no_learned_content', 'Nothing here yet') }}
         />
       </div>
 
@@ -991,22 +838,23 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         </div>
         <div className="flex gap-[8px]">
           <input
-            className="flex-1 bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
+            className="flex-1 bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px] disabled:opacity-50"
             placeholder={t('search_placeholder', 'Search what the AI knows…')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+            disabled={!knowledgeEnabled}
           />
-          <button
-            className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[13px] hover:opacity-90 disabled:opacity-50"
+          <Button
             onClick={handleSearch}
-            disabled={searching || !searchQuery.trim() || !status?.enabled}
+            loading={searching}
+            disabled={!searchQuery.trim() || !knowledgeEnabled}
           >
-            {searching ? t('searching', 'Searching...') : t('search', 'Search')}
-          </button>
+            {t('search', 'Search')}
+          </Button>
         </div>
 
-        {searchResults !== null && (
+        {knowledgeEnabled && searchResults !== null && (
           <div className="flex flex-col gap-[8px]">
             {searchResults.length === 0 ? (
               <div className="text-[13px] text-newTableText">

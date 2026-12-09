@@ -1,11 +1,12 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useEffect } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useHealth, HealthItem } from '../hooks/useHealth';
 import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { FetchError } from '../utils';
+import { InsightsContentStatus } from './insights.types';
 
 // Data-health panel (6.6, trust surface). Lists every integration with whether
 // its provider exposes analytics, its last snapshot date, window coverage, and
@@ -13,30 +14,20 @@ import { FetchError } from '../utils';
 // supported by <provider>" — never shown as zeros — so "why is my number wrong"
 // becomes self-service.
 
-// Human-readable provider name for the unsupported label (capitalize the
-// identifier; good enough for "not supported by <provider>").
-function providerLabel(identifier: string): string {
-  if (!identifier) return 'this provider';
-  return identifier.charAt(0).toUpperCase() + identifier.slice(1);
-}
-
 const HealthRow: FC<{ item: HealthItem }> = ({ item }) => {
   const t = useT();
   const coveragePct = Math.round(item.coverage * 100);
 
   return (
     <div className="flex items-center gap-[12px] p-[16px] bg-newBgColorInner border border-newTableBorder rounded-[12px]">
-      <ChannelAvatar
-        src={item.picture || undefined}
-        name={item.name}
-        identifier={item.identifier}
-        size={32}
-      />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-[8px]">
-          <span className="text-[14px] font-medium text-textColor truncate">
-            {item.name}
-          </span>
+          <ChannelIdentity
+            identifier={item.identifier}
+            providerName={item.providerName}
+            accountName={item.name}
+            size={32}
+          />
           {item.supportsAnalytics && item.stale && (
             <span className="inline-flex items-center gap-[4px] text-[11px] font-semibold uppercase tracking-wide text-amber-600 border border-amber-600/40 rounded-full px-[6px] py-px">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -50,7 +41,7 @@ const HealthRow: FC<{ item: HealthItem }> = ({ item }) => {
           {!item.supportsAnalytics ? (
             <span>
               {t('analytics_health_unsupported', 'Analytics not supported by {{provider}}', {
-                provider: providerLabel(item.identifier),
+                provider: item.providerName || t('unavailable_platform', 'Unavailable platform'),
               })}
             </span>
           ) : item.lastSnapshotDate ? (
@@ -83,9 +74,19 @@ const HealthRow: FC<{ item: HealthItem }> = ({ item }) => {
   );
 };
 
-export const HealthSection: FC = () => {
+interface HealthSectionProps {
+  onContentStatus?: (status: InsightsContentStatus) => void;
+}
+
+export const HealthSection: FC<HealthSectionProps> = ({ onContentStatus }) => {
   const t = useT();
   const { data, isLoading, error, mutate } = useHealth();
+  const hasContent = !!data?.length;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   if (isLoading) {
     return <TabSkeleton variant="list" />;

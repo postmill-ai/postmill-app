@@ -8,6 +8,8 @@ import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { Button } from '@postmill-ai/react/form/button';
 import { RepliesFilterBar } from './filters/replies.filter.bar';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -15,10 +17,15 @@ import {
   useTeamMembers,
   TeamMemberItem,
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import { groupCommentsByPost } from './comment.grouping';
 
 interface InboxResponse {
   comments: InboxComment[];
   nextCursor?: string;
+  /** False when the org has no active AI provider — hides "Draft with AI". */
+  aiSuggestionsEnabled?: boolean;
+  nextCursorId?: string;
 }
 
 // Inbox-local filter shape. Channels/campaigns are multi-select (arrays) — sent to the
@@ -29,6 +36,7 @@ interface ReplyFilters {
   assigneeId?: string;
   integrationIds: string[];
   campaignIds: string[];
+  brandIds: string[];
   unreadOnly: boolean;
   sentiment?: 'positive' | 'neutral' | 'negative';
   priority?: 'high' | 'medium' | 'low';
@@ -48,6 +56,7 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
     assigneeId: params.get('assigneeId') || undefined,
     integrationIds: list('integrationId'),
     campaignIds: list('campaignId'),
+    brandIds: list('brandId'),
     unreadOnly: params.get('unreadOnly') === 'true',
     sentiment: (params.get('sentiment') as ReplyFilters['sentiment']) || undefined,
     priority: (params.get('priority') as ReplyFilters['priority']) || undefined,
@@ -78,19 +87,43 @@ export const CommentInbox: FC = () => {
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const hasActiveFilters = Boolean(
+    filters.status ||
+      filters.assigneeId ||
+      filters.integrationIds.length ||
+      filters.campaignIds.length ||
+      filters.unreadOnly ||
+      filters.sentiment ||
+      filters.priority ||
+      search.trim()
+  );
+
+  const clearFilters = useCallback(() => {
+    setSearch('');
+    setFilters((prev) => ({
+      integrationIds: [],
+      campaignIds: [],
+      brandIds: [],
+      unreadOnly: false,
+      sortBy: prev.sortBy,
+    }));
+  }, []);
+
   // Query string for the current filters, plus an optional pagination cursor.
   const buildParams = useCallback(
-    (cursor?: string) => {
+    (cursor?: string, cursorId?: string) => {
       const params = new URLSearchParams();
       if (filters.status) params.set('status', filters.status);
       if (filters.unreadOnly) params.set('unreadOnly', 'true');
       if (filters.assigneeId) params.set('assigneeId', filters.assigneeId);
       if (filters.integrationIds.length) params.set('integrationId', filters.integrationIds.join(','));
       if (filters.campaignIds.length) params.set('campaignId', filters.campaignIds.join(','));
+      if (filters.brandIds.length) params.set('brandId', filters.brandIds.join(','));
       if (filters.sentiment) params.set('sentiment', filters.sentiment);
       if (filters.priority) params.set('priority', filters.priority);
       if (filters.sortBy) params.set('sortBy', filters.sortBy);
       if (cursor) params.set('cursor', cursor);
+      if (cursorId) params.set('cursorId', cursorId);
       return params.toString();
     },
     [filters]
@@ -139,6 +172,8 @@ export const CommentInbox: FC = () => {
   );
   const { data: teamData } = useTeamMembers();
   const teamMembers = useMemo(() => (teamData || []) as TeamMemberItem[], [teamData]);
+  const { data: brandData } = useBrands();
+  const brands = useMemo(() => (brandData || []) as Brand[], [brandData]);
 
   // --- Pagination ------------------------------------------------------------
   const comments = useMemo(
@@ -159,23 +194,35 @@ export const CommentInbox: FC = () => {
         (c.authorUsername || '').toLowerCase().includes(q)
     );
   }, [comments, search]);
+
+  // Group the loaded replies under their post, newest activity first. Grouping
+  // happens after pagination accumulation, so a group grows as more pages load
+  // instead of forking into a second copy of the same post.
+  const groups = useMemo(
+    () => groupCommentsByPost(visibleComments),
+    [visibleComments]
+  );
+
   const moreCursor = extraPages.length
     ? extraPages[extraPages.length - 1].nextCursor
     : data?.nextCursor;
+  const moreCursorId = extraPages.length
+    ? extraPages[extraPages.length - 1].nextCursorId
+    : data?.nextCursorId;
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/posts/inbox?${buildParams(moreCursor)}`);
+      const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
       if (res.ok) {
         const page: InboxResponse = await res.json();
-        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor }]);
+        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
       }
     } finally {
       setLoadingMore(false);
     }
-  }, [moreCursor, loadingMore, buildParams, fetch]);
+  }, [moreCursor, moreCursorId, loadingMore, buildParams, fetch]);
 
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
@@ -238,8 +285,8 @@ export const CommentInbox: FC = () => {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('comment_inbox.search', 'Search replies...')}
-          aria-label={t('comment_inbox.search', 'Search replies')}
+          placeholder={t('comment_inbox.search', 'Search the inbox…')}
+          aria-label={t('comment_inbox.search', 'Search the inbox…')}
           className="w-[190px] h-[42px] ps-[32px] pe-[26px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary placeholder:text-newTableText"
         />
         {!!search && (
@@ -277,6 +324,9 @@ export const CommentInbox: FC = () => {
           campaigns={campaigns}
           selectedCampaigns={filters.campaignIds}
           onCampaignsChange={(ids) => updateFilters({ campaignIds: ids })}
+          brands={brands.map((b) => ({ id: b.id, name: b.name }))}
+          selectedBrands={filters.brandIds}
+          onBrandsChange={(ids) => updateFilters({ brandIds: ids })}
           teamMembers={teamMembers}
           assigneeId={filters.assigneeId}
           onAssigneeChange={(assigneeId) => updateFilters({ assigneeId })}
@@ -317,7 +367,7 @@ export const CommentInbox: FC = () => {
           </svg>
         </div>
         <p className="text-textColor text-[14px] font-medium mb-[8px]">
-          {t('comment_inbox.upgrade_required', 'The reply inbox is a Pro, Team, and Agency feature')}
+          {t('comment_inbox.upgrade_required', 'The inbox is a Pro, Team, and Agency feature')}
         </p>
         <p className="text-newTableText text-[12px] mb-[16px] max-w-[360px]">
           {t('comment_inbox.upgrade_description', 'Upgrade your plan to manage and reply to comments across all your social channels in one place.')}
@@ -373,30 +423,83 @@ export const CommentInbox: FC = () => {
     <div className="flex flex-col gap-[16px] min-w-0">
       <PageHeader
         title={t('inbox', 'Inbox')}
-        description={t('inbox_description', 'Manage and respond to replies across channels')}
+        description={t(
+          'inbox_description',
+          'Comments and replies on your posts from every channel, in one place.'
+        )}
         action={syncAction}
       />
 
       {filterBar}
 
-      {visibleComments.length === 0 && (
-        <div className="flex items-center justify-center h-[200px] text-newTableText">
-          {t('comment_inbox.no_comments', 'No replies found matching your filters')}
-        </div>
-      )}
-
-      <div className="flex flex-col gap-[8px]">
-        {visibleComments.map((comment) => (
-          <CommentCard
-            key={comment.id}
-            comment={comment}
-            onChanged={mutate}
-            enableReply
-            enableLike
-            enableStatusCycle
-            teamMembers={teamMembers}
-            highlighted={comment.id === highlightCommentId}
+      {visibleComments.length === 0 &&
+        (hasActiveFilters ? (
+          <EmptyState
+            title={t('comment_inbox.no_filtered_results', 'Nothing matches these filters')}
+            action={
+              <Button secondary onClick={clearFilters}>
+                {t('comment_inbox.clear_filters', 'Clear filters')}
+              </Button>
+            }
           />
+        ) : (
+          <EmptyState
+            title={t('comment_inbox.no_comments', 'No comments yet.')}
+            description={t(
+              'comment_inbox.no_comments_description',
+              'Comments on your published posts will show up here.'
+            )}
+          />
+        ))}
+
+      <div className="flex flex-col gap-[14px]">
+        {groups.map((group) => (
+          <section key={group.key} className="flex flex-col gap-[8px]">
+            {group.post && (
+              <div className="flex items-start gap-[10px] rounded-[8px] border border-newTableBorder bg-newBgColor px-[12px] py-[10px]">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-[8px] flex-wrap text-[11px] text-newTableText">
+                    <span className="font-medium text-textColor">
+                      {t('comment_inbox.on_this_post', 'On this post')}
+                    </span>
+                    {group.post.integration?.name && (
+                      <span>{group.post.integration.name}</span>
+                    )}
+                    {group.post.brand?.name && (
+                      <span className="px-[6px] py-px rounded-full border border-newTableBorder">
+                        {group.post.brand.name}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-[2px] text-[13px] text-textColor line-clamp-2">
+                    {group.post.content ||
+                      t('comment_inbox.untitled_post', 'Untitled post')}
+                  </p>
+                </div>
+                <span className="shrink-0 text-[11px] text-newTableText">
+                  {group.comments.length}{' '}
+                  {group.comments.length === 1
+                    ? t('comment_inbox.reply_one', 'reply')
+                    : t('comment_inbox.reply_many', 'replies')}
+                </span>
+              </div>
+            )}
+            {group.comments.map((comment) => (
+              <CommentCard
+                key={comment.id}
+                comment={comment}
+                onChanged={mutate}
+                enableReply
+                enableLike
+                enableStatusCycle
+                teamMembers={teamMembers}
+                highlighted={comment.id === highlightCommentId}
+                enableAiSuggestions={data?.aiSuggestionsEnabled !== false}
+                enableSavedReplies
+                brandId={group.post?.brandId}
+              />
+            ))}
+          </section>
         ))}
       </div>
 
