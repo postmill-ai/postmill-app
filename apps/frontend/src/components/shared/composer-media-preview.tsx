@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, ReactEventHandler, useState } from 'react';
+import { CSSProperties, FC, ReactEventHandler, useState } from 'react';
 import { clsx } from 'clsx';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
@@ -14,10 +14,25 @@ export const ComposerMediaPreview: FC<{
   media: { id: string; path: string };
   className?: string;
   controlsClassName?: string;
+  href?: string;
+  style?: CSSProperties;
   isContain?: boolean;
+  imageClassName?: string;
+  videoClassName?: string;
   onLoad?: ReactEventHandler<HTMLImageElement>;
   onLoadedMetadata?: ReactEventHandler<HTMLVideoElement>;
-}> = ({ media, className, controlsClassName, isContain, onLoad, onLoadedMetadata }) => {
+}> = ({
+  media,
+  className,
+  controlsClassName,
+  href,
+  style,
+  isContain,
+  imageClassName,
+  videoClassName,
+  onLoad,
+  onLoadedMetadata,
+}) => {
   const mediaDirectory = useMediaDirectory();
   const modals = useModals();
   const t = useT();
@@ -58,19 +73,43 @@ export const ComposerMediaPreview: FC<{
     });
   };
 
+  const mediaElement = (
+    <VideoOrImage
+      key={media.path}
+      autoplay
+      showControls
+      controlsClassName={controlsClassName}
+      isContain={isContain}
+      imageClassName={imageClassName}
+      videoClassName={videoClassName}
+      suspendPlayback={previewOpen}
+      onLoad={onLoad}
+      onLoadedMetadata={onLoadedMetadata}
+      src={mediaDirectory.set(media.path)}
+    />
+  );
+
+  if (href) {
+    return (
+      <a
+        href={href}
+        style={style}
+        className={clsx('relative block min-w-0', className)}
+        aria-label={t('open_media_preview', 'Open media preview')}
+        onClick={(event) => {
+          event.preventDefault();
+          openPreview();
+        }}
+        onAuxClick={(event) => event.preventDefault()}
+      >
+        {mediaElement}
+      </a>
+    );
+  }
+
   return (
     <div className={clsx('relative h-full min-w-0 flex-1', className)}>
-      <VideoOrImage
-        key={media.path}
-        autoplay
-        showControls
-        controlsClassName={controlsClassName}
-        isContain={isContain}
-        suspendPlayback={previewOpen}
-        onLoad={onLoad}
-        onLoadedMetadata={onLoadedMetadata}
-        src={mediaDirectory.set(media.path)}
-      />
+      {mediaElement}
       <button
         type="button"
         aria-label={t('open_media_preview', 'Open media preview')}

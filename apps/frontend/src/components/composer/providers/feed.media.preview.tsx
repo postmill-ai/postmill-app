@@ -69,34 +69,34 @@ export const FeedMediaPreview: FC<{
         )}
       >
         {items.map(({ image, src, dimensions, isDesignFormat }, index) => (
-          <div
+          <ComposerMediaPreview
             key={`${image.id}:${image.path}:${index}`}
+            media={image}
+            href={src}
             className="block w-full min-w-0 overflow-hidden self-start"
             style={{
               aspectRatio: isDesignFormat
                 ? `${dimensions.width}/${dimensions.height}`
                 : getFeedMediaRatio(dimensions),
             }}
-          >
-            <ComposerMediaPreview
-              media={image}
-              isContain={isDesignFormat}
-              onLoad={(event) =>
-                updateDimensions(
-                  src,
-                  event.currentTarget.naturalWidth,
-                  event.currentTarget.naturalHeight
-                )
-              }
-              onLoadedMetadata={(event) =>
-                updateDimensions(
-                  src,
-                  event.currentTarget.videoWidth,
-                  event.currentTarget.videoHeight
-                )
-              }
-            />
-          </div>
+            isContain={isDesignFormat}
+            imageClassName="object-center"
+            videoClassName="object-cover object-center"
+            onLoad={(event) =>
+              updateDimensions(
+                src,
+                event.currentTarget.naturalWidth,
+                event.currentTarget.naturalHeight
+              )
+            }
+            onLoadedMetadata={(event) =>
+              updateDimensions(
+                src,
+                event.currentTarget.videoWidth,
+                event.currentTarget.videoHeight
+              )
+            }
+          />
         ))}
       </div>
       {hasPortraitCrop && (

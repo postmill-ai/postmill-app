@@ -87,6 +87,32 @@ describe('ComposerMediaPreview', () => {
     },
   );
 
+  it('keeps a feed link that opens the in-app viewer instead of navigating away', () => {
+    render(
+      <ComposerMediaPreview
+        media={{ id: 'file-1', path: '/uploads/photo.png' }}
+        href="/media/uploads/photo.png"
+        className="block w-full"
+        style={{ aspectRatio: '0.8' }}
+      />,
+    );
+
+    const link = screen.getByRole('link', { name: 'Open media preview' });
+    expect(link.getAttribute('href')).toBe('/media/uploads/photo.png');
+    expect(link.getAttribute('target')).toBeNull();
+    expect(link.style.aspectRatio).toBe('0.8');
+    expect(screen.queryByRole('button')).toBeNull();
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    act(() => {
+      link.dispatchEvent(click);
+    });
+
+    expect(click.defaultPrevented).toBe(true);
+    expect(mockOpenModal).toHaveBeenCalledTimes(1);
+    expect(mockOpenModal.mock.calls[0][0].children.props.mediaOnly).toBe(true);
+  });
+
   it('suspends inline playback on every viewer open and resets on close', () => {
     render(
       <ComposerMediaPreview
