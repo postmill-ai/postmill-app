@@ -25,7 +25,7 @@ const defaultProps = {
 
 describe('CommentComposer', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   function typeMessage(text: string) {
@@ -261,6 +261,89 @@ describe('CommentComposer', () => {
     fireEvent.click(screen.getByText('Send'));
     await vi.waitFor(() => {
       expect((screen.getByText('Cancel') as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
+
+  it('disables Summarize without comment context and makes no request', async () => {
+    render(<CommentComposer {...defaultProps} replyToCommentId="c1" />);
+    const summarize = screen.getByText('📋 Summarize') as HTMLButtonElement;
+    expect(summarize.disabled).toBe(true);
+    fireEvent.click(summarize);
+    await act(async () => {});
+    expect(mockFetchFn).not.toHaveBeenCalled();
+  });
+
+  it('disables Summarize when the comment context is only whitespace', () => {
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="   "
+      />
+    );
+    expect(
+      (screen.getByText('📋 Summarize') as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
+  it('sends the summary action with the DTO-required comment context', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ summary: 'A concise summary' }),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="Original comment"
+      />
+    );
+    fireEvent.click(screen.getByText('📋 Summarize'));
+    await vi.waitFor(() => {
+      expect(mockFetchFn).toHaveBeenCalledWith('/ai/comment-reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          commentId: 'c1',
+          postContent: 'Original comment',
+          action: 'summary',
+        }),
+      });
+    });
+  });
+
+  it('fills the reply editor with the returned summary', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ summary: 'A concise summary' }),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="Original comment"
+      />
+    );
+    fireEvent.click(screen.getByText('📋 Summarize'));
+    await vi.waitFor(() => {
+      const textarea = screen.getByLabelText('Reply') as HTMLTextAreaElement;
+      expect(textarea.value).toBe('A concise summary');
+    });
+  });
+
+  it('shows summarize_failed when the summary request fails without a status', async () => {
+    mockFetchFn.mockRejectedValueOnce(new Error('network down'));
+    render(
+      <CommentComposer
+        {...defaultProps}
+        replyToCommentId="c1"
+        parentCommentText="Original comment"
+      />
+    );
+    fireEvent.click(screen.getByText('📋 Summarize'));
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText('Summarize failed. Please try again.')
+      ).toBeTruthy();
     });
   });
 });

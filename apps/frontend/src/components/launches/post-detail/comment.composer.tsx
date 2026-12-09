@@ -81,6 +81,10 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
   const [aiLoading, setAiLoading] = useState(false);
+  // Summarize prompts the model with the selected comment only. With no
+  // context it would invent a summary and put it one click away from being
+  // posted, so the action stays unavailable until the comment text is known.
+  const canSummarize = Boolean(parentCommentText?.trim());
 
   const handleSend = async () => {
     if (!message.trim() || sending) return;
@@ -176,19 +180,22 @@ export const CommentComposer: FC<CommentComposerProps> = ({
           <button
             type="button"
             onClick={async () => {
+              if (!canSummarize) return;
               setAiLoading(true);
               setError('');
               try {
                 const res = await fetch('/ai/comment-reply', {
                   method: 'POST',
                   body: JSON.stringify({
-                    postId,
+                    commentId: replyToCommentId || '',
+                    postContent: parentCommentText || '',
                     action: 'summary',
                   }),
                 });
                 if (!res.ok) throw { status: res.status, body: await res.json().catch(() => null) };
                 const data = await res.json();
-                setMessage(data.suggestion || '');
+                if (!data?.summary) throw new Error('summary_missing');
+                setMessage(data.summary);
               } catch (err: any) {
                 if (err.status) {
                   setError(humanizeAiError(t, err.status, err.body));
@@ -199,7 +206,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
                 setAiLoading(false);
               }
             }}
-            disabled={aiLoading || sending}
+            disabled={aiLoading || sending || !canSummarize}
             className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
           >
             {aiLoading
