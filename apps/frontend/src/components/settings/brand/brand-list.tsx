@@ -10,6 +10,7 @@ import i18next from '@postmill-ai/react/translation/i18next';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
@@ -41,6 +42,11 @@ export const BrandList = () => {
   const { data: logoFiles, mutate: refetchLogos } = useBrandCardLogos(brands);
   const [logoTarget, setLogoTarget] = useState<Brand | null>(null);
   const [logoSavingId, setLogoSavingId] = useState<string | null>(null);
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const fetchError = error as FetchError | undefined;
+  const loadError = fetchError?.messageKey
+    ? t(fetchError.messageKey, fetchError.message)
+    : fetchError?.message;
 
   const fileById = useMemo(
     () => new Map((logoFiles?.results || []).map((file) => [file.id, file])),
@@ -63,7 +69,7 @@ export const BrandList = () => {
   }, [openModal, refetchBrands, t]);
 
   const handleDelete = useCallback(async (brand: Brand) => {
-    if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name })))) return;
+    if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name, interpolation: { escapeValue: false } })))) return;
     const res = await fetch(`/brands/${brand.id}`, { method: 'DELETE' });
     if (!res.ok) {
       toaster.show(t('delete_failed', 'Failed to delete brand'), 'warning');
@@ -180,7 +186,7 @@ export const BrandList = () => {
         </div>
       ) : error && !brands ? (
         <div role="alert" className="flex flex-col items-start gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[24px]">
-          <span className="text-[14px] text-dangerText">{t('failed_to_load_brands', 'Failed to load brands')}</span>
+          <span className="text-[14px] text-dangerText">{loadError || t('failed_to_load_brands', 'Failed to load brands')}</span>
           <Button secondary onClick={() => refetchBrands()}>{t('try_again', 'Try again')}</Button>
         </div>
       ) : (

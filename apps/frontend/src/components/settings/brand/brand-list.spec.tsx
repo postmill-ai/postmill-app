@@ -304,7 +304,14 @@ describe('BrandList', () => {
     expect(screen.getByText('No brands yet', { exact: true })).toBeTruthy();
     expect(screen.getByRole('button', { name: '+ New brand' })).toBeTruthy();
 
-    brandsState = { data: undefined, error: new Error('Failed'), isLoading: false, mutate: refetchBrandsMock };
+    brandsState = {
+      data: undefined,
+      error: Object.assign(new Error('Failed to load brands'), {
+        messageKey: 'failed_to_load_brands',
+      }),
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
     rerender(<BrandList />);
     expect(screen.getByRole('alert').textContent).toContain('Failed to load brands');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

@@ -397,7 +397,9 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await expect(page.getByText('Off-brand elements detected', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Remove logo', exact: true }).click();
-  expect(state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds).toEqual([]);
+  await expect.poll(
+    () => state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds,
+  ).toEqual([]);
   expect(state.doc.outputs[0].children).toHaveLength(1);
 
   await picker.selectOption('');
@@ -426,7 +428,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByRole('button', { name: 'Remove Inter', exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
-  await page.getByRole('combobox', { name: 'Colour role for #222222', exact: true }).selectOption('background');
+  await page.getByRole('combobox', { name: 'Color role for #222222', exact: true }).selectOption('background');
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
   await page.getByRole('link', { name: 'Logos', exact: true }).first().click();
   await page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true }).selectOption('icon');
@@ -435,7 +437,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('All changes saved');
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Colour role for #222222', exact: true })).toHaveValue('background');
+  await expect(page.getByRole('combobox', { name: 'Color role for #222222', exact: true })).toHaveValue('background');
   await expect(page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true })).toHaveCount(0);
   await expect(page.getByText('Icon', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove Inter', exact: true })).toBeVisible();
@@ -443,12 +445,12 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByText('B Custom', { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.getByRole('combobox', { name: 'Colour role for #111111', exact: true }).selectOption('text');
+  await page.getByRole('combobox', { name: 'Color role for #111111', exact: true }).selectOption('text');
   await page.getByRole('button', { name: 'More Brand Kit sections', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Templates', exact: true }).click();
   await expect(page).toHaveURL(/#templates$/);
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
-  await expect(page.getByRole('combobox', { name: 'Colour role for #111111', exact: true })).toHaveValue('text');
+  await expect(page.getByRole('combobox', { name: 'Color role for #111111', exact: true })).toHaveValue('text');
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
 });
 
