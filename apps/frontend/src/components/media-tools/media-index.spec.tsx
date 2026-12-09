@@ -53,6 +53,15 @@ describe('MediaIndex hero', () => {
     expect(hrefs).toContain('/media/ai-designer');
   });
 
+  it('keeps hero labels grey in light mode and accents them in dark mode', () => {
+    renderIndex();
+
+    for (const label of ['Start from a canvas', 'Start from a sentence']) {
+      expect(screen.getByText(label).className).toContain('text-newTableText');
+      expect(screen.getByText(label).className).toContain('dark:text-headingAccent');
+    }
+  });
+
   it('promotes all six free asset cards above AI Media without replacing their routes', () => {
     renderIndex();
     const hrefs = screen.getAllByRole('link').map((a) => a.getAttribute('href'));
