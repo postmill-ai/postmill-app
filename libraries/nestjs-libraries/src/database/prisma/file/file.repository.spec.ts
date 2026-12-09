@@ -552,6 +552,43 @@ describe('FileRepository — generated media type', () => {
 });
 
 
+describe('FileRepository — usage sorting', () => {
+  it('sorts recently used with unused files last and deterministic fallbacks', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles('org-1', 2, 'logo', 'folder-1', 'image', undefined, 'lastUsedAt', 'desc', 24);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [
+        { lastUsedAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ],
+      skip: 24,
+      take: 24,
+    }));
+  });
+
+  it('sorts most used before pagination with recency and ID tie-breakers', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles('org-1', 1, undefined, undefined, undefined, undefined, 'usageCount', 'desc', 24);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [
+        { usageCount: 'desc' },
+        { lastUsedAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ],
+    }));
+  });
+});
+
 describe('FileRepository — Designer export provenance', () => {
   it('stores a complete provenance triple with existing metadata', async () => {
     const { repo, model } = makeRepo();

@@ -2,7 +2,7 @@
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC, ReactNode } from 'react';
@@ -26,7 +26,6 @@ export const TiktokPreview: FC<{
 }> = (props) => {
   const { value: topValue, integration } = useIntegration();
   const current = useLaunchStore((state) => state.current);
-  const mediaDir = useMediaDirectory();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -69,14 +68,11 @@ export const TiktokPreview: FC<{
       <div className="relative">
         <SliderComponent
           list={renderContent?.[0]?.images.map((image, index) => (
-            <a
+            <ComposerMediaPreview
               key={`image_${index}`}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
+              media={image}
+              controlsClassName="bottom-[32px]"
+            />
           ))}
           className="h-full bg-black aspect-[calc(9/16)] rounded-[3px] overflow-hidden"
         />

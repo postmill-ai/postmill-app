@@ -108,6 +108,7 @@ export const withProvider = function <T extends object>(params: {
       setChars,
       setComments,
       setHide,
+      bumpSettingsRevision,
       designAttachments,
       designManualSelections,
       setChannelPostType,
@@ -133,6 +134,7 @@ export const withProvider = function <T extends object>(params: {
         setPostComment: state.setPostComment,
         setEditor: state.setEditor,
         setChars: state.setChars,
+        bumpSettingsRevision: state.bumpSettingsRevision,
       }))
     );
 
@@ -246,9 +248,33 @@ export const withProvider = function <T extends object>(params: {
       postType,
     ]);
 
+    useEffect(() => {
+      const subscription = form.watch(() => bumpSettingsRevision());
+      return () => subscription.unsubscribe();
+    }, [form, bumpSettingsRevision]);
+
+    const fix = useCallback(
+      (field?: string) => {
+        setCurrent(props.id);
+        setHide(true);
+        if (field && field !== 'settings') {
+          setTimeout(() => {
+            form.setFocus(field, { shouldSelect: true });
+          }, 0);
+        }
+      },
+      [form, props.id, setCurrent, setHide]
+    );
+    const preview = useCallback(() => {
+      setCurrent(props.id);
+      setHide(true);
+    }, [props.id, setCurrent, setHide]);
+
     useImperativeHandle(
       ref,
       () => ({
+        fix,
+        preview,
         isValid: async () => {
           const settings = form.getValues();
           return {
@@ -267,14 +293,8 @@ export const withProvider = function <T extends object>(params: {
                       selectedIntegration.integration.additionalSettings || '[]'
                     )
                   ),
-            fix: () => {
-              setCurrent(props.id);
-              setHide(true);
-            },
-            preview: () => {
-              setCurrent(props.id);
-              setHide(true);
-            },
+            fix,
+            preview,
           };
         },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
@@ -302,7 +322,7 @@ export const withProvider = function <T extends object>(params: {
           return form.trigger();
         },
       }),
-      [value, form, props.id, selectedIntegration, setCurrent, setHide]
+      [value, form, props.id, selectedIntegration, fix, preview]
     );
 
     return (

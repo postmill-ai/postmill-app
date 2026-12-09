@@ -2,11 +2,10 @@
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { PostPreviewDate } from '@postmill-ai/frontend/components/launches/helpers/post.preview.date';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -15,7 +14,6 @@ export const InstagramPreview: FC<{
   maximumCharacters?: number;
 }> = (props) => {
   const { value: topValue, integration, date, postState } = useIntegration();
-  const mediaDir = useMediaDirectory();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -81,18 +79,13 @@ export const InstagramPreview: FC<{
           <SliderComponent
             className={designFormat ? 'h-full rounded-[8px] overflow-hidden' : 'h-[585px] rounded-[8px] overflow-hidden'}
             list={renderContent?.[0]?.images.map((image) => (
-              <a
+              <ComposerMediaPreview
                 key={image.id}
-                className={image.designFormat ? 'block h-full w-full' : 'flex-1'}
-                href={mediaDir.set(image.path)}
-                target="_blank"
-              >
-                <VideoOrImage
-                  autoplay={true}
-                  isContain={!!image.designFormat}
-                  src={mediaDir.set(image.path)}
-                />
-              </a>
+                media={image}
+                isContain={!!image.designFormat}
+                controlsClassName="bottom-[32px]"
+                className={image.designFormat ? 'h-full w-full' : undefined}
+              />
             ))}
           />
         </div>

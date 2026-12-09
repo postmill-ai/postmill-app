@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAnomalies, AnomalyRow } from '../hooks/useAnomalies';
 import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { CANONICAL_METRICS, formatCompactNumber, FetchError } from '../utils';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { AlertRulesModal } from './alert-rules.modal';
@@ -49,12 +49,6 @@ const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = 
     <div className="bg-newBgColorInner rounded-[12px] border border-newTableBorder p-[16px] flex flex-col gap-[12px]">
       <div className="flex items-start justify-between gap-[12px]">
         <div className="flex items-center gap-[10px] min-w-0">
-          <ChannelAvatar
-            src={anomaly.integration.picture || undefined}
-            name={anomaly.integration.name}
-            identifier={anomaly.integration.providerIdentifier}
-            size={32}
-          />
           <div className="min-w-0">
             <span className="flex items-center gap-[6px]">
               <span
@@ -68,9 +62,12 @@ const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = 
                 </span>
               )}
             </span>
-            <div className="text-[14px] font-medium text-textColor truncate">
-              {anomaly.integration.name}
-            </div>
+            <ChannelIdentity
+              identifier={anomaly.integration.providerIdentifier}
+              providerName={anomaly.integration.providerName}
+              accountName={anomaly.integration.name}
+              size={28}
+            />
           </div>
         </div>
         <button
