@@ -6,6 +6,9 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
 }));
 vi.mock('swr', () => ({ default: vi.fn() }));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  getTimezone: () => 'Asia/Shanghai',
+}));
 
 import useSWR from 'swr';
 import { useBestTime } from './useBestTime';

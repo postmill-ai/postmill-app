@@ -413,7 +413,9 @@ export const scaleRichTextRunFontSize = (
  * Synthetic shared anchor frames for copy stacks: text units in the same
  * column — x-ranges overlapping ≥60% of the narrower box — within a normal
  * stack rhythm (vertical gap ≤8% of the source height) reflow through one
- * combined frame, exactly like `computeGroupBoxes` members. Without this,
+ * combined frame, exactly like `computeGroupBoxes` members. Seeded copies opt
+ * into longer continuous same-column stacks; separate outer bands stay apart.
+ * Without this,
  * `deriveAnchor`'s thirds-bucketing can split a stack whose members straddle a
  * 0.33 boundary onto different anchors, tearing a subhead hundreds of px away
  * from its headline on aspect change.
@@ -427,7 +429,8 @@ export const scaleRichTextRunFontSize = (
  */
 export const computeTextStackBoxes = (
   elements: DesignerElement[],
-  source: { width: number; height: number }
+  source: { width: number; height: number },
+  includeLargeGaps = false
 ): Map<DesignerElement, GroupBox> => {
   const groupBoxes = computeGroupBoxes(elements);
   // One stackable unit = an ungrouped visible text, or a whole group that
@@ -478,6 +481,17 @@ export const computeTextStackBoxes = (
       Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
     return overlap >= 0.6 * Math.min(a.width, b.width);
   };
+  const verticalBand = (box: GroupBox) => {
+    const center = box.y + box.height / 2;
+    return center < source.height / 3 ? 'top' : center > source.height * 2 / 3 ? 'bottom' : 'center';
+  };
+  const joinsPrevious = (prev: GroupBox, next: GroupBox): boolean => {
+    if (!sameColumn(prev, next)) return false;
+    const gap = next.y - (prev.y + prev.height);
+    if (gap <= maxGap) return true;
+    if (!includeLargeGaps || gap < 0) return false;
+    return gap <= source.height * 0.25 || verticalBand(prev) === verticalBand(next);
+  };
   let stack: typeof units = [];
   const flush = () => {
     if (stack.length >= 2) {
@@ -496,8 +510,7 @@ export const computeTextStackBoxes = (
     const prev = stack[stack.length - 1];
     if (
       !prev ||
-      (sameColumn(prev.box, unit.box) &&
-        unit.box.y - (prev.box.y + prev.box.height) <= maxGap)
+      joinsPrevious(prev.box, unit.box)
     ) {
       stack.push(unit);
       continue;
@@ -601,13 +614,13 @@ export const smartReflow = (
   const scaleX = target.width / source.width;
   const scaleY = target.height / source.height;
   const scale = Math.min(scaleX, scaleY);
-  // Anything sized BY THE TYPE — every text box, and the chip/pill/underline
+  // Anything sized BY THE TYPE — every text box, icons, and the chip/pill/underline
   // grouped with a label — re-fits at the aspect-aware type basis rather than
   // the min-axis scale, so a wider canvas gets BIGGER copy instead of the same
   // design typeset for its short edge (see `typeScaleRatio`). Imagery, panels
   // and loose decorative shapes keep the uniform min-axis scale.
   const typeScale = typeScaleRatio(source, target);
-  const contentScale = el.type === 'text' || el.groupId ? typeScale : scale;
+  const contentScale = el.type === 'text' || el.type === 'icon' || el.groupId || (el.type === 'shape' && groupBox) ? typeScale : scale;
 
   // A grouped element (CTA label + pill/underline, badge + label) anchors as
   // ONE unit: the anchor is re-derived from the group's combined bbox (a
@@ -809,6 +822,20 @@ export const smartReflow = (
     }
   }
 
+  if (el.type === 'icon') {
+    const minimum = Math.max(
+      MIN_DIMENSION_PX,
+      Math.round(Math.min(target.width, target.height) * 0.03)
+    );
+    const factor = Math.max(1, minimum / Math.max(1, Math.min(newW, newH)));
+    if (factor > 1) {
+      newW = Math.max(1, Math.round(newW * factor));
+      newH = Math.max(1, Math.round(newH * factor));
+      result.width = newW;
+      result.height = newH;
+    }
+  }
+
   // Cover images and full-bleed shapes keep their fractional position
   // (per-axis scale); an element inside a panel resolves HORIZONTALLY against
   // that panel (its vertical anchor still resolves against the canvas — a
@@ -904,6 +931,18 @@ export const smartReflow = (
   const safe = getSafeZoneInset(target.formatId || '', target.width, target.height);
   const safeW = safe.right - safe.left;
   const safeH = safe.bottom - safe.top;
+  const fullBleedDecoration =
+    (el.type === 'icon' || el.type === 'path' || el.type === 'raster') &&
+    (el.width >= source.width * 0.95 || el.height >= source.height * 0.95);
+  if ((el.type === 'icon' || el.type === 'path') && !fullBleedDecoration) {
+    const factor = Math.min(1, safeW / Math.max(1, newW), safeH / Math.max(1, newH));
+    if (factor < 1) {
+      newW = Math.max(1, Math.floor(newW * factor));
+      newH = Math.max(1, Math.floor(newH * factor));
+      result.width = newW;
+      result.height = newH;
+    }
+  }
   const sharedFrameClamp = groupBox && !groupBox.anchor && !perAxis;
   if (sharedFrameClamp) {
     // Every stack member takes the same frame shift, including icons, paths and
@@ -936,13 +975,17 @@ export const smartReflow = (
     el.type === 'text' ||
     el.type === 'image' ||
     el.type === 'shape' ||
-    el.type === 'symbol'
+    el.type === 'symbol' ||
+    el.type === 'icon' ||
+    el.type === 'path' ||
+    el.type === 'raster'
   ) {
     if (el.type === 'text' && newW > safeW) {
       newW = Math.max(10, Math.floor(safeW));
       result.width = newW;
     }
     const clampElementX = () => {
+      if (fullBleedDecoration) return;
       if (el.type === 'text') {
         if (x < safe.left) x = safe.left;
         if (x + newW > safe.right) x = Math.max(safe.left, safe.right - newW);
@@ -962,6 +1005,7 @@ export const smartReflow = (
       }
     };
     const clampElementY = () => {
+      if (fullBleedDecoration) return;
       if (el.type === 'text') {
         if (y < safe.top) y = safe.top;
         if (y + newH > safe.bottom) y = Math.max(safe.top, safe.bottom - newH);
@@ -1015,6 +1059,242 @@ export const smartReflow = (
   result.x = x;
   result.y = y;
   return result;
+};
+
+type SeededLayoutBox = { x: number; y: number; width: number; height: number };
+
+type SeededTextUnit = {
+  key: string;
+  order: number;
+  anchorIndex: number;
+  memberIndexes: number[];
+  stackBox?: GroupBox;
+};
+
+const seededBounds = (
+  elements: DesignerElement[],
+  indexes: number[]
+): SeededLayoutBox => {
+  const boxes = indexes.map((index) => elements[index]).filter((el) => el && el.type !== 'group');
+  if (!boxes.length) return { x: 0, y: 0, width: 0, height: 0 };
+  const left = Math.min(...boxes.map((el) => el.x));
+  const top = Math.min(...boxes.map((el) => el.y));
+  const right = Math.max(...boxes.map((el) => el.x + el.width));
+  const bottom = Math.max(...boxes.map((el) => el.y + el.height));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+};
+
+const seededBoxesOverlap = (a: SeededLayoutBox, b: SeededLayoutBox) =>
+  a.x < b.x + b.width && a.x + a.width > b.x &&
+  a.y < b.y + b.height && a.y + a.height > b.y;
+
+/**
+ * Repair the copies, never the source document. Text units retain their source
+ * order, and every explicit group/companion moves as one. This pass is only
+ * called for newly seeded outputs; resize and linked propagation have their own
+ * established geometry rules.
+ */
+export const repairSeededLayout = (
+  sourceElements: DesignerElement[],
+  copies: DesignerElement[],
+  source: TypeBasisCanvas,
+  target: TypeBasisCanvas & { formatId?: string }
+): DesignerElement[] => {
+  if (sourceElements.length !== copies.length) return copies;
+  const working = copies.map((el) => ({ ...el }));
+  const initial = copies.map((el) => ({ ...el }));
+  const safe = getSafeZoneInset(target.formatId || '', target.width, target.height);
+  const safeW = Math.max(1, safe.right - safe.left);
+  const safeH = Math.max(1, safe.bottom - safe.top);
+  const stackBoxes = computeTextStackBoxes(sourceElements, source, true);
+  const gap = Math.max(2, Math.round(typeBasisPx(target.width, target.height) * 0.008));
+
+  const translate = (unit: SeededTextUnit, dx: number, dy: number) => {
+    for (const index of unit.memberIndexes) {
+      const el = working[index];
+      if (!el || el.type === 'group') continue;
+      working[index] = { ...el, x: Math.round(el.x + dx), y: Math.round(el.y + dy) };
+    }
+  };
+
+  const scale = (unit: SeededTextUnit, box: SeededLayoutBox, factor: number) => {
+    if (!(factor > 0) || factor === 1) return;
+    for (const index of unit.memberIndexes) {
+      const el = working[index];
+      if (!el || el.type === 'group') continue;
+      const width = Math.max(1, Math.round(el.width * factor));
+      const height = Math.max(1, Math.round(el.height * factor));
+      const next: DesignerElement = {
+        ...el,
+        x: Math.round(box.x + (el.x - box.x) * factor),
+        y: Math.round(box.y + (el.y - box.y) * factor),
+        width,
+        height,
+      };
+      if (el.type === 'text') {
+        const floor = Math.min(
+          el.fontSize || 16,
+          Math.max(el.autoFitMinFontSize || 1, roleFontFloorPx(el, target.width, target.height))
+        );
+        if (el.fontSize) next.fontSize = Math.max(floor, Math.floor(el.fontSize * factor));
+        next.autoFit = true;
+        next.autoFitMinFontSize = floor;
+        if (el.richText) {
+          next.richText = el.richText.map((run) => run.fontSize === undefined
+            ? { ...run }
+            : { ...run, fontSize: scaleRichTextRunFontSize(run.fontSize, factor, floor) });
+        }
+      }
+      if (typeof el.strokeWidth === 'number') next.strokeWidth = scalePx(el.strokeWidth, factor);
+      if (typeof el.borderRadius === 'number') next.borderRadius = scalePx(el.borderRadius, factor);
+      if (typeof el.letterSpacing === 'number') next.letterSpacing = scalePx(el.letterSpacing, factor);
+      if (el.type === 'path' && el.width > 0 && el.height > 0) {
+        const scaleX = width / el.width;
+        const scaleY = height / el.height;
+        if (el.nodes) next.nodes = scalePathNodes(el.nodes, scaleX, scaleY);
+        if (el.subpaths) {
+          next.subpaths = el.subpaths.map((nodes) => scalePathNodes(nodes, scaleX, scaleY));
+        }
+      }
+      working[index] = next;
+    }
+  };
+
+  const pack = (units: SeededTextUnit[]) => {
+    const ordered = [...units].sort((a, b) => a.order - b.order);
+    const placed: SeededTextUnit[] = [];
+    for (const unit of ordered) {
+      for (const other of placed) {
+        let box = seededBounds(working, unit.memberIndexes);
+        const otherBox = seededBounds(working, other.memberIndexes);
+        if (!seededBoxesOverlap(box, otherBox)) continue;
+        translate(unit, 0, otherBox.y + otherBox.height + gap - box.y);
+        box = seededBounds(working, unit.memberIndexes);
+      }
+      placed.push(unit);
+    }
+  };
+
+  const fitBlock = (units: SeededTextUnit[], left: number, width: number, center = false) => {
+    if (!units.length) return;
+    pack(units);
+    for (let pass = 0; pass < 3; pass++) {
+      const box = seededBounds(working, units.flatMap((unit) => unit.memberIndexes));
+      const factor = Math.min(1, width / Math.max(1, box.width), safeH / Math.max(1, box.height));
+      if (factor < 1) {
+        for (const unit of units) scale(unit, box, factor);
+        pack(units);
+      }
+      const fitted = seededBounds(working, units.flatMap((unit) => unit.memberIndexes));
+      const dx = left - fitted.x + Math.max(0, (width - fitted.width) / 2);
+      const desiredY = center
+        ? safe.top + Math.max(0, (safeH - fitted.height) / 2)
+        : Math.min(Math.max(fitted.y, safe.top), safe.bottom - Math.min(fitted.height, safeH));
+      const dy = desiredY - fitted.y;
+      if (dx || dy) for (const unit of units) translate(unit, dx, dy);
+      if (factor === 1) break;
+    }
+  };
+
+  const sourceOrder = sourceElements
+    .map((el, index) => ({ el, index }))
+    .filter(({ el }) => el.type === 'text' && !!el.text?.trim() && !el.hidden && (el.opacity ?? 1) > 0)
+    .sort((a, b) => a.el.y - b.el.y || a.el.x - b.el.x || a.index - b.index);
+  const units: SeededTextUnit[] = [];
+  const seen = new Set<string>();
+  for (const { el, index } of sourceOrder) {
+    const key = groupKeyOf(el) ?? `text-${el.id || index}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const memberIndexes = sourceElements
+      .map((member, memberIndex) => ({ member, memberIndex }))
+      .filter(({ member }) =>
+        member.type !== 'group' && (groupKeyOf(member) ?? `text-${member.id}`) === key
+      )
+      .map(({ memberIndex }) => memberIndex);
+    units.push({
+      key,
+      order: units.length,
+      anchorIndex: index,
+      memberIndexes: memberIndexes.length ? memberIndexes : [index],
+      stackBox: stackBoxes.get(el),
+    });
+  }
+
+  const stacks = new Map<GroupBox | undefined, SeededTextUnit[]>();
+  for (const unit of units) {
+    const key = unit.stackBox;
+    const stack = stacks.get(key) ?? [];
+    stack.push(unit);
+    stacks.set(key, stack);
+  }
+  for (const stack of stacks.values()) {
+    const before = stack.map((unit) => seededBounds(working, unit.memberIndexes));
+    pack(stack);
+    const allIndexes = stack.flatMap((unit) => unit.memberIndexes);
+    const box = seededBounds(working, allIndexes);
+    const changed = stack.some((unit, index) => {
+      const next = seededBounds(working, unit.memberIndexes);
+      return next.x !== before[index].x || next.y !== before[index].y;
+    });
+    if (!changed && box.height <= safeH && box.width <= safeW &&
+        box.x >= safe.left && box.y >= safe.top &&
+        box.x + box.width <= safe.right && box.y + box.height <= safe.bottom) {
+      continue;
+    }
+    if (target.width / target.height > 2 && box.height > safeH && stack.length > 1) {
+      let titleIndex = 0;
+      let largest = -Infinity;
+      stack.forEach((unit, index) => {
+        const fontSize = copies[unit.anchorIndex]?.fontSize || 16;
+        if (fontSize > largest) {
+          largest = fontSize;
+          titleIndex = index;
+        }
+      });
+      const titleEnd = Math.min(stack.length - 2, titleIndex);
+      const columnGap = Math.max(gap * 2, Math.round(typeBasisPx(target.width, target.height) * 0.03));
+      const columnWidth = Math.max(1, (safeW - columnGap) / 2);
+      fitBlock(stack.slice(0, titleEnd + 1), safe.left, columnWidth, true);
+      fitBlock(stack.slice(titleEnd + 1), safe.left + columnWidth + columnGap, columnWidth, true);
+    } else {
+      fitBlock(stack, Math.min(Math.max(box.x, safe.left), safe.right - Math.min(box.width, safeW)), Math.min(box.width, safeW));
+    }
+  }
+
+  // A background plate authored immediately below text in z-order follows the
+  // measured movement of every text unit it contains, even without a groupId.
+  const attached = new Map<number, SeededTextUnit[]>();
+  for (const unit of units) {
+    const sourceText = sourceElements[unit.anchorIndex];
+    for (let index = unit.anchorIndex - 1; index >= 0; index--) {
+      const candidate = sourceElements[index];
+      if (candidate.type !== 'shape' || candidate.hidden || candidate.groupId) continue;
+      if (candidate.width >= source.width * 0.95 || candidate.height >= source.height * 0.95) continue;
+      if (boxOverlapRatio(sourceText, candidate) < CONTAINED_RATIO) continue;
+      attached.set(index, [...(attached.get(index) ?? []), unit]);
+      break;
+    }
+  }
+  for (const [shapeIndex, textUnits] of attached) {
+    if (textUnits.some((unit) => unit.memberIndexes.includes(shapeIndex))) continue;
+    const anchors = textUnits.map((unit) => unit.anchorIndex);
+    const before = seededBounds(initial, anchors);
+    const after = seededBounds(working, anchors);
+    if (!before.width || !before.height || !after.width || !after.height) continue;
+    const shape = initial[shapeIndex];
+    const scaleX = after.width / before.width;
+    const scaleY = after.height / before.height;
+    working[shapeIndex] = {
+      ...working[shapeIndex],
+      x: Math.round(after.x - (before.x - shape.x) * scaleX),
+      y: Math.round(after.y - (before.y - shape.y) * scaleY),
+      width: Math.max(1, Math.round(shape.width * scaleX)),
+      height: Math.max(1, Math.round(shape.height * scaleY)),
+    };
+  }
+
+  return working;
 };
 
 export const estimateFocalPoint = (
