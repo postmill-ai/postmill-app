@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Finishing Trial",
   "inbox": "Inbox",
   "inbox_description": "Comments and replies on your posts from every channel, in one place.",
+  "inbox_unread_count": "Inbox, {{count}} unread",
   "developers": "Developers",
   "provider_not_found": "Provider \"{{provider}}\" not found",
   "provider_no_configurable_settings": "This provider has no configurable settings.",

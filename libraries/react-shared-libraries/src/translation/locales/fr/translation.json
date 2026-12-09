@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Fin de l'essai",
   "inbox": "Boîte de réception",
   "inbox_description": "Les commentaires et réponses à vos publications de tous les canaux, au même endroit.",
+  "inbox_unread_count": "Boîte de réception, {{count}} non lus",
   "developers": "Développeurs",
   "provider_not_found": "Fournisseur « {{provider}} » introuvable",
   "provider_no_configurable_settings": "Ce fournisseur n'a aucun paramètre configurable.",

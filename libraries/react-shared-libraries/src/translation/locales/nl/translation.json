@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Proefperiode afronden",
   "inbox": "Inbox",
   "inbox_description": "Reacties en antwoorden op je berichten uit alle kanalen, op één plek.",
+  "inbox_unread_count": "Inbox, {{count}} ongelezen",
   "developers": "Ontwikkelaars",
   "provider_not_found": "Provider \"{{provider}}\" niet gevonden",
   "provider_no_configurable_settings": "Deze provider heeft geen configureerbare instellingen.",

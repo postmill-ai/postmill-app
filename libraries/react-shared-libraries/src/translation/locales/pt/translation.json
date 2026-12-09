@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Finalizando o período de teste",
   "inbox": "Caixa de entrada",
   "inbox_description": "Comentários e respostas às suas publicações de todos os canais, num só lugar.",
+  "inbox_unread_count": "Caixa de entrada, {{count}} não lidas",
   "developers": "Desenvolvedores",
   "provider_not_found": "Provedor \"{{provider}}\" não encontrado",
   "provider_no_configurable_settings": "Este provedor não possui configurações configuráveis.",

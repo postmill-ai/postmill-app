@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "إنهاء الفترة التجريبية",
   "inbox": "صندوق الوارد",
   "inbox_description": "تعليقات وردود على منشوراتك من كل قناة، في مكان واحد.",
+  "inbox_unread_count": "صندوق الوارد، {{count}} غير مقروء",
   "developers": "المطورون",
   "provider_not_found": "المزوّد \"{{provider}}\" غير موجود",
   "provider_no_configurable_settings": "لا توجد إعدادات قابلة للتهيئة لهذا المزوّد.",

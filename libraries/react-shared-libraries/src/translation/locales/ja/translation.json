@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "トライアルを終了中",
   "inbox": "受信箱",
   "inbox_description": "すべてのチャンネルからの投稿へのコメントと返信を、1か所で確認できます。",
+  "inbox_unread_count": "受信箱、未読 {{count}} 件",
   "developers": "開発者向け",
   "provider_not_found": "プロバイダー「{{provider}}」が見つかりません",
   "provider_no_configurable_settings": "このプロバイダーには設定可能な項目がありません。",

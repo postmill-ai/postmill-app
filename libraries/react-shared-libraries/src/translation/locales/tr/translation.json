@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Deneme Süresi Sonlandırılıyor",
   "inbox": "Gelen Kutusu",
   "inbox_description": "Tüm kanallardan gönderilerinize gelen yorumlar ve yanıtlar tek bir yerde.",
+  "inbox_unread_count": "Gelen Kutusu, {{count}} okunmadı",
   "developers": "Geliştiriciler",
   "provider_not_found": "\"{{provider}}\" sağlayıcısı bulunamadı",
   "provider_no_configurable_settings": "Bu sağlayıcının yapılandırılabilir ayarı yok.",

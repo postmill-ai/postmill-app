@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Đang kết thúc dùng thử",
   "inbox": "Hộp thư đến",
   "inbox_description": "Bình luận và phản hồi về bài đăng của bạn từ mọi kênh, tại một nơi.",
+  "inbox_unread_count": "Hộp thư đến, {{count}} chưa đọc",
   "developers": "Nhà phát triển",
   "provider_not_found": "Không tìm thấy nhà cung cấp \"{{provider}}\"",
   "provider_no_configurable_settings": "Nhà cung cấp này không có cài đặt nào có thể cấu hình.",

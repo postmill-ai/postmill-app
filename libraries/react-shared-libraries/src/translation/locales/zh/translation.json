@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "结束试用",
   "inbox": "收件箱",
   "inbox_description": "来自各个渠道的帖子评论和回复，集中在一处。",
+  "inbox_unread_count": "收件箱，{{count}} 条未读",
   "developers": "开发者",
   "provider_not_found": "未找到提供商 “{{provider}}”",
   "provider_no_configurable_settings": "该提供商没有可配置的设置。",

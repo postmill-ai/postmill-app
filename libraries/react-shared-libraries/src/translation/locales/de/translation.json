@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Testphase wird beendet",
   "inbox": "Posteingang",
   "inbox_description": "Kommentare und Antworten zu deinen Beiträgen aus allen Kanälen an einem Ort.",
+  "inbox_unread_count": "Posteingang, {{count}} ungelesen",
   "developers": "Entwickler",
   "provider_not_found": "Anbieter „{{provider}}“ nicht gefunden",
   "provider_no_configurable_settings": "Dieser Anbieter hat keine konfigurierbaren Einstellungen.",

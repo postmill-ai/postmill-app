@@ -921,6 +921,7 @@
   "top_title_finishing_trial": "Kończenie okresu próbnego",
   "inbox": "Skrzynka odbiorcza",
   "inbox_description": "Komentarze i odpowiedzi dotyczące Twoich postów ze wszystkich kanałów w jednym miejscu.",
+  "inbox_unread_count": "Skrzynka odbiorcza, {{count}} nieprzeczytanych",
   "developers": "Deweloperzy",
   "provider_not_found": "Nie znaleziono dostawcy \"{{provider}}\"",
   "provider_no_configurable_settings": "Ten dostawca nie ma konfigurowalnych ustawień.",

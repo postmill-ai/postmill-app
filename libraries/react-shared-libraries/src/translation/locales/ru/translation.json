@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Завершение пробного периода",
   "inbox": "Входящие",
   "inbox_description": "Комментарии и ответы к вашим публикациям из всех каналов — в одном месте.",
+  "inbox_unread_count": "Входящие, {{count}} непрочитано",
   "developers": "Разработчикам",
   "provider_not_found": "Провайдер «{{provider}}» не найден",
   "provider_no_configurable_settings": "У этого провайдера нет настраиваемых параметров.",

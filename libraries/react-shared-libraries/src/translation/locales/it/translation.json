@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Conclusione della prova",
   "inbox": "Posta in arrivo",
   "inbox_description": "Commenti e risposte ai tuoi post da ogni canale, in un unico posto.",
+  "inbox_unread_count": "Posta in arrivo, {{count}} non letti",
   "developers": "Sviluppatori",
   "provider_not_found": "Provider \"{{provider}}\" non trovato",
   "provider_no_configurable_settings": "Questo provider non ha impostazioni configurabili.",

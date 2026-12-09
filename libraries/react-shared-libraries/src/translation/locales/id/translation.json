@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Menyelesaikan uji coba",
   "inbox": "Kotak masuk",
   "inbox_description": "Komentar dan balasan pada postingan Anda dari setiap saluran, di satu tempat.",
+  "inbox_unread_count": "Kotak masuk, {{count}} belum dibaca",
   "developers": "Pengembang",
   "provider_not_found": "Penyedia \"{{provider}}\" tidak ditemukan",
   "provider_no_configurable_settings": "Penyedia ini tidak memiliki pengaturan yang dapat dikonfigurasi.",

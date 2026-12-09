@@ -103,7 +103,7 @@ container-width folding with `containerAware`, without changing the default beha
   `matchMedia`, the component deliberately doesn't use it.
 
 Deliberately *not* using this pattern (each solves mobile another way): the bottom tab bar
-(4 pinned + a bottom sheet), the Designer menu bar (`☰`), the Designer output tabs (`…` past 6), and
+(three navigation slots around a central Create action, with More/Create bottom sheets), the Designer menu bar (`☰`), the Designer output tabs (`…` past 6), and
 the setup stepper (progress bar).
 
 ### Picking a file or media asset

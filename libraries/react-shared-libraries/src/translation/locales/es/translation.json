@@ -919,6 +919,7 @@
   "top_title_finishing_trial": "Finalizando la prueba",
   "inbox": "Bandeja de entrada",
   "inbox_description": "Comentarios y respuestas de tus publicaciones de todos los canales, en un solo lugar.",
+  "inbox_unread_count": "Bandeja de entrada, {{count}} sin leer",
   "developers": "Desarrolladores",
   "provider_not_found": "No se encontró el proveedor \"{{provider}}\"",
   "provider_no_configurable_settings": "Este proveedor no tiene ajustes configurables.",
