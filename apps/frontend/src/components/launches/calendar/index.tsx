@@ -152,3 +152,4 @@ export { CalendarHeader } from './header';
 export { CalendarSidebar } from './sidebar';
 export { CalendarLegend } from './legend';
 export type { CalendarPost, CalendarCardModel } from './model';
+export { UndatedDraftsTray } from './undated-drafts-tray';

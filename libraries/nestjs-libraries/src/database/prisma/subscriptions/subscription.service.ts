@@ -314,6 +314,10 @@ export class SubscriptionService {
     return this._subscriptionRepository.findExpiredCancellations(before, limit);
   }
 
+  markExpiryChecked(organizationId: string, checkedAt: Date) {
+    return this._subscriptionRepository.markExpiryChecked(organizationId, checkedAt);
+  }
+
   findStaleStripeCancellations(before: Date, sampleLimit?: number) {
     return this._subscriptionRepository.findStaleStripeCancellations(before, sampleLimit);
   }

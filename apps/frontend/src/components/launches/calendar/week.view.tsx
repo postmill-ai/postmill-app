@@ -10,10 +10,12 @@ import { convertTimeFormatBasedOnLocality, hours } from './helpers';
 import { hourDate } from './hour-date';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { NowLine, useCurrentMinute } from './now-line';
 
 export const WeekView = () => {
   const { startDate, endDate } = useCalendar();
   const t = useT();
+  const now = useCurrentMinute();
 
   // Recompute day names when the UI language changes (i18next is non-reactive).
   const [resolvedLanguage, setResolvedLanguage] = useState(
@@ -79,6 +81,9 @@ export const WeekView = () => {
                   key={`${startDate}-${day.date.format('YYYY-MM-DD')}-${hour}`}
                 >
                   <div className="relative">
+                    {day.date.isSame(now, 'day') && now.hour() === hour && (
+                      <NowLine now={now} />
+                    )}
                     <CalendarColumn
                       getDate={hourDate(day.date, hour)}
                       getEndDate={hourDate(day.date, hour + 1)}

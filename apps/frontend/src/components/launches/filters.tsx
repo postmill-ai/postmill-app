@@ -25,6 +25,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import i18next from 'i18next';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { NO_CAMPAIGN_FILTER } from './calendar/model';
+import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
 // Helper function to get start and end dates based on display type
@@ -75,8 +76,8 @@ export const Filters = () => {
     | 'week'
     | 'month';
 
-  // Everything except the calendar/list view toggle lives in a right-side drawer,
-  // opened by the Filter button in the header.
+  // Additional navigation and filters live in a right-side drawer, opened by the
+  // Filter button in the header.
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     timeframe: true,
@@ -258,7 +259,10 @@ export const Filters = () => {
   ];
 
   const viewToggle = (
-    <div className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500]">
+    <div
+      data-tour="posts-views"
+      className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500]"
+    >
       <button type="button"
         onClick={setCalendarView}
         aria-label={t('calendar_view', 'Calendar view')}
@@ -666,8 +670,63 @@ export const Filters = () => {
 
   return (
     <>
-      {/* Header — the in-view window/date range (text), then the view toggle and Filter button. */}
+      {/* Header — navigation stays visible on desktop; mobile retains the compact controls. */}
       <div className="text-textColor flex flex-row gap-[8px] items-center select-none">
+        <div className="flex items-center gap-[4px] mobile:hidden">
+          <button
+            type="button"
+            aria-label={t('previous', 'Previous')}
+            onClick={previous}
+            className="w-[36px] h-[42px] flex items-center justify-center rounded-[8px] border border-newTableBorder bg-newBgColorInner hover:text-textItemFocused hover:bg-boxFocused transition-all rtl:rotate-180"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="8"
+              height="12"
+              viewBox="0 0 8 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M6.5 11L1.5 6L6.5 1"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label={t('next', 'Next')}
+            onClick={next}
+            className="w-[36px] h-[42px] flex items-center justify-center rounded-[8px] border border-newTableBorder bg-newBgColorInner hover:text-textItemFocused hover:bg-boxFocused transition-all rtl:rotate-180"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="8"
+              height="12"
+              viewBox="0 0 8 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M1.5 11L6.5 6L1.5 1"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={setToday}
+            className="h-[42px] px-[12px] flex items-center justify-center rounded-[8px] border border-newTableBorder bg-newBgColorInner hover:text-textItemFocused hover:bg-boxFocused transition-all text-[14px] font-[500]"
+          >
+            {t('today', 'Today')}
+          </button>
+        </div>
         <div className="flex-1 min-w-0 flex items-baseline gap-[8px]">
           <span className="text-[14px] font-[600] text-textColor shrink-0">
             {calendar.customRange
@@ -678,6 +737,22 @@ export const Filters = () => {
             {getDisplayText()}
           </span>
         </div>
+        <OverflowTabs
+          items={(['day', 'week', 'month'] as const).map((mode) => ({
+            key: mode,
+            label: t(mode, mode.charAt(0).toUpperCase() + mode.slice(1)),
+          }))}
+          activeKey={calendar.customRange ? undefined : rangeMode}
+          onSelect={(mode) => {
+            setCustomOpen(false);
+            applyRange(mode as 'day' | 'week' | 'month');
+          }}
+          variant="outline"
+          semantics="tabs"
+          ariaLabel={t('calendar_window', 'Calendar window')}
+          listAriaLabel={t('calendar_window', 'Calendar window')}
+          className="mobile:hidden"
+        />
         {/* Quick content search — drives the same contentSearch state as the
             Filters drawer's free-text field (client-side .filter over the
             loaded posts). Left of the view switcher; hidden on small screens. */}
@@ -736,6 +811,7 @@ export const Filters = () => {
         {viewToggle}
         <button
           type="button"
+          data-tour="posts-filters"
           aria-label={
             calendar.appliedFilterCount > 0
               ? t('filter_with_count', 'Filter ({{count}} applied)', {
@@ -767,6 +843,43 @@ export const Filters = () => {
             </span>
           )}
         </button>
+      </div>
+
+      <div className="flex flex-wrap gap-[8px] items-center select-none mobile:hidden">
+        <div className="w-[220px] max-w-full">
+          <ChannelFilterSelect
+            integrations={calendar.integrations}
+            selectedIds={calendar.channelFilter}
+            onToggle={(integration) => {
+              calendar.setChannelFilter(toggleIn(calendar.channelFilter, integration.id));
+            }}
+            menuAbsolute
+            forceDropdown
+          />
+        </div>
+        <div className="w-[200px] max-w-full">
+          <CampaignFilterSelect
+            campaigns={calendar.campaigns}
+            selectedIds={calendar.campaignFilter}
+            onToggle={(id) =>
+              calendar.setCampaignFilter(toggleIn(calendar.campaignFilter, id))
+            }
+            menuAbsolute
+          />
+        </div>
+        <div className="w-[180px] max-w-full">
+          <SimpleMultiSelect
+            options={listStateOptions}
+            selectedIds={calendar.listState === 'all' ? [] : [calendar.listState]}
+            onToggle={(value) =>
+              calendar.setListState(
+                calendar.listState === value ? 'all' : (value as ListStateFilter)
+              )
+            }
+            emptyLabel={t('all_statuses', 'All statuses')}
+            menuAbsolute
+          />
+        </div>
       </div>
 
       {/* Applied-filter track — a chip per non-default filter, each removable. */}

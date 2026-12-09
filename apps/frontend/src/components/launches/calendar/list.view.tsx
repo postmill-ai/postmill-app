@@ -25,7 +25,7 @@ export const ListView = () => {
       ? t('no_published_posts', 'No published posts')
       : t('no_posts', 'No posts');
 
-  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer } = usePostActions();
+  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
   // The list renders the same date-range window as the calendar. Both the state
   // filter (Scheduled/Draft/Published) and engagement filter are already applied
@@ -106,6 +106,8 @@ export const ListView = () => {
                       platformNames={platformNames}
                       integrations={integrations}
                       deletePost={deletePost(card.post)}
+                      retryPost={() => retryPost(card.post.id)}
+                      reconnectChannel={() => reconnectChannel(card.post.integration)}
                       showTime={true}
                     />
                   ))}
