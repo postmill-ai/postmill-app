@@ -2,6 +2,7 @@
 
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
@@ -10,7 +11,6 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
-import { ChannelIdentity, formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import {
   useConfirmChannelRemoval,
@@ -141,7 +141,6 @@ export const PicksSocialsComponent: FC<{
     return selectableIntegrations.filter(
       (i) =>
         i.name?.toLowerCase().includes(q) ||
-        i.providerName?.toLowerCase().includes(q) ||
         i.identifier?.toLowerCase().includes(q) ||
         getChannelPlatformName(i).toLowerCase().includes(q),
     );
@@ -150,11 +149,8 @@ export const PicksSocialsComponent: FC<{
   const grouped = useMemo(() => {
     const map = new Map<string, { label: string; items: Integrations[] }>();
     for (const integration of filteredIntegrations) {
-      const key = integration.providerName || 'Unavailable platform';
-      const group = map.get(key) || {
-        label: getChannelPlatformName(integration),
-        items: [],
-      };
+      const key = getChannelPlatformName(integration);
+      const group = map.get(key) || { label: key, items: [] };
       group.items.push(integration);
       map.set(key, group);
     }
@@ -521,10 +517,7 @@ export const PicksSocialsComponent: FC<{
           <div className="flex flex-1 flex-wrap gap-[12px]">
             {selectableIntegrations.map((integration) => {
               const selected = isSelected(integration.id);
-              const label = formatChannelCompactLabel({
-                providerName: integration.providerName,
-                accountName: integration.name,
-              });
+              const label = `${getChannelPlatformName(integration)} · ${integration.name}`;
               return (
                 <div
                   key={integration.id}

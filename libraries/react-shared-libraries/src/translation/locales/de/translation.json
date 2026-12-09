@@ -6229,5 +6229,6 @@
   "comment_inbox.handled_by": "Bearbeitet von",
   "comment_inbox.a_teammate": "ein Teammitglied",
   "unavailable_platform": "Plattform nicht verfügbar",
-  "unnamed_channel": "Unbenannter Kanal"
+  "unnamed_channel": "Unbenannter Kanal",
+  "channel_settings": "Einstellungen"
 }

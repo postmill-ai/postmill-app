@@ -6229,5 +6229,6 @@
   "comment_inbox.handled_by": "Ditangani oleh",
   "comment_inbox.a_teammate": "anggota tim",
   "unavailable_platform": "Platform tidak tersedia",
-  "unnamed_channel": "Saluran tanpa nama"
+  "unnamed_channel": "Saluran tanpa nama",
+  "channel_settings": "Pengaturan"
 }
