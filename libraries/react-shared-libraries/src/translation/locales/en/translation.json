@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "reply",
   "comment_inbox.reply_many": "replies",
   "comment_inbox.handled_by": "Handled by",
-  "comment_inbox.a_teammate": "a teammate"
+  "comment_inbox.a_teammate": "a teammate",
+  "unavailable_platform": "Unavailable platform",
+  "unnamed_channel": "Unnamed channel"
 }

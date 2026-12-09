@@ -339,7 +339,11 @@ describe('ManageModal', () => {
       tags: [],
       setTags: vi.fn(),
       selectedIntegrations: [
-        { integration: { id: 'int1' }, settings: {}, ref: { current: {} } },
+        {
+          integration: { id: 'int1', providerName: 'X' },
+          settings: {},
+          ref: { current: {} },
+        },
       ],
       integrations: [
         { id: 'int1', identifier: 'x-provider', name: 'X' },
@@ -387,7 +391,7 @@ describe('ManageModal', () => {
 
     await waitFor(() =>
       expect(h.toasterShow).toHaveBeenCalledWith(
-        "Rick's page (x-provider) post is too long, please fix it",
+        "Rick's page (X) post is too long, please fix it",
         'warning'
       )
     );

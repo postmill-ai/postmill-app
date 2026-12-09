@@ -6281,5 +6281,7 @@
   "comment_inbox.reply_one": "ответ",
   "comment_inbox.reply_many": "ответов",
   "comment_inbox.handled_by": "Обработано",
-  "comment_inbox.a_teammate": "участник команды"
+  "comment_inbox.a_teammate": "участник команды",
+  "unavailable_platform": "Платформа недоступна",
+  "unnamed_channel": "Канал без названия"
 }

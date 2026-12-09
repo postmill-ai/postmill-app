@@ -71,6 +71,7 @@ const makeComment = (overrides: Partial<Parameters<typeof useInboxPreview>[0]> =
     integration: {
       name: 'Test Channel',
       providerIdentifier: 'test-provider',
+      providerName: 'Test Platform',
       picture: null,
     },
   },
@@ -149,7 +150,7 @@ describe('InboxWidget', () => {
     expect(screen.getByText('First comment')).toBeTruthy();
     expect(screen.getByText('Second comment')).toBeTruthy();
     expect(screen.getAllByText(/a few seconds ago/)).toHaveLength(2);
-    expect(screen.getByText('Test Channel')).toBeTruthy();
+    expect(screen.getByText('Test Platform · Test Channel')).toBeTruthy();
     expect(screen.queryByText('No channel')).toBeNull();
   });
 

@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "antwoord",
   "comment_inbox.reply_many": "antwoorden",
   "comment_inbox.handled_by": "Afgehandeld door",
-  "comment_inbox.a_teammate": "een teamlid"
+  "comment_inbox.a_teammate": "een teamlid",
+  "unavailable_platform": "Platform niet beschikbaar",
+  "unnamed_channel": "Kanaal zonder naam"
 }

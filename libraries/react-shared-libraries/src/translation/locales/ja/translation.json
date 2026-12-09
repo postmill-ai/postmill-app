@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "件の返信",
   "comment_inbox.reply_many": "件の返信",
   "comment_inbox.handled_by": "対応者",
-  "comment_inbox.a_teammate": "チームメンバー"
+  "comment_inbox.a_teammate": "チームメンバー",
+  "unavailable_platform": "利用できないプラットフォーム",
+  "unnamed_channel": "名前のないチャンネル"
 }

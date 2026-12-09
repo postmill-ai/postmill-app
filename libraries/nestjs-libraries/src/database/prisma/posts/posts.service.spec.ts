@@ -679,6 +679,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const integrationManager = {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
   };
   const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
@@ -783,6 +784,7 @@ describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
     expect(integration.customInstanceDetails).toBeUndefined();
     expect(integration.id).toBe('int-1');
     expect(integration.providerIdentifier).toBe('x');
+    expect(integration.providerName).toBe('X');
     expect(integration.name).toBe('My X');
     expect(integration.picture).toBe('pic.png');
     expect(integration.profile).toBe('handle');
@@ -1845,6 +1847,7 @@ describe('getPostsByGroup', () => {
     expect(result.posts[0].integration).toEqual({
       id: 'channel-1',
       providerIdentifier: 'x',
+      providerName: 'X',
       name: 'Test channel',
       picture: 'picture.png',
       profile: 'profile',

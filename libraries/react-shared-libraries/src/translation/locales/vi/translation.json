@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "trả lời",
   "comment_inbox.reply_many": "trả lời",
   "comment_inbox.handled_by": "Được xử lý bởi",
-  "comment_inbox.a_teammate": "một thành viên nhóm"
+  "comment_inbox.a_teammate": "một thành viên nhóm",
+  "unavailable_platform": "Nền tảng không khả dụng",
+  "unnamed_channel": "Kênh chưa có tên"
 }

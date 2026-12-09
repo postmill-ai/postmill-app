@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "yanıt",
   "comment_inbox.reply_many": "yanıt",
   "comment_inbox.handled_by": "İşleyen",
-  "comment_inbox.a_teammate": "bir ekip üyesi"
+  "comment_inbox.a_teammate": "bir ekip üyesi",
+  "unavailable_platform": "Platform kullanılamıyor",
+  "unnamed_channel": "Adsız kanal"
 }

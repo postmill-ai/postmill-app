@@ -19,6 +19,7 @@ import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.ti
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { InsightsContentStatus } from './insights.types';
 
 interface BestTimeTabProps {
@@ -120,7 +121,10 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
             <option value="">{t('best_time_all_channels', 'All channels')}</option>
             {channelOptions.map((i) => (
               <option key={i.id} value={i.id}>
-                {i.name}
+                {formatChannelCompactLabel({
+                  providerName: i.providerName,
+                  accountName: i.name,
+                })}
               </option>
             ))}
           </select>

@@ -6355,5 +6355,7 @@
   "comment_inbox.reply_one": "رد",
   "comment_inbox.reply_many": "ردود",
   "comment_inbox.handled_by": "تمت المعالجة بواسطة",
-  "comment_inbox.a_teammate": "أحد أعضاء الفريق"
+  "comment_inbox.a_teammate": "أحد أعضاء الفريق",
+  "unavailable_platform": "المنصة غير متاحة",
+  "unnamed_channel": "قناة بلا اسم"
 }

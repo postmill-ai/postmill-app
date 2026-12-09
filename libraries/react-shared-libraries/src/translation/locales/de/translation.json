@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "Antwort",
   "comment_inbox.reply_many": "Antworten",
   "comment_inbox.handled_by": "Bearbeitet von",
-  "comment_inbox.a_teammate": "ein Teammitglied"
+  "comment_inbox.a_teammate": "ein Teammitglied",
+  "unavailable_platform": "Plattform nicht verfügbar",
+  "unnamed_channel": "Unbenannter Kanal"
 }

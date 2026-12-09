@@ -785,6 +785,9 @@ export class PostsService {
         integration: {
           id,
           providerIdentifier,
+          providerName: this._integrationManager.getSocialProviderName(
+            providerIdentifier
+          ),
           providerConfigId,
           refreshNeeded,
           name,

@@ -29,7 +29,6 @@ import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { capitalize } from 'lodash';
 import { CopilotChat } from '@copilotkit/react-ui';
 import { Input as AssistantInput } from '@postmill-ai/frontend/components/agents/agent.input';
 import { createPortal } from 'react-dom';
@@ -821,6 +820,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
+      const providerNameById = (id: string) =>
+        integrationById(id)?.integration.providerName ||
+        t('unavailable_platform', 'Unavailable platform');
 
       if (!dummy) {
         const validRes = await fetch('/posts/valid', {
@@ -846,7 +848,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
         for (const item of notEnoughChars) {
           toaster.show(
-            `${capitalize(item.identifier.split('-')[0])} (${item.name}):` +
+            `${providerNameById(item.id)} (${item.name}):` +
               ' ' +
               t(
                 'post_needs_content_or_image',
@@ -863,7 +865,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           for (const item of checkAllValid) {
             if (item.valid === false) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${providerNameById(item.id)} (${item.name}): ${
                   item.settingsError ||
                   t('please_fix_your_settings', 'Please fix your settings')
                 }`,
@@ -877,7 +879,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
             if (item.errors !== true) {
               toaster.show(
-                `${capitalize(item.identifier.split('-')[0])} (${item.name}): ${
+                `${providerNameById(item.id)} (${item.name}): ${
                   item.errors
                 }`,
                 'warning'
@@ -893,7 +895,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 t(
                   'post_name_identifier_too_long',
                   '{{name}} ({{identifier}}) post is too long, please fix it',
-                  { name: item.name, identifier: item.identifier }
+                  { name: item.name, identifier: providerNameById(item.id) }
                 ),
                 'warning'
               );

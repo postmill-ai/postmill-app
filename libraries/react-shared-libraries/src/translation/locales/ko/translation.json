@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "답변",
   "comment_inbox.reply_many": "답변",
   "comment_inbox.handled_by": "처리자",
-  "comment_inbox.a_teammate": "팀원"
+  "comment_inbox.a_teammate": "팀원",
+  "unavailable_platform": "사용할 수 없는 플랫폼",
+  "unnamed_channel": "이름 없는 채널"
 }

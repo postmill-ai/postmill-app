@@ -6207,5 +6207,7 @@
   "comment_inbox.reply_one": "balasan",
   "comment_inbox.reply_many": "balasan",
   "comment_inbox.handled_by": "Ditangani oleh",
-  "comment_inbox.a_teammate": "anggota tim"
+  "comment_inbox.a_teammate": "anggota tim",
+  "unavailable_platform": "Platform tidak tersedia",
+  "unnamed_channel": "Saluran tanpa nama"
 }

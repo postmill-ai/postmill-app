@@ -219,6 +219,7 @@ openModal({
 - **No icon npm package is installed** (verified: no lucide, react-icons, @tabler, @heroicons, react-feather, @phosphor, @iconify in any package.json). Do not add one.
 - Bespoke SVGs live in `apps/frontend/src/components/ui/icons/index.tsx`. Reuse first; add new ones there following the existing shape: `FC<IconProps>` where `IconProps = SVGProps<SVGSVGElement> & { size?: number }`, `stroke="currentColor"` where possible so text-color utilities theme them.
 - Platform/channel icons: static PNGs at `apps/frontend/public/icons/platforms/<identifier>.png` (38 files, e.g. `instagram.png`, `linkedin-page.png`).
+- Connected-account labels: `ChannelIdentity` from `components/shared/channel-identity.tsx` renders the platform logo + `providerName` first, then the account name. Use its compact variant for dense rows and `formatChannelCompactLabel` for Chart.js labels; keep provider identifiers only as routing/filter keys, never as display fallbacks.
 - Provider icons on settings surfaces: `ProviderIcon` (**default export**) from `components/shared/provider-icon.tsx` — `identifier`, `name?`, `size?` (28); inline SVG registry with letter-tile fallback (deterministic color from the identifier hash).
 
 ## Dates & i18n

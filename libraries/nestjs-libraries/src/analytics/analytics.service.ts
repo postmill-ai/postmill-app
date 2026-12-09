@@ -39,6 +39,7 @@ import {
 import { getRetentionDays } from './analytics-aggregation';
 import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
@@ -104,6 +105,7 @@ export class AnalyticsService {
     private liveFallbackService: AnalyticsLiveFallbackService,
     private _webhooksService: WebhooksService,
     private _notificationService: NotificationService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   // ── Pure aggregation helpers (retained as thin private delegators so the
@@ -1365,7 +1367,18 @@ export class AnalyticsService {
     orgId: string,
     opts: { limit?: number; includeDismissed?: boolean } = {},
   ) {
-    return this.analyticsRepository.listAnomalies(orgId, opts);
+    const anomalies = await this.analyticsRepository.listAnomalies(orgId, opts);
+    return anomalies.map((anomaly) => ({
+      ...anomaly,
+      integration: anomaly.integration
+        ? {
+            ...anomaly.integration,
+            providerName: this.integrationManager.getSocialProviderName(
+              anomaly.integration.providerIdentifier
+            ),
+          }
+        : anomaly.integration,
+    }));
   }
 
   async dismissAnomaly(orgId: string, id: string): Promise<{ success: boolean }> {
