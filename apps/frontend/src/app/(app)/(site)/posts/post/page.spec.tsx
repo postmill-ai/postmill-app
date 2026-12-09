@@ -37,6 +37,11 @@ vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
 }));
 
 const mockAddChannel = vi.fn();
+const mockTourRegistration = vi.fn();
+vi.mock('@postmill-ai/frontend/components/guided-tour/registration', () => ({
+  useGuidedTourRegistration: (registration: unknown) =>
+    mockTourRegistration(registration),
+}));
 vi.mock(
   '@postmill-ai/frontend/components/launches/add.provider.component',
   () => ({
@@ -91,6 +96,9 @@ describe('CreatePostPage', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     render(<CreatePostPage />);
     expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(mockTourRegistration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true })
+    );
   });
 
   it('leaves the date unset when no calendar slot was supplied', () => {

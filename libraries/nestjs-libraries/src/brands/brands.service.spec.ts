@@ -4,6 +4,7 @@ import { MAX_HASHTAG_SETS_PER_BRAND } from '@postmill-ai/helpers/utils/hashtags'
 
 interface MockBrandsRepository {
   getBrands: ReturnType<typeof vi.fn>;
+  getBrandSummaries: ReturnType<typeof vi.fn>;
   getBrand: ReturnType<typeof vi.fn>;
   getDefaultBrand: ReturnType<typeof vi.fn>;
   getFirstBrand: ReturnType<typeof vi.fn>;
@@ -26,6 +27,7 @@ describe('BrandsService', () => {
   beforeEach(() => {
     repository = {
       getBrands: vi.fn(),
+      getBrandSummaries: vi.fn(),
       getBrand: vi.fn(),
       getDefaultBrand: vi.fn(),
       getFirstBrand: vi.fn(),
@@ -51,6 +53,32 @@ describe('BrandsService', () => {
         { id: 'b1', palette: ['#aabbcc'], fontFamilies: ['Inter'], preferredFormats: [], logoFileIds: [], customFonts: [], assets: [] },
       ]);
       expect(repository.getBrands).toHaveBeenCalledWith('org-1');
+    });
+
+    it('maps summary relation counts to a public templateCount field', async () => {
+      repository.getBrandSummaries.mockResolvedValue([
+        {
+          id: 'b1',
+          palette: [{ hex: '#aabbcc', role: 'primary' }],
+          fontFamilies: [{ name: 'Inter' }],
+          _count: { designTemplates: 4 },
+        },
+      ]);
+
+      await expect(service.getBrandSummaries('org-1')).resolves.toEqual([
+        {
+          id: 'b1',
+          palette: ['#aabbcc'],
+          colorRoles: [{ index: 0, hex: '#aabbcc', role: 'primary' }],
+          fontFamilies: ['Inter'],
+          preferredFormats: [],
+          logoFileIds: [],
+          customFonts: [],
+          assets: [],
+          templateCount: 4,
+        },
+      ]);
+      expect(repository.getBrandSummaries).toHaveBeenCalledWith('org-1');
     });
 
     it('getBrand delegates with org and brand id', async () => {

@@ -24,6 +24,13 @@ export class BrandsService {
     return (await this._repository.getBrands(orgId)).map(normalizeBrandProfile);
   }
 
+  async getBrandSummaries(orgId: string) {
+    return (await this._repository.getBrandSummaries(orgId)).map(({ _count, ...brand }) => ({
+      ...normalizeBrandProfile(brand),
+      templateCount: _count.designTemplates,
+    }));
+  }
+
   async getBrand(orgId: string, brandId: string) {
     const brand = await this._repository.getBrand(orgId, brandId);
     return brand ? normalizeBrandProfile(brand) : null;

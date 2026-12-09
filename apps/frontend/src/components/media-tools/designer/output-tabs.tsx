@@ -26,7 +26,7 @@ const CHANNEL_GROUPS: Record<
 > = {
   instagram: { label: 'Instagram', presets: [], mode: 'image' },
   facebook: { label: 'Facebook', presets: [], mode: 'image' },
-  x: { label: 'X (Twitter)', presets: [], mode: 'image' },
+  x: { label: 'X', presets: [], mode: 'image' },
   linkedin: { label: 'LinkedIn', presets: [], mode: 'image' },
   threads: { label: 'Threads', presets: [], mode: 'image' },
   tiktok: { label: 'TikTok', presets: [], mode: 'image' },

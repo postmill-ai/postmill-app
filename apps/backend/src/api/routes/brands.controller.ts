@@ -179,7 +179,7 @@ export class BrandsController {
   @RequirePermission('brands', 'read')
   @CheckPolicies([AuthorizationActions.Read, Sections.BRANDS])
   async list(@GetOrgFromRequest() org: Organization) {
-    return this._brandsService.getBrands(org.id);
+    return this._brandsService.getBrandSummaries(org.id);
   }
 
   @Get('/:id/hashtag-sets')

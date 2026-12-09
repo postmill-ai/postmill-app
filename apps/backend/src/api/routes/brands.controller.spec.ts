@@ -20,7 +20,7 @@ const org = { id: 'org-1' } as unknown as Organization;
 
 describe('BrandsController', () => {
   let brandsService: {
-    getBrands: ReturnType<typeof vi.fn>;
+    getBrandSummaries: ReturnType<typeof vi.fn>;
     createBrand: ReturnType<typeof vi.fn>;
     updateBrand: ReturnType<typeof vi.fn>;
     deleteBrand: ReturnType<typeof vi.fn>;
@@ -34,7 +34,7 @@ describe('BrandsController', () => {
 
   beforeEach(() => {
     brandsService = {
-      getBrands: vi.fn(),
+      getBrandSummaries: vi.fn(),
       createBrand: vi.fn(),
       updateBrand: vi.fn(),
       deleteBrand: vi.fn(),
@@ -97,10 +97,10 @@ describe('BrandsController', () => {
   describe('list', () => {
     it('returns the org-scoped brand list', async () => {
       const brands = [{ id: 'b1' }];
-      brandsService.getBrands.mockResolvedValue(brands);
+      brandsService.getBrandSummaries.mockResolvedValue(brands);
 
       expect(await controller.list(org)).toBe(brands);
-      expect(brandsService.getBrands).toHaveBeenCalledWith('org-1');
+      expect(brandsService.getBrandSummaries).toHaveBeenCalledWith('org-1');
     });
   });
 

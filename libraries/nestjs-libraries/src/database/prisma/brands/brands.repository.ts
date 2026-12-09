@@ -16,6 +16,20 @@ export class BrandsRepository {
     });
   }
 
+  getBrandSummaries(organizationId: string) {
+    return this._aiBrandProfile.model.aIBrandProfile.findMany({
+      where: { organizationId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      include: {
+        _count: {
+          select: {
+            designTemplates: { where: { deletedAt: null } },
+          },
+        },
+      },
+    });
+  }
+
   getBrand(organizationId: string, brandId: string) {
     return this._aiBrandProfile.model.aIBrandProfile.findFirst({
       where: { id: brandId, organizationId },
