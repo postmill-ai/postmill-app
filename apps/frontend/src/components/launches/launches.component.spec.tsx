@@ -104,6 +104,7 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal }),
+  useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(true) }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
   PostDetailModal: ({ postId }: { postId: string }) => (
@@ -136,11 +137,15 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: () => <div data-testid="onboarding-empty-state" />,
+}));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: ({ alt }: any) => <span aria-label={alt} />,
 }));
 vi.mock('@postmill-ai/frontend/components/shared/platform-avatar', () => ({
   PlatformAvatar: () => null,
+
 }));
 
 import { LaunchesComponent } from './launches.component';
