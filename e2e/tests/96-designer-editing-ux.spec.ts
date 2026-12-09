@@ -1630,6 +1630,62 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   expect(await download.failure()).toBeNull();
 });
 
+test('text effect bounds stay aligned through drag, resize, undo, and reopen', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  for (const name of ['Arc', 'Drop shadow', 'Outline']) {
+    await textEffects.getByRole('button', { name, exact: true }).click();
+  }
+  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
+
+  const dragFrom = await editingCanvasPoint(page, 100, 60);
+  const dragTo = await editingCanvasPoint(page, 130, 80);
+  await page.mouse.move(dragFrom.x, dragFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(dragTo.x, dragTo.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].x - 70)).toBeLessThanOrEqual(1);
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
+
+  const resizeFrom = await editingCanvasPoint(page, 370, 80);
+  const resizeTo = await editingCanvasPoint(page, 390, 80);
+  await page.mouse.move(resizeFrom.x, resizeFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(resizeTo.x, resizeTo.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].x - 70)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
+  expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children[0].width).toBe(300);
+  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
+
+  await expect.poll(() => {
+    const saved = state.saveDocs.at(-1) as any;
+    return saved ? Math.abs(saved.outputs[0].children[0].width - 320) : Infinity;
+  }).toBeLessThanOrEqual(1);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
+  await expect(page.locator('.konva-stage').first()).toBeVisible();
+  expect(Math.abs(state.doc.outputs[0].children[0].x - 70)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
+  expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
+  expect(state.doc.outputs[0].children[0]).toMatchObject({
+    curve: 45,
+    textShadow: { blur: 8, offsetX: 4, offsetY: 4 },
+    textStroke: { color: '#000000', width: 2 },
+  });
+});
+
 test('touchpad mode pans without changing zoom and pinches to zoom', async ({ page }) => {
   await installMocks(page);
   await openDesigner(page);
