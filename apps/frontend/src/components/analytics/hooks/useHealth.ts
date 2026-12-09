@@ -11,6 +11,7 @@ export interface HealthItem {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName?: string;
   picture: string | null;
   // provider implements analytics() — false = "not supported by <provider>"
   supportsAnalytics: boolean;

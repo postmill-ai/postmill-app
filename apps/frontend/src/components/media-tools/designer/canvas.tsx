@@ -36,6 +36,7 @@ import { bakeElementTransform, buildResizePatch } from './transform-resize';
 import { useGeometryNonce } from './use-geometry-nonce';
 import { runGestureCommit } from './gesture-lifecycle';
 import { getTool, resolveToolShortcut } from './tools';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { rectFromDrag, rectFromTap, isMeaningfulDraw, buildShapeElement, buildShapeClip } from './tool-draw';
 import { addText } from './add-text';
 import { CropOverlay } from './crop-overlay';
@@ -112,6 +113,7 @@ import {
 import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
+import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
 /**
  * How much of the viewport a fitted artboard fills, leaving the rest as margin.
@@ -128,6 +130,54 @@ const subscribeToCoarsePointer = (onChange: () => void) => {
 };
 const readCoarsePointer = () => window.matchMedia(COARSE_POINTER_QUERY).matches;
 
+const authoringTransformers = new WeakSet<Konva.Transformer>();
+
+// Transformer has no public bounds hook. Selection tests cover this private
+// entry point; the synchronous override never escapes into cache measurement.
+const installAuthoringTextPathBounds = (transformer: Konva.Transformer) => {
+  if (authoringTransformers.has(transformer)) return;
+  authoringTransformers.add(transformer);
+  const getNodeRect = transformer._getNodeRect.bind(transformer);
+  transformer._getNodeRect = () => {
+    const textPaths = transformer.nodes().filter(
+      (node): node is Konva.TextPath => node.className === 'TextPath'
+    );
+    const originals = textPaths.map((node) => ({
+      node,
+      getSelfRect: node.getSelfRect,
+      ownGetSelfRect: Object.prototype.hasOwnProperty.call(node, 'getSelfRect'),
+    }));
+    textPaths.forEach((node) => {
+      node.getSelfRect = () => ({
+        x: 0,
+        y: 0,
+        width: node.width(),
+        height: node.height(),
+      });
+    });
+    try {
+      return getNodeRect();
+    } finally {
+      originals.forEach(({ node, getSelfRect, ownGetSelfRect }) => {
+        if (ownGetSelfRect) node.getSelfRect = getSelfRect;
+        else Reflect.deleteProperty(node, 'getSelfRect');
+      });
+    }
+  };
+};
+
+const refreshTransformerNodeTransform = (node: Konva.Node) => {
+  const stage = node.getStage();
+  if (!stage) return;
+  // Konva returns its cached Transform instance here; copyInto must mutate that
+  // instance. The zoom/pan selection spec catches an upgrade that returns a copy.
+  const cached = node.getAbsoluteTransform();
+  stage.getTransform()
+    .copy()
+    .multiply(node.getAbsoluteTransform(stage))
+    .copyInto(cached);
+};
+
 interface CanvasProps {
   store: ReturnType<typeof import('./designer.store').createDesignerStore>;
   showSafeZones?: boolean;
@@ -135,6 +185,10 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  /** Tools requiring AI are unreachable when the org has no active AI provider. */
+  aiAvailable?: boolean;
+  onMobileSheetDismiss?: () => void;
+  dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
   onInsertMedia?: InsertDesignerMedia;
   sendImageAwareness?: (
@@ -165,6 +219,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  aiAvailable = true,
+  onMobileSheetDismiss,
+  dockedWorkspaceOpen = false,
   onAddImage,
   onInsertMedia,
   sendImageAwareness,
@@ -180,6 +237,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
   }, [stageRef]);
   const transformerRef = useRef<Konva.Transformer>(null);
+  const setTransformerRef = useCallback((transformer: Konva.Transformer | null) => {
+    transformerRef.current = transformer;
+    if (transformer) installAuthoringTextPathBounds(transformer);
+  }, []);
+  const transformerStageTransformRef = useRef('');
   const containerRef = useRef<HTMLDivElement>(null);
   const coarsePointer = useSyncExternalStore(subscribeToCoarsePointer, readCoarsePointer, () => false);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -651,7 +713,8 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         e.key,
         e.shiftKey,
         store.getState().activeTool,
-        store.getState().lastToolPerGroup
+        store.getState().lastToolPerGroup,
+        aiAvailable
       );
       if (next) {
         e.preventDefault();
@@ -670,7 +733,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
     // Read tool state through getState() so switching tools doesn't re-bind the
     // window listener on every keystroke.
-  }, [isVideo, editingTextId, store]);
+  }, [isVideo, editingTextId, store, aiAvailable]);
 
   // Keep the window key handler's view of the draft current without re-binding
   // the listener on every anchor. Writing the ref in an effect rather than
@@ -734,11 +797,27 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     const nodes = nodeIds
       .map((id) => stage.findOne('#' + id))
       .filter((n): n is Konva.Node => !!n);
+    const stageTransform = [
+      stage.x(), stage.y(), stage.scaleX(), stage.scaleY(), stage.rotation(),
+    ].join(':');
+    const stageTransformChanged = transformerStageTransformRef.current !== stageTransform;
+    transformerStageTransformRef.current = stageTransform;
+    const refreshNodeTransforms = () => nodes.forEach(refreshTransformerNodeTransform);
     const current = transformer.nodes();
     const unchanged =
       current.length === nodes.length &&
       current.every((n, i) => n === nodes[i]);
-    if (unchanged) return;
+    if (unchanged) {
+      if (stageTransformChanged) {
+        // A cached effect wrapper stops Konva's descendant invalidation. Refresh
+        // only selected nodes so the Transformer uses the current stage matrix.
+        refreshNodeTransforms();
+        transformer.forceUpdate();
+        transformer.getLayer()?.batchDraw();
+      }
+      return;
+    }
+    refreshNodeTransforms();
     transformer.nodes(nodes);
     transformer.getLayer()?.batchDraw();
   });
@@ -925,15 +1004,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         const fontSize = Number(opts.fontSize ?? 32);
         const created = addText(
           store as never,
-          { fontSize, ...(effectiveTool === 'type-vertical' ? {} : {}) },
-          { at: { x: Math.round(pos.x), y: Math.round(pos.y) } }
+          { fontSize },
+          {
+            at: { x: Math.round(pos.x), y: Math.round(pos.y) },
+            orientation: effectiveTool === 'type-vertical' ? 'vertical' : 'horizontal',
+          }
         );
         if (created && !isVideo) {
           store.getState().setSelectedIds([created]);
-          store.getState().updateElement(created, {
-            align: 'left',
-            ...(effectiveTool === 'type-vertical' ? { verticalAlign: 'top' as const } : {}),
-          });
+          store.getState().updateElement(created, { align: 'left' });
           setEditingTextId(created);
         }
         store.getState().setActiveTool('move');
@@ -1680,13 +1759,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
 
   // Refit the canvas when the viewport changes (window/browser resize, device
   // tilt/orientation) — rescales to fit and re-centers in the gray area, which
-  // reads better than a same-zoom recenter on big aspect changes. Only fires on
-  // a genuine stage-size change (side panels are absolute overlays, so toggling
-  // them doesn't trigger this). The first measurement is owned by the
-  // fit-on-doc-size effect above, so skip it here.
+  // reads better than a same-zoom recenter on big aspect changes. Compare the
+  // width the canvas would have WITHOUT the docked panel, so opening or
+  // closing the panel keeps the user's zoom and pan and only a genuine resize
+  // re-fits. The first measurement is owned by the fit-on-doc-size effect
+  // above, so skip it here. The docked state stays in a ref (synced on render,
+  // kept out of the deps) so this still fires only on measured-size changes.
+  const dockedWorkspaceOpenRef = useRef(dockedWorkspaceOpen);
+  dockedWorkspaceOpenRef.current = dockedWorkspaceOpen;
   const lastStageSize = useRef({ width: 0, height: 0 });
   useEffect(() => {
-    const width = stageSize.width;
+    const width = stageSize.width + (dockedWorkspaceOpenRef.current ? DOCKED_WORKSPACE_WIDTH : 0);
     const height = stageSize.height;
     const prev = lastStageSize.current;
     lastStageSize.current = { width, height };
@@ -1916,7 +1999,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             target: replacement.target,
             item: stock.item,
           })
-            .then((replaced) => {
+            .then(async (replaced) => {
+              if (replaced && stock.item.fileId) {
+                await recordFileUsage(fetch, stock.item.fileId, 'replace');
+              }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
@@ -1969,9 +2055,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       if (replacementTarget) {
         setUploadingFile(true);
         void uploadDroppedImage(fetch, file)
-          .then((item) => replaceUploadedImageAtDropTarget({
-            fetch, store, target: replacementTarget.target, item,
-          }))
+          .then(async (item) => {
+            const replaced = await replaceUploadedImageAtDropTarget({
+              fetch, store, target: replacementTarget.target, item,
+            });
+            if (replaced && item.fileId) {
+              await recordFileUsage(fetch, item.fileId, 'replace');
+            }
+            return replaced;
+          })
           .then((replaced) => {
             if (!replaced) {
               toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
@@ -2059,6 +2151,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               fitMode: 'cover',
               focalPoint: { x: 0.5, y: 0.5 },
             });
+            void recordFileUsage(fetch, data.id, 'insert');
             setUploadingFile(false);
           };
           img.onerror = () => {
@@ -2083,11 +2176,22 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // fold — matching the server, where drawBackground composites it over the base.
   const bgTexture = bg?.texture ? textureFillProps(bg.texture) : null;
 
+  const dismissMobileSheet = (event: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
+    if (!mobileSheetOpen || !onMobileSheetDismiss) return false;
+    if (event.type === 'mousedown' && (event as React.MouseEvent<HTMLDivElement>).button !== 0) return false;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.konva-stage')) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    onMobileSheetDismiss();
+    return true;
+  };
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       ref={containerRef}
-      className={`flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container ${mobileSheetOpen ? 'mobile:min-h-0' : 'mobile:min-h-[24dvh]'}`}
+      className="flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container mobile:min-h-0"
       // Space-to-pan always wins over the tool's own cursor, so the transient
       // Hand reads correctly no matter which tool is selected.
       style={{
@@ -2104,7 +2208,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       role="application"
       aria-label={t('design_canvas', 'Design canvas')}
       onKeyDown={handleKeyDown}
-      onTouchStartCapture={handlePinchStart}
+      onMouseDownCapture={dismissMobileSheet}
+      onTouchStartCapture={(event) => {
+        if (!dismissMobileSheet(event)) handlePinchStart(event);
+      }}
       onTouchMoveCapture={handlePinchMove}
       onTouchEndCapture={handlePinchEnd}
       onTouchCancelCapture={handlePinchEnd}
@@ -2610,8 +2717,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           {!outputFrozen && (isVideo ? selectedClips.length > 0 : selectedIds.length > 0) &&
             effectiveTool === 'move' && (
             <Transformer
-              ref={transformerRef}
+              ref={setTransformerRef}
               rotateEnabled={true}
+              ignoreStroke={true}
               enabledAnchors={['top-left', 'top-center', 'top-right', 'middle-left', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right']}
               borderStroke="#2B5CD3"
               borderStrokeWidth={1.5}
@@ -2860,6 +2968,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           locked: false,
           hidden: false,
           text: clip.text || '',
+          textOrientation: clip.textOrientation,
           fontFamily: clip.fontFamily,
           fontSize: clip.fontSize,
           fontWeight: clip.fontWeight,

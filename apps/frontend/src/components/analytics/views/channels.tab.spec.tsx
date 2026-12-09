@@ -15,8 +15,8 @@ const baseProps = {
   compare: false,
   integrations: ['i1', 'i2'],
   channels: [
-    { integrationId: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png' },
-    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', picture: '/li.png' },
+    { integrationId: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
+    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin-page', providerName: 'LinkedIn Page', picture: '/li.png' },
   ],
   onSelectChannel: vi.fn(),
 };
@@ -29,7 +29,8 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i1',
       name: 'Twitter',
-      identifier: '@twitter',
+      identifier: 'x',
+      providerName: 'X',
       picture: '/tw.png',
       kpis: [
         {
@@ -45,7 +46,8 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i2',
       name: 'LinkedIn',
-      identifier: 'linkedin',
+      identifier: 'linkedin-page',
+      providerName: 'LinkedIn Page',
       picture: '/li.png',
       kpis: [],
     },
@@ -90,12 +92,14 @@ describe('ChannelsTab', () => {
     expect(screen.getByText('No channel data available')).toBeTruthy();
   });
 
-  it('renders channel cards with names and identifiers', () => {
+  it('renders platform names before account names without raw identifiers', () => {
     render(<ChannelsTab {...baseProps} loading={false} data={sampleData} />);
+    expect(screen.getByText('X')).toBeTruthy();
     expect(screen.getByText('Twitter')).toBeTruthy();
-    expect(screen.getByText('@twitter')).toBeTruthy();
+    expect(screen.getByText('LinkedIn Page')).toBeTruthy();
     expect(screen.getByText('LinkedIn')).toBeTruthy();
-    expect(screen.getByText('linkedin')).toBeTruthy();
+    expect(screen.queryByText('x')).toBeNull();
+    expect(screen.queryByText('linkedin-page')).toBeNull();
   });
 
   it('renders KPI values for channels that have them', () => {
@@ -116,5 +120,65 @@ describe('ChannelsTab', () => {
     );
     screen.getByText('Twitter').click();
     expect(onSelectChannel).toHaveBeenCalledWith('i1');
+  });
+
+  it('hides Slack but retains LINE because LINE supports analytics', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+            {
+              integrationId: 'line',
+              name: 'LINE',
+              identifier: 'line',
+              picture: '/line.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getAllByText('LINE').length).toBeGreaterThan(0);
+    expect(screen.queryByText('line')).toBeNull();
+  });
+
+  it('does not open a non-capable channel through a focused deep link', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        focusIntegration="slack"
+        channels={[
+          { integrationId: 'slack', name: 'Slack', identifier: 'slack', picture: '/slack.png' },
+        ]}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getByText('No channel data available')).toBeTruthy();
   });
 });

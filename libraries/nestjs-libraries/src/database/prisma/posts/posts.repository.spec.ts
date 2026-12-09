@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { PostsRepository } from './posts.repository';
@@ -16,7 +16,14 @@ describe('PostsRepository', () => {
 
       expect(count).toBe(1);
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'post-1', organizationId: 'org-1', state: 'QUEUE', deletedAt: null },
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: 'QUEUE',
+          deletedAt: null,
+          publishDate: { not: null },
+          integrationId: { not: null },
+        },
         data: { state: 'PUBLISHING' },
       });
     });
@@ -37,7 +44,14 @@ describe('PostsRepository', () => {
       await repository.claimForPublish('post-1', 'org-a');
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'post-1', organizationId: 'org-a', state: 'QUEUE', deletedAt: null },
+        where: {
+          id: 'post-1',
+          organizationId: 'org-a',
+          state: 'QUEUE',
+          deletedAt: null,
+          publishDate: { not: null },
+          integrationId: { not: null },
+        },
         data: { state: 'PUBLISHING' },
       });
     });
@@ -122,6 +136,155 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('changeDate', () => {
+    it('atomically refuses to schedule a published or publishing row', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2030-01-01', false, 'schedule');
+
+      expect(update).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          id: 'post-1',
+          state: { notIn: ['PUBLISHED', 'PUBLISHING'] },
+        },
+        data: {
+          publishDate: dayjs.utc('2030-01-01').toDate(),
+          state: 'QUEUE',
+          releaseId: null,
+          releaseURL: null,
+        },
+      });
+    });
+
+    it('changes only the date for a date-only update', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2030-01-01', false, 'update');
+
+      expect(update).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', id: 'post-1' },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
+      });
+    });
+
+    it('changes only the date for a published row even on the schedule action', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate(
+        'org-1',
+        'post-1',
+        '2030-01-01',
+        false,
+        'schedule',
+        true
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', id: 'post-1' },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
+      });
+    });
+
+    it('keeps the draft reset when scheduling a draft', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2030-01-01', true, 'schedule');
+
+      expect(update).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          id: 'post-1',
+          state: { notIn: ['PUBLISHED', 'PUBLISHING'] },
+        },
+        data: {
+          publishDate: dayjs.utc('2030-01-01').toDate(),
+          state: 'DRAFT',
+          releaseId: null,
+          releaseURL: null,
+        },
+      });
+    });
+  });
+
+  describe('published update guard and metadata', () => {
+    it('checks both direct ids and every supplied group for published rows', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ id: 'published-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst } } };
+
+      await expect(
+        repository.hasPublishedPostForUpdate('org-1', ['post-1'], ['group-1'])
+      ).resolves.toBe(true);
+      expect(findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          state: 'PUBLISHED',
+          deletedAt: null,
+          OR: [{ id: { in: ['post-1'] } }, { group: { in: ['group-1'] } }],
+        },
+        select: { id: true },
+      });
+    });
+
+    it('updates campaign and replaces root tags in one transaction without delivery fields', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1' });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
+      const updateMany = vi.fn();
+      const deleteMany = vi.fn();
+      const createMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._tagsPosts = { model: { tagsPosts: { deleteMany, createMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await expect(
+        repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', ['tag-1'])
+      ).resolves.toEqual({ group: 'group-1', channels: 2 });
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        data: { campaignId: 'campaign-1' },
+      });
+      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('publishDate');
+      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('integrationId');
+      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('image');
+      expect(deleteMany).toHaveBeenCalledWith({
+        where: { postId: { in: ['post-1', 'post-2'] } },
+      });
+      expect(createMany).toHaveBeenCalledWith({
+        data: [
+          { postId: 'post-1', tagId: 'tag-1' },
+          { postId: 'post-2', tagId: 'tag-1' },
+        ],
+        skipDuplicates: true,
+      });
+      expect(transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not write metadata for a missing or foreign post', async () => {
+      const findFirst = vi.fn().mockResolvedValue(null);
+      const transaction = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await expect(
+        repository.updatePostMetadata('org-1', 'foreign', null, [])
+      ).resolves.toBeNull();
+      expect(transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe('searchForMissingThreeHoursPosts (2.1)', () => {
     it('only recovers posts overdue by more than 3 hours', () => {
       const findMany = vi.fn().mockResolvedValue([]);
@@ -131,6 +294,8 @@ describe('PostsRepository', () => {
       repository.searchForMissingThreeHoursPosts();
 
       const where = findMany.mock.calls[0][0].where;
+      expect(where.integrationId).toEqual({ not: null });
+      expect(where.state).toBe('QUEUE');
       const upper = dayjs.utc(where.publishDate.lt);
       const lower = dayjs.utc(where.publishDate.gte);
 
@@ -143,6 +308,43 @@ describe('PostsRepository', () => {
       const fourHoursOverdue = dayjs.utc().subtract(4, 'hour');
       expect(fourHoursOverdue.isBefore(upper)).toBe(true);
       expect(fourHoursOverdue.isAfter(lower)).toBe(true);
+    });
+  });
+
+  describe('getUndatedDrafts', () => {
+    it('scopes root undated drafts to the organization', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getUndatedDrafts('org-1');
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            state: 'DRAFT',
+            publishDate: null,
+            deletedAt: null,
+            parentPostId: null,
+          },
+        })
+      );
+    });
+  });
+
+  describe('getComments', () => {
+    it('returns only comments belonging to the requested org and post', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._comments = { model: { comments: { findMany } } };
+
+      await repository.getComments('org-1', 'post-1');
+
+      expect(findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', postId: 'post-1', deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
     });
   });
 
@@ -283,6 +485,92 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(args.select.campaign).toBeDefined();
   });
 
+  it.each([
+    {
+      name: 'getDraftPostCount',
+      operation: 'count',
+      call: (repository: PostsRepository) => repository.getDraftPostCount('org-1'),
+    },
+    {
+      name: 'getPendingApprovalPosts',
+      operation: 'findMany',
+      call: (repository: PostsRepository) =>
+        repository.getPendingApprovalPosts('org-1', 5),
+    },
+    {
+      name: 'getPendingApprovalPostCount',
+      operation: 'count',
+      call: (repository: PostsRepository) =>
+        repository.getPendingApprovalPostCount('org-1'),
+    },
+    {
+      name: 'getCampaignDrafts',
+      operation: 'findMany',
+      call: (repository: PostsRepository) =>
+        repository.getCampaignDrafts('campaign-1', 'org-1'),
+    },
+    {
+      name: 'getCampaignPosts',
+      operation: 'findMany',
+      call: (repository: PostsRepository) =>
+        repository.getCampaignPosts('campaign-1', 'org-1'),
+    },
+  ])('$name admits channel-less drafts but excludes deleted channels', async ({
+    operation,
+    call,
+  }) => {
+    const query = vi.fn().mockResolvedValue(operation === 'count' ? 0 : []);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { [operation]: query } },
+    };
+
+    await call(repository);
+
+    expect(query.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        OR: [
+          { integrationId: null },
+          {
+            integration: { deletedAt: null, organizationId: 'org-1' },
+          },
+        ],
+      })
+    );
+  });
+
+  it('getPostsList keeps drafts visible after their publish date', async () => {
+    const pastDraft = {
+      id: 'past-draft',
+      content: 'Still a draft',
+      publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+    };
+    const findMany = vi.fn().mockResolvedValue([pastDraft]);
+    const count = vi.fn().mockResolvedValue(1);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    const result = await repository.getPostsList('org-1', { state: 'draft' } as any);
+
+    expect(findMany.mock.calls[0][0].where.state).toBe('DRAFT');
+    expect(findMany.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(count.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'desc' });
+    expect(result.posts).toEqual([pastDraft]);
+  });
+
+  it('getPostsList keeps scheduled posts restricted to upcoming dates', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    await repository.getPostsList('org-1', { state: 'scheduled' } as any);
+
+    expect(findMany.mock.calls[0][0].where.publishDate.gte).toBeInstanceOf(Date);
+  });
+
   it('getScheduledPostDates selects only publishDate in the window', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;
@@ -297,6 +585,48 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(args.where.publishDate.gte).toBe(from);
     expect(args.where.publishDate.lte).toBe(to);
     expect(args.select).toEqual({ publishDate: true });
+  });
+
+  describe('getAvailablePostingDates', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('checks occupancy only for selected channels and removes occupied slots', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'));
+      const first = new Date('2026-06-01T01:20:00.000Z');
+      const second = new Date('2026-06-01T06:10:00.000Z');
+      const findMany = vi.fn().mockResolvedValue([{ publishDate: first }]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      const result = await repository.getAvailablePostingDates(
+        'org-1',
+        [first, second],
+        ['int-1']
+      );
+
+      expect(findMany).toHaveBeenCalledWith({
+        where: {
+          deletedAt: null,
+          organizationId: 'org-1',
+          integrationId: { in: ['int-1'] },
+          publishDate: { in: [first, second] },
+        },
+        select: { publishDate: true },
+      });
+      expect(result).toEqual([second]);
+    });
+
+    it('does not query when there are no candidates', async () => {
+      const findMany = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      expect(await repository.getAvailablePostingDates('org-1', [])).toEqual([]);
+      expect(findMany).not.toHaveBeenCalled();
+    });
   });
 
   describe('getPosts calendar payload (thumb)', () => {
@@ -342,6 +672,51 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       expect(posts[0]).not.toHaveProperty('settings');
     });
 
+    it('keeps dated channel-less drafts visible in the calendar query', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getPosts('org-1', query);
+
+      const clauses = findMany.mock.calls[0][0].where.AND;
+      expect(clauses).toContainEqual({ publishDate: { not: null } });
+      expect(clauses).toContainEqual({
+        OR: [
+          {
+            integration: { deletedAt: null, organizationId: 'org-1' },
+          },
+          { state: 'DRAFT', integration: null },
+        ],
+      });
+    });
+
+    it('includes only the campaign colour and flattens it onto each post', async () => {
+      const findMany = vi.fn().mockResolvedValue([
+        { ...basePost, campaign: { color: '#e5484d', deletedAt: null } },
+        { ...basePost, id: 'post-2', campaign: null },
+        {
+          ...basePost,
+          id: 'post-3',
+          campaign: { color: '#30a46c', deletedAt: new Date() },
+        },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      const posts = await repository.getPosts('org-1', query);
+
+      expect(findMany.mock.calls[0][0].select.campaign).toEqual({
+        select: { color: true, deletedAt: true },
+      });
+      expect(posts.map((post: any) => post.campaignColor)).toEqual([
+        '#e5484d',
+        null,
+        null,
+      ]);
+      expect(posts[0]).not.toHaveProperty('campaign');
+    });
+
     it('returns a null thumb when there is no usable media path', async () => {
       const repository = repoWith([
         { ...basePost, image: null },
@@ -357,6 +732,56 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       const posts = await repository.getPosts('org-1', query);
 
       expect(posts.map((p: any) => p.thumb)).toEqual([null, null, null, null]);
+    });
+  });
+
+  describe('date string parsing (KAN-272)', () => {
+    it('createOrUpdatePost treats zone-less strings as UTC wall time', async () => {
+      const upsert = vi.fn().mockResolvedValue({ id: 'post-1', state: 'QUEUE', integration: { id: 'int-1' } });
+      const tagsDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { upsert } } };
+      (repository as any)._tagsPosts = {
+        model: { tagsPosts: { deleteMany: tagsDeleteMany } },
+      };
+
+      await repository.createOrUpdatePost(
+        'schedule',
+        'org-1',
+        '2026-08-28T16:00:00',
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'hello', image: [] }],
+        } as any,
+        [],
+        'manual' as any
+      );
+
+      const createData = upsert.mock.calls[0][0].create;
+      expect(createData.publishDate.toISOString()).toBe('2026-08-28T16:00:00.000Z');
+    });
+
+    it('changeDate treats zone-less strings as UTC wall time', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2026-08-28T16:00:00', 'schedule');
+
+      const data = update.mock.calls[0][0].data;
+      expect(data.publishDate.toISOString()).toBe('2026-08-28T16:00:00.000Z');
+    });
+
+    it('getOldPosts treats zone-less strings as UTC wall time', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getOldPosts('org-1', '2026-08-28T16:00:00');
+
+      const where = findMany.mock.calls[0][0].where;
+      expect(where.publishDate.lte.toISOString()).toBe('2026-08-28T16:00:00.000Z');
     });
   });
 });
