@@ -445,6 +445,54 @@ describe('ManageModal', () => {
     ]);
   });
 
+  it('preserves image dimensions in the submitted post body', async () => {
+    h.getAllValues = [
+      {
+        id: 'int1',
+        identifier: 'x',
+        settings: {},
+        values: [
+          {
+            id: 'v1',
+            content: 'hi',
+            delay: 0,
+            media: [
+              {
+                id: 'm1',
+                path: '/media/one.jpg',
+                alt: 'One',
+                thumbnail: '/media/one-thumb.jpg',
+                thumbnailTimestamp: 12,
+                width: 800,
+                height: 600,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].value[0].image[0]).toEqual({
+      id: 'm1',
+      path: '/media/one.jpg',
+      alt: 'One',
+      thumbnail: '/media/one-thumb.jpg',
+      thumbnailTimestamp: 12,
+      width: 800,
+      height: 600,
+    });
+  });
+
   it('asks for a deliberate date instead of silently saving the fallback time', async () => {
     renderModal();
 

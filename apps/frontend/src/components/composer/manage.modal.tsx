@@ -219,16 +219,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           ...(value.id ? { id: value.id } : {}),
           content: value.content,
           delay: value.delay || 0,
-          image:
-            (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id,
-                path,
-                alt,
-                thumbnail,
-                thumbnailTimestamp,
-              })
-            ) || [],
+          // Preserve stored width/height so Facebook and LinkedIn previews can
+          // keep the image aspect ratio (#501). `serializeComposerMedia`
+          // forwards only valid dimensions and leaves the rest untouched.
+          image: (value?.media || []).map(serializeComposerMedia),
         })),
       }));
     },
