@@ -14,7 +14,7 @@ export interface PublicAnalyticsReport {
     format: 'number' | 'percent' | 'currency' | 'time';
     total: number;
     previousTotal: number;
-    percentageChange: number;
+    percentageChange: number | null;
     sparkline: { date: string; value: number }[];
   }[];
   series: Record<string, { date: string; value: number }[]>;

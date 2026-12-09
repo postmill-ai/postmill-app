@@ -133,7 +133,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
-        const paymentMessage = (await response.json()).message;
+        const paymentMessage = (await response.clone().json()).message;
         if (
           await deleteDialog(
             t('payment_required_message', '{{message}}', {

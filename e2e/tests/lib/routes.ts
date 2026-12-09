@@ -705,7 +705,7 @@ export const ROUTES: RouteDef[] = [
     "memberGated": false
   },
   {
-    "name": "replies",
+    "name": "inbox",
     "path": "/replies",
     "area": "comments",
     "publicRoute": false,

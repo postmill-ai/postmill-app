@@ -49,7 +49,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
     try {
       // Step 1: Navigate to calendar
       result.steps.push('navigate-to-calendar');
-      await page.goto('/launches', { timeout: 20000 });
+      await page.goto('/launches');
       await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
       await page.waitForTimeout(1000);
 
@@ -135,5 +135,6 @@ test('composer flow - multiple submission paths', async ({ page }) => {
     if (f.errors.length) console.log(`  Errors: ${f.errors.join(', ')}`);
     if (f.apiCalls.length) console.log(`  API: ${f.apiCalls.slice(0, 3).join(' | ')}`);
     if (f.consoleErrors.length) console.log(`  Console: ${f.consoleErrors.slice(0, 2).join(' | ')}`);
+    expect(f.errors, `${f.scenario} completed without errors`).toEqual([]);
   }
 });
