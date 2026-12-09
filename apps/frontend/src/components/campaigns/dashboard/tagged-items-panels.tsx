@@ -201,7 +201,7 @@ export const AddItemsModal: FC<{
         )}
         {!isLoading && !error && filtered.length === 0 && (
           <div className="text-center py-[24px] text-[13px] text-newTableText">
-            {t('no_entities', 'No entities found')}
+            {t('no_results', 'No results')}
           </div>
         )}
         {filtered.map((entity) => {
@@ -231,7 +231,7 @@ export const AddItemsModal: FC<{
               {alreadyTagged ? (
                 <span className="text-[11px] text-newTableText shrink-0">{t('tagged', 'Tagged')}</span>
               ) : taggingId === entity.id ? (
-                <span className="text-[11px] text-newTableText shrink-0">{t('saving', 'Saving…')}</span>
+                <span className="text-[11px] text-newTableText shrink-0">{t('saving', 'Saving...')}</span>
               ) : null}
             </button>
           );
@@ -251,7 +251,7 @@ export const TaggedItemsPanels: FC<{
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
-  const { hasPermission } = usePermissions();
+  const { hasPermission, isAdmin, isSuperAdmin, isResolved } = usePermissions();
   const user = useUser();
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [activeType, setActiveType] = useState<CampaignEntitySlug | null>(null);
@@ -337,10 +337,17 @@ export const TaggedItemsPanels: FC<{
     [canManageSignatures, modal, router, t]
   );
 
-  // Only entity types that actually have tagged items become tabs.
+  const visibleEntityOrder = useMemo(() => {
+    const showTechnical = !isResolved || isAdmin || isSuperAdmin;
+    return ENTITY_ORDER.filter(
+      (slug) => showTechnical || !['vpn', 'llm', 'storage'].includes(slug)
+    );
+  }, [isResolved, isAdmin, isSuperAdmin]);
+
+  // Only permitted entity types that actually have tagged items become tabs.
   const availableTypes = useMemo(
-    () => ENTITY_ORDER.filter((slug) => (items[slug] || []).length > 0),
-    [items]
+    () => visibleEntityOrder.filter((slug) => (items[slug] || []).length > 0),
+    [visibleEntityOrder, items]
   );
   const active =
     activeType && availableTypes.includes(activeType)
@@ -375,6 +382,7 @@ export const TaggedItemsPanels: FC<{
         <AddItemsModal
           campaignId={campaignId}
           existingItems={items}
+          types={visibleEntityOrder}
           onDone={() => {
             modal.closeAll();
             onMutate();
@@ -382,7 +390,7 @@ export const TaggedItemsPanels: FC<{
         />
       ),
     });
-  }, [campaignId, items, modal, onMutate, t]);
+  }, [campaignId, items, modal, onMutate, t, visibleEntityOrder]);
 
   return (
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
