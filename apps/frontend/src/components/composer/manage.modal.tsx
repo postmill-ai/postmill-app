@@ -84,6 +84,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const modal = useModals();
   const router = useRouter();
   const [showSettings, setShowSettings] = useState(false);
+  const [channelPickerOpen, setChannelPickerOpen] = useState(false);
+  const socialContentRef = useRef<HTMLDivElement>(null);
+  const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
   const [pendingScheduleType, setPendingScheduleType] = useState<'draft' | 'now' | 'schedule' | 'update' | null>(null);
@@ -178,6 +181,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     },
     [setDate]
   );
+
+  const handleChannelPickerOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      channelPickerScrollTop.current = socialContentRef.current?.scrollTop ?? 0;
+    }
+    setChannelPickerOpen(open);
+  }, []);
+
+  useEffect(() => {
+    if (!channelPickerOpen && socialContentRef.current) {
+      socialContentRef.current.scrollTop = channelPickerScrollTop.current;
+    }
+  }, [channelPickerOpen]);
 
   useEffect(() => {
     if (hide) {
@@ -789,6 +805,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               >
                 <div
                   id="social-content"
+                  ref={socialContentRef}
                   className="gap-[12px] md:gap-[32px] flex flex-col pe-[8px] pt-[12px] md:pt-[20px] ps-[20px] absolute top-0 left-0 w-full h-full overflow-x-hidden overflow-y-scroll scrollbar scrollbar-thumb-newColColor scrollbar-track-newBgColorInner"
                 >
                   {/* Two groups, reordered below 2xl: the destination pickers
@@ -802,7 +819,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
                       <div className="flex min-w-0">
-                        <PicksSocialsComponent toolTip={true} />
+                        {existingData.integration && (
+                          <PicksSocialsComponent toolTip={true} />
+                        )}
                       </div>
                       {!dummy && <BrandPicker openDirection="down" />}
                     </div>
@@ -873,7 +892,24 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
-                    <div>{!existingData.integration && <SelectCurrent />}</div>
+                    <div className="relative">
+                      {!existingData.integration && (
+                        <>
+                          <SelectCurrent
+                            onEditChannels={() =>
+                              handleChannelPickerOpenChange(true)
+                            }
+                          />
+                          <PicksSocialsComponent
+                            toolTip={true}
+                            open={channelPickerOpen}
+                            onOpenChange={handleChannelPickerOpenChange}
+                            hideTrigger
+                            forcePanel
+                          />
+                        </>
+                      )}
+                    </div>
                     <div className="flex-1 flex min-h-[220px] lg:min-h-0">
                       {!hide && <EditorWrapper totalPosts={1} value="" />}
                     </div>
