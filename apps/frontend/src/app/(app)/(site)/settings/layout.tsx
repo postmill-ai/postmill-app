@@ -1,6 +1,12 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import clsx from 'clsx';
@@ -28,6 +34,19 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const pathname = usePathname();
   const router = useRouter();
   const { collapsed, toggle } = useSidebarCollapse('settings:sidebar-collapsed');
+  const navScrollRef = useRef<HTMLDivElement>(null);
+  const [showNavOverflow, setShowNavOverflow] = useState(false);
+
+  const updateNavOverflow = useCallback(() => {
+    const element = navScrollRef.current;
+    if (!element) return;
+
+    const remaining =
+      element.scrollHeight - element.clientHeight - element.scrollTop;
+    setShowNavOverflow(
+      element.scrollHeight > element.clientHeight && remaining > 1
+    );
+  }, []);
 
   const showLogout = !url.get('onboarding') || user?.tier?.current === 'STARTER';
 
@@ -39,6 +58,21 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
     () => visibleSettingsNav({ user, permissions, isGeneral, billingEnabled, showLogout }, t),
     [user, permissions, isGeneral, billingEnabled, showLogout, t]
   );
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(updateNavOverflow);
+    const element = navScrollRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(frame);
+    }
+
+    const observer = new ResizeObserver(updateNavOverflow);
+    observer.observe(element);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [collapsed, items, updateNavOverflow]);
 
   const isActive = (item: SettingsNavItem) => pathname.startsWith(item.href);
   const activeItem = items.find(isActive);
@@ -120,66 +154,85 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
             </svg>
           </button>
         </div>
-        <div className="flex flex-1 min-h-0 flex-col gap-[4px] overflow-y-auto scrollbar scrollbar-thumb-newColColor scrollbar-track-transparent">
-          {(() => {
-            const elements: React.ReactNode[] = [];
-            let currentSection = '';
-            items.forEach((item) => {
-              if (item.section && item.section !== currentSection) {
-                currentSection = item.section;
-                const sectionKey =
-                  item.section === 'Workspace'
-                    ? 'settings_section_workspace'
-                    : item.section === 'Automation'
-                      ? 'settings_section_automation'
-                      : 'settings_section_developer';
-                const sectionDefault = item.section;
+        <div className="relative flex-1 min-h-0">
+          <div
+            ref={navScrollRef}
+            data-testid="settings-nav-scroll"
+            onScroll={updateNavOverflow}
+            className="flex h-full min-h-0 flex-col gap-[2px] overflow-y-auto scrollbar scrollbar-thumb-newTableText scrollbar-track-transparent"
+          >
+            {(() => {
+              const elements: React.ReactNode[] = [];
+              let currentSection = '';
+              items.forEach((item) => {
+                if (item.section && item.section !== currentSection) {
+                  currentSection = item.section;
+                  const sectionKey =
+                    item.section === 'Workspace'
+                      ? 'settings_section_workspace'
+                      : item.section === 'Automation'
+                        ? 'settings_section_automation'
+                        : 'settings_section_developer';
+                  const sectionDefault = item.section;
+                  elements.push(
+                    <div
+                      key={`section-${item.section}`}
+                      className={clsx(
+                        'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[4px] mt-[8px] mb-[2px]',
+                        collapsed && 'hidden'
+                      )}
+                    >
+                      {t(sectionKey, sectionDefault)}
+                    </div>
+                  );
+                }
+                const active = isActive(item);
+                const label = t(item.labelKey, item.labelDefault);
                 elements.push(
-                  <div
-                    key={`section-${item.section}`}
+                  <Link
+                    href={item.href}
+                    key={item.key}
+                    title={label}
+                    aria-current={active ? 'page' : undefined}
                     className={clsx(
-                      'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[4px] mt-[12px] mb-[4px]',
-                      collapsed && 'hidden'
+                      'group/rail relative w-full text-start flex items-center gap-[10px] rounded-e-[6px] text-[13px] text-textColor transition-colors',
+                      collapsed ? 'justify-center px-[8px] py-[8px]' : 'ps-[10px] pe-[12px] py-[6px]',
+                      active ? 'bg-boxHover' : 'hover:bg-boxHover'
                     )}
                   >
-                    {t(sectionKey, sectionDefault)}
-                  </div>
+                    <span
+                      className={clsx(
+                        'absolute start-0 top-1/2 -translate-y-1/2 h-[18px] w-[3px] rounded-e-[2px] bg-btnPrimary transition-opacity',
+                        active ? 'opacity-100' : 'opacity-0 group-hover/rail:opacity-100',
+                        collapsed && 'hidden'
+                      )}
+                    />
+                    <span className="w-[18px] h-[18px] flex items-center justify-center shrink-0">
+                      {item.icon}
+                    </span>
+                    {!collapsed && <span className="truncate">{label}</span>}
+                  </Link>
                 );
-              }
-              const active = isActive(item);
-              const label = t(item.labelKey, item.labelDefault);
-              elements.push(
-                <Link
-                  href={item.href}
-                  key={item.key}
-                  title={label}
-                  aria-current={active ? 'page' : undefined}
-                  className={clsx(
-                    'group/rail relative w-full text-start flex items-center gap-[10px] rounded-e-[6px] text-[13px] text-textColor transition-colors',
-                    collapsed ? 'justify-center px-[8px] py-[10px]' : 'ps-[10px] pe-[12px] py-[8px]',
-                    active ? 'bg-boxHover' : 'hover:bg-boxHover'
-                  )}
-                >
-                  <span
-                    className={clsx(
-                      'absolute start-0 top-1/2 -translate-y-1/2 h-[18px] w-[3px] rounded-e-[2px] bg-btnPrimary transition-opacity',
-                      active ? 'opacity-100' : 'opacity-0 group-hover/rail:opacity-100',
-                      collapsed && 'hidden'
-                    )}
-                  />
-                  <span className="w-[18px] h-[18px] flex items-center justify-center shrink-0">
-                    {item.icon}
-                  </span>
-                  {!collapsed && <span className="truncate">{label}</span>}
-                </Link>
-              );
-            });
-            return elements;
-          })()}
+              });
+              return elements;
+            })()}
+          </div>
+          {showNavOverflow && (
+            <div
+              data-testid="settings-nav-overflow-fade"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[48px] bg-linear-to-t from-newBgColorInner via-newBgColorInner/90 to-transparent"
+            />
+          )}
         </div>
-        <div>
+        <div className="shrink-0">
           {showLogout && (
-            <div className={clsx('mt-4 flex', collapsed && 'justify-center')}>
+            <div
+              className={clsx(
+                'mt-[12px] flex border-t border-newSep pt-[12px]',
+                collapsed && 'justify-center'
+              )}
+            >
               <LogoutComponent isIcon={collapsed} />
             </div>
           )}

@@ -7,6 +7,9 @@ import { useClickOutside } from '@mantine/hooks';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 interface Brand {
@@ -16,14 +19,27 @@ interface Brand {
   enabled: boolean;
 }
 
+// Fetches the same GET /brands resource as the Brand Studio hook
+// (settings/brand/use-brands.ts) but stays local to the composer bundle. Keep in
+// sync with it: the cache key is org-scoped and non-OK responses throw a Pattern C
+// fetch error instead of resolving to an empty list.
 const useBrands = () => {
   const fetch = useFetch();
+  const user = useUser();
   const load = useCallback(async () => {
     const res = await fetch('/brands');
-    if (!res.ok) return [];
+    if (!res.ok) {
+      // Keep the status so the render site can tell "no access" (403) apart
+      // from a genuine load failure.
+      throw createFetchError(
+        'failed_to_load_brands',
+        'Failed to load brands',
+        res.status
+      );
+    }
     return res.json();
   }, [fetch]);
-  return useSWR<Brand[]>('brands-list', load, {
+  return useSWR<Brand[]>(user?.orgId ? `brands-list-${user.orgId}` : null, load, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
@@ -42,7 +58,12 @@ export const BrandPicker = ({
   openDirection?: 'up' | 'down';
 }) => {
   const t = useT();
-  const { data: brands, isLoading } = useBrands();
+  const { data: brands, error, isLoading, mutate: refetchBrands } = useBrands();
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const fetchError = error as FetchError | undefined;
+  const loadError = fetchError?.messageKey
+    ? t(fetchError.messageKey, fetchError.message)
+    : fetchError?.message;
   const brandId = useLaunchStore((state) => state.brandId);
   const setBrandId = useLaunchStore((state) => state.setBrandId);
   const [isOpen, setIsOpen] = useState(false);
@@ -57,7 +78,53 @@ export const BrandPicker = ({
     [brands, brandId]
   );
 
-  if (isLoading || !brands?.length) return null;
+  if (isLoading) return null;
+
+  // A 403 means this member's role cannot read brands at all (GET /brands is
+  // behind brands:read). That is not a load failure to retry — hide the picker
+  // as before, matching someone with no access. Every other failure stays
+  // visible and retryable.
+  if (fetchError?.status === 403) return null;
+
+  // A failed load must not look like an empty brand inventory: show the pill in
+  // a failure state and retry on click, instead of disappearing silently.
+  if (loadError && !brands?.length) {
+    return (
+      <div
+        className="border rounded-[8px] justify-center flex items-center relative min-w-0 h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[600] select-none border-(--negative,#f97066)"
+        title={loadError}
+      >
+        <button
+          type="button"
+          onClick={() => refetchBrands()}
+          className="px-[12px] lg:px-[16px] justify-center flex gap-[8px] items-center h-full select-none flex-1 cursor-pointer bg-transparent border-none text-(--negative,#f97066)"
+        >
+          <div>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1Z" />
+            </svg>
+          </div>
+          <div className="max-w-[160px] truncate whitespace-nowrap">
+            {t('failed_to_load_brands', 'Failed to load brands')}
+          </div>
+          <div>
+            <DropdownArrowIcon rotated={false} />
+          </div>
+        </button>
+      </div>
+    );
+  }
+
+  if (!brands?.length) return null;
 
   const select = (id: string | null) => {
     setBrandId(id);

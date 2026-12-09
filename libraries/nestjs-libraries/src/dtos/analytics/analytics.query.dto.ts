@@ -32,6 +32,10 @@ export class AnalyticsDateRangeDto {
 export class AnalyticsPostsQueryDto extends AnalyticsDateRangeDto {
   @IsOptional()
   @IsString()
+  tz?: string;
+
+  @IsOptional()
+  @IsString()
   @IsIn(VALID_SORT_FIELDS, {
     message: `sort must be one of: ${VALID_SORT_FIELDS.join(', ')}`,
   })
