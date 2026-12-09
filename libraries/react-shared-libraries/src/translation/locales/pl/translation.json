@@ -5230,7 +5230,6 @@
   "designer_ai_outpaint_desc": "Rozszerz wybrany obraz lub całą stronę poza jej obecne granice.",
   "designer_focal_preview": "Podgląd punktu ostrości",
   "designer_focal_cover_hint": "Punkt ostrości działa, gdy obraz jest przycinany (Cover).",
-  "designer_focal_explicit_crop_hint": "Zresetuj poniższe jawne przycięcie, aby dostosować punkt ostrości.",
   "designer_focal_quick_positions": "Szybkie pozycje ostrości",
   "designer_focal_quick_position": "Ustaw punkt ostrości: {{x}}%, {{y}}%",
   "designer_focal_x_percent": "Ostrość X (%)",

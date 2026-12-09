@@ -5184,7 +5184,6 @@
   "designer_ai_outpaint_desc": "Perluas gambar terpilih atau seluruh halaman melewati batasnya saat ini.",
   "designer_focal_preview": "Pratinjau titik fokus",
   "designer_focal_cover_hint": "Titik fokus berlaku saat gambar dipangkas (Cover).",
-  "designer_focal_explicit_crop_hint": "Atur ulang pangkasan eksplisit di bawah untuk menyesuaikan titik fokus.",
   "designer_focal_quick_positions": "Posisi fokus cepat",
   "designer_focal_quick_position": "Atur titik fokus: {{x}}%, {{y}}%",
   "designer_focal_x_percent": "X fokus (%)",

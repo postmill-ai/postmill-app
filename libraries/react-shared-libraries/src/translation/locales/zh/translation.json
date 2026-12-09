@@ -5185,7 +5185,6 @@
   "designer_ai_outpaint_desc": "将所选图片或整个页面扩展到当前边界之外。",
   "designer_focal_preview": "焦点预览",
   "designer_focal_cover_hint": "焦点仅在裁剪图像时（Cover）应用。",
-  "designer_focal_explicit_crop_hint": "重置下方的明确裁剪以调整焦点。",
   "designer_focal_quick_positions": "快速焦点位置",
   "designer_focal_quick_position": "设置焦点：{{x}}%、{{y}}%",
   "designer_focal_x_percent": "焦点 X（%）",

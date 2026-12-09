@@ -5185,7 +5185,6 @@
   "designer_ai_outpaint_desc": "Étendez l’image sélectionnée ou toute la page au-delà de ses limites actuelles.",
   "designer_focal_preview": "Aperçu du point focal",
   "designer_focal_cover_hint": "Le point focal s’applique lorsque l’image est recadrée (Cover).",
-  "designer_focal_explicit_crop_hint": "Réinitialisez le recadrage explicite ci-dessous pour ajuster le point focal.",
   "designer_focal_quick_positions": "Positions focales rapides",
   "designer_focal_quick_position": "Définir le point focal : {{x}} %, {{y}} %",
   "designer_focal_x_percent": "X focal (%)",

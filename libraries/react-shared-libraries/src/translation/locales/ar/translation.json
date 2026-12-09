@@ -5193,7 +5193,6 @@
   "designer_ai_outpaint_desc": "وسّع الصورة المحددة أو الصفحة كاملة إلى ما بعد حدودها الحالية.",
   "designer_focal_preview": "معاينة النقطة المحورية",
   "designer_focal_cover_hint": "تُطبق النقطة المحورية عند اقتصاص الصورة (تغطية).",
-  "designer_focal_explicit_crop_hint": "أعد تعيين الاقتصاص الصريح أدناه لضبط النقطة المحورية.",
   "designer_focal_quick_positions": "مواضع محورية سريعة",
   "designer_focal_quick_position": "تعيين النقطة المحورية: {{x}}%، {{y}}%",
   "designer_focal_x_percent": "X للنقطة المحورية (%)",
