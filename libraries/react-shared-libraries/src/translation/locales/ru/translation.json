@@ -5650,6 +5650,8 @@
   "sell_mode_image": "Дизайн изображения",
   "sell_mode_video": "Дизайн видео",
   "sell_status_unknown": "Неизвестный статус",
+  "analytics_partial_refresh_note": "Не удалось обновить некоторые каналы",
+  "comparison_unavailable": "Сравнение недоступно",
   "channel_will_crop_image_to_4_5": "{{channel}} обрежет это изображение до соотношения сторон 4:5",
   "next_days": "Следующие дни",
   "previous_days": "Предыдущие дни",

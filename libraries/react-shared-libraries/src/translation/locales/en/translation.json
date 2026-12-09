@@ -5598,6 +5598,8 @@
   "sell_mode_image": "Image design",
   "sell_mode_video": "Video design",
   "sell_status_unknown": "Unknown status",
+  "analytics_partial_refresh_note": "Some channels could not be refreshed",
+  "comparison_unavailable": "Comparison unavailable",
   "channel_will_crop_image_to_4_5": "{{channel}} will crop this image to 4:5",
   "next_days": "Next days",
   "previous_days": "Previous days",

@@ -5662,6 +5662,8 @@
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
   "sell_status_unknown": "Nieznany status",
+  "analytics_partial_refresh_note": "Nie udało się odświeżyć niektórych kanałów",
+  "comparison_unavailable": "Porównanie niedostępne",
   "channel_will_crop_image_to_4_5": "{{channel}} przytnie ten obraz do proporcji 4:5",
   "next_days": "Następne dni",
   "previous_days": "Poprzednie dni",

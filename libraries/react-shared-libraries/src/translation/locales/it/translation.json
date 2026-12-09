@@ -5599,6 +5599,8 @@
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
   "sell_status_unknown": "Stato sconosciuto",
+  "analytics_partial_refresh_note": "Impossibile aggiornare alcuni canali",
+  "comparison_unavailable": "Confronto non disponibile",
   "channel_will_crop_image_to_4_5": "{{channel}} ritaglierà questa immagine al formato 4:5",
   "next_days": "Giorni successivi",
   "previous_days": "Giorni precedenti",

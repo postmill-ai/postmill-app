@@ -5702,6 +5702,8 @@
   "sell_mode_image": "تصميم صورة",
   "sell_mode_video": "تصميم فيديو",
   "sell_status_unknown": "حالة غير معروفة",
+  "analytics_partial_refresh_note": "تعذّر تحديث بعض القنوات",
+  "comparison_unavailable": "المقارنة غير متاحة",
   "channel_will_crop_image_to_4_5": "سيقص {{channel}} هذه الصورة إلى نسبة 4:5",
   "next_days": "الأيام التالية",
   "previous_days": "الأيام السابقة",

@@ -5598,6 +5598,8 @@
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
   "sell_status_unknown": "未知状态",
+  "analytics_partial_refresh_note": "部分渠道无法刷新",
+  "comparison_unavailable": "对比数据不可用",
   "channel_will_crop_image_to_4_5": "{{channel}} 会将此图片裁剪为 4:5",
   "next_days": "后几天",
   "previous_days": "前几天",

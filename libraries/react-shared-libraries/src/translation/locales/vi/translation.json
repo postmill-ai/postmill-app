@@ -5598,6 +5598,8 @@
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
   "sell_status_unknown": "Trạng thái không xác định",
+  "analytics_partial_refresh_note": "Không thể làm mới một số kênh",
+  "comparison_unavailable": "Không có số liệu so sánh",
   "channel_will_crop_image_to_4_5": "{{channel}} sẽ cắt hình ảnh này theo tỷ lệ 4:5",
   "next_days": "Ngày sau",
   "previous_days": "Ngày trước",

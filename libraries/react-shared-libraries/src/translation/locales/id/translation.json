@@ -5598,6 +5598,8 @@
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
   "sell_status_unknown": "Status tidak diketahui",
+  "analytics_partial_refresh_note": "Beberapa saluran tidak dapat diperbarui",
+  "comparison_unavailable": "Perbandingan tidak tersedia",
   "channel_will_crop_image_to_4_5": "{{channel}} akan memangkas gambar ini ke rasio 4:5",
   "next_days": "Hari berikutnya",
   "previous_days": "Hari sebelumnya",

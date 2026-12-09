@@ -5598,6 +5598,8 @@
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
   "sell_status_unknown": "Bilinmeyen durum",
+  "analytics_partial_refresh_note": "Bazı kanallar yenilenemedi",
+  "comparison_unavailable": "Karşılaştırma kullanılamıyor",
   "channel_will_crop_image_to_4_5": "{{channel}} bu görseli 4:5 oranına kırpacak",
   "next_days": "Sonraki günler",
   "previous_days": "Önceki günler",

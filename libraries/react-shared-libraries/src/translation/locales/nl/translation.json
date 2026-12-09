@@ -5598,6 +5598,8 @@
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
   "sell_status_unknown": "Onbekende status",
+  "analytics_partial_refresh_note": "Sommige kanalen konden niet worden vernieuwd",
+  "comparison_unavailable": "Vergelijking niet beschikbaar",
   "channel_will_crop_image_to_4_5": "{{channel}} snijdt deze afbeelding bij tot een verhouding van 4:5",
   "next_days": "Volgende dagen",
   "previous_days": "Vorige dagen",

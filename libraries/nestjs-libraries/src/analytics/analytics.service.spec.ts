@@ -315,6 +315,26 @@ describe('AnalyticsService', () => {
       expect((analyticsRepository.getIntegrations as any)).toHaveBeenCalledTimes(1);
       expect(r1).toBe(r2);
     });
+
+    it('uses one computation for the same integration ids in different orders', async () => {
+      let releaseCompute!: (value: any[]) => void;
+      const gate = new Promise<any[]>((resolve) => {
+        releaseCompute = resolve;
+      });
+      (analyticsRepository.getIntegrations as any).mockReturnValue(gate);
+
+      const p1 = service.getOverview(mockOrg as any, '2024-03-01', '2024-03-07', ['i2', 'i1'], false);
+      const p2 = service.getOverview(mockOrg as any, '2024-03-01', '2024-03-07', ['i1', 'i2'], false);
+
+      await new Promise((r) => setTimeout(r, 0));
+      releaseCompute([]);
+
+      const [r1, r2] = await Promise.all([p1, p2]);
+
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1', 'i2']);
+      expect(r1).toBe(r2);
+    });
   });
 
   // ============ NEW PRIVATE METHOD TESTS ============
@@ -412,18 +432,27 @@ describe('AnalyticsService', () => {
     it('returns data per integration', async () => {
       (integrationService.checkAnalytics as any).mockResolvedValue([{ label: 'Likes', data: [{ date: '2024-01-02', total: 100 }] }]);
       const result = await (service as any).fetchLiveFallback(mockOrg as any, ['i1'], from, to);
-      expect(result).toEqual({ i1: [{ label: 'Likes', data: [{ date: '2024-01-02', total: 100 }] }] });
+      expect(result).toEqual({
+        providerData: { i1: [{ label: 'Likes', data: [{ date: '2024-01-02', total: 100 }] }] },
+        failedIntegrationIds: [],
+      });
     });
 
-    it('silently catches errors per integration', async () => {
+    it('records errors per integration without empty provider data', async () => {
       (integrationService.checkAnalytics as any).mockRejectedValue(new Error('fail'));
-      expect(await (service as any).fetchLiveFallback(mockOrg as any, ['i1'], from, to)).toEqual({});
+      expect(await (service as any).fetchLiveFallback(mockOrg as any, ['i1'], from, to)).toEqual({
+        providerData: {},
+        failedIntegrationIds: ['i1'],
+      });
     });
 
-    it('returns undefined for non-array data', async () => {
+    it('records non-array data as a failure', async () => {
       (integrationService.checkAnalytics as any).mockResolvedValue({ not: 'array' });
       const result = await (service as any).fetchLiveFallback(mockOrg as any, ['i1'], from, to);
-      expect(result).toEqual({ i1: undefined });
+      expect(result).toEqual({
+        providerData: {},
+        failedIntegrationIds: ['i1'],
+      });
     });
   });
 
@@ -633,6 +662,52 @@ describe('AnalyticsService', () => {
       (integrationService.checkAnalytics as any).mockRejectedValue(new Error('fail'));
       const r = await service.getOverview(mockOrg as any, from, to, ['i1'], false);
       expect(r.kpis).toHaveLength(0);
+      expect(r.refresh).toEqual({ fallbackUsed: true, failed: true });
+    });
+
+    it('retains a failed channel and overlays only the successful channel', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+        mockIntegration2,
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([
+        {
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 40,
+          date: d(2024, 1, 2),
+        },
+        {
+          integrationId: 'i2',
+          metric: 'impressions',
+          value: 200,
+          date: d(2024, 1, 2),
+        },
+      ]);
+      (integrationService.checkAnalytics as any).mockImplementation(
+        async (_org: any, integrationId: string) => {
+          if (integrationId === 'i2') throw new Error('provider unavailable');
+          return [
+            {
+              label: 'Impressions',
+              data: [{ date: '2024-01-02', total: 100 }],
+            },
+          ];
+        }
+      );
+
+      const r = await service.getOverview(
+        mockOrg as any,
+        from,
+        to,
+        ['i1', 'i2'],
+        false
+      );
+
+      expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 300 });
+      expect(r.byChannel.find((c) => c.integrationId === 'i2')?.kpis[0].total).toBe(200);
+      expect(r.refresh).toEqual({ fallbackUsed: true, failed: true });
     });
 
     it('uses live fallback for prev window when compare=true', async () => {

@@ -5598,6 +5598,8 @@
   "sell_mode_image": "Bilddesign",
   "sell_mode_video": "Videodesign",
   "sell_status_unknown": "Unbekannter Status",
+  "analytics_partial_refresh_note": "Einige Kanäle konnten nicht aktualisiert werden",
+  "comparison_unavailable": "Vergleich nicht verfügbar",
   "channel_will_crop_image_to_4_5": "{{channel}} schneidet dieses Bild auf ein Seitenverhältnis von 4:5 zu",
   "next_days": "Nächste Tage",
   "previous_days": "Vorherige Tage",

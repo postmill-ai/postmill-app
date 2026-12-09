@@ -5599,6 +5599,8 @@
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
   "sell_status_unknown": "Status desconhecido",
+  "analytics_partial_refresh_note": "Não foi possível atualizar alguns canais",
+  "comparison_unavailable": "Comparação indisponível",
   "channel_will_crop_image_to_4_5": "{{channel}} recortará esta imagem para a proporção de 4:5",
   "next_days": "Próximos dias",
   "previous_days": "Dias anteriores",
