@@ -5670,5 +5670,19 @@
   "n_posts_in_thread_one": "{{count}} post in this thread",
   "n_posts_in_thread_other": "{{count}} posts in this thread",
   "repeats_every_n_days_one": "Repeats every {{count}} day",
-  "repeats_every_n_days_other": "Repeats every {{count}} days"
+  "repeats_every_n_days_other": "Repeats every {{count}} days",
+  "clipped": "Clipped",
+  "expand": "Expand",
+  "collapse": "Collapse",
+  "hide_layer": "Hide layer",
+  "show_layer": "Show layer",
+  "unlock_layer": "Unlock layer",
+  "lock_layer": "Lock layer",
+  "layer_effects": "Effects",
+  "linked": "Linked",
+  "layers_panel_empty": "No layers on this output",
+  "designer_mask_disabled": "Mask disabled — shift-click to enable",
+  "designer_paint_mask": "Paint the mask — shift-click to disable",
+  "designer_move_panel": "Move {{title}} panel",
+  "designer_resize_panel": "Resize {{title}} panel"
 }

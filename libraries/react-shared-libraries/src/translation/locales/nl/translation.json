@@ -5670,5 +5670,19 @@
   "n_posts_in_thread_one": "{{count}} post in deze thread",
   "n_posts_in_thread_other": "{{count}} posts in deze thread",
   "repeats_every_n_days_one": "Herhaalt elke dag",
-  "repeats_every_n_days_other": "Herhaalt elke {{count}} dagen"
+  "repeats_every_n_days_other": "Herhaalt elke {{count}} dagen",
+  "clipped": "Geclipt",
+  "expand": "Uitklappen",
+  "collapse": "Inklappen",
+  "hide_layer": "Laag verbergen",
+  "show_layer": "Laag tonen",
+  "unlock_layer": "Laag ontgrendelen",
+  "lock_layer": "Laag vergrendelen",
+  "layer_effects": "Effecten",
+  "linked": "Gekoppeld",
+  "layers_panel_empty": "Geen lagen op deze uitvoer",
+  "designer_mask_disabled": "Masker uitgeschakeld — Shift+klik om in te schakelen",
+  "designer_paint_mask": "Verf het masker — Shift+klik om uit te schakelen",
+  "designer_move_panel": "Paneel {{title}} verplaatsen",
+  "designer_resize_panel": "Formaat van paneel {{title}} wijzigen"
 }

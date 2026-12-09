@@ -5670,5 +5670,19 @@
   "creation_method_autopost": "auto-post",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "agen (MCP)",
-  "creation_method_web": "composer (web)"
+  "creation_method_web": "composer (web)",
+  "clipped": "Diclip",
+  "expand": "Bentangkan",
+  "collapse": "Ciutkan",
+  "hide_layer": "Sembunyikan layer",
+  "show_layer": "Tampilkan layer",
+  "unlock_layer": "Buka kunci layer",
+  "lock_layer": "Kunci layer",
+  "layer_effects": "Efek",
+  "linked": "Tertaut",
+  "layers_panel_empty": "Tidak ada layer pada output ini",
+  "designer_mask_disabled": "Masker dinonaktifkan — Shift+klik untuk mengaktifkan",
+  "designer_paint_mask": "Cat masker — Shift+klik untuk menonaktifkan",
+  "designer_move_panel": "Pindahkan panel {{title}}",
+  "designer_resize_panel": "Ubah ukuran panel {{title}}"
 }

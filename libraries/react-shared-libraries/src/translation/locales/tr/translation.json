@@ -5671,5 +5671,19 @@
   "creation_method_autopost": "oto-gönderi",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "ajan (MCP)",
-  "creation_method_web": "composer (web)"
+  "creation_method_web": "composer (web)",
+  "clipped": "Kırpıldı",
+  "expand": "Genişlet",
+  "collapse": "Daralt",
+  "hide_layer": "Katmanı gizle",
+  "show_layer": "Katmanı göster",
+  "unlock_layer": "Katman kilidini aç",
+  "lock_layer": "Katmanı kilitle",
+  "layer_effects": "Efektler",
+  "linked": "Bağlı",
+  "layers_panel_empty": "Bu çıktıda katman yok",
+  "designer_mask_disabled": "Maske devre dışı — etkinleştirmek için Shift+tıkla",
+  "designer_paint_mask": "Maskeyi boya — devre dışı bırakmak için Shift+tıkla",
+  "designer_move_panel": "{{title}} panelini taşı",
+  "designer_resize_panel": "{{title}} panelini yeniden boyutlandır"
 }

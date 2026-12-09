@@ -5671,5 +5671,19 @@
   "creation_method_autopost": "tự động đăng",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "tác tử (MCP)",
-  "creation_method_web": "trình soạn (web)"
+  "creation_method_web": "trình soạn (web)",
+  "clipped": "Đã clip",
+  "expand": "Mở rộng",
+  "collapse": "Thu gọn",
+  "hide_layer": "Ẩn lớp",
+  "show_layer": "Hiện lớp",
+  "unlock_layer": "Mở khóa lớp",
+  "lock_layer": "Khóa lớp",
+  "layer_effects": "Hiệu ứng",
+  "linked": "Đã liên kết",
+  "layers_panel_empty": "Không có lớp nào trên đầu ra này",
+  "designer_mask_disabled": "Mặt nạ đã tắt — Shift+nhấp để bật",
+  "designer_paint_mask": "Tô mặt nạ — Shift+nhấp để tắt",
+  "designer_move_panel": "Di chuyển bảng {{title}}",
+  "designer_resize_panel": "Thay đổi kích thước bảng {{title}}"
 }

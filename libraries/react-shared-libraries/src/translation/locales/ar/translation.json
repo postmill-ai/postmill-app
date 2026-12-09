@@ -5723,5 +5723,19 @@
   "repeats_every_n_days_two": "يتكرر كل يومين",
   "repeats_every_n_days_few": "يتكرر كل {{count}} أيام",
   "repeats_every_n_days_many": "يتكرر كل {{count}} يومًا",
-  "repeats_every_n_days_other": "يتكرر كل {{count}} يومًا"
+  "repeats_every_n_days_other": "يتكرر كل {{count}} يومًا",
+  "clipped": "مقصوص",
+  "expand": "توسيع",
+  "collapse": "طيّ",
+  "hide_layer": "إخفاء الطبقة",
+  "show_layer": "إظهار الطبقة",
+  "unlock_layer": "فتح قفل الطبقة",
+  "lock_layer": "قفل الطبقة",
+  "layer_effects": "التأثيرات",
+  "linked": "مرتبط",
+  "layers_panel_empty": "لا توجد طبقات على هذا الإخراج",
+  "designer_mask_disabled": "القناع معطل — اضغط مع Shift للتفعيل",
+  "designer_paint_mask": "ارسم القناع — اضغط مع Shift للتعطيل",
+  "designer_move_panel": "نقل لوحة {{title}}",
+  "designer_resize_panel": "تغيير حجم لوحة {{title}}"
 }

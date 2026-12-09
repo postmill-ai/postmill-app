@@ -5671,5 +5671,19 @@
   "creation_method_autopost": "자동 게시",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "에이전트(MCP)",
-  "creation_method_web": "작성기(웹)"
+  "creation_method_web": "작성기(웹)",
+  "clipped": "클립됨",
+  "expand": "펼치기",
+  "collapse": "접기",
+  "hide_layer": "레이어 숨기기",
+  "show_layer": "레이어 표시",
+  "unlock_layer": "레이어 잠금 해제",
+  "lock_layer": "레이어 잠금",
+  "layer_effects": "효과",
+  "linked": "링크됨",
+  "layers_panel_empty": "이 출력에 레이어가 없습니다",
+  "designer_mask_disabled": "마스크 비활성화 — Shift+클릭으로 활성화",
+  "designer_paint_mask": "마스크 칠하기 — Shift+클릭으로 비활성화",
+  "designer_move_panel": "{{title}} 패널 이동",
+  "designer_resize_panel": "{{title}} 패널 크기 조정"
 }

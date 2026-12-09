@@ -5738,5 +5738,19 @@
   "repeats_every_n_days_one": "Powtarza się co dzień",
   "repeats_every_n_days_few": "Powtarza się co {{count}} dni",
   "repeats_every_n_days_many": "Powtarza się co {{count}} dni",
-  "repeats_every_n_days_other": "Powtarza się co {{count}} dnia"
+  "repeats_every_n_days_other": "Powtarza się co {{count}} dnia",
+  "clipped": "Przycięte",
+  "expand": "Rozwiń",
+  "collapse": "Zwiń",
+  "hide_layer": "Ukryj warstwę",
+  "show_layer": "Pokaż warstwę",
+  "unlock_layer": "Odblokuj warstwę",
+  "lock_layer": "Zablokuj warstwę",
+  "layer_effects": "Efekty",
+  "linked": "Powiązane",
+  "layers_panel_empty": "Brak warstw na tym wyjściu",
+  "designer_mask_disabled": "Maska wyłączona — Shift+klik, aby włączyć",
+  "designer_paint_mask": "Maluj maskę — Shift+klik, aby wyłączyć",
+  "designer_move_panel": "Przenieś panel {{title}}",
+  "designer_resize_panel": "Zmień rozmiar panelu {{title}}"
 }

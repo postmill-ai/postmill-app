@@ -5672,5 +5672,19 @@
   "n_posts_in_thread_one": "{{count}} publicación en este hilo",
   "n_posts_in_thread_other": "{{count}} publicaciones en este hilo",
   "repeats_every_n_days_one": "Se repite cada día",
-  "repeats_every_n_days_other": "Se repite cada {{count}} días"
+  "repeats_every_n_days_other": "Se repite cada {{count}} días",
+  "clipped": "Recortado",
+  "expand": "Expandir",
+  "collapse": "Contraer",
+  "hide_layer": "Ocultar capa",
+  "show_layer": "Mostrar capa",
+  "unlock_layer": "Desbloquear capa",
+  "lock_layer": "Bloquear capa",
+  "layer_effects": "Efectos",
+  "linked": "Vinculado",
+  "layers_panel_empty": "Sin capas en esta salida",
+  "designer_mask_disabled": "Máscara desactivada — Mayús+clic para activarla",
+  "designer_paint_mask": "Pintar la máscara — Mayús+clic para desactivarla",
+  "designer_move_panel": "Mover el panel {{title}}",
+  "designer_resize_panel": "Cambiar el tamaño del panel {{title}}"
 }

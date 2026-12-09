@@ -5671,5 +5671,19 @@
   "creation_method_autopost": "自動投稿",
   "creation_method_cli": "CLI",
   "creation_method_mcp": "エージェント（MCP）",
-  "creation_method_web": "コンポーザー（Web）"
+  "creation_method_web": "コンポーザー（Web）",
+  "clipped": "クリップ済み",
+  "expand": "展開",
+  "collapse": "折りたたむ",
+  "hide_layer": "レイヤーを非表示",
+  "show_layer": "レイヤーを表示",
+  "unlock_layer": "レイヤーのロックを解除",
+  "lock_layer": "レイヤーをロック",
+  "layer_effects": "エフェクト",
+  "linked": "リンク済み",
+  "layers_panel_empty": "この出力にはレイヤーがありません",
+  "designer_mask_disabled": "マスクが無効 — Shift+クリックで有効化",
+  "designer_paint_mask": "マスクを描く — Shift+クリックで無効化",
+  "designer_move_panel": "{{title}}パネルを移動",
+  "designer_resize_panel": "{{title}}パネルのサイズを変更"
 }
