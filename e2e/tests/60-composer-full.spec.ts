@@ -58,7 +58,9 @@ test.describe('composer — full UI walkthrough', () => {
     const editListbox = page.getByRole('listbox', { name: 'Channels' });
     await expect(editListbox).toBeVisible();
     await shot(page, 'full-02-channel-dropdown');
-    const search = editListbox.getByPlaceholder('Search channels...');
+    const search = page
+      .getByRole('dialog', { name: 'Channels', exact: true })
+      .getByPlaceholder('Search channels...');
     await search.fill('no-such-channel');
     await expect(page.getByText('No channels found', { exact: true })).toBeVisible();
     await search.fill('');
@@ -87,6 +89,22 @@ test.describe('composer — full UI walkthrough', () => {
     await page.waitForTimeout(1500);
     await shot(page, 'full-04-typed');
 
+    // ---- Platform tabs keep the inherited editor text and inline details visible ----
+    const channelTab = page.getByRole('tab').nth(1);
+    if (await channelTab.count()) {
+      await channelTab.click();
+      await expect(editor).toBeVisible();
+      await expect(editor).toContainText('E2E composer walkthrough');
+      await expect(
+        page.getByText('Click this button to exit global editing', { exact: false })
+      ).toHaveCount(0);
+      const inlineDetails = page.locator('#social-settings section');
+      if (await inlineDetails.count()) {
+        await expect(inlineDetails.first()).toBeVisible();
+      }
+      await page.getByRole('tab', { name: 'Global (all channels)' }).click();
+    }
+
     // ---- Inline shortlink control appears once a URL is present (provider or hint) ----
     const shortlinkToggle = page.getByText(/shorten links via/i);
     const shortlinkHint = page.getByText(/connect a short-link provider/i);
@@ -114,20 +132,20 @@ test.describe('composer — full UI walkthrough', () => {
       console.log('WARNING: Insert Media button not found');
     }
 
-    // ---- Start from… Library: 3 tabs, drafts load with real data ----
-    const startFrom = page.getByRole('button', { name: /start from/i }).first();
-    await expect(startFrom, '"Start from…" trigger present').toBeVisible();
-    await startFrom.click();
+    // ---- Templates & drafts: 3 tabs, drafts load with real data ----
+    const libraryButton = page.getByRole('button', { name: /templates & drafts/i }).first();
+    await expect(libraryButton, '"Templates & drafts" trigger present').toBeVisible();
+    await libraryButton.click();
     await page.waitForTimeout(1200);
     await shot(page, 'full-06-library');
-    await expect(page.getByText('Library', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Templates & drafts', { exact: true }).first()).toBeVisible();
     for (const label of ['Drafts', 'Post Templates', 'Signatures']) {
       await expect(page.getByText(label, { exact: true }).first(), `${label} tab present`).toBeVisible();
     }
     // Drafts tab is default — data should be real (no "undefined"/"Invalid Date").
-    // Scope to the Library dialog: with it open, `[role="dialog"], body` matches both
+    // Scope to the library dialog: with it open, `[role="dialog"], body` matches both
     // the dialog and <body> (strict-mode violation).
-    const libText = await page.getByRole('dialog', { name: 'Library' }).innerText();
+    const libText = await page.getByRole('dialog', { name: 'Templates & drafts' }).innerText();
     expect(libText).not.toContain('Invalid Date');
     // Visit the other two tabs
     for (const label of ['Post Templates', 'Signatures']) {
@@ -199,7 +217,7 @@ test.describe('composer — full UI walkthrough', () => {
     const specialOption = listbox.getByRole('option').filter({ hasText: "Ben & Jerry's" });
     await specialOption.click();
     await expect(specialOption).toHaveAttribute('aria-selected', 'true');
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
 
     const tablist = page.getByRole('tablist', { name: 'Post channels' });
     const specialTab = tablist.getByRole('tab', { name: / · Ben & Jerry's/ });
@@ -236,13 +254,14 @@ test.describe('composer — full UI walkthrough', () => {
     await specialOption.click();
     dialog = page.getByRole('dialog', { name: `Remove ${platformName} from this post?` });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(listbox).toHaveCount(0);
-    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    await expect(listbox).toBeVisible();
     await expect(specialOption).toHaveAttribute('aria-selected', 'true');
 
     await specialOption.click();
     dialog = page.getByRole('dialog', { name: `Remove ${platformName} from this post?` });
     await dialog.getByRole('button', { name: 'Remove from post', exact: true }).click();
+    await expect(specialOption).toHaveAttribute('aria-selected', 'false');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await expect(listbox).toHaveCount(0);
     await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
     await expect(specialOption).toHaveAttribute('aria-selected', 'false');
@@ -252,13 +271,125 @@ test.describe('composer — full UI walkthrough', () => {
     for (let index = 0; index < 4; index += 1) {
       await listbox.getByRole('option').nth(index).click();
     }
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     const moreChannels = page.getByRole('button', { name: 'More channels', exact: true });
     await expect(moreChannels).toBeVisible();
     await moreChannels.click();
     await expect(page.getByRole('menu')).toBeVisible();
     await shot(page, 'channel-tiles-mobile-overflow');
+    expect(errors).toEqual([]);
+  });
+
+  test('validates mounted defaults and keeps the picker open above a dismissed confirmation', async ({ page }) => {
+    const errors: string[] = [];
+    let teamRequests = 0;
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route(/\/integrations\/list(?:\?.*)?$/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const tiktok = body.integrations.find(
+        (integration: any) => integration.identifier === 'tiktok',
+      );
+      const integrations = [
+        {
+          ...tiktok,
+          id: 'browser-tiktok',
+          internalId: 'browser-tiktok',
+          name: 'Video account',
+        },
+        {
+          ...tiktok,
+          id: 'browser-dribbble',
+          internalId: 'browser-dribbble',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+      ];
+      await route.fulfill({ response, json: { integrations } });
+    });
+    await page.route(/\/integrations\/function(?:\?.*)?$/, async (route) => {
+      const data = route.request().postDataJSON();
+      if (data.name === 'teams' && data.id === 'browser-dribbble') {
+        teamRequests += 1;
+        await route.fulfill({ json: [] });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page.goto('/posts/post');
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    const listbox = page.getByRole('listbox', { name: 'Channels' });
+    await listbox
+      .getByRole('option')
+      .filter({ hasText: 'Video account' })
+      .click();
+    await listbox
+      .getByRole('option')
+      .filter({ hasText: 'Design account' })
+      .click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect.poll(() => teamRequests).toBeGreaterThan(0);
+
+    const tiktokSettings = page.locator(
+      '#social-settings section[data-id="browser-tiktok"]',
+    );
+    const dribbbleSettings = page.locator(
+      '#social-settings section[data-id="browser-dribbble"]',
+    );
+    await expect(tiktokSettings).toBeAttached();
+    await expect(tiktokSettings).toBeHidden();
+    await expect(
+      tiktokSettings.getByRole('checkbox', {
+        name: 'Comments',
+        exact: true,
+        includeHidden: true,
+      }),
+    ).toBeChecked();
+    await expect(
+      page.locator('[data-validation-indicator="browser-tiktok"]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-validation-indicator="browser-dribbble"]'),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Dribbble needs 1 detail', exact: true }),
+    ).toBeVisible();
+
+    await page
+      .getByRole('button', { name: 'Dribbble needs 1 detail', exact: true })
+      .click();
+    await expect(dribbbleSettings).toBeVisible();
+    await expect(tiktokSettings).toBeHidden();
+    await dribbbleSettings.getByRole('textbox', { name: 'Title' }).fill('A shot title');
+    await expect(
+      page.locator('[data-validation-indicator="browser-dribbble"]'),
+    ).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Global (all channels)' }).click();
+    await expect(dribbbleSettings).toBeHidden();
+    await expect(
+      page.getByRole('heading', { name: 'Channels needing details' }),
+    ).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+    const dribbbleOption = listbox
+      .getByRole('option')
+      .filter({ hasText: 'Design account' });
+    await dribbbleOption.click();
+    const confirmation = page.getByRole('dialog', {
+      name: 'Remove Dribbble from this post?',
+    });
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toHaveCount(0);
+    await expect(listbox).toBeVisible();
+    await expect(dribbbleOption).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(
+      page.getByRole('tab', { name: 'Dribbble · Design account', exact: true }),
+    ).toBeVisible();
     expect(errors).toEqual([]);
   });
 });

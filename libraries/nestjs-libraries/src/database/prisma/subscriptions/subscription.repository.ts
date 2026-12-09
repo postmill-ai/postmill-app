@@ -399,6 +399,13 @@ export class SubscriptionRepository {
     });
   }
 
+  // Rows that can never be torn down (org with no paymentId, a provider whose
+  // keys were removed, a vendor outage) would otherwise stay in this set
+  // forever: with the oldest-200 cap ordered by cancelAt, 200 stuck rows
+  // re-fetch every day and newer expired rows are never processed. So each
+  // swept row stamps `expiryCheckedAt`. The cap rotates through the backlog:
+  // never-checked rows sweep first, then the oldest previously-checked rows,
+  // so a failed row eventually comes back around without starving newer rows.
   findExpiredCancellations(before: Date, limit = 200) {
     return this._subscription.model.subscription.findMany({
       where: {
@@ -408,8 +415,15 @@ export class SubscriptionRepository {
         provider: { notIn: ['stripe', 'manual'] },
       },
       include: { organization: { select: { id: true, paymentId: true, paymentProvider: true } } },
-      orderBy: { cancelAt: 'asc' },
+      orderBy: [{ expiryCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
       take: limit,
+    });
+  }
+
+  markExpiryChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { expiryCheckedAt: checkedAt },
     });
   }
 

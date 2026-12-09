@@ -23,6 +23,7 @@ export const DatePicker: FC<{
   showTimezone?: boolean;
   placeholder?: string;
   className?: string;
+  showNoDate?: boolean;
 }> = (props) => {
   const {
     date,
@@ -33,6 +34,7 @@ export const DatePicker: FC<{
     showTimezone = true,
     placeholder,
     className,
+    showNoDate,
   } = props;
   const [open, setOpen] = useState(false);
   const t = useT();
@@ -72,12 +74,14 @@ export const DatePicker: FC<{
         <CalendarIcon />
       </div>
       <div className="cursor-pointer flex items-center gap-[4px]">
-        {date
-          ? showTime
-            ? formatDisplayDateTime(date)
-            : formatDisplayDate(date)
-          : placeholder || t('pick_date', 'Pick date')}
-        {date && showTimezone && (
+        {showNoDate
+          ? t('no_date', 'No date')
+          : date
+            ? showTime
+              ? formatDisplayDateTime(date)
+              : formatDisplayDate(date)
+            : placeholder || t('pick_date', 'Pick date')}
+        {!showNoDate && date && showTimezone && (
           <span className="text-[11px] text-newTableText font-[400]">
             {getTimezoneAbbr(date)}
           </span>

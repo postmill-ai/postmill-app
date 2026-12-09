@@ -6,6 +6,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { MenuItem } from '@postmill-ai/frontend/components/new-layout/menu-item';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { CampaignsIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 interface MenuItemInterface {
   name: string;
@@ -100,6 +101,9 @@ export const useMenuItem = () => {
         </svg>
       ),
       path: '/replies',
+      hide:
+        permissions.isResolved &&
+        !permissions.hasPermission('comments', 'read'),
     },
     {
       name: t('analytics', 'Analytics'),
@@ -172,21 +176,7 @@ export const useMenuItem = () => {
     },
     {
       name: t('campaigns', 'Campaigns'),
-      icon: (
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2a2 2 0 0 0-1.66-.9H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z" />
-        </svg>
-      ),
+      icon: <CampaignsIcon />,
       path: '/campaigns',
     },
   ] satisfies MenuItemInterface[] as MenuItemInterface[];
@@ -291,12 +281,14 @@ export const TopMenu: FC = () => {
                 return true;
               })
               .map((item, index) => {
+                // Match the stable path, not the translated label: in non-English
+                // locales the Billing name is localized and the name check missed.
                 const path =
-                  item.name === 'Billing' && user?.isLifetime
+                  item.path === '/billing' && user?.isLifetime
                     ? '/billing/lifetime'
                     : item.path;
                 const label =
-                  item.name === 'Billing' && user?.isLifetime
+                  item.path === '/billing' && user?.isLifetime
                     ? t('lifetime', 'Lifetime')
                     : item.name;
                 return (
@@ -325,11 +317,11 @@ export const TopMenu: FC = () => {
           })
           .map((item, index) => {
             const path =
-              item.name === 'Billing' && user?.isLifetime
+              item.path === '/billing' && user?.isLifetime
                 ? '/billing/lifetime'
                 : item.path;
             const label =
-              item.name === 'Billing' && user?.isLifetime
+              item.path === '/billing' && user?.isLifetime
                 ? t('lifetime', 'Lifetime')
                 : item.name;
             return (

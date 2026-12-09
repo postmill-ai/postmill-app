@@ -25,6 +25,8 @@ interface DashboardHeaderProps {
     shareEnabled?: boolean;
   };
   onMutate: () => void;
+  onNewPost: () => void;
+  newPostLoading?: boolean;
 }
 
 const StatusBadge: FC<{ archived: boolean }> = ({ archived }) => {
@@ -43,7 +45,12 @@ const StatusBadge: FC<{ archived: boolean }> = ({ archived }) => {
   );
 };
 
-export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }) => {
+export const DashboardHeader: FC<DashboardHeaderProps> = ({
+  campaign,
+  onMutate,
+  onNewPost,
+  newPostLoading,
+}) => {
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
@@ -152,23 +159,33 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
 
   return (
     <div className="relative flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
-      {/* Pinned to the card's top-right so it never stacks below the content on mobile. */}
-      <div className="absolute top-[16px] right-[16px] z-10">
+      <div className="flex flex-wrap items-center justify-end gap-[8px]">
+        <Button
+          secondary
+          onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
+          className="h-[36px]! px-[12px]! text-[13px]"
+        >
+          {t('share_report', 'Share report')}
+        </Button>
+        <Button
+          onClick={onNewPost}
+          loading={newPostLoading}
+          className="h-[36px]! px-[12px]! text-[13px]"
+        >
+          <span aria-hidden="true">+&nbsp;</span>
+          {t('campaign_new_post', 'New post')}
+        </Button>
         <KebabMenu
           ariaLabel={t('campaign_actions', 'Campaign actions')}
           width={190}
           items={[
             { label: t('edit', 'Edit'), onClick: openEditModal },
             { label: t('copy', 'Copy'), onClick: openCopyModal },
-            {
-              label: campaign.archived
-                ? t('unarchive', 'Unarchive')
-                : t('archive', 'Archive'),
-              onClick: archiveCampaign,
-            },
-            shareEnabled && publicUrl
-              ? { label: t('delete_share', 'Delete Share'), onClick: deleteShare }
-              : { label: t('share', 'Share'), onClick: shareCampaign },
+            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
+            { label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign },
+            ...(shareEnabled && publicUrl
+              ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
+              : []),
             { divider: true },
             { label: t('download_csv', 'Download CSV'), href: exportUrl('csv'), download: true },
             { label: t('download_pdf', 'Download PDF'), href: exportUrl('pdf'), download: true },
@@ -179,7 +196,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
       </div>
       <div className="flex flex-col gap-[12px]">
         <div className="flex flex-col gap-[8px]">
-          <div className="flex items-center gap-[12px] pe-[40px]">
+          <div className="flex items-center gap-[12px]">
             <div
               className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
               style={{ backgroundColor: campaign.color || '#2b5cd3' }}

@@ -1,4 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  MAX_HASHTAG_SETS_PER_BRAND,
+  normalizeHashtags,
+} from '@postmill-ai/helpers/utils/hashtags';
 import { BrandsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/brands/brands.repository';
 import {
   BrandCustomFont,
@@ -13,6 +22,13 @@ export class BrandsService {
 
   async getBrands(orgId: string) {
     return (await this._repository.getBrands(orgId)).map(normalizeBrandProfile);
+  }
+
+  async getBrandSummaries(orgId: string) {
+    return (await this._repository.getBrandSummaries(orgId)).map(({ _count, ...brand }) => ({
+      ...normalizeBrandProfile(brand),
+      templateCount: _count.designTemplates,
+    }));
   }
 
   async getBrand(orgId: string, brandId: string) {
@@ -95,6 +111,82 @@ export class BrandsService {
     if (!brand) return null;
     const updated = await this._repository.setBrandAsDefault(orgId, brandId);
     return updated ? normalizeBrandProfile(updated) : null;
+  }
+
+  private normalizeHashtagSet(data: { name: string; hashtags: string[] }) {
+    const name = data.name.trim();
+    const hashtags = normalizeHashtags(data.hashtags);
+    if (!name || !hashtags.length) {
+      throw new BadRequestException('A name and at least one valid hashtag are required');
+    }
+    return { name, hashtags };
+  }
+
+  async listHashtagSets(orgId: string, brandId: string) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    return this._repository.listHashtagSets(orgId, brandId);
+  }
+
+  private throwHashtagSetWriteError(error: unknown): never {
+    if ((error as { code?: string })?.code === 'P2002') {
+      throw new ConflictException(
+        'A hashtag set with this name already exists for this brand'
+      );
+    }
+    throw error;
+  }
+
+  async createHashtagSet(
+    orgId: string,
+    brandId: string,
+    data: { name: string; hashtags: string[] }
+  ) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    if (
+      (await this._repository.countHashtagSets(orgId, brandId)) >=
+      MAX_HASHTAG_SETS_PER_BRAND
+    ) {
+      throw new BadRequestException(
+        `A brand can have at most ${MAX_HASHTAG_SETS_PER_BRAND} hashtag sets`
+      );
+    }
+    try {
+      return await this._repository.createHashtagSet(
+        orgId,
+        brandId,
+        this.normalizeHashtagSet(data)
+      );
+    } catch (error) {
+      this.throwHashtagSetWriteError(error);
+    }
+  }
+
+  async updateHashtagSet(
+    orgId: string,
+    brandId: string,
+    id: string,
+    data: { name: string; hashtags: string[] }
+  ) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    try {
+      const updated = await this._repository.updateHashtagSet(
+        orgId,
+        brandId,
+        id,
+        this.normalizeHashtagSet(data)
+      );
+      if (!updated) throw new NotFoundException('Hashtag set not found');
+      return updated;
+    } catch (error) {
+      this.throwHashtagSetWriteError(error);
+    }
+  }
+
+  async deleteHashtagSet(orgId: string, brandId: string, id: string) {
+    await this.getBrandOwnedStrict(orgId, brandId);
+    const deleted = await this._repository.deleteHashtagSet(orgId, brandId, id);
+    if (!deleted) throw new NotFoundException('Hashtag set not found');
+    return { success: true };
   }
 
   getCustomFonts(orgId: string, brandId?: string | null) {
