@@ -1572,8 +1572,9 @@ test.describe('Designer motion graphics editing (mocked local document)', () => 
     expect(mocks.savedClips().find((clip) => clip.id === duplicateId)).toMatchObject({ startMs: 100, endMs: 2100 });
     const persistedText = mocks.savedClips().find((clip) => clip.id === 'text-1');
     expect(persistedText).toMatchObject({ align: 'justify' });
-    expect(persistedText?.fontSize).toBeGreaterThanOrEqual(48);
-    expect(persistedText?.fontSize).toBeLessThanOrEqual(49);
+    // Persist exactly what the fitted drag committed, whatever the one-unit
+    // quantization rounded it to.
+    expect(persistedText?.fontSize).toBe(resizedText?.fontSize);
     expect(persistedText?.width).toBeGreaterThan(320);
     expect(persistedText?.width).toBeLessThan(340);
     expect(persistedText?.height).toBeGreaterThan(70);
