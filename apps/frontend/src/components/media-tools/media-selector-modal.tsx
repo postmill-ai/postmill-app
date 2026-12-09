@@ -12,9 +12,15 @@ import { FileManager } from '@postmill-ai/frontend/components/files/file-manager
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  useT,
+  useTranslationSettings,
+} from '@postmill-ai/react/translation/get.transation.service.client';
 import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
-import { downscaleImageForUpload } from '@postmill-ai/frontend/components/media-tools/downscale-image';
+import { getMediaPickerUppyLocale } from './media-picker-uppy-locale';
+import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
+import { Dashboard } from '@uppy/react';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import type { StockMediaSelection } from './stock.types';
 import { mediaItemFromFileSelection, mediaItemFromStockSelection } from './designer/stock-media-drag';
@@ -198,6 +204,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   importName,
 }) => {
   const t = useT();
+  const i18next = useTranslationSettings();
+  const uppyLocale = getMediaPickerUppyLocale(i18next.resolvedLanguage);
   const fetch = useFetch();
   const toaster = useToaster();
   const importStockMedia = useImportStockMedia();
@@ -231,13 +239,11 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const [selection, setSelection] = useState<MediaSelectorItem[]>([]);
   const [myFilesFolderId, setMyFilesFolderId] = useState<string | null>(null);
   const [myFilesRefreshKey, setMyFilesRefreshKey] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
+  const [processingVideos, setProcessingVideos] = useState<Record<string, FileItem>>({});
   const [isResolving, setIsResolving] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
   const [isMediaDragging, setIsMediaDragging] = useState(false);
   const mediaDragActiveRef = useRef(false);
   const mediaDragTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   useFocusTrap(containerRef, open, onClose);
 
@@ -257,6 +263,77 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     mediaDragActiveRef.current = false;
     if (mediaDragTimerRef.current !== null) clearTimeout(mediaDragTimerRef.current);
   }, []);
+
+  const uppy = useUppyUploader({
+    allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
+    folderId: myFilesFolderId,
+    preserveFilesOnError: true,
+    validateBeforeAdd: true,
+    onUploadSuccess: () => {},
+    onStart: () => {},
+    onEnd: () => {},
+    onFileUploadSuccess: (savedFile: FileItem) => {
+      toaster.show(
+        t('uploaded_file_success', 'Uploaded {{fileName}}.', {
+          fileName: savedFile.originalName || savedFile.name,
+        }),
+        'success'
+      );
+      if (savedFile.type === 'video' || savedFile.type.startsWith('video/')) {
+        setProcessingVideos((current) => ({ ...current, [savedFile.id]: savedFile }));
+      }
+      setMyFilesRefreshKey((key) => key + 1);
+    },
+    onFileUploadError: (_file, message) => {
+      toaster.show(message, 'warning');
+    },
+  });
+
+  const pendingVideoIdsKey = Object.keys(processingVideos).sort().join(',');
+  useEffect(() => {
+    if (!open || !pendingVideoIdsKey) return;
+    const ids = pendingVideoIdsKey.split(',');
+    let cancelled = false;
+    let polling = false;
+    let attempts = 0;
+
+    const removePending = (fileIds: string[]) => {
+      const completed = new Set(fileIds);
+      setProcessingVideos((current) =>
+        Object.fromEntries(Object.entries(current).filter(([id]) => !completed.has(id)))
+      );
+    };
+
+    const poll = async () => {
+      if (cancelled || polling) return;
+      polling = true;
+      attempts += 1;
+      try {
+        const response = await fetch(
+          `/files/by-ids?ids=${encodeURIComponent(ids.join(','))}`
+        );
+        if (!response.ok) throw new Error('Thumbnail refresh failed');
+        const body = (await response.json()) as { results?: FileItem[] };
+        const completed = (body.results || []).filter((file) => file.thumbnail);
+        if (!cancelled && completed.length > 0) {
+          removePending(completed.map((file) => file.id));
+          setMyFilesRefreshKey((key) => key + 1);
+        }
+      } catch {
+        // The upload is already usable; polling is best-effort.
+      } finally {
+        polling = false;
+      }
+      if (!cancelled && attempts >= 15) removePending(ids);
+    };
+
+    void poll();
+    const interval = setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [fetch, open, pendingVideoIdsKey]);
 
   if (!open) return null;
 
@@ -358,70 +435,6 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     if (!resolved) return;
     onClose();
     await onConfirm?.(resolved);
-  };
-
-  const uploadFiles = async (files: FileList | null) => {
-    const fileList = files ? Array.from(files) : [];
-    if (fileList.length === 0) return;
-    setIsUploading(true);
-    try {
-      for (const file of fileList) {
-        // Downscale oversized raster images before upload (same convention as
-        // the /files Uppy pipeline) — a raw 24 MP phone photo otherwise gets
-        // stored, probed, and decoded at full size on every insert.
-        const prepared = await downscaleImageForUpload(file);
-        const formData = new FormData();
-        formData.append('file', prepared);
-        if (myFilesFolderId) {
-          formData.append('folderId', myFilesFolderId);
-        }
-        const res = await fetch('/files/upload-simple', {
-          method: 'POST',
-          body: formData,
-        });
-        if (!res.ok) {
-          const text = await res.text().catch(() => t('upload_failed', 'Upload failed'));
-          throw new Error(text);
-        }
-      }
-      toaster.show(
-        t('uploaded_n_files', 'Uploaded {{count}} file', {
-          count: fileList.length,
-        }),
-        'success'
-      );
-      setMyFilesRefreshKey((k) => k + 1);
-    } catch (err) {
-      toaster.show((err as Error).message || t('upload_failed', 'Upload failed'), 'warning');
-    } finally {
-      setIsUploading(false);
-      setIsDragOver(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-    }
-  };
-
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    uploadFiles(e.target.files);
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    uploadFiles(e.dataTransfer.files);
-  };
-
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragOver(false);
   };
 
   return (
@@ -539,65 +552,67 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
           )}
           {activeTab === 'My Files' && (
             <div className="flex flex-col gap-3">
-              <div
-                onDrop={handleDrop}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onClick={() => !isUploading && fileInputRef.current?.click()}
-                className={`relative flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center cursor-pointer transition-colors ${
-                  isDragOver
-                    ? 'border-designerAccent bg-designerAccent/10'
-                    : 'border-newColColor bg-newBgColorInner hover:border-designerAccent/60'
-                } ${isUploading ? 'opacity-60 cursor-not-allowed' : ''}`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={handleFileInputChange}
-                  disabled={isUploading}
+              <div className="media-picker-uploader rounded-lg border border-dashed border-newColColor bg-newBgColorInner overflow-hidden">
+                <Dashboard
+                  uppy={uppy}
+                  id={`media-picker-uploader-${titleId}`}
+                  width="100%"
+                  height={260}
+                  showProgressDetails
+                  hideUploadButton
+                  hidePauseResumeButton
+                  proudlyDisplayPoweredByUppy={false}
+                  note={myFilesFolderId
+                    ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
+                    : t('uploading_to_all_files', 'Uploading to All Files')}
+                  locale={{
+                    ...uppyLocale,
+                    strings: {
+                      ...uppyLocale.strings,
+                      dashboardTitle: t('upload_media', 'Upload media'),
+                      dropPasteFiles: t(
+                        'drop_files_browse',
+                        'Drop files here or %{browseFiles}'
+                      ),
+                      browseFiles: t('browse_files', 'browse files'),
+                      dropHint: t('drop_files_here', 'Drop your files here'),
+                      addMoreFiles: t('add_more_files', 'Add more files'),
+                      addMore: t('add_more', 'Add more'),
+                      removeFile: t('remove_file', 'Remove file'),
+                      retryUpload: t('retry_upload', 'Retry upload'),
+                      cancelUpload: t('cancel_upload', 'Cancel upload'),
+                      uploadComplete: t('upload_complete', 'Upload complete'),
+                      error: t('error', 'Error'),
+                    },
+                  }}
                 />
-                {isUploading ? (
-                  <>
-                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span className="text-sm text-textColor">{t('uploading_ellipsis', 'Uploading…')}</span>
-                  </>
-                ) : (
-                  <>
-                    <svg
-                      width="24"
-                      height="24"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      className="text-newTextColor/60"
-                    >
-                      <path
-                        d="M12 16V4M12 4L7 9M12 4L17 9"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M20 16V18C20 19.1046 19.1046 20 18 20H6C4.89543 20 4 19.1046 4 18V16"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span className="text-sm text-textColor">
-                      {t('drop_files_click_upload', 'Drop files here or click to upload')}
-                    </span>
-                    <span className="text-xs text-newTextColor/65">
-                      {myFilesFolderId
-                        ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
-                        : t('uploading_to_all_files', 'Uploading to All Files')}
-                    </span>
-                  </>
-                )}
               </div>
+              {Object.values(processingVideos).length > 0 && (
+                <div className="flex flex-col gap-2" aria-live="polite">
+                  {Object.values(processingVideos).map((file) => (
+                    <div
+                      key={file.id}
+                      role="status"
+                      className="flex items-center gap-3 rounded-lg border border-newTableBorder bg-newBgColorInner p-2"
+                    >
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-sm bg-newSettings text-newTextColor/60">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M8 5v14l11-7z" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-textColor">
+                          {file.originalName || file.name}
+                        </div>
+                        <div className="text-xs text-newTableText">
+                          {t('processing_video', 'Processing video…')}
+                        </div>
+                      </div>
+                      <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin text-newTextColor/60" />
+                    </div>
+                  ))}
+                </div>
+              )}
               <FileManager
                 onSelect={handleFileSelect}
                 onFileDragStart={onMediaDragStart

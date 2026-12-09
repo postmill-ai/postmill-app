@@ -611,6 +611,18 @@ html[dir='rtl'] [dir='ltr'] {
 .uppy-Dashboard-files {
   display: none;
 }
+
+.media-picker-uploader .uppy-Dashboard-inner {
+  width: 100% !important;
+}
+
+.media-picker-uploader .uppy-Dashboard-AddFiles {
+  display: flex !important;
+}
+
+.media-picker-uploader .uppy-Dashboard-files {
+  display: block;
+}
 //
 .uppy-DashboardContent-bar {
   display: none !important;
