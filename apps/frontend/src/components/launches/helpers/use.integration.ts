@@ -5,7 +5,7 @@ import type { Post } from '@prisma/client';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import dayjs from 'dayjs';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { ComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import type { DesignMedia } from '@postmill-ai/frontend/components/composer/design-format-matching';
 export type IntegrationContextType = {
   date: dayjs.Dayjs;
   postState?: Post['state'];
@@ -14,7 +14,7 @@ export type IntegrationContextType = {
   value: Array<{
     content: string;
     id?: string;
-    image?: ComposerMedia[];
+    image?: DesignMedia[];
   }>;
 };
 export const IntegrationContext = createContext<IntegrationContextType>({

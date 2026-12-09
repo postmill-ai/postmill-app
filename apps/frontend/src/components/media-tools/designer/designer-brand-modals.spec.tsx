@@ -220,7 +220,8 @@ describe('Designer app-root modals', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Templates', exact: true }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Bulk Create from this template' }));
+    fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
@@ -266,7 +267,8 @@ describe('Designer app-root modals', () => {
     });
 
     await act(async () => mocks.actionCtx?.onBrowseTemplates());
-    fireEvent.click(await screen.findByRole('button', { name: 'Bulk Create from this template' }));
+    fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
     expect(store.getState()).toMatchObject({

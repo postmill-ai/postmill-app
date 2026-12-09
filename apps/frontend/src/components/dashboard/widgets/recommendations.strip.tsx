@@ -8,6 +8,13 @@ import {
 } from '@postmill-ai/frontend/components/analytics/hooks/useRecommendations';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  formatBestTimeSample,
+  formatBestTimeSlot,
+  formatBestTimeZone,
+  hasBestTimeSlot,
+  hasEnoughBestTimeSample,
+} from '@postmill-ai/frontend/components/analytics/utils';
 
 const priorityClass = (priority: number) => {
   const base = 'text-[10px] font-semibold px-[6px] py-[2px] rounded-full border';
@@ -30,38 +37,54 @@ export const RecommendationsStrip: FC = () => {
   return (
     <div className="flex flex-col gap-[10px]">
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-[12px]">
-        {items.map((item, index) => (
-          <div
-            key={`${item.type}-${item.title}-${index}`}
-            className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] flex flex-col gap-[8px]"
-          >
-            <div className="flex items-center gap-[8px]">
-              <span className={priorityClass(item.priority)}>
-                {item.priority === 1
-                  ? t('priority_high', 'High')
-                  : item.priority === 2
-                    ? t('priority_medium', 'Medium')
-                    : t('priority_low', 'Low')}
-              </span>
-              <span className="text-[11px] text-newTableText capitalize">
-                {item.type.replace(/_/g, ' ')}
-              </span>
-            </div>
-            <h3 className="text-[13px] font-semibold text-textColor line-clamp-2">
-              {item.title}
-            </h3>
-            <p className="text-[11px] text-newTableText leading-relaxed line-clamp-2">
-              {item.description}
-            </p>
-            <button
-              type="button"
-              onClick={() => router.push(item.link)}
-              className="self-start mt-auto inline-flex items-center justify-center min-h-[40px] px-[12px] py-[8px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] hover:bg-btnPrimary/90 transition-colors"
+        {items.map((item, index) => {
+          const bestTime = item.bestTime;
+          const namedSlot = bestTime
+            ? hasBestTimeSlot(bestTime) &&
+              hasEnoughBestTimeSample(bestTime.sampleSize)
+            : false;
+          return (
+            <div
+              key={`${item.type}-${item.title}-${index}`}
+              className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] flex flex-col gap-[8px]"
             >
-              {item.action}
-            </button>
-          </div>
-        ))}
+              <div className="flex items-center gap-[8px]">
+                <span className={priorityClass(item.priority)}>
+                  {item.priority === 1
+                    ? t('priority_high', 'High')
+                    : item.priority === 2
+                      ? t('priority_medium', 'Medium')
+                      : t('priority_low', 'Low')}
+                </span>
+                <span className="text-[11px] text-newTableText capitalize">
+                  {item.type.replace(/_/g, ' ')}
+                </span>
+              </div>
+              <h3 className="text-[13px] font-semibold text-textColor line-clamp-2">
+                {bestTime ? t('best_time_to_post', 'Best time to post') : item.title}
+              </h3>
+              {bestTime && (
+                <p className="text-[12px] font-medium text-textColor">
+                  {namedSlot
+                    ? formatBestTimeSlot(t, bestTime)
+                    : t('best_time_not_enough', 'Not enough data yet')}
+                </p>
+              )}
+              <p className="text-[11px] text-newTableText leading-relaxed line-clamp-2">
+                {bestTime
+                  ? `${formatBestTimeZone(t, bestTime.tz)} · ${formatBestTimeSample(t, bestTime.sampleSize)}`
+                  : item.description}
+              </p>
+              <button
+                type="button"
+                onClick={() => router.push(item.link)}
+                className="self-start mt-auto inline-flex items-center justify-center min-h-[40px] px-[12px] py-[8px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] hover:bg-btnPrimary/90 transition-colors"
+              >
+                {bestTime ? t('schedule_a_post', 'Schedule a post') : item.action}
+              </button>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

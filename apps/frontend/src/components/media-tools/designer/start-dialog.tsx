@@ -9,6 +9,7 @@ import { TemplatesPanel } from './panels/templates-panel';
 import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
+import { defaultDesignName } from './design-name';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -90,6 +91,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(first.width, first.height);
     s.resizeOutput(0, first.width, first.height, first.id, first.name);
+    s.setDesignName(defaultDesignName(first.name));
     if (mode === 'video') {
       s.setMode('video');
     } else {
@@ -108,17 +110,22 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(w, h);
     s.resizeOutput(0, w, h, mode === 'video' ? 'custom-video' : 'custom', `${w}×${h}`);
+    s.setDesignName(defaultDesignName(translate('designer_custom_size_title', 'Custom size')));
     if (mode === 'video') s.setMode('video');
     s.setCurrentOutput(0);
     onDone();
-  }, [cw, ch, mode, store, onDone]);
+  }, [cw, ch, mode, store, onDone, translate]);
 
   const openDesign = useCallback(
     async (d: { id: string }) => {
       const res = await fetchFn(`/media/designs/${d.id}`);
       if (!res.ok) return;
       const full = await res.json();
-      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+        folder: full.folder,
+        updatedAt: full.updatedAt,
+        isUserNamed: full.isUserNamed,
+      });
       onImportSuccess(full.id);
       onDone();
     },
@@ -130,7 +137,11 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     if (!response.ok) return;
     const full = await response.json();
     if (full.doc.mode !== 'image') return;
-    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+      folder: full.folder,
+      updatedAt: full.updatedAt,
+      isUserNamed: full.isUserNamed,
+    });
     onImportSuccess(full.id);
     onDone();
     onBulkCreate({ kind: 'design', id: full.id, name: full.name });
@@ -166,7 +177,11 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
         }
-        store.getState().loadDesign(data.doc, data.id, data.name, null);
+        store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
+          folder: data.folder,
+          updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
+        });
         onImportSuccess(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
         onDone();
@@ -196,7 +211,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               {translate('designer_start_dialog_subtitle', 'Create a new design or open an existing one.')}
             </p>
 
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+            <div
+              data-tour="designer-start-new"
+              className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6"
+            >
               <button
                 onClick={() => startNew('image')}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left"
@@ -225,6 +243,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 <span className="text-[11px] text-newTableText">{translate('designer_bulk_card_description', 'Turn a spreadsheet into editable design variations')}</span>
               </button>
               <button
+                data-tour="designer-start-import"
                 onClick={() => importInputRef.current?.click()}
                 disabled={importing}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left disabled:opacity-50 disabled:cursor-not-allowed"
@@ -246,6 +265,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
             <div className="flex border-b border-studioBorder mb-3">
               {(['my-designs', 'templates'] as const).map((t) => (
                 <button
+                  data-tour={t === 'my-designs' ? 'designer-start-recent' : 'designer-start-templates'}
                   key={t}
                   onClick={() => setTab(t)}
                   className={`px-3 py-2 text-[13px] font-medium transition-colors ${
