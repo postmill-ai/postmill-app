@@ -18,12 +18,14 @@ export const DatePicker: FC<{
   onChange: (day: dayjs.Dayjs) => void;
   secondaryClose?: boolean;
   popoverBelow?: boolean;
+  showNoDate?: boolean;
 }> = (props) => {
   const {
     date,
     onChange,
     secondaryClose = false,
     popoverBelow = false,
+    showNoDate,
   } = props;
   const [open, setOpen] = useState(false);
   const t = useT();
@@ -58,10 +60,14 @@ export const DatePicker: FC<{
         <CalendarIcon />
       </div>
       <div className="cursor-pointer flex items-center gap-[4px]">
-        {date.format(isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm')}
-        <span className="text-[11px] text-newTableText font-[400]">
-          {getTimezoneAbbr(date)}
-        </span>
+        {showNoDate
+          ? t('no_date', 'No date')
+          : date.format(isUSCitizen() ? 'MM/DD/YYYY hh:mm A' : 'DD/MM/YYYY HH:mm')}
+        {!showNoDate && (
+          <span className="text-[11px] text-newTableText font-[400]">
+            {getTimezoneAbbr(date)}
+          </span>
+        )}
       </div>
       {open && (
         // Mantine 9 components throw outside a MantineProvider, and the app

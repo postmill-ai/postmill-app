@@ -22,6 +22,8 @@ import { UsersRepository } from '@postmill-ai/nestjs-libraries/database/prisma/u
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { PaymentEventRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
+import { CancellationFeedbackRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/cancellation-feedback.repository';
+import { CancellationFeedbackService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/cancellation-feedback.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
@@ -31,6 +33,7 @@ import { CalendarShareRepository } from '@postmill-ai/nestjs-libraries/database/
 import { CalendarShareService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
@@ -173,6 +176,8 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     SubscriptionService,
     SubscriptionRepository,
     PaymentEventRepository,
+    CancellationFeedbackRepository,
+    CancellationFeedbackService,
     NotificationService,
     NotificationsRepository,
     NotificationPreferenceService,
@@ -192,6 +197,7 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     SignatureService,
     FileService,
     FileRepository,
+    FileUsageRepository,
     IntegrationManager,
     RefreshIntegrationService,
     MetaCallbacksService,
