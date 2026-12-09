@@ -81,4 +81,40 @@ describe('isBlankDoc', () => {
     ).toBe(true);
     expect(isBlankDoc({ outputs: [null] })).toBe(true);
   });
+
+  it('is false for a background-only image design', () => {
+    expect(
+      isBlankDoc({
+        outputs: [{ children: [], bg: { type: 'image', src: '/uploads/bg.png' } }],
+      })
+    ).toBe(false);
+    expect(
+      isBlankDoc({
+        outputs: [{ children: [], background: '#123456' }],
+      })
+    ).toBe(false);
+  });
+
+  it('is false for a background on a later page', () => {
+    expect(
+      isBlankDoc({
+        outputs: [
+          { children: [], pages: [{ children: [], background: { type: 'gradient', gradient: { stops: [] } } }] },
+        ],
+      })
+    ).toBe(false);
+  });
+
+  it('still treats the default white background as blank', () => {
+    expect(
+      isBlankDoc({
+        outputs: [{ children: [], background: '#ffffff' }],
+      })
+    ).toBe(true);
+    expect(
+      isBlankDoc({
+        outputs: [{ children: [], bg: { type: 'color', color: '#ffffff' } }],
+      })
+    ).toBe(true);
+  });
 });
