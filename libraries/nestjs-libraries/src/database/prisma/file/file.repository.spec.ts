@@ -14,6 +14,9 @@ function makeModel() {
       count: vi.fn(),
       aggregate: vi.fn(),
     },
+    design: {
+      count: vi.fn(),
+    },
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
@@ -112,6 +115,20 @@ describe('FileRepository — metadata storage', () => {
     }));
   });
 
+  it('stores zero-based Designer page provenance', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.saveFile(
+      'org-1', 'page-one.png', 'https://cdn.example.com/page-one.png',
+      'page-one.png', undefined, 1000,
+      { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0,
+    }));
+  });
+
   it('stores the source design name on Designer exports', async () => {
     const { repo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'design-export' });
@@ -194,16 +211,19 @@ describe('FileRepository — deleteFolder', () => {
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 
-  it('countFolderActiveContents counts live files and child folders', async () => {
+  it('countFolderActiveContents counts live files, designs, and child folders', async () => {
     const { repo, model } = makeRepo();
     model.file.count.mockResolvedValue(2);
+    model.design.count.mockResolvedValue(3);
     model.fileFolder.count.mockResolvedValue(1);
 
     const result = await repo.countFolderActiveContents('org-1', 'f1');
 
-    expect(result).toEqual({ files: 2, children: 1 });
-    // Soft-deleted files are excluded: a folder holding only trashed files
-    // counts as empty.
+    expect(result).toEqual({ files: 2, designs: 3, children: 1 });
+    // Soft-deleted files and designs are excluded.
+    expect(model.design.count).toHaveBeenCalledWith({
+      where: { folderId: 'f1', organizationId: 'org-1', deletedAt: null },
+    });
     expect(model.file.count).toHaveBeenCalledWith({
       where: {
         folderId: 'f1',
@@ -534,5 +554,82 @@ describe('FileRepository — generated media type', () => {
     });
 
     expect(model.file.create.mock.calls[0][0].data.type).toBe('video');
+  });
+});
+
+
+describe('FileRepository — usage sorting', () => {
+  it('sorts recently used with unused files last and deterministic fallbacks', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles('org-1', 2, 'logo', 'folder-1', 'image', undefined, 'lastUsedAt', 'desc', 24);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [
+        { lastUsedAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ],
+      skip: 24,
+      take: 24,
+    }));
+  });
+
+  it('sorts most used before pagination with recency and ID tie-breakers', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles('org-1', 1, undefined, undefined, undefined, undefined, 'usageCount', 'desc', 24);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [
+        { usageCount: 'desc' },
+        { lastUsedAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ],
+    }));
+  });
+});
+
+describe('FileRepository — Designer export provenance', () => {
+  it('stores a complete provenance triple with existing metadata', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', 'launch.png', '/uploads/launch.png', 'launch.png', undefined, 1000,
+      { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait' },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      mimeType: 'image/png',
+      fileSize: 1000,
+      designId: 'design-1',
+      outputId: 'output-1',
+      formatId: 'ig-portrait',
+    }));
+  });
+
+  it('scopes sibling exports to the organization and design', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFiles('org-1', 'design-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: expect.arrayContaining([
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ]),
+      }),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: expect.objectContaining({ metadata: true, path: true }),
+    }));
   });
 });
