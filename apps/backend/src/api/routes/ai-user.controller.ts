@@ -509,8 +509,8 @@ export class AiUserController {
       });
 
       const platformNames: Record<string, string> = {
-        x: 'X/Twitter',
-        twitter: 'X/Twitter',
+        x: 'X',
+        twitter: 'X',
         linkedin: 'LinkedIn',
         instagram: 'Instagram',
         facebook: 'Facebook',

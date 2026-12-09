@@ -110,7 +110,7 @@ to live platform data where available.
 ### Full Post Thread
 
 The modal displays the complete post content and any threaded replies using `getPostsRecursively`.
-This is especially useful for X/Twitter threads, Reddit text posts, or multi-part content.
+This is especially useful for X threads, Reddit text posts, or multi-part content.
 
 ### Comments Section
 

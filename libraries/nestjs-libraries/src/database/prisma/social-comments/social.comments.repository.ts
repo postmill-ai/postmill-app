@@ -40,6 +40,7 @@ export class SocialCommentsRepository {
     const where: any = {
       organizationId: orgId,
       deletedAt: null,
+      post: { deletedAt: null },
     };
 
     if (filters.status) {
@@ -175,6 +176,7 @@ export class SocialCommentsRepository {
         deletedAt: null,
         isOwn: false,
         status: { not: 'handled' },
+        post: { deletedAt: null },
       },
     });
   }
@@ -184,7 +186,7 @@ export class SocialCommentsRepository {
       where: {
         postId,
         deletedAt: null,
-        post: { organizationId: orgId },
+        post: { organizationId: orgId, deletedAt: null },
         ...this._cursorWhere(cursor, cursorId),
       },
       orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
@@ -203,6 +205,7 @@ export class SocialCommentsRepository {
         deletedAt: null,
         isOwn: false,
         sentiment: null,
+        post: { organizationId: orgId, deletedAt: null },
       },
       orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
       take: limit,
@@ -211,7 +214,7 @@ export class SocialCommentsRepository {
 
   getCommentById(id: string, organizationId: string) {
     return this._socialComment.model.socialComment.findFirst({
-      where: { id, organizationId },
+      where: { id, organizationId, post: { deletedAt: null } },
     });
   }
 
@@ -269,7 +272,7 @@ export class SocialCommentsRepository {
 
   getActiveCommentIds(postId: string, orgId: string) {
     return this._socialComment.model.socialComment.findMany({
-      where: { postId, deletedAt: null, post: { organizationId: orgId } },
+      where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
       select: { id: true, platformCommentId: true },
     });
   }
@@ -281,7 +284,7 @@ export class SocialCommentsRepository {
     return this._socialComment.model.socialComment.updateMany({
       where: {
         id: { in: ids },
-        post: { organizationId: orgId },
+        post: { organizationId: orgId, deletedAt: null },
       },
       data: { deletedAt: new Date() },
     });
@@ -292,6 +295,7 @@ export class SocialCommentsRepository {
       where: {
         organizationId: orgId,
         releaseId: { not: null },
+        deletedAt: null,
         publishDate: { gte: since },
         // Never sync disabled, removed, or credential-blocked channels. Their
         // credentials are unavailable or need explicit user repair before polling.
@@ -462,7 +466,7 @@ export class SocialCommentsRepository {
 
   async countComments(postId: string, orgId: string): Promise<number> {
     return this._socialComment.model.socialComment.count({
-      where: { postId, deletedAt: null, post: { organizationId: orgId } },
+      where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
     });
   }
 
@@ -482,7 +486,7 @@ export class SocialCommentsRepository {
       postId,
       deletedAt: null,
       isOwn: false,
-      post: { organizationId: orgId },
+      post: { organizationId: orgId, deletedAt: null },
     };
     if (readState) {
       where.platformCreatedAt = { gt: readState.lastReadAt };
@@ -497,6 +501,7 @@ export class SocialCommentsRepository {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
+        deletedAt: null,
         socialComments: {
           some: { createdAt: { gte: since }, isOwn: false, deletedAt: null },
         },
@@ -524,6 +529,7 @@ export class SocialCommentsRepository {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
+        deletedAt: null,
         socialComments: {
           some: { createdAt: { gte: cutoff }, isOwn: false, deletedAt: null },
         },
