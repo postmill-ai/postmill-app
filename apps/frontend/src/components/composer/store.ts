@@ -6,12 +6,13 @@ import { Integrations } from '@postmill-ai/frontend/components/launches/calendar
 import { createRef, RefObject } from 'react';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { ComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
 interface Values {
   id: string;
   content: string;
   delay: number;
-  media: { id: string; path: string; thumbnail?: string }[];
+  media: ComposerMedia[];
 }
 
 export interface Internal {
@@ -72,16 +73,16 @@ interface StoreState {
   setGlobalValueText: (index: number, content: string) => void;
   setGlobalValueMedia: (
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => void;
   setInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => void;
   addGlobalValueMedia: (
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => void;
   removeGlobalValueMedia: (index: number, mediaIndex: number) => void;
   setInternalValueText: (
@@ -92,7 +93,7 @@ interface StoreState {
   addInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => void;
   removeInternalValueMedia: (
     integrationId: string,
@@ -119,11 +120,11 @@ interface StoreState {
   appendInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => void;
   appendGlobalValueMedia: (
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => void;
   setPostComment: (postComment: PostComment) => void;
   setActivateExitButton?: (activateExitButton: boolean) => void;
@@ -462,7 +463,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) => {
     return set((state) => ({
       internal: state.internal.map((item) =>
@@ -477,13 +478,13 @@ export const useLaunchStore = create<StoreState>()((set) => ({
       ),
     }));
   },
-  setGlobalValueMedia: (index: number, media: { id: string; path: string }[]) =>
+  setGlobalValueMedia: (index: number, media: ComposerMedia[]) =>
     set((state) => ({
       global: state.global.map((item, i) =>
         i === index ? { ...item, media } : item
       ),
     })),
-  addGlobalValueMedia: (index: number, media: { id: string; path: string }[]) =>
+  addGlobalValueMedia: (index: number, media: ComposerMedia[]) =>
     set((state) => ({
       global: state.global.map((item, i) =>
         i === index ? { ...item, media: [...item.media, ...media] } : item
@@ -521,7 +522,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   addInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) =>
     set((state) => ({
       internal: state.internal.map((item) =>
@@ -623,7 +624,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   appendInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) =>
     set((state) => ({
       internal: state.internal.map((item) =>
@@ -641,7 +642,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     })),
   appendGlobalValueMedia: (
     index: number,
-    media: { id: string; path: string }[]
+    media: ComposerMedia[]
   ) =>
     set((state) => ({
       global: state.global.map((item, i) =>

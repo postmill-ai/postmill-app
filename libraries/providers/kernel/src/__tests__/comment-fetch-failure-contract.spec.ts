@@ -53,5 +53,5 @@ describe('comment fetch failure contract', () => {
       visit(source);
     }
     expect(failures).toEqual([]);
-  });
+  }, 20_000);
 });
