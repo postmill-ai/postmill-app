@@ -90,6 +90,24 @@ describe('Edit as Video translation catalogs', () => {
   });
 });
 
+describe('pending-tool hint translation catalogs', () => {
+  it('ships tool_pending_hint in every locale with matching placeholders', () => {
+    expect(english.tool_pending_hint).toBeTruthy();
+    expect(placeholders(english.tool_pending_hint)).toEqual(['tool']);
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog.tool_pending_hint, `${locale} tool_pending_hint`).toBeTruthy();
+      expect(placeholders(catalog.tool_pending_hint!), `${locale} tool_pending_hint placeholders`)
+        .toEqual(placeholders(english.tool_pending_hint!));
+      if (locale !== 'en') {
+        expect(catalog.tool_pending_hint, `${locale} tool_pending_hint is translated`)
+          .not.toBe(english.tool_pending_hint);
+      }
+    }
+  });
+});
+
 const formatScopeKeys = [
   'designer_needs_a_check_hint',
   'designer_format_text_issues',
@@ -115,6 +133,24 @@ describe('Designer format-scope translation catalogs', () => {
     for (const locale of fs.readdirSync(localeRoot)) {
       const catalog = readCatalog(locale);
       for (const key of formatScopeKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+const safeZoneKeys = ['designer_format_profile_photo_safe_zone'];
+
+describe('Designer safe-zone translation catalogs', () => {
+  it('localizes the profile-photo warning outside English with matching placeholders', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of safeZoneKeys) {
         expect(catalog[key], `${locale} ${key}`).toBeTruthy();
         expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
           .toEqual(placeholders(english[key]));

@@ -271,6 +271,7 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
@@ -282,6 +283,7 @@ model Subscription {
   @@index([trialEndsAt])
   @@index([currentPeriodEnd])
   @@index([scheduleCheckedAt])
+  @@index([expiryCheckedAt])
 }
 
 model SubscriptionCancellationFeedback {
@@ -514,9 +516,9 @@ model Comments {
 model Post {
   id                         String                    @id @default(cuid())
   state                      State                     @default(QUEUE)
-  publishDate                DateTime
+  publishDate                DateTime?
   organizationId             String
-  integrationId              String
+  integrationId              String?
   content                    String
   delay                      Int                       @default(0)
   group                      String
@@ -535,7 +537,7 @@ model Post {
   deletedAt                  DateTime?
   comments                   Comments[]
   errors                     Errors[]
-  integration                Integration               @relation(fields: [integrationId], references: [id])
+  integration                Integration?              @relation(fields: [integrationId], references: [id], onDelete: Restrict)
   organization               Organization              @relation("organization", fields: [organizationId], references: [id], onDelete: Cascade)
   parentPost                 Post?                     @relation("parentPostId", fields: [parentPostId], references: [id])
   childrenPost               Post[]                    @relation("parentPostId")

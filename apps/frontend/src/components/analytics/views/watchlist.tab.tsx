@@ -166,7 +166,7 @@ export const WatchlistTab: FC = () => {
             onChange={(e) => setProvider(e.target.value)}
             className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
           >
-            <option value="x">X/Twitter</option>
+            <option value="x">X</option>
             <option value="instagram">Instagram</option>
             <option value="tiktok">TikTok</option>
             <option value="youtube">YouTube</option>

@@ -50,6 +50,14 @@ describe('addText — image documents', () => {
     expect(el.y).toBe(84);
   });
 
+  it('persists vertical orientation and measures one grapheme per line', () => {
+    const store = createDesignerStore();
+    addText(store, { name: 'Text' }, { orientation: 'vertical' });
+    const [el] = store.getState().doc.outputs[0].children;
+    expect(el).toMatchObject({ text: 'Text', textOrientation: 'vertical' });
+    expect(el.height).toBeGreaterThan(el.width);
+  });
+
   it('carries a preset through', () => {
     const store = createDesignerStore();
     addText(store, { name: 'Heading', fontSize: 72, fontWeight: 800, fontFamily: 'Anton' });
@@ -121,6 +129,17 @@ describe('addText — video documents', () => {
     expect(textTrack).toBeTruthy();
     expect(textTrack?.clips).toHaveLength(1);
     expect(textTrack?.clips[0]).toMatchObject({ fontWeight: 400, fontStyle: 'normal' });
+  });
+
+  it('persists vertical orientation and measures a vertical clip box', () => {
+    const store = videoStore();
+    addText(store, { name: 'Text' }, { orientation: 'vertical' });
+    const output = store.getState().doc.outputs[0] as never as {
+      tracks: { type: string; clips: { text?: string; textOrientation?: string; width?: number; height?: number }[] }[];
+    };
+    const clip = output.tracks.find((track) => track.type === 'text')!.clips[0];
+    expect(clip).toMatchObject({ text: 'Text', textOrientation: 'vertical' });
+    expect(clip.height).toBeGreaterThan(clip.width);
   });
 
   it('reuses an existing text track rather than stacking new ones', () => {
