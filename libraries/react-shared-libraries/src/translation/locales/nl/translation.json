@@ -330,6 +330,7 @@
   "can_t_change_date_remove_post_from_publication": "Kan datum niet wijzigen, haal het bericht uit de publicatie",
   "predicted_github_trending_change": "Voorspelde wijziging GitHub Trending",
   "duplicate_post": "Bericht dupliceren",
+  "duplicate_as_new_post": "Dupliceren als nieuw bericht",
   "preview_post": "Voorbeeld bericht",
   "post_statistics": "Berichtstatistieken",
   "draft": "Concept",

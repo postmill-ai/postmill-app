@@ -329,6 +329,7 @@
   "can_t_change_date_remove_post_from_publication": "Không thể thay đổi ngày, hãy xóa bài viết khỏi xuất bản",
   "predicted_github_trending_change": "Dự đoán thay đổi xu hướng GitHub",
   "duplicate_post": "Bài viết trùng lặp",
+  "duplicate_as_new_post": "Nhân bản thành bài viết mới",
   "preview_post": "Xem trước bài viết",
   "post_statistics": "Thống kê bài viết",
   "draft": "Bản nháp",

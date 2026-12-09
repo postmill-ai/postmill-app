@@ -723,6 +723,7 @@ export class PostsRepository {
       where: {
         organizationId: orgId,
         id,
+        ...(action === 'schedule' ? { state: { not: 'PUBLISHED' } } : {}),
       },
       data: {
         publishDate: dayjs(date).toDate(),

@@ -329,6 +329,7 @@
   "can_t_change_date_remove_post_from_publication": "No se puede cambiar la fecha, elimina la publicación de la publicación",
   "predicted_github_trending_change": "Cambio de tendencia de GitHub previsto",
   "duplicate_post": "Publicación duplicada",
+  "duplicate_as_new_post": "Duplicar como publicación nueva",
   "preview_post": "Vista previa de la publicación",
   "post_statistics": "Estadísticas de la publicación",
   "draft": "Borrador",
