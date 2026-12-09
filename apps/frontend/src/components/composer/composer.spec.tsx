@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { Composer } from './composer';
 import { useLaunchStore } from './store';
+import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),
@@ -14,8 +15,12 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
+const mockManageModal = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/frontend/components/composer/manage.modal', () => ({
-  ManageModal: () => null,
+  ManageModal: (props: any) => {
+    mockManageModal(props);
+    return null;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
@@ -51,6 +56,17 @@ const renderComposer = () =>
     </ExistingDataContextProvider>
   );
 
+const renderNewComposer = (date?: dayjs.Dayjs) =>
+  render(
+    <ExistingDataContextProvider value={{} as any}>
+      <Composer
+        allIntegrations={[channel]}
+        integrations={[channel]}
+        date={date}
+      />
+    </ExistingDataContextProvider>
+  );
+
 const expectLoadedPost = async () => {
   await waitFor(() => {
     expect(useLaunchStore.getState().internal).toEqual([
@@ -69,6 +85,7 @@ const expectLoadedPost = async () => {
 
 describe('Composer existing-data initialization', () => {
   beforeEach(() => {
+    mockManageModal.mockClear();
     useLaunchStore.getState().reset();
   });
 
@@ -82,6 +99,18 @@ describe('Composer existing-data initialization', () => {
 
     await expectLoadedPost();
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
+  });
+
+  it('requests an automatic date only when no explicit date is supplied', async () => {
+    renderNewComposer();
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(true);
+  });
+
+  it('marks an explicit new-post date as authoritative', async () => {
+    renderNewComposer(dayjs('2026-06-02T10:00:00Z'));
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(false);
   });
 
   it('preserves loaded posts when a stale selection mounts the editor first', async () => {

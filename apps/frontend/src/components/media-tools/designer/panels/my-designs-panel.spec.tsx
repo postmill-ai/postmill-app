@@ -100,9 +100,17 @@ describe('MyDesignsPanel', () => {
     });
     renderPanel(onOpen);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open Q&A 1/2' }));
+    const open = await screen.findByRole('button', { name: 'Open Q&A 1/2' });
+    expect(open.className).toContain('h-[30px]');
+    expect(screen.getByText('Q&A 1/2').className).toContain('line-clamp-2');
+    expect(screen.getByText('Q&A 1/2').getAttribute('data-tooltip-content')).toBeNull();
+    expect(screen.queryByRole('button', { name: /More actions/ })).toBeNull();
+    fireEvent.click(open);
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete Q&A 1/2' }));
+    const remove = screen.getByRole('button', { name: 'Delete Q&A 1/2' });
+    expect(remove.className).toContain('h-[30px]');
+    expect(remove.className).toContain('px-0');
+    fireEvent.click(remove);
     await waitFor(() => expect(mockDecisionOpen).toHaveBeenCalled());
     expect(mockFetch).toHaveBeenCalledWith('/media/designs/d1', { method: 'DELETE' });
     expect(mockFetch.mock.calls.filter(([, options]) => !options?.method).length).toBeGreaterThan(1);

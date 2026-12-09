@@ -2,18 +2,21 @@
 
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PlatformAvatar as SharedPlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import {
-  ChannelPlatformLabel,
-  getChannelPlatformName,
-} from '@postmill-ai/frontend/components/shared/channel-platform-label';
-import { useRemoveChannelFromPost } from '@postmill-ai/frontend/components/composer/use-remove-channel-from-post';
+  useConfirmChannelRemoval,
+  useRemoveChannelFromPost,
+} from '@postmill-ai/frontend/components/composer/use-remove-channel-from-post';
+import { Button } from '@postmill-ai/react/form/button';
 
 const CHANNEL_SELECTOR_THRESHOLD = 4;
 
@@ -25,6 +28,7 @@ const PlatformAvatar: FC<{
   <SharedPlatformAvatar
     picture={integration.picture}
     identifier={integration.identifier}
+    providerName={integration.providerName}
     selected={selected}
     size={size}
   />
@@ -43,6 +47,7 @@ export const PicksSocialsComponent: FC<{
   onOpenChange?: (open: boolean) => void;
   hideTrigger?: boolean;
   forcePanel?: boolean;
+  transactional?: boolean;
 }> = ({
   toolTip,
   allowedIdentifiers,
@@ -50,12 +55,18 @@ export const PicksSocialsComponent: FC<{
   onOpenChange,
   hideTrigger = false,
   forcePanel = false,
+  transactional = true,
 }) => {
   const t = useT();
+  const decision = useDecisionModal();
   const existingData = useExistingData();
   const containerRef = useRef<HTMLDivElement>(null);
   const [internalOpen, setInternalOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [draftSelectedIds, setDraftSelectedIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const confirmChannelRemoval = useConfirmChannelRemoval();
   const removeChannel = useRemoveChannelFromPost();
   const open = controlledOpen ?? internalOpen;
   const setOpen = useCallback(
@@ -99,6 +110,25 @@ export const PicksSocialsComponent: FC<{
     [integrations, existingData.integration, allowedIdentifiers],
   );
 
+  const selectedList = useMemo(
+    () =>
+      selectedIntegrations.filter((s) =>
+        selectableIntegrations.some((i) => i.id === s.integration.id),
+      ),
+    [selectableIntegrations, selectedIntegrations],
+  );
+
+  const [previousOpen, setPreviousOpen] = useState(false);
+  if (open !== previousOpen) {
+    setPreviousOpen(open);
+    if (open) {
+      setDraftSelectedIds(
+        new Set(selectedList.map(({ integration }) => integration.id)),
+      );
+      setSearch('');
+    }
+  }
+
   const isSelected = useCallback(
     (id: string) =>
       selectedIntegrations.findIndex((p) => p.integration.id === id) !== -1,
@@ -119,11 +149,8 @@ export const PicksSocialsComponent: FC<{
   const grouped = useMemo(() => {
     const map = new Map<string, { label: string; items: Integrations[] }>();
     for (const integration of filteredIntegrations) {
-      const key = integration.identifier || 'other';
-      const group = map.get(key) || {
-        label: getChannelPlatformName(integration),
-        items: [],
-      };
+      const key = getChannelPlatformName(integration);
+      const group = map.get(key) || { label: key, items: [] };
       group.items.push(integration);
       map.set(key, group);
     }
@@ -150,20 +177,98 @@ export const PicksSocialsComponent: FC<{
     ],
   );
 
+  const toggleDraft = useCallback(
+    async (integration: Integrations) => {
+      if (existingData.integration || locked) return;
+      if (!draftSelectedIds.has(integration.id)) {
+        setDraftSelectedIds((previous) => new Set(previous).add(integration.id));
+        return;
+      }
+      if (isSelected(integration.id)) {
+        const approved = await confirmChannelRemoval(integration);
+        if (!approved) return;
+      }
+      setDraftSelectedIds((previous) => {
+        const next = new Set(previous);
+        next.delete(integration.id);
+        return next;
+      });
+    },
+    [
+      confirmChannelRemoval,
+      draftSelectedIds,
+      existingData.integration,
+      isSelected,
+      locked,
+    ],
+  );
+
+  const closePicker = useCallback(() => {
+    setOpen(false);
+    setSearch('');
+  }, [setOpen]);
+
+  const clearDraft = useCallback(async () => {
+    const committedCount = selectableIntegrations.filter(
+      (integration) =>
+        draftSelectedIds.has(integration.id) && isSelected(integration.id),
+    ).length;
+    if (committedCount > 0) {
+      const approved = await decision.open({
+        title: t('clear_channels_from_post_title', 'Clear selected channels?'),
+        description: t(
+          'clear_channels_from_post_description',
+          "This post won't go to the {{count}} selected channels. Your accounts stay connected to Postmill.",
+          { count: committedCount },
+        ),
+        approveLabel: t('clear', 'Clear'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
+      });
+      if (!approved) return;
+    }
+    setDraftSelectedIds(new Set());
+  }, [decision, draftSelectedIds, isSelected, selectableIntegrations, t]);
+
+  const applyDraft = useCallback(() => {
+    const committedIds = new Set(
+      selectedList.map(({ integration }) => integration.id),
+    );
+    selectableIntegrations.forEach((integration) => {
+      if (
+        committedIds.has(integration.id) !== draftSelectedIds.has(integration.id)
+      ) {
+        addOrRemoveSelectedIntegration(integration, {});
+      }
+    });
+    closePicker();
+  }, [
+    addOrRemoveSelectedIntegration,
+    closePicker,
+    draftSelectedIds,
+    selectableIntegrations,
+    selectedList,
+  ]);
+
   // Click-outside + Escape close, mirroring CreateMenu/UserAvatarMenu.
   useEffect(() => {
     if (!open) return;
+    const coveredByDialog = () =>
+      Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+        (dialog) => !dialog.contains(containerRef.current),
+      );
     const handleMouseDown = (e: MouseEvent) => {
       if (
         containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
+        !containerRef.current.contains(e.target as Node) &&
+        !coveredByDialog()
       ) {
-        setOpen(false);
+        closePicker();
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
+      if (e.key === 'Escape' && !coveredByDialog()) {
+        closePicker();
       }
     };
     document.addEventListener('mousedown', handleMouseDown);
@@ -172,11 +277,7 @@ export const PicksSocialsComponent: FC<{
       document.removeEventListener('mousedown', handleMouseDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, setOpen]);
-
-  const selectedList = selectedIntegrations.filter((s) =>
-    selectableIntegrations.some((i) => i.id === s.integration.id),
-  );
+  }, [open, closePicker]);
 
   const useDropdown =
     forcePanel || selectableIntegrations.length > CHANNEL_SELECTOR_THRESHOLD;
@@ -195,8 +296,8 @@ export const PicksSocialsComponent: FC<{
         {!hideTrigger && (
           <button
             type="button"
-            onClick={() => setOpen(!open)}
-            aria-haspopup="listbox"
+            onClick={() => (open ? closePicker() : setOpen(true))}
+            aria-haspopup="dialog"
             aria-expanded={open}
             className={clsx(
               // shrink-0: this pill now shares its row with the brand picker,
@@ -245,14 +346,14 @@ export const PicksSocialsComponent: FC<{
 
         {open && (
           <div
-            role="listbox"
+            role="dialog"
             aria-label={t('channels', 'Channels')}
             className={clsx(
-              'z-300 mt-[8px] flex max-h-[360px] w-[360px] max-w-full flex-col rounded-[12px] border border-newTableBorder bg-newBgColorInner shadow-menu',
+              'z-300 mt-[8px] flex max-h-[440px] w-[360px] max-w-full flex-col rounded-[12px] border border-newTableBorder bg-newBgColorInner shadow-menu',
               hideTrigger ? 'relative' : 'absolute top-full start-0',
             )}
           >
-            <div className="border-b border-newTableBorder p-[12px]">
+            <div className="flex flex-col gap-[8px] border-b border-newTableBorder p-[12px]">
               <div className="relative">
                 <svg
                   className="absolute start-[12px] top-1/2 h-[16px] w-[16px] -translate-y-1/2 text-newTextColor/60"
@@ -275,8 +376,42 @@ export const PicksSocialsComponent: FC<{
                   className="h-[40px] w-full rounded-[8px] border border-newTableBorder bg-newBgColorInner ps-[38px] pe-[12px] text-[14px] text-textColor outline-hidden focus:border-btnPrimary"
                 />
               </div>
+              {transactional && (
+                <div className="flex items-center gap-[8px]">
+                  <Button
+                    secondary
+                    className="h-[30px] px-[10px] text-[12px]"
+                    disabled={filteredIntegrations.every((integration) =>
+                      draftSelectedIds.has(integration.id),
+                    )}
+                    onClick={() =>
+                      setDraftSelectedIds((previous) => {
+                        const next = new Set(previous);
+                        filteredIntegrations.forEach((integration) =>
+                          next.add(integration.id),
+                        );
+                        return next;
+                      })
+                    }
+                  >
+                    {t('select_all', 'Select all')}
+                  </Button>
+                  <Button
+                    secondary
+                    className="h-[30px] px-[10px] text-[12px]"
+                    disabled={draftSelectedIds.size === 0}
+                    onClick={() => void clearDraft()}
+                  >
+                    {t('clear', 'Clear')}
+                  </Button>
+                </div>
+              )}
             </div>
-            <div className="flex-1 overflow-y-auto p-[8px]">
+            <div
+              role="listbox"
+              aria-label={t('channels', 'Channels')}
+              className="flex-1 min-h-0 overflow-y-auto p-[8px]"
+            >
               {filteredIntegrations.length === 0 && (
                 <div className="py-[16px] text-center text-[13px] text-newTableText">
                   {t('no_channels_found', 'No channels found')}
@@ -289,14 +424,20 @@ export const PicksSocialsComponent: FC<{
                   </div>
                   <div className="flex flex-col gap-[2px]">
                     {group.items.map((integration) => {
-                      const selected = isSelected(integration.id);
+                      const selected = transactional
+                        ? draftSelectedIds.has(integration.id)
+                        : isSelected(integration.id);
                       return (
                         <button
                           key={integration.id}
                           type="button"
                           role="option"
                           aria-selected={selected}
-                          onClick={() => void toggle(integration)}
+                          onClick={() =>
+                            void (transactional
+                              ? toggleDraft(integration)
+                              : toggle(integration))
+                          }
                           className={clsx(
                             'flex w-full items-center gap-[10px] rounded-[8px] px-[8px] py-[8px] text-start transition-colors',
                             selected
@@ -327,7 +468,13 @@ export const PicksSocialsComponent: FC<{
                               </svg>
                             )}
                           </div>
-                          <ChannelPlatformLabel integration={integration} />
+                          <ChannelIdentity
+                            identifier={integration.identifier}
+                            providerName={integration.providerName}
+                            accountName={integration.name}
+                            size={24}
+                            className="flex-1"
+                          />
                         </button>
                       );
                     })}
@@ -335,6 +482,28 @@ export const PicksSocialsComponent: FC<{
                 </div>
               ))}
             </div>
+            {transactional && (
+              <div className="flex items-center gap-[8px] border-t border-newTableBorder p-[12px]">
+                <span className="flex-1 text-[13px] text-newTableText">
+                  {t('channels_selected_count', '{{count}} selected', {
+                    count: draftSelectedIds.size,
+                  })}
+                </span>
+                <Button
+                  secondary
+                  className="h-[32px] px-[12px] text-[13px]"
+                  onClick={closePicker}
+                >
+                  {t('cancel', 'Cancel')}
+                </Button>
+                <Button
+                  className="h-[32px] px-[12px] text-[13px]"
+                  onClick={applyDraft}
+                >
+                  {t('done', 'Done')}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>

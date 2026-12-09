@@ -29,8 +29,8 @@ const sourceDoc = () => ({
   outputs: [output('primary', 'Primary', 'Original'), output('secondary', 'Secondary', 'Stale')],
 });
 
-const setup = () => {
-  const row = { id: 'template-1', name: 'Pastry Green Christmas Special Menu', doc: sourceDoc() };
+const setup = (doc: unknown = sourceDoc()) => {
+  const row = { id: 'template-1', name: 'Pastry Green Christmas Special Menu', doc };
   const prisma = {
     designTemplate: {
       findMany: vi.fn().mockResolvedValue([row]),
@@ -72,6 +72,29 @@ describe('ReseedTemplateFormats', () => {
       });
       expect(result.templates[0].backupPath).toBeUndefined();
       expect(await readdir(directory)).toEqual([]);
+    });
+  });
+
+  it('reports LinkedIn Banner safe-zone findings before reseeding and clears them afterward', async () => {
+    await withBackupDirectory(async () => {
+      const primary = { ...output('ig-post', 'Primary', 'Original'), contentLinkGroup: 'linked' };
+      const stale = text('linkedin-banner-text', 'Stale');
+      const secondary = {
+        ...output('linkedin-banner', 'LinkedIn Banner', 'Stale'),
+        width: 1584,
+        height: 396,
+        contentLinkGroup: 'linked',
+        children: [{ ...stale, originId: 'ig-post-text', x: 100, y: 100 }],
+      };
+      const { command } = setup({ version: 17, mode: 'image', outputs: [primary, secondary] });
+
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1', 'dry-run');
+
+      expect(result.templates[0].consistency).toEqual({
+        before: expect.objectContaining({ safeZoneOverlaps: 1 }),
+        after: expect.objectContaining({ safeZoneOverlaps: 0 }),
+      });
+      expect(result.templates[0].formatChanges?.[0].changedElements).toBe(0);
     });
   });
 

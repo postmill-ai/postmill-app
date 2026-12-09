@@ -3,13 +3,10 @@ import type {
   DesignExportedFormatsResponse,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
+import type { ComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
-export interface DesignMedia {
-  id: string;
-  path: string;
-  alt?: string;
-  thumbnail?: string;
-  thumbnailTimestamp?: number;
+// Extends ComposerMedia so the store keeps #501's saved width/height.
+export interface DesignMedia extends ComposerMedia {
   designFormat?: {
     designId: string;
     sourceFileId: string;
