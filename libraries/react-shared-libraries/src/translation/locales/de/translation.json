@@ -1222,7 +1222,6 @@
   "move_up": "Nach oben verschieben",
   "move_down": "Nach unten verschieben",
   "text_will_be_cropped": "Dieser Text wird abgeschnitten",
-  "global_edit": "Globale Bearbeitung",
   "verified_account": "Verifiziertes Konto",
   "unable_to_capture_frame": "Frame konnte nicht erfasst werden. Dies könnte an CORS-Beschränkungen der Videoquelle liegen.",
   "capturing": "Wird erfasst ...",

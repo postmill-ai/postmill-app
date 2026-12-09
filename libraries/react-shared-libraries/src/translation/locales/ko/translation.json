@@ -1222,7 +1222,6 @@
   "move_up": "위로 이동",
   "move_down": "아래로 이동",
   "text_will_be_cropped": "이 텍스트는 잘릴 수 있습니다",
-  "global_edit": "전체 편집",
   "verified_account": "인증된 계정",
   "unable_to_capture_frame": "프레임을 캡처할 수 없습니다. 동영상 소스의 CORS 제한 때문일 수 있습니다.",
   "capturing": "캡처 중...",

@@ -1222,7 +1222,6 @@
   "move_up": "Monter",
   "move_down": "Descendre",
   "text_will_be_cropped": "Ce texte sera rogné",
-  "global_edit": "Édition globale",
   "verified_account": "Compte vérifié",
   "unable_to_capture_frame": "Impossible de capturer l'image. Cela peut être dû à des restrictions CORS sur la source vidéo.",
   "capturing": "Capture en cours...",

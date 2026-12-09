@@ -1222,7 +1222,6 @@
   "move_up": "Mover para cima",
   "move_down": "Mover para baixo",
   "text_will_be_cropped": "Este texto será cortado",
-  "global_edit": "Edição global",
   "verified_account": "Conta verificada",
   "unable_to_capture_frame": "Não foi possível capturar o quadro. Isso pode ser devido a restrições de CORS na fonte do vídeo.",
   "capturing": "Capturando...",

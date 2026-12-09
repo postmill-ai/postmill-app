@@ -1222,7 +1222,6 @@
   "move_up": "上移",
   "move_down": "下移",
   "text_will_be_cropped": "此文本将被裁剪",
-  "global_edit": "全局编辑",
   "verified_account": "已认证账号",
   "unable_to_capture_frame": "无法截取画面帧。这可能是由于视频源的 CORS 限制所致。",
   "capturing": "正在截取...",

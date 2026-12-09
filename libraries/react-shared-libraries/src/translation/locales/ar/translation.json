@@ -1222,7 +1222,6 @@
   "move_up": "نقل لأعلى",
   "move_down": "نقل لأسفل",
   "text_will_be_cropped": "سيتم اقتصاص هذا النص",
-  "global_edit": "تعديل شامل",
   "verified_account": "حساب موثّق",
   "unable_to_capture_frame": "تعذّر التقاط الإطار. قد يكون ذلك بسبب قيود CORS على مصدر الفيديو.",
   "capturing": "جارٍ الالتقاط...",

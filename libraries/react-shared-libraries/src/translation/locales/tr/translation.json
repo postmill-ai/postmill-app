@@ -1222,7 +1222,6 @@
   "move_up": "Yukarı taşı",
   "move_down": "Aşağı taşı",
   "text_will_be_cropped": "Bu metin kırpılacak",
-  "global_edit": "Genel Düzenleme",
   "verified_account": "Doğrulanmış hesap",
   "unable_to_capture_frame": "Kare yakalanamadı. Bu, video kaynağındaki CORS kısıtlamalarından kaynaklanıyor olabilir.",
   "capturing": "Yakalanıyor...",
