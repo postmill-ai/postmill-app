@@ -122,6 +122,11 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 | Analytics | `AnalyticsSnapshot`, `PostAnalyticsSnapshot`, `AnalyticsAnomaly`, `AnalyticsAlertRule`, `AnalyticsShare` |
 | Webhooks | `Webhooks` |
 
+Organization posting pause uses nullable `Organization.pausedAt`/`pausedById` for the active
+transition. Nullable `Post.pausedAt` is a durable hold on missed work: the recovery finder and
+atomic publish claim exclude it until an explicit reschedule clears it. Pause/resume history is
+in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically.
+
 ## Checklist
 
 - [ ] Schema edit accompanied by a committed migration from `pnpm run prisma-migrate-dev` (same commit).

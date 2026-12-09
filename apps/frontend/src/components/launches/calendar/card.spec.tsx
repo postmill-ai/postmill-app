@@ -3,6 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 
+const calendarState = { pauseStatus: null as any };
+vi.mock('./context', () => ({
+  useCalendar: () => calendarState,
+}));
+
 const dragState = vi.hoisted(() => ({ options: undefined as any }));
 
 vi.mock('react-dnd', () => ({
@@ -130,6 +135,7 @@ function baseProps(overrides?: Partial<CalendarItemProps>): CalendarItemProps {
 describe('CalendarItem card layout (C2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    calendarState.pauseStatus = null;
   });
 
   describe('post with content and stats', () => {
@@ -487,6 +493,39 @@ describe('CalendarItem card layout (C2)', () => {
       const content = screen.getByText('Hello card content');
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
+    });
+  });
+
+  describe('paused state', () => {
+    it('labels a queued card as paused without changing published cards', () => {
+      calendarState.pauseStatus = { paused: true };
+      const { rerender } = render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+      expect(screen.getByText('Paused')).toBeTruthy();
+
+      rerender(
+        <CalendarItem
+          {...baseProps({ state: 'PUBLISHED' })}
+          post={basePost({ state: 'PUBLISHED' })}
+        />
+      );
+      expect(screen.queryByText('Paused')).toBeNull();
+    });
+
+    it('keeps a missed queued card labelled after the organization resumes', () => {
+      calendarState.pauseStatus = { paused: false };
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE', pausedAt: new Date() })}
+        />
+      );
+
+      expect(screen.getByText('Paused')).toBeTruthy();
     });
   });
 
