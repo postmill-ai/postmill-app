@@ -19,10 +19,11 @@ const campaignRow = {
   createdById: 'user-1',
 };
 
-function makeService() {
+function makeService(options: { goals?: any; followerGrowth?: number; integrationId?: string } = {}) {
+  const row = { ...campaignRow, goals: options.goals ?? campaignRow.goals };
   const campaigns = {
-    findByShareToken: vi.fn().mockResolvedValue(campaignRow),
-    findById: vi.fn().mockResolvedValue(campaignRow),
+    findByShareToken: vi.fn().mockResolvedValue(row),
+    findById: vi.fn().mockResolvedValue(row),
     getEngagement: vi.fn().mockResolvedValue({
       totalViews: 10, totalLikes: 2, totalComments: 1, avgViews: 5, avgLikes: 1, avgComments: 0,
     }),
@@ -34,17 +35,27 @@ function makeService() {
     listByCampaign: vi.fn().mockResolvedValue([]),
   };
   const resolver = { resolveBatch: vi.fn().mockResolvedValue(new Map()) };
-  const postsService = { getCampaignPosts: vi.fn().mockResolvedValue([]) };
+  const postsService = {
+    getCampaignPosts: vi.fn().mockResolvedValue(
+      options.integrationId
+        ? [{ integrationId: options.integrationId, integration: { name: 'X' } }]
+        : [],
+    ),
+  };
   const comments = { countCampaignComments: vi.fn().mockResolvedValue(1) };
+  const analyticsService = {
+    getFollowerGrowth: vi.fn().mockResolvedValue(options.followerGrowth ?? 0),
+  };
 
   const service = new CampaignReportService(
     campaigns as any,
     items as any,
     resolver as any,
     postsService as any,
-    comments as any
+    comments as any,
+    analyticsService as any
   );
-  return { service, postsService };
+  return { service, postsService, analyticsService };
 }
 
 const analytics = {
@@ -130,6 +141,28 @@ describe('CampaignReportService internal reports', () => {
   });
 });
 
+describe('CampaignReportService goals', () => {
+  it('includes follower growth from campaign channels', async () => {
+    const { service, analyticsService } = makeService({
+      goals: [{ metric: 'followers', target: 20 }],
+      followerGrowth: 8,
+      integrationId: 'i1',
+    });
+
+    const report = await service.toJson('c1', 'org1');
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1'],
+      new Date('2024-01-01T00:00:00.000Z'),
+      new Date('2024-02-01T23:59:59.999Z'),
+    );
+    expect(report.goals).toEqual([
+      { metric: 'followers', target: 20, current: 8, pct: 40 },
+    ]);
+  });
+});
+
 describe('CampaignReportService.toCsv', () => {
   it('sanitizes formula-injection payloads in titles', async () => {
     const { service } = makeService();
@@ -162,12 +195,14 @@ describe('CampaignReportService.toCsv', () => {
       ]),
     };
     const comments = { countCampaignComments: vi.fn().mockResolvedValue(0) };
+    const analyticsService = { getFollowerGrowth: vi.fn().mockResolvedValue(0) };
     const csvService = new CampaignReportService(
       campaigns as any,
       items as any,
       resolver as any,
       postsService as any,
-      comments as any
+      comments as any,
+      analyticsService as any
     );
 
     const csv = await csvService.toCsv('c1', 'org1');

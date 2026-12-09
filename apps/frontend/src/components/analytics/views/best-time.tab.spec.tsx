@@ -22,8 +22,13 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 
 import { BestTimeTab } from './best-time.tab';
 
-const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const HOUR_LABELS = Array.from({ length: 24 }, (_, i) => `${i}`);
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(
+  (fallback, i) => ({ key: `day_${i}`, fallback }),
+);
+const HOUR_LABELS = Array.from({ length: 24 }, (_, i) => ({
+  key: `hour_${i}`,
+  fallback: `${i}`,
+}));
 
 describe('BestTimeTab', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -36,8 +41,23 @@ describe('BestTimeTab', () => {
 
   it('renders the empty state when there is no heatmap', () => {
     mockUseBestTime.mockReturnValue({ data: { heatmap: [] }, isLoading: false, DAY_LABELS, HOUR_LABELS });
-    render(<BestTimeTab />);
+    const onContentStatus = vi.fn();
+    render(<BestTimeTab onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No data available yet/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
+  });
+
+  it('reports a settled request error', () => {
+    const onContentStatus = vi.fn();
+    mockUseBestTime.mockReturnValue({
+      data: undefined,
+      error: new Error('boom'),
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab onContentStatus={onContentStatus} />);
+    expect(onContentStatus).toHaveBeenCalledWith('error');
   });
 
   it('renders the heatmap grid across the full engagement colour range', () => {
@@ -50,10 +70,18 @@ describe('BestTimeTab', () => {
       avgEngagement: ratio * 100,
     }));
     mockUseBestTime.mockReturnValue({ data: { heatmap }, isLoading: false, DAY_LABELS, HOUR_LABELS });
-    render(<BestTimeTab integrations={['i1']} />);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const onContentStatus = vi.fn();
+      render(<BestTimeTab integrations={['i1']} onContentStatus={onContentStatus} />);
 
-    expect(mockUseBestTime).toHaveBeenCalledWith(['i1'], undefined);
-    expect(screen.getByText(/Best Time to Post/i)).toBeTruthy();
+      expect(mockUseBestTime).toHaveBeenCalledWith(['i1'], undefined);
+      expect(screen.getByText(/Best Time to Post/i)).toBeTruthy();
+      expect(onContentStatus).toHaveBeenCalledWith('content');
+      expect(consoleError.mock.calls.flat().join(' ')).not.toContain('unique "key" prop');
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('shows a "based on N posts" caption and mutes low-confidence cells (6.4)', () => {
@@ -82,5 +110,76 @@ describe('BestTimeTab', () => {
     });
     render(<BestTimeTab integrations={['i1', 'i2']} />);
     expect(screen.getByLabelText('Channel')).toBeTruthy();
+  });
+
+  it('shows an empty state with a singular sample when no cell has engagement', () => {
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [{ day: 1, hour: 4, engagement: 0, postCount: 1, avgEngagement: 0 }],
+        bestSlots: [],
+        tz: 'Asia/Shanghai',
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab />);
+    expect(screen.getByText('No engagement data yet')).toBeTruthy();
+    expect(screen.getByText(/Based on 1 post/)).toBeTruthy();
+  });
+
+  it('uses shared slot formatting, shows the zone, and populates the global tooltip', () => {
+    const slot = {
+      day: 1,
+      hour: 4,
+      engagement: 40,
+      postCount: 4,
+      avgEngagement: 10,
+      confidence: 'medium' as const,
+    };
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [
+          { day: 1, hour: 0, engagement: 0, postCount: 0, avgEngagement: 0 },
+          slot,
+        ],
+        bestSlots: [slot],
+        tz: 'Asia/Shanghai',
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const { container } = render(<BestTimeTab />);
+
+    expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
+    expect(screen.getByText(/Asia\/Shanghai time/)).toBeTruthy();
+    const cell = container.querySelector(
+      '[data-tooltip-content*="Monday · 4:00 AM"]',
+    );
+    expect(cell?.getAttribute('data-tooltip-content')).toContain('Monday · 4:00 AM');
+    expect(cell?.getAttribute('data-tooltip-content')).toContain('Based on 4 posts');
+    expect(cell?.getAttribute('data-tooltip-content')).toContain('10 avg engagement');
+    expect(cell?.getAttribute('title')).toBeNull();
+  });
+
+  it('does not name a slot below the minimum sample', () => {
+    const slot = {
+      day: 1,
+      hour: 4,
+      engagement: 10,
+      postCount: 1,
+      avgEngagement: 10,
+      confidence: 'low' as const,
+    };
+    mockUseBestTime.mockReturnValue({
+      data: { heatmap: [slot], bestSlots: [slot], tz: 'Asia/Shanghai' },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab />);
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText('Monday · 4:00 AM')).toBeNull();
   });
 });
