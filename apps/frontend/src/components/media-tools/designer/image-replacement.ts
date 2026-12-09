@@ -118,6 +118,6 @@ export const replaceStaticImage = async ({
     width: natural?.width,
     height: natural?.height,
   }));
-  store.getState().pushHistory('Replace image');
+  store.getState().pushHistory('replace_image');
   return true;
 };

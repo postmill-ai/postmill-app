@@ -113,6 +113,7 @@ import {
 } from './canvas-snap';
 import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
+import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
 import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
@@ -186,6 +187,8 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  /** Tools requiring AI are unreachable when the org has no active AI provider. */
+  aiAvailable?: boolean;
   onMobileSheetDismiss?: () => void;
   dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
@@ -218,6 +221,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  aiAvailable = true,
   onMobileSheetDismiss,
   dockedWorkspaceOpen = false,
   onAddImage,
@@ -374,6 +378,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     fetchFn: fetch,
   });
   const isVideo = doc.mode === 'video';
+  const groupOutlines = useMemo(
+    () => isVideo ? [] : selectedGroupOutlines(pageOutput?.children || [], selectedIds),
+    [isVideo, pageOutput?.children, selectedIds]
+  );
   // If the edit target disappears mid-edit (output switch, undo, a collab doc
   // replace), the overlay unmounts without a blur and editingTextId would
   // leak: the keyboard handler short-circuits on it and the Konva text node
@@ -492,7 +500,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           patch as never
         )
       : store.getState().updateElement(cropTarget.id, patch);
-    if (accepted) store.getState().pushHistory('Crop image');
+    if (accepted) store.getState().pushHistory('crop_image');
     store.getState().setActiveTool('move');
   };
   /** The selected path, for the anchor-editing pens and Direct Selection. */
@@ -711,7 +719,8 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         e.key,
         e.shiftKey,
         store.getState().activeTool,
-        store.getState().lastToolPerGroup
+        store.getState().lastToolPerGroup,
+        aiAvailable
       );
       if (next) {
         e.preventDefault();
@@ -730,7 +739,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
     // Read tool state through getState() so switching tools doesn't re-bind the
     // window listener on every keystroke.
-  }, [isVideo, editingTextId, store]);
+  }, [isVideo, editingTextId, store, aiAvailable]);
 
   // Keep the window key handler's view of the draft current without re-binding
   // the listener on every anchor. Writing the ref in an effect rather than
@@ -1171,7 +1180,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               ],
             },
           });
-          pushHistory();
+          pushHistory('change_fill_color');
         }
       }
       return;
@@ -1412,7 +1421,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return id ? [{ id, updates: { x: node.x(), y: node.y() } }] : [];
         });
         if (patches.length) {
-          commitElementGesture(patches);
+          commitElementGesture(patches, patches.length === 1 ? 'Move layer' : 'Move layers');
           // Gesture committed: rebuild the cached wrappers around the moved
           // nodes exactly once (see useGeometryNonce). Other commit paths (a
           // direct-select anchor drag ends here with no element id) are caught
@@ -1594,7 +1603,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             maskEnabled: true,
           });
         });
-        pushHistory();
+        pushHistory('edit_mask');
         // Same commit-time cache rebuild as dragEnd (see useGeometryNonce).
         bumpGeometryNow();
       }, noteGestureEnd);
@@ -1910,7 +1919,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               moved = true;
             }
           }
-          if (moved) st.pushHistory('Nudge clips');
+          if (moved) st.pushHistory('nudge_clips');
           return;
         }
         if (selectedIds.length === 0) return;
@@ -1920,7 +1929,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           if (!el || el.locked || el.hidden) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
-        if (moved) pushHistory();
+        if (moved) pushHistory('nudge_layers');
       } else if (e.key === 'Enter') {
         if (selectedIds.length === 1) {
           if (resolveTextEditTarget(pageOutput as DesignerOutput | undefined, doc.symbols, selectedIds[0])) {
@@ -2627,7 +2636,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         : {}),
                     };
                     updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory();
+                    pushHistory('edit_path');
                   }}
                 />
               ))}
@@ -2659,7 +2668,6 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                 const h = Math.max(16, Math.round(node.y() + 14 / zoom));
                 setArtboardPreview(null);
                 store.getState().resizeOutput(currentOutput, w, h);
-                pushHistory();
               }}
             />
           )}
@@ -2704,6 +2712,21 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               onCancel={cancelCrop}
             />
           )}
+
+          {groupOutlines.map((outline) => (
+            <Rect
+              key={outline.groupId}
+              name="group-selection-outline"
+              x={outline.x - 4 / zoom}
+              y={outline.y - 4 / zoom}
+              width={outline.width + 8 / zoom}
+              height={outline.height + 8 / zoom}
+              stroke="#2B5CD3"
+              strokeWidth={1.5 / zoom}
+              dash={[2 / zoom, 3 / zoom]}
+              listening={false}
+            />
+          ))}
 
           {/* Transform handles belong to the Move tool. Other tools keep the
               selection but hide the handles, so a stray anchor can't swallow a

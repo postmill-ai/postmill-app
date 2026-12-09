@@ -15,6 +15,7 @@ import {
 } from './actions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { getSubmenuPlacement, type MenuPlacement } from './context-menu-position';
+import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
 interface MenuBarProps {
   actions: DesignerAction[];
@@ -74,6 +75,7 @@ const ItemButton: FC<{ action: DesignerAction; onRun: () => void; indent?: boole
   indent,
 }) => {
   const t = useT();
+  const shortcutPlatform = useShortcutPlatform();
   const disabled = action.enabled ? !action.enabled() : false;
   const checked = action.checked ? action.checked() : undefined;
   return (
@@ -110,7 +112,7 @@ const ItemButton: FC<{ action: DesignerAction; onRun: () => void; indent?: boole
             disabled ? 'text-textColor/30' : 'text-textColor/40'
           )}
         >
-          {action.shortcut}
+          {formatShortcut(action.shortcut, shortcutPlatform)}
         </span>
       )}
     </button>
