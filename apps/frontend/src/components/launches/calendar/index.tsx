@@ -153,3 +153,4 @@ export {
 } from './helpers';
 export { CalendarHeader } from './header';
 export { CalendarSidebar } from './sidebar';
+export { UndatedDraftsTray } from './undated-drafts-tray';

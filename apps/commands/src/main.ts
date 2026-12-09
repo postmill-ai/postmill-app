@@ -4,6 +4,9 @@ import './register-provider-paths';
 import { NestFactory } from '@nestjs/core';
 import { CommandModule } from './command.module';
 import { CommandService } from 'nestjs-command';
+import { configureCommandBootstrap } from './command-bootstrap';
+
+configureCommandBootstrap();
 
 async function bootstrap() {
   // some comment again
