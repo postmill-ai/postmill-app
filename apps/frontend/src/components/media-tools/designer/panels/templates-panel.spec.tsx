@@ -55,10 +55,15 @@ const makeStore = () => {
   return { getState: () => state } as any;
 };
 
-const renderPanel = (store = makeStore(), onClose = vi.fn(), guard = vi.fn().mockResolvedValue(true)) => {
+const renderPanel = (
+  store = makeStore(),
+  onClose = vi.fn(),
+  guard = vi.fn().mockResolvedValue(true),
+  onBulkCreate?: React.ComponentProps<typeof TemplatesPanel>['onBulkCreate'],
+) => {
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <TemplatesPanel store={store} onClose={onClose} guard={guard} showSaveCurrent={false} />
+      <TemplatesPanel store={store} onClose={onClose} guard={guard} showSaveCurrent={false} onBulkCreate={onBulkCreate} />
     </SWRConfig>,
   );
   return { store, onClose, guard };
@@ -164,7 +169,7 @@ describe('TemplatesPanel', () => {
     }
   });
 
-  it('previews and applies through accessible overlay actions, recording the source template', async () => {
+  it('previews and applies through accessible compact actions, recording the source template', async () => {
     const full = template('t1', 'Q&A 1/2');
     mockFetch.mockImplementation(async (url: string, options?: RequestInit) => {
       if (url === '/media/design-templates/folders') return response([]);
@@ -174,7 +179,13 @@ describe('TemplatesPanel', () => {
     });
     const { store, onClose, guard } = renderPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview Q&A 1/2' }));
+    const preview = await screen.findByRole('button', { name: 'Preview Q&A 1/2' });
+    expect(preview.getAttribute('data-tooltip-content')).toBe('Preview');
+    expect(preview.className).toContain('h-[30px]');
+    expect(preview.parentElement?.className).toContain('h-[32px]');
+    expect(preview.parentElement?.className).not.toContain('bg-black/35');
+    expect(screen.queryByRole('button', { name: 'More actions for Q&A 1/2' })).toBeNull();
+    fireEvent.click(preview);
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ title: 'Q&A 1/2', size: 900 }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply template Q&A 1/2' }));
 
@@ -183,5 +194,77 @@ describe('TemplatesPanel', () => {
     expect(JSON.parse(String(post![1].body))).toMatchObject({ name: 'Q&A 1/2', sourceTemplateId: 't1' });
     expect(guard).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('wraps titles to two lines without a tooltip when the full title fits', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === '/media/design-templates/folders') return response([]);
+      return response({
+        templates: [template('t1', 'Christmas party invitation')],
+        total: 1,
+        page: 1,
+        limit: 24,
+        categories: [],
+        unfiledCount: 1,
+      });
+    });
+    renderPanel();
+
+    const title = await screen.findByText('Christmas party invitation');
+    expect(title.className).toContain('line-clamp-2');
+    expect(title.className).toContain('break-words');
+    expect(title.getAttribute('title')).toBeNull();
+    expect(title.getAttribute('data-tooltip-id')).toBeNull();
+    expect(title.getAttribute('data-tooltip-content')).toBeNull();
+  });
+
+  it('adds native and global tooltips when a two-line title is still truncated', async () => {
+    const name = 'A very long template title that remains truncated';
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === '/media/design-templates/folders') return response([]);
+      return response({ templates: [template('t1', name)], total: 1, page: 1, limit: 24, categories: [], unfiledCount: 1 });
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(28);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(42);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(120);
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(120);
+
+    try {
+      renderPanel();
+      const title = await screen.findByText(name);
+      await waitFor(() => expect(title.getAttribute('data-tooltip-content')).toBe(name));
+      expect(title.getAttribute('title')).toBe(name);
+      expect(title.getAttribute('data-tooltip-id')).toBe('tooltip');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('opens bulk create from the more menu only for eligible image templates', async () => {
+    const image = template('t1', 'Christmas party invitation');
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === '/media/design-templates/folders') return response([]);
+      if (url === '/media/design-templates/t1') return response(image);
+      return response({
+        templates: [image, template('video', 'Video template', { doc: { mode: 'video' } })],
+        total: 2,
+        page: 1,
+        limit: 24,
+        categories: [],
+        unfiledCount: 2,
+      });
+    });
+    const onBulkCreate = vi.fn();
+    renderPanel(makeStore(), vi.fn(), vi.fn().mockResolvedValue(true), onBulkCreate);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'More actions for Christmas party invitation' }));
+    expect(screen.queryByRole('button', { name: 'More actions for Video template' })).toBeNull();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
+
+    await waitFor(() => expect(onBulkCreate).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'template',
+      id: 't1',
+      name: 'Christmas party invitation',
+    })));
   });
 });

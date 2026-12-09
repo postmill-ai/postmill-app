@@ -18,7 +18,7 @@ import {
   templateCategoryLabel,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/template-category';
 import type { DesignerDoc } from '../designer.store';
-import { captureStageThumbnail } from '../stage-thumbnail';
+import { renderDesignLibraryPreview } from '../output-thumbnail';
 import { readErrorMessage } from '../read-error-message';
 import { useBrandKit } from '../brand-kit-context';
 import { PanelSkeletonGrid, PanelError } from './panel-states';
@@ -29,9 +29,10 @@ import { UNFILED_FOLDER_KEY, type FolderSelection } from './template-folders';
 import { TemplateFolderTree, useTemplateFolders } from './template-folder-tree';
 import { MoveTemplateModal } from './move-template-modal';
 import { SaveTemplateModal } from './save-template-modal';
+import { TemplatePreviewModal } from './template-preview-modal';
 import { DesignerGalleryToolbar } from './gallery-toolbar';
 import { designerGalleryGridStyle, useDesignerGallerySize } from './gallery-preferences';
-import { GalleryCardActions, GalleryPreviewFallback } from './gallery-card';
+import { GalleryCardActions, GalleryCardTitle, GalleryPreviewFallback } from './gallery-card';
 import type { BulkCreateSource } from '../bulk-create-dialog';
 
 export interface DesignTemplate {
@@ -178,18 +179,16 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
     modal.openModal({
       title: template.name,
       size: 900,
+      center: true,
       children: (
-        <div className="w-full min-w-0 overflow-hidden rounded-[8px] border border-studioBorder bg-studioBorder/10">
-          <DesignPreviewImage
-            src={template.thumbnail}
-            alt={t('gallery_template_preview', '{{name}} preview', { name: template.name, interpolation: { escapeValue: false } })}
-            className="max-h-[70vh] w-full object-contain"
-            fallback={<GalleryPreviewFallback className="aspect-[16/9]" />}
-          />
-        </div>
+        <TemplatePreviewModal
+          templateId={template.id}
+          templateName={template.name}
+          fallbackThumbnail={template.thumbnail}
+        />
       ),
     });
-  }, [modal, t]);
+  }, [modal]);
 
   const applyTemplate = useCallback(async (template: DesignTemplate) => {
     const fullRes = await fetch(`/media/design-templates/${template.id}`);
@@ -208,6 +207,7 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
           ? t('templates_panel_apply_video_template_confirm', 'This is a video template — applying it converts your design to video mode and replaces the current design.')
           : t('templates_panel_apply_image_template_confirm', 'This is an image template — applying it converts your design to image mode and replaces the current design.'),
         approveLabel: t('apply', 'Apply'),
+        cancelLabel: t('cancel', 'Cancel'),
       });
       if (!ok) return;
     } else if (guard && !(await guard())) return;
@@ -248,7 +248,7 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
   const persistTemplate = useCallback(async (category: string): Promise<boolean> => {
     const state = store.getState();
     const name = state.designName;
-    const previewDataUrl = state.doc.mode === 'image' ? captureStageThumbnail() : undefined;
+    const previewDataUrl = await renderDesignLibraryPreview(state.doc);
     let thumbnailFileId: string | undefined;
     if (previewDataUrl) {
       try {
@@ -439,10 +439,16 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
           y={cardMenu.y}
           onClose={closeCardMenu}
           ariaLabel={t('templates_panel_template_actions', 'Template actions')}
-          items={[{
-            label: t('templates_panel_move_to_folder_menu', 'Move to folder…'),
-            onClick: () => openMoveToFolder(cardMenu.target),
-          }]}
+          items={[
+            ...(onBulkCreate && templateModeOf(cardMenu.target) === 'image' ? [{
+              label: t('designer_bulk_from_template', 'Bulk Create from this template'),
+              onClick: () => bulkCreateFromTemplate(cardMenu.target),
+            }] : []),
+            {
+              label: t('templates_panel_move_to_folder_menu', 'Move to folder…'),
+              onClick: () => openMoveToFolder(cardMenu.target),
+            },
+          ]}
         />
       )}
     </div>
@@ -510,7 +516,7 @@ const TemplateCard: FC<{
         }
       }}
       onContextMenu={(event) => onMenu(event, template)}
-      className="group min-w-0 select-none overflow-hidden rounded-[8px] border border-studioBorder bg-newBgColorInner transition-colors hover:border-designerAccent/60"
+      className="group min-w-0 select-none overflow-hidden rounded-[8px] border border-studioBorder bg-newBgColorInner transition-colors hover:border-designerAccent focus-within:border-designerAccent"
     >
       <div className="relative aspect-[4/3] bg-studioBorder/10">
         <DesignPreviewImage
@@ -536,30 +542,18 @@ const TemplateCard: FC<{
           onPrimary={() => onApply(template)}
           onPreview={() => onPreview(template)}
           previewAriaLabel={t('templates_panel_preview_template', 'Preview {{name}}', { name: template.name, interpolation: { escapeValue: false } })}
+          onMore={onBulkCreate && templateModeOf(template) === 'image'
+            ? (event) => onMenu(event, template)
+            : undefined}
+          moreAriaLabel={t('templates_panel_more_actions', 'More actions for {{name}}', { name: template.name, interpolation: { escapeValue: false } })}
         />
       </div>
       <div className="p-[8px]">
-        <div
-          className="truncate text-[11px] font-[500] text-textColor"
-          title={template.name}
-          data-tooltip-id="tooltip"
-          data-tooltip-content={template.name}
-        >
-          {template.name}
-        </div>
+        <GalleryCardTitle name={template.name} />
         <div className="mt-[2px] truncate text-[10px] text-newTableText" title={template.category || category}>
           {translatedCardCategory(t, templateCategoryKey(template.category, templateModeOf(template)), category)}
           {template.isSystem ? ` · ${t('system', 'System')}` : ''}
         </div>
-        {onBulkCreate && templateModeOf(template) === 'image' && (
-          <button
-            type="button"
-            onClick={() => onBulkCreate(template)}
-            className="mt-2 w-full px-2 py-1 rounded-sm text-[11px] border border-designerAccent text-btnPrimaryAccent hover:bg-designerAccent/10"
-          >
-            {t('designer_bulk_from_template', 'Bulk Create from this template')}
-          </button>
-        )}
       </div>
     </div>
   );
