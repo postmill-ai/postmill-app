@@ -2,6 +2,18 @@
    at-rules (@import "tailwindcss", @config, @custom-variant, @source) — every
    App Router layout imports this file before global.scss, which keeps the
    SCSS-side @apply blocks. */
+
+/* Establish the cascade-layer order before any Mantine or Tailwind stylesheet
+   is parsed. Mantine must sit above Tailwind's preflight (@layer base) so its
+   component resets keep their padding/border, but below utilities so text-[…]
+   / font-[…] classes still win on buttons and inputs. Use non-empty layer
+   blocks so the declaration survives CSS bundling. */
+@layer theme { .mantine-layer-order-marker { --layer-order: theme; } }
+@layer base { .mantine-layer-order-marker { --layer-order: base; } }
+@layer mantine { .mantine-layer-order-marker { --layer-order: mantine; } }
+@layer components { .mantine-layer-order-marker { --layer-order: components; } }
+@layer utilities { .mantine-layer-order-marker { --layer-order: utilities; } }
+
 @import 'tailwindcss';
 
 /* v3 compatibility bridge: the theme (CSS-var colors, raw screens, shadows,
