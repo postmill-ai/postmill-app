@@ -1,4 +1,4 @@
-import { test as setup } from '@playwright/test';
+import { expect, test as setup } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -38,6 +38,14 @@ for (const p of PERSONAS) {
     await page.waitForURL((u) => !u.toString().includes('/auth/login'), { timeout: 90_000 });
     await page.waitForLoadState('networkidle').catch(() => {});
     console.log(`[auth:${p.name}] ${p.email} → ${page.url()}`);
+    await page.goto('/posts/post');
+    await page.waitForLoadState('networkidle').catch(() => {});
+    const tour = page.getByTestId('guided-tour-dialog');
+    if (await tour.isVisible({ timeout: 15000 }).catch(() => false)) {
+      await tour.getByRole('checkbox', { name: "Don't show tours again" }).click();
+      await tour.getByRole('button', { name: 'Skip tour' }).click();
+      await expect(tour).toHaveCount(0);
+    }
     await page.context().storageState({ path: path.join(AUTH_DIR, `${p.name}.json`) });
   });
 }
