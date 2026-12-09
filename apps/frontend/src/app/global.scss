@@ -36,29 +36,8 @@
   font-family: 'Playwrite England Joined', cursive;
 }
 
-@font-face {
-  font-family: 'Wendy One';
-  src: url('/fonts/WendyOne-Regular.ttf') format('truetype');
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-.font-wendy {
-  font-family: 'Wendy One', sans-serif;
-}
-
-h1 {
-  font-family: 'Wendy One', sans-serif;
-}
-
-h2 {
-  font-family: 'Wendy One', sans-serif;
-  color: var(--heading-accent);
-}
-
-h3 {
-  font-family: 'Wendy One', sans-serif;
+.eyebrow-label {
+  @apply text-[11px] font-[600] uppercase tracking-[0.14em] text-headingAccent;
 }
 
 @keyframes spin {

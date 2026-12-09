@@ -11,6 +11,7 @@ Source of truth is `apps/frontend/src/app/colors.scss` — CSS custom properties
 | Surfaces | `newBgColor` (--new-bgColor, page bg), `newBgColorInner` (card bg), `third` (alias of newBgColorInner), `newBackdrop` (--new-back-drop), `boxHover` (--new-box-hover), `newSettings` (--new-settings) | `primary`/`secondary` are legacy aliases of newBgColor/newBgColorInner |
 | Borders / lines | `newBorder` (--new-border), `newSep` (--new-sep), `newBgLineColor`, `newTableBorder`, `tableBorder` (same var), `blockSeparator` | `newTableBorder` is the default card/table border |
 | Text | `textColor` (--new-btn-text, primary text), `newTextColor` (RGB triplet — alpha-aware: `text-newTextColor/70`), `textItemFocused`, `textItemBlur`, `inputText`, `newTableText` (secondary), `newTableTextFocused`, `gray` | `newTableText` = muted/secondary text on cards |
+| Headings | `headingTitle` (--heading-h1), `headingAccent` (--heading-accent) | Page titles and explicit eyebrow labels; other headings use their component-owned text color |
 | Brand / action | `btnPrimary` (#2b5cd3), `btnPrimaryAccent` (theme-adjusted variant of btnPrimary for text on tinted chips — use it instead of `text-btnPrimary` on `bg-btnPrimary/15` surfaces for AA), `btnSimple`, `btnText`, `dangerText` (theme-adjusted error text), `ai`, `promo`, `badge` | `dangerText` flips light-red/deep-red per theme; do not use raw `text-red-*` for themed danger copy |
 | Semantic metrics | `positive` / `negative` (theme-adjusted green/red for up/down metrics, AA-tuned per theme) | Chart/delta colors; also redeclared unthemed at `:root` — the themed `.dark`/`.light` values win |
 | Priority | `priorityHigh`, `priorityMedium`, `priorityLow` | |
@@ -23,6 +24,7 @@ Rules:
 - **Avoid legacy aliases** `primary`, `secondary`, `third`, `forth`, `fifth`, `sixth`, `seventh`, `input` for new work; use the `new*`/`btn*` names they alias.
 - **`--color-custom*` vars are deprecated/removed — never use.**
 - **Every new token gets both a `.dark` and a `.light` value** in `colors.scss`, plus the mapping in `tailwind.config.cjs`.
+- **Headings inherit Plus Jakarta Sans** from the layout body; do not add bare `h1`/`h2`/`h3` font or color overrides. Use the shared `.eyebrow-label` class for small uppercase accent labels instead of relying on heading selectors.
 - **Standard card recipe** (used by `EmptyState`, `DataTable`, `SectionCard`):
   ```
   bg-newBgColorInner border border-newTableBorder rounded-[12px]
