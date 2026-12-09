@@ -28,6 +28,7 @@ model Organization {
   errors              Errors[]
   Integration         Integration[]
   files               File[]
+  fileUsageEvents     FileUsageEvent[]
   notifications       Notifications[]
   notificationDigestQueues NotificationDigestQueue[]
   plugs               Plugs[]
@@ -222,6 +223,8 @@ model File {
   tags               String?    // JSON: string[]
   description        String?
   metadata           Json?
+  lastUsedAt         DateTime?
+  usageCount         Int                 @default(0)
   folder             FileFolder? @relation(fields: [folderId], references: [id])
   organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   userProfiles       UserProfile[]
@@ -229,11 +232,30 @@ model File {
   designPreviews     Design[]
   designTemplateThumbnails DesignTemplate[]
   signatures         Signatures[]
+  usageEvents        FileUsageEvent[]
 
   @@index([name])
   @@index([organizationId])
   @@index([type])
   @@index([folderId])
+  @@index([organizationId, lastUsedAt])
+  @@index([organizationId, usageCount])
+}
+
+model FileUsageEvent {
+  id             String   @id @default(uuid())
+  organizationId String
+  fileId         String
+  action         String
+  actionId       String
+  usedAt         DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  file           File         @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, actionId])
+  @@index([organizationId, fileId])
+  @@index([fileId])
+  @@index([usedAt])
 }
 
 
