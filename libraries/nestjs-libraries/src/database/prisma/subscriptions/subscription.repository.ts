@@ -8,6 +8,10 @@ import { AddonExtraColumn } from '@postmill-ai/nestjs-libraries/database/prisma/
 import dayjs from 'dayjs';
 import { Organization } from '@prisma/client';
 
+// How long a swept-but-un-syncable subscription row is skipped before the
+// daily backfill retries it (see findSubscriptionsMissingSchedule).
+const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -115,7 +119,8 @@ export class SubscriptionRepository {
     cancelAt: number | null,
     code?: string,
     org?: { id: string },
-    provider = 'stripe'
+    provider = 'stripe',
+    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -142,6 +147,12 @@ export class SubscriptionRepository {
         cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
         deletedAt: null,
         provider,
+        ...(schedule
+          ? {
+              trialEndsAt: schedule.trialEndsAt,
+              currentPeriodEnd: schedule.currentPeriodEnd,
+            }
+          : {}),
       },
       create: {
         organizationId: findOrg.id,
@@ -153,6 +164,12 @@ export class SubscriptionRepository {
         identifier,
         deletedAt: null,
         provider,
+        ...(schedule
+          ? {
+              trialEndsAt: schedule.trialEndsAt,
+              currentPeriodEnd: schedule.currentPeriodEnd,
+            }
+          : {}),
       },
     });
 
@@ -282,11 +299,6 @@ export class SubscriptionRepository {
     });
   }
 
-  // Rows whose scheduled end has passed — the expiry cron tears these down for
-  // providers that cannot keep a cancelled subscription alive until period end.
-  // Only providers without period-end cancel keep a row past `cancelAt`; Stripe
-  // (its own teardown webhook) and manual grants are excluded so they can never
-  // crowd out rows that genuinely need the cron.
   // Stripe rows whose scheduled end passed without the `customer.subscription.deleted`
   // webhook that is supposed to tear them down. Observability only — never mutated here.
   async findStaleStripeCancellations(before: Date, sampleLimit = 10) {
@@ -303,6 +315,97 @@ export class SubscriptionRepository {
     return { count, sample };
   }
 
+  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit = 200) {
+    return this._subscription.model.subscription.findMany({
+      where: {
+        deletedAt: null,
+        cancelAt: null,
+        isLifetime: false,
+        provider: { notIn: ['manual', 'stripe'] },
+        OR: [
+          { trialEndsAt: { gte: now, lte: trialBefore } },
+          {
+            period: 'YEARLY',
+            currentPeriodEnd: { gte: now, lte: renewalBefore },
+          },
+        ],
+      },
+      include: {
+        organization: {
+          select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
+        },
+      },
+      orderBy: [{ currentPeriodEnd: 'asc' }, { trialEndsAt: 'asc' }],
+      take: limit,
+    });
+  }
+
+  // Rows that can never sync (no paymentId, a provider without state, a fetch
+  // that throws) would otherwise stay in this set forever: with the oldest-200
+  // cap ordered by insertion, 200 stuck rows re-fetch every day and newer rows
+  // starve. So each swept row stamps `scheduleCheckedAt`, and the query skips
+  // anything checked within the last day — a failed row is retried after the
+  // cooldown while the cap rotates through the backlog. Never-checked rows
+  // sweep first, then the oldest retry batch.
+  findSubscriptionsMissingSchedule(now: Date, limit = 200) {
+    const recheckBefore = new Date(now.getTime() - SCHEDULE_RECHECK_AFTER_MS);
+    return this._subscription.model.subscription.findMany({
+      where: {
+        deletedAt: null,
+        cancelAt: null,
+        isLifetime: false,
+        provider: { notIn: ['manual', 'stripe'] },
+        OR: [
+          { currentPeriodEnd: null },
+          { currentPeriodEnd: { lt: now } },
+          { trialEndsAt: null, organization: { isTrailing: true } },
+        ],
+        AND: [
+          { OR: [{ scheduleCheckedAt: null }, { scheduleCheckedAt: { lt: recheckBefore } }] },
+        ],
+      },
+      include: {
+        organization: {
+          select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
+        },
+      },
+      orderBy: [
+        { scheduleCheckedAt: { sort: 'asc', nulls: 'first' } },
+        { createdAt: 'asc' },
+      ],
+      take: limit,
+    });
+  }
+
+  markScheduleChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { scheduleCheckedAt: checkedAt },
+    });
+  }
+
+  updateSchedule(
+    organizationId: string,
+    schedule: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+  ) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: schedule,
+    });
+  }
+
+  // Rows whose scheduled end has passed — the expiry cron tears these down for
+  // providers that cannot keep a cancelled subscription alive until period end.
+  // Only providers without period-end cancel keep a row past `cancelAt`; Stripe
+  // (its own teardown webhook) and manual grants are excluded so they can never
+  // crowd out rows that genuinely need the cron.
+  // Rows that can never be torn down (org with no paymentId, a provider whose
+  // keys were removed, a vendor outage) would otherwise stay in this set
+  // forever: with the oldest-200 cap ordered by cancelAt, 200 stuck rows
+  // re-fetch every day and newer expired rows are never processed. So each
+  // swept row stamps `expiryCheckedAt`. The cap rotates through the backlog:
+  // never-checked rows sweep first, then the oldest previously-checked rows,
+  // so a failed row eventually comes back around without starving newer rows.
   findExpiredCancellations(before: Date, limit = 200) {
     return this._subscription.model.subscription.findMany({
       where: {
@@ -312,8 +415,15 @@ export class SubscriptionRepository {
         provider: { notIn: ['stripe', 'manual'] },
       },
       include: { organization: { select: { id: true, paymentId: true, paymentProvider: true } } },
-      orderBy: { cancelAt: 'asc' },
+      orderBy: [{ expiryCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
       take: limit,
+    });
+  }
+
+  markExpiryChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { expiryCheckedAt: checkedAt },
     });
   }
 

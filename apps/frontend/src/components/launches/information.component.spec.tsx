@@ -273,3 +273,63 @@ describe('InformationComponent character counters', () => {
     ).toBeNull();
   });
 });
+
+describe('InformationComponent validity tooltip', () => {
+  beforeEach(() => {
+    useLaunchStore.getState().reset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('reports when the post is ready', () => {
+    renderCounter({
+      channels: [x],
+      current: x.id,
+      totalChars: 20,
+      totalAllowedChars: 280,
+    });
+
+    const status = screen.getByRole('img', { name: 'Ready to post' });
+    expect(status.getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(status.getAttribute('data-tooltip-content')).toBe('Ready to post');
+  });
+
+  it('reports empty content as the blocking reason', () => {
+    renderCounter({ current: facebook.id });
+
+    expect(
+      screen.getByRole('img', {
+        name: 'Your post should have at least one character or one image.',
+      })
+    ).toBeTruthy();
+  });
+
+  it('names channels over their character limit', () => {
+    renderCounter({ channels: [x], totalChars: 281 });
+
+    expect(
+      screen.getByRole('img', {
+        name: 'post is too long, please fix it: Postmill account',
+      })
+    ).toBeTruthy();
+  });
+
+  it('reports link stripping with the affected account', () => {
+    renderCounter({
+      channels: [x],
+      current: x.id,
+      totalChars: 19,
+      totalAllowedChars: 280,
+      text: 'https://example.com',
+    });
+
+    expect(
+      screen.getByRole('img', {
+        name: 'Links will be removed from: Postmill account',
+      })
+    ).toBeTruthy();
+  });
+});

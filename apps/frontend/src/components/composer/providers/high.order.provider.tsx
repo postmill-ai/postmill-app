@@ -20,6 +20,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { GeneralPreviewComponent } from '@postmill-ai/frontend/components/launches/general.preview.component';
 import { IntegrationContext } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
+import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
@@ -29,6 +30,8 @@ import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
 
 class Empty {
   @IsOptional()
@@ -113,6 +116,7 @@ export const withProvider = function <T extends object>(params: {
     const { selectedIntegration } = props;
     const t = useT();
     const fetch = useFetch();
+    const existingData = useExistingData();
     const {
       current,
       setCurrent,
@@ -131,6 +135,9 @@ export const withProvider = function <T extends object>(params: {
       setComments,
       setProviderValidation,
       bumpSettingsRevision,
+      designAttachments,
+      designManualSelections,
+      setChannelPostType,
     } = useLaunchStore(
       useShallow((state) => ({
         date: state.date,
@@ -146,6 +153,9 @@ export const withProvider = function <T extends object>(params: {
         setCurrent: state.setCurrent,
         setComments: state.setComments,
         setTotalChars: state.setTotalChars,
+        designAttachments: state.designAttachments,
+        designManualSelections: state.designManualSelections,
+        setChannelPostType: state.setChannelPostType,
         setPostComment: state.setPostComment,
         setEditor: state.setEditor,
         setChars: state.setChars,
@@ -221,7 +231,7 @@ export const withProvider = function <T extends object>(params: {
       }
     );
 
-    const value = useMemo(() => {
+    const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
         return internal.integrationValue;
       }
@@ -264,6 +274,31 @@ export const withProvider = function <T extends object>(params: {
         errors: dto ? flattenProviderErrors(errors) : [],
       });
     }, [errors, isValid, props.id, setProviderValidation, validationReady]);
+    const postType = form.watch('post_type') || selectedIntegration.settings?.post_type || 'post';
+
+    useEffect(() => {
+      setChannelPostType(props.id, postType);
+    }, [postType, props.id, setChannelPostType]);
+
+    const value = useMemo(() => {
+      if (internal?.integrationValue?.length) return sourceValue;
+      return applyDesignFormatMatches(
+        sourceValue,
+        designAttachments,
+        props.id,
+        selectedIntegration.integration.identifier,
+        postType,
+        designManualSelections,
+      );
+    }, [
+      sourceValue,
+      internal,
+      designAttachments,
+      designManualSelections,
+      props.id,
+      selectedIntegration.integration.identifier,
+      postType,
+    ]);
 
     useEffect(() => {
       const subscription = form.watch(() => bumpSettingsRevision());
@@ -312,6 +347,13 @@ export const withProvider = function <T extends object>(params: {
             preview,
           };
         },
+        getFirstComment: () => String(form.getValues('firstComment') || ''),
+        setFirstComment: (firstComment: string) => {
+          form.setValue('firstComment', firstComment, {
+            shouldDirty: true,
+            shouldTouch: true,
+          });
+        },
         getValues: () => {
           return {
             id: props.id,
@@ -337,6 +379,7 @@ export const withProvider = function <T extends object>(params: {
       <IntegrationContext.Provider
         value={{
           date,
+          postState: existingData.posts?.[0]?.state,
           integration: selectedIntegration.integration,
           allIntegrations,
           value: value.map((p) => ({

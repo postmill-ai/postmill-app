@@ -232,6 +232,57 @@ export const InformationComponent: FC<{
     setDetailsOpen(!detailsOpen);
   };
 
+  const validityTooltip = useMemo(() => {
+    const reasons: string[] = [];
+
+    if (!isPicture && !totalChars) {
+      reasons.push(
+        t(
+          'your_post_should_have_at_least_one_character_or_one_image',
+          'Your post should have at least one character or one image.'
+        )
+      );
+    }
+
+    if (showStripLinkWarning) {
+      reasons.push(
+        `${t('links_will_be_removed_from', 'Links will be removed from')}: ${stripLinkNames.join(', ')}`
+      );
+    }
+
+    const overLimitNames = isGlobal
+      ? channelCounters
+          .filter((channel) => !channel.isInternal && channel.isOverLimit)
+          .map((channel) => channel.integration.name)
+      : totalChars > totalAllowedChars
+        ? [currentIntegration?.name].filter(Boolean)
+        : [];
+
+    const isOverLimit =
+      overLimitNames.length > 0 || isSingleChannelOverLimit;
+
+    if (isOverLimit) {
+      reasons.push(
+        `${t('post_is_too_long', 'post is too long, please fix it')}${overLimitNames.length ? `: ${overLimitNames.join(', ')}` : ''}`
+      );
+    }
+
+    return reasons.length
+      ? reasons.join(' ')
+      : t('ready_to_post', 'Ready to post');
+  }, [
+    channelCounters,
+    currentIntegration,
+    isGlobal,
+    isPicture,
+    isSingleChannelOverLimit,
+    showStripLinkWarning,
+    stripLinkNames,
+    t,
+    totalAllowedChars,
+    totalChars,
+  ]);
+
   return (
     <div
       ref={containerRef}
@@ -243,11 +294,19 @@ export const InformationComponent: FC<{
           : 'border border-newColColor'
       )}
     >
-      {isValid ? (
-        <Valid />
-      ) : (
-        <Invalid className={clsx(!hasRedBackground && 'text-dangerText')} />
-      )}
+      <span
+        role="img"
+        aria-label={validityTooltip}
+        data-tooltip-id="tooltip"
+        data-tooltip-content={validityTooltip}
+        className="flex items-center"
+      >
+        {isValid ? (
+          <Valid />
+        ) : (
+          <Invalid className={clsx(!hasRedBackground && 'text-dangerText')} />
+        )}
+      </span>
 
       {!isGlobal && currentIntegration && (
         <CharacterCounter

@@ -32,7 +32,7 @@ async function withAdmin<T>(fn: (admin: PrismaClient) => Promise<T>): Promise<T>
  * push the current Prisma schema into it, and return its URL + a drop() teardown.
  * The first call is slow (a full `db push` of the schema) and runs once per run.
  */
-export async function createTestDatabase(suffix = ''): Promise<{
+export async function createTestDatabase(suffix = '', options: { pushSchema?: boolean } = {}): Promise<{
   url: string;
   drop: () => Promise<void>;
 }> {
@@ -48,11 +48,13 @@ export async function createTestDatabase(suffix = ''): Promise<{
   const url = adminUrlToDbUrl(ADMIN_URL, dbName);
 
   // Use `pnpm exec prisma` (workspace-pinned 6.5.0) — not `pnpm dlx` (network re-download).
-  execSync(`pnpm exec prisma db push --skip-generate --schema "${SCHEMA}"`, {
-    cwd: PKG_ROOT,
-    env: { ...process.env, DATABASE_URL: url },
-    stdio: 'inherit',
-  });
+  if (options.pushSchema !== false) {
+    execSync(`pnpm exec prisma db push --skip-generate --schema "${SCHEMA}"`, {
+      cwd: PKG_ROOT,
+      env: { ...process.env, DATABASE_URL: url },
+      stdio: 'inherit',
+    });
+  }
 
   const drop = async () => {
     await withAdmin(async (admin) => {

@@ -154,9 +154,9 @@ export class AnalyticsDetailService {
       }
     } else {
       snapshots = await this.getSnapshots(org.id, ids, fromDate, toDate);
-      snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+      snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, ids, dbIntegrations, fromDate, toDate, snapshots
-      );
+      )).snapshots;
     }
 
     const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
@@ -187,9 +187,9 @@ export class AnalyticsDetailService {
           await this.getSnapshots(org.id, ids, prevFromDate, prevToDate)
         ).filter((s) => s.metric === metric);
 
-        previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+        previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
           org, ids, dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
-        );
+        )).snapshots;
       }
     }
 
@@ -525,9 +525,9 @@ export class AnalyticsDetailService {
 
     let snapshots: SnapshotLike[] = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, fromDate, toDate);
 
-    snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+    snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
       org, [integrationId], dbIntegrations, fromDate, toDate, snapshots, metric
-    );
+    )).snapshots;
 
     const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
     const dateOffset = windowSize + 1;
@@ -544,9 +544,9 @@ export class AnalyticsDetailService {
 
       previousSnapshots = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, prevFromDate, prevToDate);
 
-      previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+      previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, [integrationId], dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
-      );
+      )).snapshots;
     }
 
     const dailyMap = buildFilledDayMap(
