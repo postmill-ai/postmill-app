@@ -170,7 +170,9 @@ export const FolderTree: FC<{
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <span className="flex-1 truncate">{folder.name}</span>
+            <span className="flex-1 min-w-0 break-words line-clamp-2" title={folder.name}>
+              {folder.name}
+            </span>
           )}
 
           {providerInfo && (
