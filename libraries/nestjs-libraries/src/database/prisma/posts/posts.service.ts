@@ -1256,7 +1256,7 @@ export class PostsService {
     if (
       body.type === 'schedule' &&
       body.date &&
-      dayjs(body.date).isBefore(dayjs())
+      dayjs.utc(body.date).isBefore(dayjs.utc())
     ) {
       throw new BadRequestException('Cannot schedule a post in the past');
     }

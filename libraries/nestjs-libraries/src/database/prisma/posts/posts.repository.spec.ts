@@ -469,4 +469,54 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       expect(posts.map((p: any) => p.thumb)).toEqual([null, null, null, null]);
     });
   });
+
+  describe('date string parsing (KAN-272)', () => {
+    it('createOrUpdatePost treats zone-less strings as UTC wall time', async () => {
+      const upsert = vi.fn().mockResolvedValue({ id: 'post-1', state: 'QUEUE', integration: { id: 'int-1' } });
+      const tagsDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { upsert } } };
+      (repository as any)._tagsPosts = {
+        model: { tagsPosts: { deleteMany: tagsDeleteMany } },
+      };
+
+      await repository.createOrUpdatePost(
+        'schedule',
+        'org-1',
+        '2026-08-28T16:00:00',
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'hello', image: [] }],
+        } as any,
+        [],
+        'manual' as any
+      );
+
+      const createData = upsert.mock.calls[0][0].create;
+      expect(createData.publishDate.toISOString()).toBe('2026-08-28T16:00:00.000Z');
+    });
+
+    it('changeDate treats zone-less strings as UTC wall time', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeDate('org-1', 'post-1', '2026-08-28T16:00:00', 'schedule');
+
+      const data = update.mock.calls[0][0].data;
+      expect(data.publishDate.toISOString()).toBe('2026-08-28T16:00:00.000Z');
+    });
+
+    it('getOldPosts treats zone-less strings as UTC wall time', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getOldPosts('org-1', '2026-08-28T16:00:00');
+
+      const where = findMany.mock.calls[0][0].where;
+      expect(where.publishDate.lte.toISOString()).toBe('2026-08-28T16:00:00.000Z');
+    });
+  });
 });
