@@ -5,7 +5,6 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { useShallow } from 'zustand/react/shallow';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
-import { capitalize } from 'lodash';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 
@@ -143,6 +142,63 @@ export const InformationComponent: FC<{
     showStripLinkWarning,
   ]);
 
+  const validityTooltip = useMemo(() => {
+    const reasons: string[] = [];
+
+    if (!isPicture && !totalChars) {
+      reasons.push(
+        t(
+          'your_post_should_have_at_least_one_character_or_one_image',
+          'Your post should have at least one character or one image.'
+        )
+      );
+    }
+
+    if (showStripLinkWarning) {
+      reasons.push(
+        `${t('links_will_be_removed_from', 'Links will be removed from')}: ${stripLinkNames.join(', ')}`
+      );
+    }
+
+    const overLimitNames = isGlobal
+      ? selectedIntegrations
+          .filter(
+            (p, index) =>
+              !isInternal[index] &&
+              totalChars > (chars?.[p.integration.id] || 0)
+          )
+          .map((p) => p.integration.name)
+      : totalChars > totalAllowedChars
+        ? [currentIntegration?.name].filter(Boolean)
+        : [];
+
+    const isOverLimit =
+      overLimitNames.length > 0 ||
+      (!isGlobal && totalChars > totalAllowedChars);
+
+    if (isOverLimit) {
+      reasons.push(
+        `${t('post_is_too_long', 'post is too long, please fix it')}${overLimitNames.length ? `: ${overLimitNames.join(', ')}` : ''}`
+      );
+    }
+
+    return reasons.length
+      ? reasons.join(' ')
+      : t('ready_to_post', 'Ready to post');
+  }, [
+    chars,
+    currentIntegration,
+    isGlobal,
+    isInternal,
+    isPicture,
+    selectedIntegrations,
+    showStripLinkWarning,
+    stripLinkNames,
+    t,
+    totalAllowedChars,
+    totalChars,
+  ]);
+
   const globalDisplayLimit = useMemo(() => {
     if (!isGlobal || !selectedIntegrations.length) {
       return null;
@@ -175,7 +231,15 @@ export const InformationComponent: FC<{
         isValid ? 'border border-newColColor' : 'bg-[#FF3F3F]'
       )}
     >
-      {isValid ? <Valid /> : <Invalid />}
+      <span
+        role="img"
+        aria-label={validityTooltip}
+        data-tooltip-id="tooltip"
+        data-tooltip-content={validityTooltip}
+        className="flex items-center"
+      >
+        {isValid ? <Valid /> : <Invalid />}
+      </span>
 
       {!isGlobal && (
         <div className={clsx("text-[10px] font-[600] flex justify-center items-center", !isValid && 'text-white')}>
@@ -242,8 +306,8 @@ export const InformationComponent: FC<{
                         : ''
                     )}
                   >
-                    {p.integration.name} (
-                    {capitalize(p.integration.identifier.split('-')[0])}):
+                    {p.integration.providerName || t('unavailable_platform', 'Unavailable platform')} (
+                    {p.integration.name}):
                   </div>
                   <div
                     className={clsx(

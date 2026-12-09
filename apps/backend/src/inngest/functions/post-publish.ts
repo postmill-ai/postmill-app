@@ -69,6 +69,14 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
+    if (
+      !(firstPost as any).publishDate ||
+      !(firstPost as any).integrationId ||
+      !(firstPost as any).integration
+    ) {
+      return;
+    }
+
     if (!postNow && (firstPost as any).state !== 'QUEUE') {
       // 4.4c — a duplicate/stale event on an already-PUBLISHED post is a no-op;
       // never flip a live post back to ERROR. Only QUEUE/DRAFT are unexpected here.

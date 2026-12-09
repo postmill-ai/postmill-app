@@ -192,7 +192,7 @@ const useFormatsNeedingCheck = (doc: any) => {
       })));
       if (cancelled) return;
       const relevant = result.findings.filter((finding) =>
-        ['text-overlap', 'text-overflow', 'missing-elements'].includes(finding.rule)
+        ['text-overlap', 'text-overflow', 'missing-elements', 'safe-zone'].includes(finding.rule)
       );
       const next = new Set<number>(relevant.map((finding) => finding.outputIndex));
       const nextFindings = new Map<number, any[]>();
@@ -552,19 +552,48 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
     : outputs[formatActionsIndex];
   const needsCheckText = t('designer_needs_a_check', 'Needs a check');
   const needsCheckHint = t('designer_needs_a_check_hint', 'Needs a check. Open Format actions to review.');
+  const safeZoneFinding = (index: number) => {
+    const findings = findingsByOutput.get(index)?.filter(
+      (finding) => finding.rule === 'safe-zone'
+    );
+    return findings?.find((finding) => finding.vars.zone === 'Profile Photo') ??
+      findings?.find((finding) => finding.vars.zone !== 'Title Safe (5%)') ??
+      findings?.[0];
+  };
+  const safeZoneText = (finding: any): string => String(
+    finding.vars.zone === 'Profile Photo'
+      ? t('designer_format_profile_photo_safe_zone', 'Text is under the profile photo area')
+      : t(finding.key, 'Text overlaps {{zone}} on {{target}}', {
+          ...finding.vars,
+          interpolation: { escapeValue: false },
+        })
+  );
+  const formatCheckLabel = (index: number) => {
+    const finding = safeZoneFinding(index);
+    return finding ? safeZoneText(finding) : needsCheckText;
+  };
+  const formatCheckHint = (index: number) => {
+    const finding = safeZoneFinding(index);
+    return finding ? safeZoneText(finding) : needsCheckHint;
+  };
   const formatActionsFindings = formatActionsIndex === null
     ? []
     : findingsByOutput.get(formatActionsIndex) || [];
   const formatActionsTextIssues = formatActionsFindings.filter((finding) =>
     ['text-overlap', 'text-overflow'].includes(finding.rule)
   ).length;
+  const formatActionsSafeZoneFindings = formatActionsFindings.filter((finding, index, findings) =>
+    finding.rule === 'safe-zone' && findings.findIndex((candidate) =>
+      candidate.rule === 'safe-zone' && candidate.vars.zone === finding.vars.zone
+    ) === index
+  );
   const formatActionsMissingCount = formatActionsFindings.reduce(
     (count, finding) => count + (finding.rule === 'missing-elements' ? Number(finding.vars.count) || 1 : 0),
     0
   );
 
   return (
-    <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 border-t border-studioBorder bg-newBgColorInner">
+    <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 mobile:py-1 border-t border-studioBorder bg-newBgColorInner">
       {visibleRemoval && (
         <div
           role="status"
@@ -595,7 +624,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               event.preventDefault();
               openPopover('formatActions', event.currentTarget, { outputIndex: i });
             }}
-            className={`relative group shrink-0 rounded-md border-2 transition-colors ${
+            className={`relative group shrink-0 rounded-md border-2 transition-colors mobile:h-[52px]! ${
               i === currentOutput ? 'border-designerAccent' : 'border-studioBorder'
             }`}
             style={{ minWidth: THUMB_MIN_W, height: THUMB_H }}
@@ -605,7 +634,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               data-format-select={output.id}
               onClick={() => store.getState().setCurrentOutput(i)}
               aria-current={i === currentOutput}
-              className={`absolute inset-0 flex flex-col items-center justify-start text-center px-2 pb-1 pt-8 gap-0 rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+              className={`absolute inset-0 flex flex-col items-center justify-start text-center px-2 pb-1 pt-8 gap-0 rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent mobile:justify-center mobile:px-7 mobile:py-1 ${
                 i === currentOutput ? 'bg-designerAccent/10' : ''
               }`}
             >
@@ -626,14 +655,14 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 output={output}
                 symbols={doc.symbols}
                 maxDim={72}
-                className="h-[20px] max-w-[40px]"
+                className="h-[20px] max-w-[40px] mobile:hidden"
               />
-              <span className="text-[11px] font-medium text-textColor leading-tight truncate max-w-[94px]">
+              <span className="text-[11px] font-medium text-textColor leading-tight truncate max-w-[94px] mobile:max-w-[54px]">
                 {output.name}
               </span>
               {/* Frozen and page-count badges wrap beside the dimensions so neither
                   covers them, and Frozen stays neutral so it never reads as selected. */}
-              <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none">
+              <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none mobile:hidden">
                 <span className="text-[9px] text-textColor/50">
                   {output.width}×{output.height}
                 </span>
@@ -653,9 +682,9 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 {formatsNeedingCheck.has(i) && (
                   <span
                     role="img"
-                    aria-label={needsCheckText}
+                    aria-label={formatCheckLabel(i)}
                     data-tooltip-id="tooltip"
-                    data-tooltip-content={needsCheckHint}
+                    data-tooltip-content={formatCheckHint(i)}
                     className="h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
                   />
                 )}
@@ -732,7 +761,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 }
               }}
               aria-label={t('designer_more_formats_aria', 'More formats')}
-              className="flex items-center justify-center rounded-md border border-studioBorder text-textColor/60 hover:border-studioBorder hover:text-textColor text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+              className="flex items-center justify-center rounded-md border border-studioBorder text-textColor/60 hover:border-studioBorder hover:text-textColor text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent mobile:h-[52px]!"
               style={{ width: 32, height: THUMB_H }}
             >
               …
@@ -780,9 +809,9 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                       {formatsNeedingCheck.has(i) && (
                         <span
                           role="img"
-                          aria-label={needsCheckText}
+                          aria-label={formatCheckLabel(i)}
                           data-tooltip-id="tooltip"
-                          data-tooltip-content={needsCheckHint}
+                          data-tooltip-content={formatCheckHint(i)}
                           className="ms-1 inline-block h-2 w-2 shrink-0 rounded-full bg-priorityMedium"
                         />
                       )}
@@ -878,7 +907,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           aria-label={t('designer_add_format_aria', 'Add format')}
           data-tooltip-id="tooltip"
           data-tooltip-content={t('designer_add_format_aria', 'Add format')}
-          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder"
+          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
           style={{ minWidth: 96, height: THUMB_H }}
         >
           <span className="text-[22px] leading-none">+</span>
@@ -1070,6 +1099,11 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                     {t('designer_format_text_issues', '{{count}} text overflow or overlap issue(s)', { count: formatActionsTextIssues })}
                   </div>
                 )}
+                {formatActionsSafeZoneFindings.map((finding) => (
+                  <div key={`${finding.key}-${finding.vars.zone}`} className="mt-0.5 text-textColor/60">
+                    {safeZoneText(finding)}
+                  </div>
+                ))}
                 {formatActionsMissingCount > 0 && (
                   <div className="mt-0.5 text-textColor/60">
                     {t('designer_format_missing_elements', '{{count}} linked element(s) missing', { count: formatActionsMissingCount })}

@@ -258,6 +258,20 @@ describe('analyzeDesignerPreflight', () => {
     ]);
   });
 
+  it('measures vertical text as projected grapheme lines instead of horizontal source', () => {
+    const fitting = analyze(doc([output([text('v', {
+      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 400, fontSize: 20,
+    })])]));
+    expect(fitting.findings).toEqual([]);
+
+    const tooShort = analyze(doc([output([text('v', {
+      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 40, fontSize: 20,
+    })])]));
+    expect(tooShort.findings).toEqual([
+      expect.objectContaining({ rule: 'text-overflow', elementId: 'v' }),
+    ]);
+  });
+
   it('does not report auto-fit text that the shared layout can fit', () => {
     const result = analyze(doc([output([text('one', {
       text: 'x'.repeat(100), width: 100, height: 20, fontSize: 20,
