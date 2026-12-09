@@ -70,14 +70,33 @@ export const KebabMenu: FC<KebabMenuProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const initialFocus = useRef<'first' | 'last'>('first');
+
+  const menuItems = () => Array.from(
+    menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') || []
+  );
+
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') || []
+    );
+    (initialFocus.current === 'first' ? items[0] : items[items.length - 1])?.focus();
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -86,6 +105,28 @@ export const KebabMenu: FC<KebabMenuProps> = ({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
+  const onMenuKeyDown = (e: React.KeyboardEvent) => {
+    // Tab closes without preventDefault: items are tabIndex={-1}, so focus
+    // falls through to the next control instead of the open menu overlaying it.
+    if (e.key === 'Tab') {
+      setOpen(false);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const items = menuItems();
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'Home'
+      ? 0
+      : e.key === 'End'
+        ? items.length - 1
+        : e.key === 'ArrowDown'
+          ? (current + 1 + items.length) % items.length
+          : (current - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
 
   const cancel = (e: React.MouseEvent) => {
     if (insideLink) {
@@ -97,13 +138,21 @@ export const KebabMenu: FC<KebabMenuProps> = ({
   return (
     <div className={clsx('relative shrink-0', className)} ref={ref}>
       <button
+        ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={(e) => {
           cancel(e);
+          initialFocus.current = 'first';
           setOpen((v) => !v);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+          e.preventDefault();
+          initialFocus.current = e.key === 'ArrowDown' ? 'first' : 'last';
+          setOpen(true);
         }}
         style={trigger ? undefined : { width: size, height: size }}
         className={clsx(
@@ -117,7 +166,10 @@ export const KebabMenu: FC<KebabMenuProps> = ({
       </button>
       {open && (
         <div
+          ref={menuRef}
           role="menu"
+          tabIndex={-1}
+          onKeyDown={onMenuKeyDown}
           style={{ width }}
           className={clsx(
             // Capped and scrollable: a grouped overflow menu can hold 40+ entries,
@@ -148,11 +200,12 @@ export const KebabMenu: FC<KebabMenuProps> = ({
                 <a
                   key={itemKey}
                   role="menuitem"
+                  tabIndex={-1}
                   href={it.href}
                   download={it.download}
                   onClick={(e) => {
                     if (insideLink) e.stopPropagation();
-                    setOpen(false);
+                    closeAndFocusTrigger();
                     it.onClick?.();
                   }}
                   className={clsx(cls, 'block')}
@@ -166,9 +219,10 @@ export const KebabMenu: FC<KebabMenuProps> = ({
                 key={itemKey}
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 onClick={(e) => {
                   cancel(e);
-                  setOpen(false);
+                  closeAndFocusTrigger();
                   it.onClick?.();
                 }}
                 className={cls}
