@@ -192,4 +192,11 @@ describe('KebabMenu', () => {
     render(<KebabMenu ariaLabel="New design" trigger={<span>+ New Design</span>} items={[{ label: 'Designer' }]} />);
     expect(screen.getByRole('button', { name: 'New design' }).textContent).toBe('+ New Design');
   });
+
+  it('opens above the trigger when pinned to the bottom', () => {
+    render(<KebabMenu ariaLabel="More" openDirection="up" items={[{ label: 'Tags' }]} />);
+    open('More');
+    expect(screen.getByRole('menu').className).toContain('bottom-[calc(100%+4px)]');
+    expect(screen.getByRole('menu').className).not.toContain('top-[calc(100%+4px)]');
+  });
 });

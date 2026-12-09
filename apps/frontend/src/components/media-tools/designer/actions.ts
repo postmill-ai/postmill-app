@@ -368,7 +368,7 @@ export const useDesignerActions = (
         .map((e) => ({ id: e.id, x: e.x, y: e.y, width: e.width, height: e.height }));
       const moves = distribute(boxes, mode);
       for (const [id, patch] of Object.entries(moves)) st.updateElement(id, patch);
-      st.pushHistory('Distribute');
+      st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [
@@ -380,7 +380,7 @@ export const useDesignerActions = (
       { id: 'browse-templates', label: 'Browse Templates…', menu: 'file', group: 'open', keywords: ['template', 'browse'], run: ctx.onBrowseTemplates },
       ...(!ctx.inModal && ctx.onBackToDesigns ? [{ id: 'back-to-designs', label: 'Back to designs', menu: 'file' as const, group: 'open', keywords: ['back', 'home', 'start', 'recent designs'], enabled: () => !ctx.returningToDesigns, run: ctx.onBackToDesigns }] : []),
       { id: 'save', label: 'Save', menu: 'file', group: 'save', shortcut: '⌘S', keywords: ['save'], run: ctx.onSave },
-      { id: 'save-version', label: 'Save Version…', menu: 'file', group: 'save', keywords: ['version', 'snapshot', 'history'], enabled: () => !!store.getState().designId, run: ctx.onSaveVersion },
+      { id: 'save-version', label: 'Save version…', menu: 'file', group: 'save', keywords: ['version', 'snapshot', 'history'], run: ctx.onSaveVersion },
       { id: 'save-as-template', label: 'Save as Template', menu: 'file', group: 'save', keywords: ['template', 'save as'], run: ctx.onSaveAsTemplate },
       { id: 'canvas-properties', label: 'Canvas Properties…', menu: 'file', group: 'document', keywords: ['canvas', 'properties', 'size', 'background'], run: ctx.onCanvasProperties },
       { id: 'convert-mode', label: () => (store.getState().doc.mode === 'image' ? 'Edit as Video' : 'Convert to Image Mode'), menu: 'file', group: 'document', keywords: ['edit', 'convert', 'video', 'image', 'mode'], run: ctx.onConvertMode },
