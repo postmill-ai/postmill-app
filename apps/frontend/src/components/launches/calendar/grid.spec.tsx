@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   closeAll: vi.fn(),
   fetch: vi.fn(),
   changeDate: vi.fn(),
+  clearDateOverride: vi.fn(),
   reloadCalendarView: vi.fn(),
   editPost: vi.fn(),
   runEditPost: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock('./context', () => ({
     campaigns: [],
     posts: mocks.posts,
     changeDate: mocks.changeDate,
+    clearDateOverride: mocks.clearDateOverride,
     display: mocks.display,
     reloadCalendarView: mocks.reloadCalendarView,
     sets: [],
@@ -301,5 +303,58 @@ describe('CalendarColumn grouped drag', () => {
     await dropping;
 
     expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).action).toBe('update');
+  });
+});
+
+describe('CalendarColumn drag rollback', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.dropOptions = undefined;
+    mocks.posts = [post({ state: 'QUEUE', publishDate: '2030-01-02T10:15:00.000Z' })];
+    mocks.display = 'week';
+    renderColumn();
+  });
+
+  it('clears the optimistic date before reloading after an HTTP failure', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ message: 'Rejected' }),
+    });
+
+    await mocks.dropOptions.drop({ id: 'post-1', interval: false });
+
+    expect(mocks.changeDate).toHaveBeenCalledWith('post-1', expect.anything());
+    expect(mocks.clearDateOverride).toHaveBeenCalledWith('post-1');
+    expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+    expect(mocks.clearDateOverride.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.reloadCalendarView.mock.invocationCallOrder[0]
+    );
+    expect(mocks.show).toHaveBeenCalledWith('Rejected', 'warning');
+  });
+
+  it('clears the optimistic date before reloading after a network failure', async () => {
+    mocks.fetch.mockRejectedValue(new Error('offline'));
+
+    await mocks.dropOptions.drop({ id: 'post-1', interval: false });
+
+    expect(mocks.clearDateOverride).toHaveBeenCalledWith('post-1');
+    expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+    expect(mocks.clearDateOverride.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.reloadCalendarView.mock.invocationCallOrder[0]
+    );
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Network error, please try again',
+      'warning'
+    );
+  });
+
+  it('keeps the optimistic date after a successful request', async () => {
+    mocks.fetch.mockResolvedValue({ ok: true });
+
+    await mocks.dropOptions.drop({ id: 'post-1', interval: false });
+
+    expect(mocks.changeDate).toHaveBeenCalledWith('post-1', expect.anything());
+    expect(mocks.clearDateOverride).not.toHaveBeenCalled();
+    expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
   });
 });
