@@ -316,6 +316,8 @@
   "post_not_found": "投稿が見つかりません",
   "publication_date": "公開日：",
   "analytics": "アナリティクス",
+  "analytics_insights_tabs": "アナリティクスセクション",
+  "more_insights_tabs": "その他のアナリティクスタブ",
   "launches": "ローンチ",
   "plugs": "プラグ",
   "billing": "請求",

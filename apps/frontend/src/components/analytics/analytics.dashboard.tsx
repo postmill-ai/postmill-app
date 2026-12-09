@@ -22,6 +22,7 @@ import { ExportButton } from './export.button';
 import { ShareButton } from './share.button';
 import { CampaignBand } from './charts/line.chart';
 import { InsightsTab } from './views/insights.tab';
+import { InsightsSection } from './views/insights.types';
 import { WatchlistTab } from './views/watchlist.tab';
 import { ShortlinksTab } from './views/shortlinks.tab';
 import { UsageTab } from './views/usage.tab';
@@ -73,13 +74,16 @@ export const AnalyticsDashboard: FC = () => {
   const to = searchParams.get('to') || getDefaultTo();
   const compare = searchParams.get('compare') !== 'false';
   const rawTab = searchParams.get('tab') || 'overview';
-  // Legacy compat: old ?tab=best-time|recommendations deep-links now resolve to
-  // the Insights tab, scrolled to the matching section (2.10).
+  // Legacy deep-links select the corresponding Insights panel. Older anomaly
+  // notifications omitted section, but their metric identifies the Alerts view.
   const legacyInsights = rawTab === 'best-time' || rawTab === 'recommendations';
   const tab = (legacyInsights ? 'insights' : rawTab) as DrillState['tab'];
+  const requestedInsightsSection = searchParams.get('section');
+  const legacyNotificationInsights =
+    rawTab === 'insights' && !requestedInsightsSection && !!searchParams.get('metric');
   const insightsSection = legacyInsights
     ? rawTab
-    : searchParams.get('section') || undefined;
+    : requestedInsightsSection || (legacyNotificationInsights ? 'alerts' : undefined);
   const drillMetric = searchParams.get('metric') || undefined;
   const focusIntegration = searchParams.get('focusIntegration') || undefined;
   const focusDate = searchParams.get('focusDate') || undefined;
@@ -238,6 +242,13 @@ export const AnalyticsDashboard: FC = () => {
   const handleTabChange = useCallback(
     (newTab: string) => {
       updateParams({ tab: newTab });
+    },
+    [updateParams]
+  );
+
+  const handleInsightsSectionChange = useCallback(
+    (section: InsightsSection) => {
+      updateParams({ tab: 'insights', section });
     },
     [updateParams]
   );
@@ -475,6 +486,7 @@ export const AnalyticsDashboard: FC = () => {
               <InsightsTab
                 integrations={activeIntegrations}
                 section={insightsSection}
+                onSectionChange={handleInsightsSectionChange}
               />
             </ErrorBoundary>
           )}

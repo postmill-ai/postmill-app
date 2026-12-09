@@ -248,7 +248,7 @@ describe('NotificationService', () => {
         digest: true,
         // R4.5: the deep link carries the URI-encoded metric KEY, not the label
         // ("Unique Impressions" would be an invalid, un-matchable query string).
-        link: '/analytics?tab=insights&integrations=int-1&metric=unique_impressions',
+        link: '/analytics?tab=insights&section=alerts&integrations=int-1&metric=unique_impressions',
         channels: { email: true, push: false, inApp: true },
         metadata: {
           integrationId: 'int-1',
