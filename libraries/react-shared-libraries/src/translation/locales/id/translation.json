@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "Diperbarui {{time}}",
   "analytics_not_collected_yet": "Belum dikumpulkan",
   "analytics_collection_note": "Angka dikumpulkan sekali sehari. Beberapa platform melaporkan hasil hingga 48 jam terlambat.",
-  "designer_history_apply_gradient": "Terapkan gradien"
+  "designer_history_apply_gradient": "Terapkan gradien",
+  "designer_history_convert_to_outlines": "Konversi ke garis luar",
+  "designer_history_edit_symbol_definition": "Edit definisi simbol"
 }

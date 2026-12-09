@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "Aktualisiert {{time}}",
   "analytics_not_collected_yet": "Noch nicht erfasst",
   "analytics_collection_note": "Zahlen werden einmal täglich erfasst. Einige Plattformen melden Ergebnisse bis zu 48 Stunden verspätet.",
-  "designer_history_apply_gradient": "Verlauf anwenden"
+  "designer_history_apply_gradient": "Verlauf anwenden",
+  "designer_history_convert_to_outlines": "In Pfade umwandeln",
+  "designer_history_edit_symbol_definition": "Symboldefinition bearbeiten"
 }

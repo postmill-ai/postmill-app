@@ -6689,5 +6689,7 @@
   "analytics_updated_relative": "Actualizado {{time}}",
   "analytics_not_collected_yet": "Aún no recopilado",
   "analytics_collection_note": "Los números se recopilan una vez al día. Algunas plataformas informan resultados con hasta 48 horas de retraso.",
-  "designer_history_apply_gradient": "Aplicar degradado"
+  "designer_history_apply_gradient": "Aplicar degradado",
+  "designer_history_convert_to_outlines": "Convertir en contornos",
+  "designer_history_edit_symbol_definition": "Editar definición del símbolo"
 }

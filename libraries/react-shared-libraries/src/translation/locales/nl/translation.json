@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "Bijgewerkt {{time}}",
   "analytics_not_collected_yet": "Nog niet verzameld",
   "analytics_collection_note": "Cijfers worden eenmaal per dag verzameld. Sommige platforms rapporteren resultaten tot 48 uur vertraagd.",
-  "designer_history_apply_gradient": "Kleurverloop toepassen"
+  "designer_history_apply_gradient": "Kleurverloop toepassen",
+  "designer_history_convert_to_outlines": "Naar contouren converteren",
+  "designer_history_edit_symbol_definition": "Symbooldefinitie bewerken"
 }

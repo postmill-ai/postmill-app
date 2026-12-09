@@ -6767,5 +6767,7 @@
   "analytics_updated_relative": "Обновлено {{time}}",
   "analytics_not_collected_yet": "Ещё не собрано",
   "analytics_collection_note": "Показатели собираются раз в день. Некоторые платформы сообщают результаты с задержкой до 48 часов.",
-  "designer_history_apply_gradient": "Применить градиент"
+  "designer_history_apply_gradient": "Применить градиент",
+  "designer_history_convert_to_outlines": "Преобразовать в контуры",
+  "designer_history_edit_symbol_definition": "Изменить определение символа"
 }

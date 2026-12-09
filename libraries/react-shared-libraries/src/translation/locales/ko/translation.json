@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "업데이트: {{time}}",
   "analytics_not_collected_yet": "아직 수집되지 않음",
   "analytics_collection_note": "수치는 하루에 한 번 수집됩니다. 일부 플랫폼은 결과를 최대 48시간 늦게 보고합니다.",
-  "designer_history_apply_gradient": "그라데이션 적용"
+  "designer_history_apply_gradient": "그라데이션 적용",
+  "designer_history_convert_to_outlines": "외곽선으로 변환",
+  "designer_history_edit_symbol_definition": "심볼 정의 편집"
 }

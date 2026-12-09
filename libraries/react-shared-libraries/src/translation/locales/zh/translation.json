@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "更新于 {{time}}",
   "analytics_not_collected_yet": "尚未收集",
   "analytics_collection_note": "数据每天收集一次。某些平台的结果最多会延迟 48 小时报告。",
-  "designer_history_apply_gradient": "应用渐变"
+  "designer_history_apply_gradient": "应用渐变",
+  "designer_history_convert_to_outlines": "转换为轮廓",
+  "designer_history_edit_symbol_definition": "编辑符号定义"
 }

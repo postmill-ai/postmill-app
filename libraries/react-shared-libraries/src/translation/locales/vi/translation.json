@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "Đã cập nhật {{time}}",
   "analytics_not_collected_yet": "Chưa thu thập",
   "analytics_collection_note": "Số liệu được thu thập mỗi ngày một lần. Một số nền tảng báo cáo kết quả chậm tới 48 giờ.",
-  "designer_history_apply_gradient": "Áp dụng gradient"
+  "designer_history_apply_gradient": "Áp dụng gradient",
+  "designer_history_convert_to_outlines": "Chuyển thành đường viền",
+  "designer_history_edit_symbol_definition": "Chỉnh sửa định nghĩa ký hiệu"
 }

@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "Updated {{time}}",
   "analytics_not_collected_yet": "Not collected yet",
   "analytics_collection_note": "Numbers are collected once a day. Some platforms report results up to 48 hours late.",
-  "designer_history_apply_gradient": "Apply gradient"
+  "designer_history_apply_gradient": "Apply gradient",
+  "designer_history_convert_to_outlines": "Convert to outlines",
+  "designer_history_edit_symbol_definition": "Edit symbol definition"
 }

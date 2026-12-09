@@ -6689,5 +6689,7 @@
   "analytics_updated_relative": "Mis à jour {{time}}",
   "analytics_not_collected_yet": "Pas encore collecté",
   "analytics_collection_note": "Les chiffres sont collectés une fois par jour. Certaines plateformes communiquent les résultats avec jusqu’à 48 heures de retard.",
-  "designer_history_apply_gradient": "Appliquer le dégradé"
+  "designer_history_apply_gradient": "Appliquer le dégradé",
+  "designer_history_convert_to_outlines": "Convertir en contours",
+  "designer_history_edit_symbol_definition": "Modifier la définition du symbole"
 }

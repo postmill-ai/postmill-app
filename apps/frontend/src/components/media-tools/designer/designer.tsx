@@ -1250,10 +1250,12 @@ const DesignerContent: FC<
       return;
     }
 
-    for (const outline of data.elements) {
-      store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
-    }
-    store.getState().removeElements([el.id], { includeLocked: true, notify: false, scope: 'current' });
+    store.getState().replaceElements(
+      [el.id],
+      data.elements.map((outline) => ({ id: '', ...outline }) as DesignerElement),
+      'convert_to_outlines',
+      { scope: 'current' }
+    );
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper

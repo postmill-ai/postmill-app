@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "Güncellendi {{time}}",
   "analytics_not_collected_yet": "Henüz toplanmadı",
   "analytics_collection_note": "Sayılar günde bir kez toplanır. Bazı platformlar sonuçları 48 saate kadar gecikmeli bildirir.",
-  "designer_history_apply_gradient": "Gradyanı uygula"
+  "designer_history_apply_gradient": "Gradyanı uygula",
+  "designer_history_convert_to_outlines": "Ana hatlara dönüştür",
+  "designer_history_edit_symbol_definition": "Sembol tanımını düzenle"
 }

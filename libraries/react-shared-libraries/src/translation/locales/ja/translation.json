@@ -6685,5 +6685,7 @@
   "analytics_updated_relative": "更新：{{time}}",
   "analytics_not_collected_yet": "まだ収集されていません",
   "analytics_collection_note": "数値は1日1回収集されます。プラットフォームによっては結果が最大48時間遅れて報告されます。",
-  "designer_history_apply_gradient": "グラデーションを適用"
+  "designer_history_apply_gradient": "グラデーションを適用",
+  "designer_history_convert_to_outlines": "アウトラインに変換",
+  "designer_history_edit_symbol_definition": "シンボル定義を編集"
 }

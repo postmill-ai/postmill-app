@@ -6849,5 +6849,7 @@
   "analytics_updated_relative": "تم التحديث {{time}}",
   "analytics_not_collected_yet": "لم يتم الجمع بعد",
   "analytics_collection_note": "يتم جمع الأرقام مرة واحدة يوميًا. تبلغ بعض المنصات عن النتائج متأخرة حتى 48 ساعة.",
-  "designer_history_apply_gradient": "تطبيق التدرج اللوني"
+  "designer_history_apply_gradient": "تطبيق التدرج اللوني",
+  "designer_history_convert_to_outlines": "تحويل إلى مخططات",
+  "designer_history_edit_symbol_definition": "تحرير تعريف الرمز"
 }
