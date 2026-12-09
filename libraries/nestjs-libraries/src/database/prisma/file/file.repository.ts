@@ -86,7 +86,7 @@ function typeFilterClause(type: string) {
   };
 }
 
-function libraryVisibilityClauses(includeAiDesigner = false) {
+export function libraryVisibilityClauses(includeAiDesigner = false) {
   return [
     ...(!includeAiDesigner
       ? [{ NOT: { metadata: { path: ['aiDesigner'], not: Prisma.AnyNull } } }]
@@ -101,7 +101,7 @@ export class FileRepository {
 
   constructor(
     private _file: PrismaRepository<'file'>,
-    private _fileFolder: PrismaRepository<'fileFolder'>
+    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>
   ) {}
 
   /**
@@ -133,6 +133,11 @@ export class FileRepository {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
     const mimeType = mimeFromName(fileName);
@@ -148,6 +153,13 @@ export class FileRepository {
     if (options?.source) meta.source = options.source;
     if (options?.attribution) meta.attribution = options.attribution;
     if (options?.aiDesigner) meta.aiDesigner = options.aiDesigner;
+    if (options?.designId && options.outputId && options.formatId) {
+      meta.designId = options.designId;
+      meta.outputId = options.outputId;
+      meta.formatId = options.formatId;
+      if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
+    }
+    if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
 
     let resolvedFileSize = fileSize ?? 0;
 
@@ -257,6 +269,29 @@ export class FileRepository {
             name: true,
           },
         },
+      },
+    });
+  }
+
+  findDesignExportFiles(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['designId'], equals: designId } },
+          { metadata: { path: ['outputId'], not: Prisma.AnyNull } },
+          { metadata: { path: ['formatId'], not: Prisma.AnyNull } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        path: true,
+        alt: true,
+        thumbnail: true,
+        thumbnailTimestamp: true,
+        metadata: true,
       },
     });
   }
@@ -465,15 +500,25 @@ export class FileRepository {
       where.tags = { contains: tag, mode: 'insensitive' };
     }
 
-    const orderBy: any = {};
-    if (sort === 'name') {
-      orderBy.name = order === 'asc' ? 'asc' : 'desc';
-    } else if (sort === 'size') {
-      orderBy.fileSize = order === 'asc' ? 'asc' : 'desc';
-    } else if (sort === 'type') {
-      orderBy.type = order === 'asc' ? 'asc' : 'desc';
+    const direction = order === 'asc' ? 'asc' : 'desc';
+    let orderBy: any[];
+    if (sort === 'lastUsedAt') {
+      orderBy = [
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
+    } else if (sort === 'usageCount') {
+      orderBy = [
+        { usageCount: direction },
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
     } else {
-      orderBy.createdAt = order === 'asc' ? 'asc' : 'desc';
+      const field =
+        sort === 'name' ? 'name' : sort === 'size' ? 'fileSize' : sort === 'type' ? 'type' : 'createdAt';
+      orderBy = [{ [field]: direction }, { id: direction }];
     }
 
     const query = { where };
@@ -561,7 +606,7 @@ export class FileRepository {
       where: { id, organizationId: org },
       include: {
         _count: {
-          select: { files: true, children: true },
+          select: { files: true, designs: true, children: true },
         },
       },
     });
@@ -598,25 +643,28 @@ export class FileRepository {
     }
 
     // The folderId/parentId FKs are ON DELETE SET NULL: deleting the row
-    // unfiles its files and re-parents child folders to root. The emptiness
+    // unfiles its files/designs and re-parents child folders to root. The emptiness
     // decision lives in the service (see deleteFolder there).
     return this._fileFolder.model.fileFolder.delete({
       where: { id, organizationId: org },
     });
   }
 
-  // Counts for the service's not-empty guard. Soft-deleted files are excluded:
-  // a folder holding only trashed files counts as empty.
+  // Counts for the service's not-empty guard. Soft-deleted files/designs are excluded:
+  // a folder holding only trashed contents counts as empty.
   async countFolderActiveContents(org: string, id: string) {
-    const [files, children] = await Promise.all([
+    const [files, designs, children] = await Promise.all([
       this._file.model.file.count({
         where: { folderId: id, organizationId: org, deletedAt: null, AND: libraryVisibilityClauses() },
+      }),
+      this._fileFolder.model.design.count({
+        where: { folderId: id, organizationId: org, deletedAt: null },
       }),
       this._fileFolder.model.fileFolder.count({
         where: { parentId: id, organizationId: org },
       }),
     ]);
-    return { files, children };
+    return { files, designs, children };
   }
 
   async getFolderTree(org: string) {
@@ -624,7 +672,7 @@ export class FileRepository {
       where: { organizationId: org },
       include: {
         _count: {
-          select: { files: true, children: true },
+          select: { files: true, designs: true, children: true },
         },
         storageProvider: {
           select: { id: true, type: true, name: true },

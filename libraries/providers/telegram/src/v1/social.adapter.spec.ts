@@ -202,3 +202,39 @@ describe('TelegramProvider.authenticate', () => {
     expect((result as any).accessToken).toBe('-1001234567890');
   });
 });
+
+
+describe('TelegramProvider.deletePost', () => {
+  it('deletes the message from the connected chat', async () => {
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    const result = await provider.deletePost(
+      'chat',
+      '-100123',
+      { id: 'post-1', releaseId: '42' },
+      {} as any,
+      { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+    );
+
+    expect(deleteMessage).toHaveBeenCalledWith('-100123', 42);
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps an already missing message to already_deleted', async () => {
+    const deleteMessage = vi.fn().mockRejectedValue(new Error('ETELEGRAM: 400 Bad Request: message to delete not found'));
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    const result = await provider.deletePost(
+      'chat',
+      '-100123',
+      { id: 'post-1', releaseId: '42' },
+      {} as any,
+      { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});

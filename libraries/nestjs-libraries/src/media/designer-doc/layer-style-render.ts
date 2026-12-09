@@ -176,28 +176,42 @@ export interface LayerStyleDeps {
  * radius of half the longer side. Shared so the overlay, the `fill` layer and
  * an element's own `fillGradient` all agree.
  */
+export interface GradientPoint { x: number; y: number }
+
+export const styleGradientPoints = (g: DesignerGradient, width: number, height: number) => {
+  if (g.type === 'radial') {
+    return {
+      focal: { x: (g.focalX ?? 0.5) * width, y: (g.focalY ?? 0.5) * height },
+      center: { x: width / 2, y: height / 2 },
+      radius: Math.max(width, height) / 2,
+    };
+  }
+  const angle = ((g.angle ?? 0) * Math.PI) / 180;
+  const dx = Math.cos(angle) * width / 2;
+  const dy = Math.sin(angle) * height / 2;
+  return {
+    start: { x: width / 2 - dx, y: height / 2 - dy },
+    end: { x: width / 2 + dx, y: height / 2 + dy },
+  };
+};
+
 export const buildStyleGradient = (
   ctx: any,
   g: DesignerGradient,
   width: number,
-  height: number
+  height: number,
+  transformPoint: (point: GradientPoint) => GradientPoint = (point) => point
 ): any => {
+  const points = styleGradientPoints(g, width, height);
   let grad: any;
-  if (g.type === 'radial') {
-    const r = Math.max(width, height) / 2;
-    // The inner circle can be moved off centre, which is what turns a radial
-    // from a bullseye into a light source. Centred when unset, exactly as
-    // before.
-    const fx = (g.focalX ?? 0.5) * width;
-    const fy = (g.focalY ?? 0.5) * height;
-    grad = ctx.createRadialGradient(fx, fy, 0, width / 2, height / 2, r);
-  } else {
-    const angle = ((g.angle ?? 0) * Math.PI) / 180;
-    const halfW = width / 2;
-    const halfH = height / 2;
-    const dx = Math.cos(angle) * halfW;
-    const dy = Math.sin(angle) * halfH;
-    grad = ctx.createLinearGradient(halfW - dx, halfH - dy, halfW + dx, halfH + dy);
+  if (g.type === 'radial' && 'focal' in points) {
+    const focal = transformPoint(points.focal);
+    const center = transformPoint(points.center);
+    grad = ctx.createRadialGradient(focal.x, focal.y, 0, center.x, center.y, points.radius);
+  } else if ('start' in points) {
+    const start = transformPoint(points.start);
+    const end = transformPoint(points.end);
+    grad = ctx.createLinearGradient(start.x, start.y, end.x, end.y);
   }
   for (const stop of g.stops ?? []) {
     grad.addColorStop(
@@ -211,7 +225,9 @@ export const buildStyleGradient = (
 
 /** The fill-gradient builder and its colour normaliser as frame-script source. */
 export const styleGradientSource = (): string =>
-  `const canvasColor = ${String(canvasColor)};\nconst buildStyleGradient = ${String(buildStyleGradient)};`;
+  `const canvasColor = ${String(canvasColor)};\n` +
+  `const styleGradientPoints = ${String(styleGradientPoints)};\n` +
+  `const buildStyleGradient = ${String(buildStyleGradient)};`;
 
 /** Drop Shadow / Outer Glow / 3D Extrusion — silhouettes behind the layer. */
 export const drawUnderStyle = (
