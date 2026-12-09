@@ -5636,5 +5636,10 @@
   "requested_changes_note": "Wat moet er veranderen? (optioneel)",
   "request_changes": "Wijzigingen aanvragen",
   "changelog_draft_client_approve": "Klant ({{name}}) heeft een concept goedgekeurd via de deellink",
-  "changelog_draft_client_request_changes": "Klant ({{name}}) heeft wijzigingen aangevraagd via de deellink"
+  "changelog_draft_client_request_changes": "Klant ({{name}}) heeft wijzigingen aangevraagd via de deellink",
+  "designer": "Designer",
+  "new_design_aria": "Nieuw ontwerp",
+  "channels_load_failed": "Kanalengegevens laden mislukt",
+  "channels_no_data": "Geen kanalengegevens beschikbaar",
+  "view_channel": "{{name}} bekijken"
 }

@@ -5638,5 +5638,10 @@
   "requested_changes_note": "¿Qué debería cambiar? (opcional)",
   "request_changes": "Solicitar cambios",
   "changelog_draft_client_approve": "El cliente ({{name}}) aprobó un borrador mediante el enlace compartido",
-  "changelog_draft_client_request_changes": "El cliente ({{name}}) solicitó cambios mediante el enlace compartido"
+  "changelog_draft_client_request_changes": "El cliente ({{name}}) solicitó cambios mediante el enlace compartido",
+  "designer": "Diseñador",
+  "new_design_aria": "Nuevo diseño",
+  "channels_load_failed": "No se pudieron cargar los datos del canal",
+  "channels_no_data": "No hay datos del canal disponibles",
+  "view_channel": "Ver {{name}}"
 }

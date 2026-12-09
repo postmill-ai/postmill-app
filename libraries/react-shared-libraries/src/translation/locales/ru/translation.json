@@ -5657,5 +5657,10 @@
   "requested_changes_note": "Что следует изменить? (необязательно)",
   "request_changes": "Запросить изменения",
   "changelog_draft_client_approve": "Клиент ({{name}}) одобрил черновик по ссылке для общего доступа",
-  "changelog_draft_client_request_changes": "Клиент ({{name}}) запросил изменения по ссылке для общего доступа"
+  "changelog_draft_client_request_changes": "Клиент ({{name}}) запросил изменения по ссылке для общего доступа",
+  "designer": "Дизайнер",
+  "new_design_aria": "Новый дизайн",
+  "channels_load_failed": "Не удалось загрузить данные канала",
+  "channels_no_data": "Нет доступных данных по каналам",
+  "view_channel": "Просмотреть {{name}}"
 }

@@ -5637,5 +5637,10 @@
   "requested_changes_note": "Cần thay đổi điều gì? (tùy chọn)",
   "request_changes": "Yêu cầu thay đổi",
   "changelog_draft_client_approve": "Khách hàng ({{name}}) đã phê duyệt bản nháp qua liên kết chia sẻ",
-  "changelog_draft_client_request_changes": "Khách hàng ({{name}}) đã yêu cầu thay đổi qua liên kết chia sẻ"
+  "changelog_draft_client_request_changes": "Khách hàng ({{name}}) đã yêu cầu thay đổi qua liên kết chia sẻ",
+  "designer": "Designer",
+  "new_design_aria": "Thiết kế mới",
+  "channels_load_failed": "Không tải được dữ liệu kênh",
+  "channels_no_data": "Không có dữ liệu kênh",
+  "view_channel": "Xem {{name}}"
 }

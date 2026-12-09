@@ -5677,5 +5677,10 @@
   "requested_changes_note": "ما الذي يجب تغييره؟ (اختياري)",
   "request_changes": "طلب تغييرات",
   "changelog_draft_client_approve": "وافق العميل ({{name}}) على مسودة عبر رابط المشاركة",
-  "changelog_draft_client_request_changes": "طلب العميل ({{name}}) تغييرات عبر رابط المشاركة"
+  "changelog_draft_client_request_changes": "طلب العميل ({{name}}) تغييرات عبر رابط المشاركة",
+  "designer": "مصمم",
+  "new_design_aria": "تصميم جديد",
+  "channels_load_failed": "فشل تحميل بيانات القناة",
+  "channels_no_data": "لا توجد بيانات قناة متاحة",
+  "view_channel": "عرض {{name}}"
 }

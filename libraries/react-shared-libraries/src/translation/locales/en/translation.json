@@ -5636,5 +5636,10 @@
   "requested_changes_note": "What should change? (optional)",
   "request_changes": "Request changes",
   "changelog_draft_client_approve": "Client ({{name}}) approved a draft via share link",
-  "changelog_draft_client_request_changes": "Client ({{name}}) requested changes via share link"
+  "changelog_draft_client_request_changes": "Client ({{name}}) requested changes via share link",
+  "designer": "Designer",
+  "new_design_aria": "New design",
+  "channels_load_failed": "Failed to load channel data",
+  "channels_no_data": "No channel data available",
+  "view_channel": "View {{name}}"
 }

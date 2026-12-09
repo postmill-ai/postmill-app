@@ -5637,5 +5637,10 @@
   "requested_changes_note": "変更内容（任意）",
   "request_changes": "変更を依頼",
   "changelog_draft_client_approve": "クライアント（{{name}}）が共有リンク経由で下書きを承認しました",
-  "changelog_draft_client_request_changes": "クライアント（{{name}}）が共有リンク経由で変更をリクエストしました"
+  "changelog_draft_client_request_changes": "クライアント（{{name}}）が共有リンク経由で変更をリクエストしました",
+  "designer": "Designer",
+  "new_design_aria": "新規デザイン",
+  "channels_load_failed": "チャンネルデータの読み込みに失敗しました",
+  "channels_no_data": "チャンネルデータがありません",
+  "view_channel": "{{name}}を表示"
 }

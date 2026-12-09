@@ -5638,5 +5638,10 @@
   "requested_changes_note": "O que deve mudar? (opcional)",
   "request_changes": "Solicitar alterações",
   "changelog_draft_client_approve": "O cliente ({{name}}) aprovou um rascunho por meio do link compartilhado",
-  "changelog_draft_client_request_changes": "O cliente ({{name}}) solicitou alterações por meio do link compartilhado"
+  "changelog_draft_client_request_changes": "O cliente ({{name}}) solicitou alterações por meio do link compartilhado",
+  "designer": "Designer",
+  "new_design_aria": "Novo design",
+  "channels_load_failed": "Falha ao carregar os dados do canal",
+  "channels_no_data": "Nenhum dado de canal disponível",
+  "view_channel": "Visualizar {{name}}"
 }

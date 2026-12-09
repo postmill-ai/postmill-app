@@ -5637,5 +5637,10 @@
   "requested_changes_note": "Was soll geändert werden? (optional)",
   "request_changes": "Änderungen anfordern",
   "changelog_draft_client_approve": "Kunde ({{name}}) hat einen Entwurf über den Freigabelink genehmigt",
-  "changelog_draft_client_request_changes": "Kunde ({{name}}) hat über den Freigabelink Änderungen angefordert"
+  "changelog_draft_client_request_changes": "Kunde ({{name}}) hat über den Freigabelink Änderungen angefordert",
+  "designer": "Designer",
+  "new_design_aria": "Neues Design",
+  "channels_load_failed": "Kanaldaten konnten nicht geladen werden",
+  "channels_no_data": "Keine Kanaldaten verfügbar",
+  "view_channel": "{{name}} ansehen"
 }

@@ -5636,5 +5636,10 @@
   "requested_changes_note": "Apa yang harus diubah? (opsional)",
   "request_changes": "Minta perubahan",
   "changelog_draft_client_approve": "Klien ({{name}}) menyetujui draf melalui tautan berbagi",
-  "changelog_draft_client_request_changes": "Klien ({{name}}) meminta perubahan melalui tautan berbagi"
+  "changelog_draft_client_request_changes": "Klien ({{name}}) meminta perubahan melalui tautan berbagi",
+  "designer": "Desainer",
+  "new_design_aria": "Desain baru",
+  "channels_load_failed": "Gagal memuat data kanal",
+  "channels_no_data": "Tidak ada data kanal yang tersedia",
+  "view_channel": "Lihat {{name}}"
 }

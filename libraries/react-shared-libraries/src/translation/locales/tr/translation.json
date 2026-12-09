@@ -5637,5 +5637,10 @@
   "requested_changes_note": "Ne değişmeli? (isteğe bağlı)",
   "request_changes": "Değişiklik iste",
   "changelog_draft_client_approve": "Müşteri ({{name}}) paylaşım bağlantısı aracılığıyla bir taslağı onayladı",
-  "changelog_draft_client_request_changes": "Müşteri ({{name}}) paylaşım bağlantısı aracılığıyla değişiklik talep etti"
+  "changelog_draft_client_request_changes": "Müşteri ({{name}}) paylaşım bağlantısı aracılığıyla değişiklik talep etti",
+  "designer": "Designer",
+  "new_design_aria": "Yeni tasarım",
+  "channels_load_failed": "Kanal verileri yüklenemedi",
+  "channels_no_data": "Kanal verisi yok",
+  "view_channel": "{{name}} görüntüle"
 }

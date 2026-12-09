@@ -5638,5 +5638,10 @@
   "requested_changes_note": "Que faut-il modifier ? (facultatif)",
   "request_changes": "Demander des modifications",
   "changelog_draft_client_approve": "Le client ({{name}}) a approuvé un brouillon via le lien de partage",
-  "changelog_draft_client_request_changes": "Le client ({{name}}) a demandé des modifications via le lien de partage"
+  "changelog_draft_client_request_changes": "Le client ({{name}}) a demandé des modifications via le lien de partage",
+  "designer": "Designer",
+  "new_design_aria": "Nouveau design",
+  "channels_load_failed": "Échec du chargement des données du canal",
+  "channels_no_data": "Aucune donnée de canal disponible",
+  "view_channel": "Afficher {{name}}"
 }

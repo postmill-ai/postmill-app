@@ -5637,5 +5637,10 @@
   "requested_changes_note": "需要更改什么？（可选）",
   "request_changes": "请求更改",
   "changelog_draft_client_approve": "客户（{{name}}）通过分享链接批准了草稿",
-  "changelog_draft_client_request_changes": "客户（{{name}}）通过分享链接请求更改"
+  "changelog_draft_client_request_changes": "客户（{{name}}）通过分享链接请求更改",
+  "designer": "设计器",
+  "new_design_aria": "新建设计",
+  "channels_load_failed": "加载频道数据失败",
+  "channels_no_data": "没有可用的频道数据",
+  "view_channel": "查看 {{name}}"
 }
