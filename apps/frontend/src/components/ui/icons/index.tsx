@@ -9,6 +9,38 @@ export type IconProps = SVGProps<SVGSVGElement> & {
   size?: number;
 };
 
+// Help Icon
+export const HelpIcon: FC<IconProps> = ({
+  size = 24,
+  className,
+  ...props
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <circle
+      cx="12"
+      cy="12"
+      r="9"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    />
+    <path
+      d="M9.75 9a2.25 2.25 0 1 1 3.75 1.67c-.85.7-1.5 1.12-1.5 2.33M12 16.5h.01"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 // Settings/Gear Icon
 export const SettingsIcon: FC<IconProps> = ({
   size = 20,

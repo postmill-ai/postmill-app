@@ -5746,5 +5746,22 @@
   "custom_delay_limit_hint": "Fino a 24 ore (1440 minuti).",
   "set_delay": "Imposta ritardo",
   "comment_estimated_post_time": "Pubblicato verso le {{time}}, {{delay}} dopo il post",
-  "comments_not_posted_to_platforms": "Non pubblicato su {{platforms}}: queste piattaforme non accettano commenti da Postmill"
+  "comments_not_posted_to_platforms": "Non pubblicato su {{platforms}}: queste piattaforme non accettano commenti da Postmill",
+  "report_a_problem": "Segnala un problema",
+  "help_and_report_a_problem": "Aiuto e segnala un problema",
+  "what_happened": "Cosa è successo?",
+  "what_happened_and_what_did_you_expect": "Cosa è successo? Cosa ti aspettavi?",
+  "feedback_required": "(obbligatorio)",
+  "send_report": "Invia segnalazione",
+  "feedback_confirm": "Conferma",
+  "thank_you_for_your_report": "Grazie per la tua segnalazione!",
+  "add_a_screenshot": "Aggiungi uno screenshot",
+  "remove_screenshot": "Rimuovi screenshot",
+  "feedback_highlight": "Evidenzia",
+  "feedback_hide": "Nascondi",
+  "feedback_empty_message": "Descrivi cosa è successo prima di inviare la segnalazione.",
+  "feedback_no_client": "Le segnalazioni non sono configurate su questa distribuzione.",
+  "feedback_timeout": "Non siamo riusciti a confermare l'invio della segnalazione. Riprova.",
+  "feedback_forbidden": "Questa distribuzione non è autorizzata a inviare segnalazioni.",
+  "feedback_generic_error": "Impossibile inviare la segnalazione. Controlla la connessione o il blocco degli annunci e riprova."
 }

@@ -5809,5 +5809,22 @@
   "custom_delay_limit_hint": "До 24 часов (1440 минут).",
   "set_delay": "Задать задержку",
   "comment_estimated_post_time": "Публикация около {{time}}, через {{delay}} после поста",
-  "comments_not_posted_to_platforms": "Не опубликовано в {{platforms}}: эти платформы не принимают комментарии из Postmill"
+  "comments_not_posted_to_platforms": "Не опубликовано в {{platforms}}: эти платформы не принимают комментарии из Postmill",
+  "report_a_problem": "Сообщить о проблеме",
+  "help_and_report_a_problem": "Справка и сообщение о проблеме",
+  "what_happened": "Что произошло?",
+  "what_happened_and_what_did_you_expect": "Что произошло? Что вы ожидали?",
+  "feedback_required": "(обязательно)",
+  "send_report": "Отправить отчёт",
+  "feedback_confirm": "Подтвердить",
+  "thank_you_for_your_report": "Спасибо за ваш отчёт!",
+  "add_a_screenshot": "Добавить снимок экрана",
+  "remove_screenshot": "Удалить снимок экрана",
+  "feedback_highlight": "Выделить",
+  "feedback_hide": "Скрыть",
+  "feedback_empty_message": "Опишите, что произошло, прежде чем отправить отчёт.",
+  "feedback_no_client": "Отчёты не настроены в этом развёртывании.",
+  "feedback_timeout": "Не удалось подтвердить отправку отчёта. Повторите попытку.",
+  "feedback_forbidden": "Этому развёртыванию не разрешено отправлять отчёты.",
+  "feedback_generic_error": "Не удалось отправить отчёт. Проверьте подключение или блокировщик рекламы и повторите попытку."
 }

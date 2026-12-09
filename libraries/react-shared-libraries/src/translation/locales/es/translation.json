@@ -5746,5 +5746,22 @@
   "custom_delay_limit_hint": "Hasta 24 horas (1440 minutos).",
   "set_delay": "Establecer retraso",
   "comment_estimated_post_time": "Se publica alrededor de las {{time}}, {{delay}} después de la publicación",
-  "comments_not_posted_to_platforms": "No se publica en {{platforms}}: estas plataformas no aceptan comentarios de Postmill"
+  "comments_not_posted_to_platforms": "No se publica en {{platforms}}: estas plataformas no aceptan comentarios de Postmill",
+  "report_a_problem": "Informar de un problema",
+  "help_and_report_a_problem": "Ayuda e informar de un problema",
+  "what_happened": "¿Qué ha pasado?",
+  "what_happened_and_what_did_you_expect": "¿Qué ha pasado? ¿Qué esperabas?",
+  "feedback_required": "(obligatorio)",
+  "send_report": "Enviar informe",
+  "feedback_confirm": "Confirmar",
+  "thank_you_for_your_report": "¡Gracias por tu informe!",
+  "add_a_screenshot": "Añadir una captura de pantalla",
+  "remove_screenshot": "Quitar captura de pantalla",
+  "feedback_highlight": "Resaltar",
+  "feedback_hide": "Ocultar",
+  "feedback_empty_message": "Describe qué ha pasado antes de enviar tu informe.",
+  "feedback_no_client": "Los informes no están configurados en esta implementación.",
+  "feedback_timeout": "No hemos podido confirmar que se haya enviado tu informe. Inténtalo de nuevo.",
+  "feedback_forbidden": "Esta implementación no tiene permiso para enviar informes.",
+  "feedback_generic_error": "No se ha podido enviar tu informe. Comprueba tu conexión o el bloqueador de anuncios e inténtalo de nuevo."
 }

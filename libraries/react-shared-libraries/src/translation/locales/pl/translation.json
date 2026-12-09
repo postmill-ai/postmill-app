@@ -5821,5 +5821,22 @@
   "custom_delay_limit_hint": "Do 24 godzin (1440 minut).",
   "set_delay": "Ustaw opóźnienie",
   "comment_estimated_post_time": "Publikacja około {{time}}, {{delay}} po poście",
-  "comments_not_posted_to_platforms": "Nie opublikowano na {{platforms}}: te platformy nie akceptują komentarzy od Postmill"
+  "comments_not_posted_to_platforms": "Nie opublikowano na {{platforms}}: te platformy nie akceptują komentarzy od Postmill",
+  "report_a_problem": "Zgłoś problem",
+  "help_and_report_a_problem": "Pomoc i zgłaszanie problemu",
+  "what_happened": "Co się stało?",
+  "what_happened_and_what_did_you_expect": "Co się stało? Czego oczekiwano?",
+  "feedback_required": "(wymagane)",
+  "send_report": "Wyślij zgłoszenie",
+  "feedback_confirm": "Potwierdź",
+  "thank_you_for_your_report": "Dziękujemy za zgłoszenie!",
+  "add_a_screenshot": "Dodaj zrzut ekranu",
+  "remove_screenshot": "Usuń zrzut ekranu",
+  "feedback_highlight": "Wyróżnij",
+  "feedback_hide": "Ukryj",
+  "feedback_empty_message": "Opisz, co się stało, przed wysłaniem zgłoszenia.",
+  "feedback_no_client": "Zgłoszenia nie są skonfigurowane w tym wdrożeniu.",
+  "feedback_timeout": "Nie udało się potwierdzić wysłania zgłoszenia. Spróbuj ponownie.",
+  "feedback_forbidden": "To wdrożenie nie może wysyłać zgłoszeń.",
+  "feedback_generic_error": "Nie udało się wysłać zgłoszenia. Sprawdź połączenie lub blokadę reklam i spróbuj ponownie."
 }

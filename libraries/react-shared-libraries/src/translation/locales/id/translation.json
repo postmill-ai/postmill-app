@@ -5745,5 +5745,22 @@
   "custom_delay_limit_hint": "Hingga 24 jam (1440 menit).",
   "set_delay": "Atur penundaan",
   "comment_estimated_post_time": "Diposting sekitar {{time}}, {{delay}} setelah postingan",
-  "comments_not_posted_to_platforms": "Tidak diposting ke {{platforms}}: platform ini tidak menerima komentar dari Postmill"
+  "comments_not_posted_to_platforms": "Tidak diposting ke {{platforms}}: platform ini tidak menerima komentar dari Postmill",
+  "report_a_problem": "Laporkan masalah",
+  "help_and_report_a_problem": "Bantuan & laporkan masalah",
+  "what_happened": "Apa yang terjadi?",
+  "what_happened_and_what_did_you_expect": "Apa yang terjadi? Apa yang Anda harapkan?",
+  "feedback_required": "(wajib)",
+  "send_report": "Kirim laporan",
+  "feedback_confirm": "Konfirmasi",
+  "thank_you_for_your_report": "Terima kasih atas laporan Anda!",
+  "add_a_screenshot": "Tambahkan tangkapan layar",
+  "remove_screenshot": "Hapus tangkapan layar",
+  "feedback_highlight": "Sorot",
+  "feedback_hide": "Sembunyikan",
+  "feedback_empty_message": "Jelaskan apa yang terjadi sebelum mengirim laporan Anda.",
+  "feedback_no_client": "Laporan tidak dikonfigurasi pada penerapan ini.",
+  "feedback_timeout": "Kami tidak dapat memastikan laporan Anda terkirim. Silakan coba lagi.",
+  "feedback_forbidden": "Penerapan ini tidak diizinkan mengirim laporan.",
+  "feedback_generic_error": "Laporan Anda tidak dapat dikirim. Periksa koneksi atau pemblokir iklan Anda lalu coba lagi."
 }

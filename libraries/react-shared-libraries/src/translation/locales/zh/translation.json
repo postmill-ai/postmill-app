@@ -5745,5 +5745,22 @@
   "custom_delay_limit_hint": "最长 24 小时（1440 分钟）。",
   "set_delay": "设置延迟",
   "comment_estimated_post_time": "将在帖子发布后 {{delay}}，约 {{time}} 发布",
-  "comments_not_posted_to_platforms": "不会发布到 {{platforms}}：这些平台不接受来自 Postmill 的评论"
+  "comments_not_posted_to_platforms": "不会发布到 {{platforms}}：这些平台不接受来自 Postmill 的评论",
+  "report_a_problem": "报告问题",
+  "help_and_report_a_problem": "帮助与报告问题",
+  "what_happened": "发生了什么？",
+  "what_happened_and_what_did_you_expect": "发生了什么？您原本期望什么？",
+  "feedback_required": "（必填）",
+  "send_report": "发送报告",
+  "feedback_confirm": "确认",
+  "thank_you_for_your_report": "感谢您的报告！",
+  "add_a_screenshot": "添加截图",
+  "remove_screenshot": "移除截图",
+  "feedback_highlight": "高亮",
+  "feedback_hide": "隐藏",
+  "feedback_empty_message": "发送报告前，请描述发生了什么。",
+  "feedback_no_client": "此部署未配置报告功能。",
+  "feedback_timeout": "我们无法确认您的报告已发送。请重试。",
+  "feedback_forbidden": "此部署不允许发送报告。",
+  "feedback_generic_error": "无法发送您的报告。请检查网络连接或广告拦截器，然后重试。"
 }

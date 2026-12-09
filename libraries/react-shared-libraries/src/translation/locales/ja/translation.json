@@ -5745,5 +5745,22 @@
   "custom_delay_limit_hint": "最大24時間（1440分）まで。",
   "set_delay": "遅延を設定",
   "comment_estimated_post_time": "投稿の{{delay}}後に、{{time}}頃投稿されます",
-  "comments_not_posted_to_platforms": "{{platforms}}には投稿されません: これらのプラットフォームはPostmillからのコメントを受け付けません"
+  "comments_not_posted_to_platforms": "{{platforms}}には投稿されません: これらのプラットフォームはPostmillからのコメントを受け付けません",
+  "report_a_problem": "問題を報告",
+  "help_and_report_a_problem": "ヘルプと問題の報告",
+  "what_happened": "何が起きましたか？",
+  "what_happened_and_what_did_you_expect": "何が起きましたか？どうなると思っていましたか？",
+  "feedback_required": "（必須）",
+  "send_report": "レポートを送信",
+  "feedback_confirm": "確認",
+  "thank_you_for_your_report": "レポートありがとうございます！",
+  "add_a_screenshot": "スクリーンショットを追加",
+  "remove_screenshot": "スクリーンショットを削除",
+  "feedback_highlight": "ハイライト",
+  "feedback_hide": "非表示",
+  "feedback_empty_message": "レポートを送信する前に、何が起きたかを説明してください。",
+  "feedback_no_client": "このデプロイではレポートが設定されていません。",
+  "feedback_timeout": "レポートが送信されたことを確認できませんでした。もう一度お試しください。",
+  "feedback_forbidden": "このデプロイではレポートを送信できません。",
+  "feedback_generic_error": "レポートを送信できませんでした。接続または広告ブロッカーを確認して、もう一度お試しください。"
 }

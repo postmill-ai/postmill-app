@@ -5745,5 +5745,22 @@
   "custom_delay_limit_hint": "Up to 24 hours (1440 minutes).",
   "set_delay": "Set delay",
   "comment_estimated_post_time": "Posts at about {{time}}, {{delay}} after the post",
-  "comments_not_posted_to_platforms": "Not posted to {{platforms}}: these platforms do not accept comments from Postmill"
+  "comments_not_posted_to_platforms": "Not posted to {{platforms}}: these platforms do not accept comments from Postmill",
+  "report_a_problem": "Report a problem",
+  "help_and_report_a_problem": "Help & report a problem",
+  "what_happened": "What happened?",
+  "what_happened_and_what_did_you_expect": "What happened? What did you expect?",
+  "feedback_required": "(required)",
+  "send_report": "Send report",
+  "feedback_confirm": "Confirm",
+  "thank_you_for_your_report": "Thank you for your report!",
+  "add_a_screenshot": "Add a screenshot",
+  "remove_screenshot": "Remove screenshot",
+  "feedback_highlight": "Highlight",
+  "feedback_hide": "Hide",
+  "feedback_empty_message": "Describe what happened before sending your report.",
+  "feedback_no_client": "Reports are not configured on this deployment.",
+  "feedback_timeout": "We could not confirm that your report was sent. Please try again.",
+  "feedback_forbidden": "This deployment is not allowed to send reports.",
+  "feedback_generic_error": "Your report could not be sent. Check your connection or ad-blocker and try again."
 }

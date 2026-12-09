@@ -5746,5 +5746,22 @@
   "custom_delay_limit_hint": "Até 24 horas (1440 minutos).",
   "set_delay": "Definir atraso",
   "comment_estimated_post_time": "Publicado por volta das {{time}}, {{delay}} após a publicação",
-  "comments_not_posted_to_platforms": "Não publicado em {{platforms}}: estas plataformas não aceitam comentários do Postmill"
+  "comments_not_posted_to_platforms": "Não publicado em {{platforms}}: estas plataformas não aceitam comentários do Postmill",
+  "report_a_problem": "Relatar um problema",
+  "help_and_report_a_problem": "Ajuda e relatar um problema",
+  "what_happened": "O que aconteceu?",
+  "what_happened_and_what_did_you_expect": "O que aconteceu? O que você esperava?",
+  "feedback_required": "(obrigatório)",
+  "send_report": "Enviar relatório",
+  "feedback_confirm": "Confirmar",
+  "thank_you_for_your_report": "Obrigado pelo seu relatório!",
+  "add_a_screenshot": "Adicionar captura de tela",
+  "remove_screenshot": "Remover captura de tela",
+  "feedback_highlight": "Destacar",
+  "feedback_hide": "Ocultar",
+  "feedback_empty_message": "Descreva o que aconteceu antes de enviar seu relatório.",
+  "feedback_no_client": "Os relatórios não estão configurados nesta implantação.",
+  "feedback_timeout": "Não foi possível confirmar que seu relatório foi enviado. Tente novamente.",
+  "feedback_forbidden": "Esta implantação não tem permissão para enviar relatórios.",
+  "feedback_generic_error": "Não foi possível enviar seu relatório. Verifique sua conexão ou bloqueador de anúncios e tente novamente."
 }

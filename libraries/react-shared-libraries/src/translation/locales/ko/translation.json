@@ -5745,5 +5745,22 @@
   "custom_delay_limit_hint": "최대 24시간(1440분)까지.",
   "set_delay": "지연 설정",
   "comment_estimated_post_time": "게시물 이후 {{delay}}인 {{time}}쯤 게시됩니다",
-  "comments_not_posted_to_platforms": "{{platforms}}에는 게시되지 않습니다. 이 플랫폼은 Postmill의 댓글을 지원하지 않습니다."
+  "comments_not_posted_to_platforms": "{{platforms}}에는 게시되지 않습니다. 이 플랫폼은 Postmill의 댓글을 지원하지 않습니다.",
+  "report_a_problem": "문제 신고",
+  "help_and_report_a_problem": "도움말 및 문제 신고",
+  "what_happened": "무슨 일이 있었나요?",
+  "what_happened_and_what_did_you_expect": "무슨 일이 있었나요? 무엇을 예상하셨나요?",
+  "feedback_required": "(필수)",
+  "send_report": "신고 보내기",
+  "feedback_confirm": "확인",
+  "thank_you_for_your_report": "신고해 주셔서 감사합니다!",
+  "add_a_screenshot": "스크린샷 추가",
+  "remove_screenshot": "스크린샷 제거",
+  "feedback_highlight": "강조",
+  "feedback_hide": "숨기기",
+  "feedback_empty_message": "신고를 보내기 전에 무슨 일이 있었는지 설명해 주세요.",
+  "feedback_no_client": "이 배포에서는 신고가 구성되지 않았습니다.",
+  "feedback_timeout": "신고가 전송되었는지 확인할 수 없습니다. 다시 시도해 주세요.",
+  "feedback_forbidden": "이 배포에서는 신고를 보낼 수 없습니다.",
+  "feedback_generic_error": "신고를 보내지 못했습니다. 연결 또는 광고 차단기를 확인한 후 다시 시도해 주세요."
 }

@@ -5746,5 +5746,22 @@
   "custom_delay_limit_hint": "Jusqu'à 24 heures (1440 minutes).",
   "set_delay": "Définir le délai",
   "comment_estimated_post_time": "Publication vers {{time}}, {{delay}} après la publication",
-  "comments_not_posted_to_platforms": "Non publié sur {{platforms}} : ces plateformes n'acceptent pas les commentaires de Postmill"
+  "comments_not_posted_to_platforms": "Non publié sur {{platforms}} : ces plateformes n'acceptent pas les commentaires de Postmill",
+  "report_a_problem": "Signaler un problème",
+  "help_and_report_a_problem": "Aide et signalement d'un problème",
+  "what_happened": "Que s'est-il passé ?",
+  "what_happened_and_what_did_you_expect": "Que s'est-il passé ? Qu'attendiez-vous ?",
+  "feedback_required": "(obligatoire)",
+  "send_report": "Envoyer le rapport",
+  "feedback_confirm": "Confirmer",
+  "thank_you_for_your_report": "Merci pour votre rapport !",
+  "add_a_screenshot": "Ajouter une capture d'écran",
+  "remove_screenshot": "Supprimer la capture d'écran",
+  "feedback_highlight": "Surligner",
+  "feedback_hide": "Masquer",
+  "feedback_empty_message": "Décrivez ce qui s'est passé avant d'envoyer votre rapport.",
+  "feedback_no_client": "Les rapports ne sont pas configurés sur ce déploiement.",
+  "feedback_timeout": "Nous n'avons pas pu confirmer l'envoi de votre rapport. Veuillez réessayer.",
+  "feedback_forbidden": "Ce déploiement n'est pas autorisé à envoyer des rapports.",
+  "feedback_generic_error": "Votre rapport n'a pas pu être envoyé. Vérifiez votre connexion ou votre bloqueur de publicités et réessayez."
 }

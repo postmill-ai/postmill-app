@@ -5745,5 +5745,22 @@
   "custom_delay_limit_hint": "24 saate kadar (1440 dakika).",
   "set_delay": "Gecikmeyi ayarla",
   "comment_estimated_post_time": "Gönderiden {{delay}} sonra, yaklaşık {{time}} civarında yayınlanır",
-  "comments_not_posted_to_platforms": "{{platforms}} üzerinde yayınlanmaz: bu platformlar Postmill'den yorum kabul etmez"
+  "comments_not_posted_to_platforms": "{{platforms}} üzerinde yayınlanmaz: bu platformlar Postmill'den yorum kabul etmez",
+  "report_a_problem": "Sorun bildir",
+  "help_and_report_a_problem": "Yardım ve sorun bildir",
+  "what_happened": "Ne oldu?",
+  "what_happened_and_what_did_you_expect": "Ne oldu? Ne bekliyordunuz?",
+  "feedback_required": "(gerekli)",
+  "send_report": "Rapor gönder",
+  "feedback_confirm": "Onayla",
+  "thank_you_for_your_report": "Raporunuz için teşekkürler!",
+  "add_a_screenshot": "Ekran görüntüsü ekle",
+  "remove_screenshot": "Ekran görüntüsünü kaldır",
+  "feedback_highlight": "Vurgula",
+  "feedback_hide": "Gizle",
+  "feedback_empty_message": "Raporunuzu göndermeden önce ne olduğunu açıklayın.",
+  "feedback_no_client": "Raporlar bu dağıtımda yapılandırılmamış.",
+  "feedback_timeout": "Raporunuzun gönderildiğini doğrulayamadık. Lütfen tekrar deneyin.",
+  "feedback_forbidden": "Bu dağıtımın rapor göndermesine izin verilmiyor.",
+  "feedback_generic_error": "Raporunuz gönderilemedi. Bağlantınızı veya reklam engelleyicinizi kontrol edip tekrar deneyin."
 }
