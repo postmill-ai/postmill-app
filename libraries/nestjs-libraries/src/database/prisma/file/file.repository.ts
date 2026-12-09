@@ -86,7 +86,7 @@ function typeFilterClause(type: string) {
   };
 }
 
-function libraryVisibilityClauses(includeAiDesigner = false) {
+export function libraryVisibilityClauses(includeAiDesigner = false) {
   return [
     ...(!includeAiDesigner
       ? [{ NOT: { metadata: { path: ['aiDesigner'], not: Prisma.AnyNull } } }]
@@ -501,17 +501,25 @@ export class FileRepository {
     }
 
     const direction = order === 'asc' ? 'asc' : 'desc';
-    const orderBy: any[] = [];
-    if (sort === 'name') {
-      orderBy.push({ name: direction });
-    } else if (sort === 'size') {
-      orderBy.push({ fileSize: direction });
-    } else if (sort === 'type') {
-      orderBy.push({ type: direction });
+    let orderBy: any[];
+    if (sort === 'lastUsedAt') {
+      orderBy = [
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
+    } else if (sort === 'usageCount') {
+      orderBy = [
+        { usageCount: direction },
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
     } else {
-      orderBy.push({ createdAt: direction });
+      const field =
+        sort === 'name' ? 'name' : sort === 'size' ? 'fileSize' : sort === 'type' ? 'type' : 'createdAt';
+      orderBy = [{ [field]: direction }, { id: direction }];
     }
-    orderBy.push({ id: direction });
 
     const query = { where };
 

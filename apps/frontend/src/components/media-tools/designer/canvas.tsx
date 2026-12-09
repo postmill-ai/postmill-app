@@ -113,6 +113,7 @@ import {
 import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
+import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
 /**
  * How much of the viewport a fitted artboard fills, leaving the rest as margin.
@@ -1992,7 +1993,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             target: replacement.target,
             item: stock.item,
           })
-            .then((replaced) => {
+            .then(async (replaced) => {
+              if (replaced && stock.item.fileId) {
+                await recordFileUsage(fetch, stock.item.fileId, 'replace');
+              }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
@@ -2045,9 +2049,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       if (replacementTarget) {
         setUploadingFile(true);
         void uploadDroppedImage(fetch, file)
-          .then((item) => replaceUploadedImageAtDropTarget({
-            fetch, store, target: replacementTarget.target, item,
-          }))
+          .then(async (item) => {
+            const replaced = await replaceUploadedImageAtDropTarget({
+              fetch, store, target: replacementTarget.target, item,
+            });
+            if (replaced && item.fileId) {
+              await recordFileUsage(fetch, item.fileId, 'replace');
+            }
+            return replaced;
+          })
           .then((replaced) => {
             if (!replaced) {
               toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
@@ -2135,6 +2145,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               fitMode: 'cover',
               focalPoint: { x: 0.5, y: 0.5 },
             });
+            void recordFileUsage(fetch, data.id, 'insert');
             setUploadingFile(false);
           };
           img.onerror = () => {

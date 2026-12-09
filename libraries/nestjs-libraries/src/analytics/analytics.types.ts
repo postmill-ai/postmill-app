@@ -121,6 +121,7 @@ export interface AnalyticsMetricDetailResponse {
       integrationId: string;
       name: string;
       identifier: string;
+      providerName: string;
       picture: string | null;
       value: number;
       previousValue: number;
@@ -130,6 +131,7 @@ export interface AnalyticsMetricDetailResponse {
       integrationId: string;
       name: string;
       identifier: string;
+      providerName: string;
       picture: string | null;
       value: number;
       previousValue: number;

@@ -118,6 +118,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
           integrationId: channel.integrationId,
           name: channel.name,
           identifier: channel.identifier,
+          providerName: channel.providerName,
           picture: channel.picture,
           value: value?.total || 0,
           previousValue: value?.previousTotal || null,
@@ -151,6 +152,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
             integrationId: channel.integrationId,
             name: channel.name,
             identifier: channel.identifier,
+            providerName: channel.providerName,
             picture: channel.picture,
             value: value?.total || 0,
             previousValue: value?.previousTotal || null,
@@ -178,45 +180,79 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     return series.map((point) => ({ date: point.date, value: point.previousValue ?? 0 }));
   }, [series, compare]);
 
+  const providerNames = useMemo(() => {
+    const byIdentifier = new Map<string, string>();
+    const byIntegrationId = new Map<string, string>();
+    for (const platform of data?.breakdown?.byPlatform || []) {
+      if (platform.providerName) byIdentifier.set(platform.identifier, platform.providerName);
+    }
+    for (const channel of data?.byChannel || []) {
+      if (!channel.providerName) continue;
+      byIdentifier.set(channel.identifier, channel.providerName);
+      byIntegrationId.set(channel.integrationId, channel.providerName);
+    }
+    return { byIdentifier, byIntegrationId };
+  }, [data]);
+
   const breakdownData = useMemo(() => {
     if (!mainMetric) return [];
-    const platforms = new Map<string, { value: number; reported: boolean }>();
+    const platforms = new Map<
+      string,
+      { value: number; reported: boolean; providerName?: string }
+    >();
     for (const channel of mainMetric.byChannel) {
-      const current = platforms.get(channel.identifier) || { value: 0, reported: false };
+      const providerName =
+        channel.providerName ||
+        providerNames.byIdentifier.get(channel.identifier) ||
+        providerNames.byIntegrationId.get(channel.integrationId);
+      const current = platforms.get(channel.identifier) || {
+        value: 0,
+        reported: false,
+        providerName,
+      };
       platforms.set(channel.identifier, {
         value: current.value + channel.value,
         reported: current.reported || channel.reported,
+        providerName: current.providerName || providerName,
       });
     }
     return [...platforms.entries()]
       .filter(([, platform]) => platform.reported)
       .map(([identifier, platform]) => ({
         identifier,
-        label: platformLabel(identifier),
+        label: platform.providerName || platformLabel(identifier),
         value: platform.value,
       }))
       .sort((a, b) => b.value - a.value);
-  }, [mainMetric]);
+  }, [mainMetric, providerNames]);
 
   const channelBarData = useMemo(() => {
     if (!mainMetric) return { labels: [], values: [], integrationIds: [] };
+    const providerNameOf = (channel: {
+      integrationId: string;
+      identifier: string;
+      providerName?: string;
+    }) =>
+      channel.providerName ||
+      providerNames.byIdentifier.get(channel.identifier) ||
+      providerNames.byIntegrationId.get(channel.integrationId) ||
+      platformLabel(channel.identifier);
     const platformCounts = new Map<string, number>();
     for (const channel of mainMetric.byChannel) {
-      const provider = channel.providerName || platformLabel(channel.identifier);
-      platformCounts.set(provider, (platformCounts.get(provider) || 0) + 1);
+      const providerName = providerNameOf(channel);
+      platformCounts.set(providerName, (platformCounts.get(providerName) || 0) + 1);
     }
     return {
-      labels: mainMetric.byChannel.map((channel) => {
-        const provider = channel.providerName || platformLabel(channel.identifier);
-        return formatChannelCompactLabel(
-          { providerName: provider, accountName: channel.name },
-          (platformCounts.get(provider) || 0) > 1
-        );
-      }),
+      labels: mainMetric.byChannel.map((channel) =>
+        formatChannelCompactLabel(
+          { providerName: providerNameOf(channel), accountName: channel.name },
+          (platformCounts.get(providerNameOf(channel)) || 0) > 1
+        )
+      ),
       values: mainMetric.byChannel.map((channel) => channel.value),
       integrationIds: mainMetric.byChannel.map((channel) => channel.integrationId),
     };
-  }, [mainMetric]);
+  }, [mainMetric, providerNames]);
 
   const openNarrate = () => {
     modal.openModal({
