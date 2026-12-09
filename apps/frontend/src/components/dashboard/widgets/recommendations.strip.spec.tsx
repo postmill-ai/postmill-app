@@ -14,12 +14,12 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () =>
-    (_key: string, fallback: string, params?: Record<string, string | number>) =>
-      Object.entries(params || {}).reduce(
-        (text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)),
-        fallback
-      ),
+  useT:
+    () =>
+    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+      vars
+        ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key]))
+        : fallback,
 }));
 
 const mockUseRecommendations = vi.fn();
@@ -131,13 +131,23 @@ describe('RecommendationsStrip', () => {
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=channels');
   });
 
-  it('does not name a thin-data best-time slot on Home', () => {
+  it('renders the shared structured best-time answer', () => {
     mockUseRecommendations.mockReturnValue({
       data: {
         recommendations: [
           {
-            ...recommendations[0],
-            bestTime: { day: null, hour: null, tz: 'Asia/Manila', sampleSize: 1 },
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Server copy',
+            action: 'Schedule a post',
+            link: '/posts',
+            priority: 2,
+            bestTime: {
+              day: 1,
+              hour: 4,
+              tz: 'Asia/Shanghai',
+              sampleSize: 4,
+            },
           },
         ],
       },
@@ -146,28 +156,9 @@ describe('RecommendationsStrip', () => {
 
     render(<RecommendationsStrip />);
 
-    expect(screen.getByText('Not enough data yet')).toBeTruthy();
-    expect(screen.getByText(/Based on 1 post/)).toBeTruthy();
-  });
-
-  it('uses the shared structured best-time answer on Home', () => {
-    window.localStorage.setItem('timezone', 'Asia/Manila');
-    mockUseRecommendations.mockReturnValue({
-      data: {
-        recommendations: [
-          {
-            ...recommendations[0],
-            bestTime: { day: 1, hour: 4, tz: 'Asia/Manila', sampleSize: 3 },
-          },
-        ],
-      },
-      isLoading: false,
-    });
-
-    render(<RecommendationsStrip />);
-
-    expect(screen.getByText('Best Time to Post: Monday · 4:00 AM')).toBeTruthy();
-    expect(screen.getByText('Based on 3 posts · GMT+8 Manila')).toBeTruthy();
+    expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
+    expect(screen.getByText(/Asia\/Shanghai time/)).toBeTruthy();
+    expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
   });
 
   it('limits the rendered cards to the first four recommendations without duplicate keys', () => {

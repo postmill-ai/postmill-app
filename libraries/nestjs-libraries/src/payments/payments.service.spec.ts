@@ -63,6 +63,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     updateAddonQuantities: vi.fn().mockResolvedValue(undefined),
     setCancelAt: vi.fn().mockResolvedValue(undefined),
     findExpiredCancellations: vi.fn().mockResolvedValue([]),
+    markExpiryChecked: vi.fn().mockResolvedValue(undefined),
     findStaleStripeCancellations: vi.fn().mockResolvedValue({ count: 0, sample: [] }),
     findReminderCandidates: vi.fn().mockResolvedValue([]),
     findSubscriptionsMissingSchedule: vi.fn().mockResolvedValue([]),
@@ -883,9 +884,10 @@ describe('cancel + expiry', () => {
     const past = new Date('2020-01-01');
     // Stripe and manual rows never reach the cron (excluded at the query).
     subscriptionService.findExpiredCancellations.mockResolvedValue([
-      { id: 's1', provider: 'paypal', cancelAt: past, organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal' } },
+      { id: 's1', organizationId: 'org-1', provider: 'paypal', cancelAt: past, organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal' } },
     ]);
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 1, tornDown: 1, failed: 0, staleStripe: 0 });
+    expect(subscriptionService.markExpiryChecked).toHaveBeenCalledWith('org-1', expect.any(Date));
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledTimes(1);
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('I-1', 'paypal');
     expect(paymentEventRepository.record).toHaveBeenCalledWith(`expiry:s1:${past.getTime()}`, 'subscription.expired', 'paypal');
@@ -919,8 +921,8 @@ describe('cancel + expiry', () => {
     const { service, subscriptionService, config } = build(fakeCapability({ name: 'paypal' }), { paymentId: 'I-2', paymentProvider: 'paypal' });
     const past = new Date('2020-01-01');
     subscriptionService.findExpiredCancellations.mockResolvedValue([
-      { id: 's1', provider: 'razorpay', cancelAt: past, organization: { id: 'org-9', paymentId: 'rz_1', paymentProvider: 'razorpay' } },
-      { id: 's2', provider: 'paypal', cancelAt: past, organization: { id: 'org-1', paymentId: 'I-2', paymentProvider: 'paypal' } },
+      { id: 's1', organizationId: 'org-9', provider: 'razorpay', cancelAt: past, organization: { id: 'org-9', paymentId: 'rz_1', paymentProvider: 'razorpay' } },
+      { id: 's2', organizationId: 'org-1', provider: 'paypal', cancelAt: past, organization: { id: 'org-1', paymentId: 'I-2', paymentProvider: 'paypal' } },
     ]);
     config.resolve.mockImplementation((id: string) => {
       if (id !== 'paypal') throw new Error(`not configured: ${id}`);

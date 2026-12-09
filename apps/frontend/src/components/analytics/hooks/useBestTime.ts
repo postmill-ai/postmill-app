@@ -5,7 +5,6 @@ import useSWR from 'swr';
 import { useCallback } from 'react';
 import { createFetchError } from '../utils';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { formatBestTimeCompactHour } from '../best-time.utils';
 
 export type BestTimeConfidence = 'high' | 'medium' | 'low' | 'none';
 
@@ -49,16 +48,17 @@ const DAY_LABELS: BestTimeLabel[] = [
   { key: 'day_short_sat', fallback: 'Sat' },
 ];
 
-const getHourLabels = (): BestTimeLabel[] =>
-  Array.from({ length: 24 }, (_, i) => ({
-    key: `hour_label_clock_${i}`,
-    fallback: formatBestTimeCompactHour(i),
-  }));
+const HOUR_LABELS: BestTimeLabel[] = Array.from({ length: 24 }, (_, i) => {
+  const fallback =
+    i === 0 ? '12a' : i < 12 ? `${i}a` : i === 12 ? '12p' : `${i - 12}p`;
+  return { key: `hour_label_${fallback}`, fallback };
+});
 
 /**
- * Best-time heatmap data (6.4). Always sends the user's stored `tz`, falling
- * back to the browser guess. `integration` scopes to one channel;
- * `integrations` is used when no single channel is chosen.
+ * Best-time heatmap data (6.4). Always sends the user's IANA timezone. `integration`
+ * (single, optional) scopes to one channel via the heatmap's channel select;
+ * `integrations` (the active dashboard filter) is sent when no single channel
+ * is chosen.
  */
 export const useBestTime = (
   integrations?: string[],
@@ -88,5 +88,5 @@ export const useBestTime = (
     { revalidateOnFocus: false, revalidateOnReconnect: false }
   );
 
-  return { data, error, isLoading, mutate, DAY_LABELS, HOUR_LABELS: getHourLabels() };
+  return { data, error, isLoading, mutate, DAY_LABELS, HOUR_LABELS };
 };

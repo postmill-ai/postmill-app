@@ -17,11 +17,17 @@ describe('AnalyticsRecommendationsTool', () => {
         recommendations: [
           {
             type: 'best_time',
-            title: 'Best time to post: Monday at 9:00',
+            title: 'Best time to post',
             description: 'Highest engagement window.',
             action: 'Schedule a post',
             link: '/posts',
             priority: 1,
+            bestTime: {
+              day: 1,
+              hour: 9,
+              tz: 'UTC',
+              sampleSize: 4,
+            },
           },
         ],
       }),
@@ -39,15 +45,15 @@ describe('AnalyticsRecommendationsTool', () => {
 
     expect(analyticsService.getRecommendations).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'org-test-1' }),
-      undefined
+      'UTC',
     );
     expect(res.recommendations).toHaveLength(1);
     expect(res.recommendations[0].type).toBe('best_time');
   });
 
-  it('passes the requested time zone', async () => {
+  it('passes an explicit timezone', async () => {
     await executeTool(tool, {
-      inputData: { tz: 'Asia/Manila' },
+      inputData: { tz: 'Asia/Shanghai' },
       organization: makeOrganization(),
       user: makeUser(),
       access: { mode: 'user' },
@@ -55,7 +61,7 @@ describe('AnalyticsRecommendationsTool', () => {
 
     expect(analyticsService.getRecommendations).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'org-test-1' }),
-      'Asia/Manila'
+      'Asia/Shanghai',
     );
   });
 

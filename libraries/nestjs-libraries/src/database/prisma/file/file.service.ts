@@ -144,6 +144,10 @@ export class FileService {
     return this._fileRepository.getByIds(org, ids);
   }
 
+  getDesignExportFiles(org: string, designId: string) {
+    return this._fileRepository.findDesignExportFiles(org, designId);
+  }
+
   getSubmissionFileByJob(org: string, jobId: string) {
     return this._fileRepository.findSubmissionFileByJob(org, jobId);
   }
@@ -250,6 +254,10 @@ export class FileService {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
       sourceDesignName?: string;
     }
   ) {

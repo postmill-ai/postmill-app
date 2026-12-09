@@ -82,8 +82,9 @@ export class AnalyticsInsightsService {
 
   async getRecommendations(
     org: Organization,
-    timezone?: string,
+    tz?: string,
   ) {
+    const timeZone = tz && this.isValidTz(tz) ? tz : 'UTC';
     const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
     const integrations = await this.analyticsRepository.getBestTimeIntegrations(org.id);
     const integrationIds = integrations.map((i) => i.id);
@@ -117,8 +118,8 @@ export class AnalyticsInsightsService {
       link: string;
       priority: number;
       bestTime?: {
-        day: number | null;
-        hour: number | null;
+        day: number;
+        hour: number;
         tz: string;
         sampleSize: number;
       };
@@ -160,30 +161,25 @@ export class AnalyticsInsightsService {
       });
     }
 
-    const bestTime = await this.getBestTimeData(org.id, integrationIds, timezone);
-    const slot = bestTime.bestSlots.find(
-      (candidate) => (candidate.postCount || 0) >= MIN_BEST_TIME_POSTS
-    );
+    // Best-time opportunity
+    const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
     if (bestTime.bestSlots.length > 0) {
+      const slot = bestTime.bestSlots[0];
+      const enoughData = (slot.postCount || 0) >= MIN_BEST_TIME_POSTS;
       recommendations.push({
         type: 'best_time',
-        title: slot
+        title: enoughData
           ? `Best time to post: ${DAY_NAMES[slot.day]} at ${slot.hour}:00`
           : 'Best time to post',
-        description: slot
-          ? 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.'
-          : 'Publish more posts to get a reliable best-time recommendation.',
-        action: slot ? 'Schedule a post' : 'View analytics',
-        link: slot ? `/posts` : `/analytics/v2?tab=insights`,
+        description: 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.',
+        action: 'Schedule a post',
+        link: `/posts`,
         priority: 2,
         bestTime: {
-          day: slot?.day ?? null,
-          hour: slot?.hour ?? null,
-          tz: bestTime.tz || 'UTC',
-          sampleSize: bestTime.heatmap.reduce(
-            (total, candidate) => total + (candidate.postCount || 0),
-            0
-          ),
+          day: slot.day,
+          hour: slot.hour,
+          tz: bestTime.tz || timeZone,
+          sampleSize: slot.postCount || 0,
         },
       });
     }

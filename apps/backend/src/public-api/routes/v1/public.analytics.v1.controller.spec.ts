@@ -482,6 +482,30 @@ describe('PublicAnalyticsV1Controller', () => {
       await controller.getBestTime(mockOrg, 'i1,i2', undefined, undefined);
       expect(service.getBestTimeData).toHaveBeenCalledWith('test-org-id', ['i1', 'i2'], undefined);
     });
+
+    it('passes the recommendations timezone through', async () => {
+      (service.getRecommendations as any).mockResolvedValue({ recommendations: [] });
+      await controller.getRecommendations(mockOrg, 'Asia/Shanghai');
+      expect(service.getRecommendations).toHaveBeenCalledWith(
+        mockOrg,
+        'Asia/Shanghai',
+      );
+    });
+
+    it('returns the legacy best-time title together with structured data', async () => {
+      const recommendations = [
+        {
+          type: 'best_time',
+          title: 'Best time to post: Wednesday at 12:00',
+          bestTime: { day: 3, hour: 12, tz: 'UTC', sampleSize: 22 },
+        },
+      ];
+      (service.getRecommendations as any).mockResolvedValue({ recommendations });
+
+      const result = await controller.getRecommendations(mockOrg, 'UTC');
+
+      expect(result).toEqual({ recommendations });
+    });
   });
 
   describe('recommendations', () => {

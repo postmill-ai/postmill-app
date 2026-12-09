@@ -3,7 +3,7 @@
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useCallback } from 'react';
 import useSWR from 'swr';
-import { createFetchError } from '../utils';
+import { createFetchError, type BestTimeValue } from '../utils';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 export interface RecommendationItem {
@@ -13,12 +13,7 @@ export interface RecommendationItem {
   action: string;
   link: string;
   priority: number;
-  bestTime?: {
-    day: number | null;
-    hour: number | null;
-    tz: string;
-    sampleSize: number;
-  };
+  bestTime?: BestTimeValue;
 }
 
 export interface RecommendationsResponse {
@@ -27,9 +22,8 @@ export interface RecommendationsResponse {
 
 export const useRecommendations = () => {
   const fetch = useFetch();
-  const endpoint = `/public/v1/analytics/recommendations?${new URLSearchParams({
-    tz: getTimezone(),
-  }).toString()}`;
+  const params = new URLSearchParams({ tz: getTimezone() });
+  const endpoint = `/public/v1/analytics/recommendations?${params.toString()}`;
 
   const load = useCallback(async () => {
     const res = await fetch(endpoint);

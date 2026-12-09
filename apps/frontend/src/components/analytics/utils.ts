@@ -1,3 +1,5 @@
+import { MIN_BEST_TIME_POSTS } from '@postmill-ai/nestjs-libraries/analytics/analytics-constants';
+
 export interface KPI {
   metric: string;
   label: string;
@@ -222,4 +224,68 @@ export function formatCompactNumber(value: number): string {
 
 export function formatPercent(value: number): string {
   return value.toFixed(1) + '%';
+}
+
+export interface BestTimeValue {
+  day: number;
+  hour: number;
+  tz: string;
+  sampleSize: number;
+}
+
+type AnalyticsTranslate = (
+  key: string,
+  fallback: string,
+  params?: Record<string, unknown>,
+) => string;
+
+export const MIN_BEST_TIME_SAMPLE = MIN_BEST_TIME_POSTS;
+
+const FULL_DAY_LABELS = [
+  { key: 'sunday', fallback: 'Sunday' },
+  { key: 'monday', fallback: 'Monday' },
+  { key: 'tuesday', fallback: 'Tuesday' },
+  { key: 'wednesday', fallback: 'Wednesday' },
+  { key: 'thursday', fallback: 'Thursday' },
+  { key: 'friday', fallback: 'Friday' },
+  { key: 'saturday', fallback: 'Saturday' },
+];
+
+export function formatBestTimeSlot(
+  t: AnalyticsTranslate,
+  slot: Pick<BestTimeValue, 'day' | 'hour'>,
+): string {
+  const day = FULL_DAY_LABELS[slot.day] || FULL_DAY_LABELS[0];
+  const period = slot.hour < 12 ? t('time_am', 'AM') : t('time_pm', 'PM');
+  const time = t('best_time_hour', '{{hour}}:00 {{period}}', {
+    hour: slot.hour % 12 || 12,
+    period,
+    interpolation: { escapeValue: false },
+  });
+  return t('best_time_slot', '{{day}} · {{time}}', {
+    day: t(day.key, day.fallback),
+    time,
+    interpolation: { escapeValue: false },
+  });
+}
+
+export function formatBestTimeSample(
+  t: AnalyticsTranslate,
+  count: number,
+): string {
+  return t('best_time_sample', 'Based on {{count}} posts', { count });
+}
+
+export function formatBestTimeZone(
+  t: AnalyticsTranslate,
+  timezone: string,
+): string {
+  return t('best_time_zone', '{{tz}} time', {
+    tz: timezone,
+    interpolation: { escapeValue: false },
+  });
+}
+
+export function hasEnoughBestTimeSample(sampleSize: number): boolean {
+  return sampleSize >= MIN_BEST_TIME_SAMPLE;
 }

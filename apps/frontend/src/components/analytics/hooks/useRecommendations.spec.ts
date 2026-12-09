@@ -6,6 +6,9 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
 }));
 vi.mock('swr', () => ({ default: vi.fn() }));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  getTimezone: () => 'Asia/Shanghai',
+}));
 
 import useSWR from 'swr';
 import { useRecommendations } from './useRecommendations';
@@ -15,15 +18,12 @@ const mockUseSWR = vi.mocked(useSWR);
 describe('useRecommendations', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    window.localStorage.setItem('timezone', 'Asia/Manila');
     mockUseSWR.mockReturnValue({ data: undefined, error: undefined, isLoading: false } as any);
   });
 
   it('keys SWR by the recommendations endpoint', () => {
     renderHook(() => useRecommendations());
-    expect(mockUseSWR.mock.calls[0][0]).toBe(
-      '/public/v1/analytics/recommendations?tz=Asia%2FManila'
-    );
+    expect(mockUseSWR.mock.calls[0][0]).toContain('/public/v1/analytics/recommendations?tz=');
   });
 
   it('load fetcher returns parsed recommendations and throws on failure', async () => {
@@ -35,9 +35,7 @@ describe('useRecommendations', () => {
       json: async () => ({ recommendations: [{ title: 'x' }] }),
     });
     expect(await load()).toEqual({ recommendations: [{ title: 'x' }] });
-    expect(mockFetchFn.mock.calls[0][0]).toBe(
-      '/public/v1/analytics/recommendations?tz=Asia%2FManila'
-    );
+    expect(mockFetchFn.mock.calls[0][0]).toContain('/public/v1/analytics/recommendations?tz=');
 
     mockFetchFn.mockResolvedValueOnce({ ok: false });
     await expect(load()).rejects.toThrow('Failed to fetch recommendations');

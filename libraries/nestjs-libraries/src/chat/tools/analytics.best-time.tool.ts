@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireRead } from './tool.helpers';
+import { parseOrg, requireRead, normalizeTimezone } from './tool.helpers';
 
 @Injectable()
 export class AnalyticsBestTimeTool implements AgentToolInterface {
@@ -34,7 +34,7 @@ export class AnalyticsBestTimeTool implements AgentToolInterface {
         tz: z
           .string()
           .optional()
-          .describe('Optional IANA time zone used to bucket posting times'),
+          .describe('IANA timezone of the requesting user; defaults to UTC'),
       }),
       outputSchema: z.object({
         bestSlots: z.array(
@@ -42,24 +42,32 @@ export class AnalyticsBestTimeTool implements AgentToolInterface {
             day: z.number().describe('Day of week (0 = Sunday, 6 = Saturday)'),
             hour: z.number().describe('Hour of day (0-23)'),
             avgEngagement: z.number(),
-            postCount: z.number().optional(),
-            confidence: z.enum(['high', 'medium', 'low', 'none']).optional(),
+            tz: z.string(),
+            sampleSize: z.number(),
           })
         ),
-        tz: z.string().nullable().optional(),
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         requireRead(context as any);
         const org = parseOrg(context as any);
+        const timeZone = normalizeTimezone(inputData.tz);
 
         const result = await this._analyticsService.getBestTimeData(
           org.id,
           inputData.integrationIds,
-          inputData.tz
+          timeZone,
         );
 
-        return { bestSlots: result.bestSlots, tz: result.tz };
+        return {
+          bestSlots: result.bestSlots.map((slot) => ({
+            day: slot.day,
+            hour: slot.hour,
+            avgEngagement: slot.avgEngagement,
+            tz: result.tz || timeZone,
+            sampleSize: slot.postCount || 0,
+          })),
+        };
       },
     });
   }

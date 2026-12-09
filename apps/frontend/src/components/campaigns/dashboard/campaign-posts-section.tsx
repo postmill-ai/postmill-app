@@ -1,19 +1,15 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import clsx from 'clsx';
-import useSWR, { mutate as swrMutate } from 'swr';
-import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { Composer } from '@postmill-ai/frontend/components/composer/composer';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
-import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { Button } from '@postmill-ai/react/form/button';
 import { DataTable, StatusPill } from '@postmill-ai/frontend/components/ui/data-table';
+import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { PlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
-import { CloseModalButton } from '@postmill-ai/frontend/components/shared/close-modal-button';
+import { PlanningWorkspace } from '@postmill-ai/frontend/components/campaigns/dashboard/planning-workspace';
+import { CampaignPostFilter } from '@postmill-ai/frontend/components/campaigns/dashboard/campaign-dashboard-navigation';
 
 interface CampaignPost {
   id: string;
@@ -51,28 +47,14 @@ const GridIcon = (
   </svg>
 );
 
-export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[] }> = ({
-  campaignId,
-  posts,
-}) => {
+export const CampaignPostsSection: FC<{
+  campaignId: string;
+  posts: CampaignPost[];
+  filter: CampaignPostFilter;
+  onFilterChange: (filter: CampaignPostFilter) => void;
+  onMutate: () => void;
+}> = ({ campaignId, posts, filter, onFilterChange, onMutate }) => {
   const t = useT();
-  const fetch = useFetch();
-  const modal = useModals();
-  const setCampaignId = useLaunchStore((state) => state.setCampaignId);
-
-  const { data: integrations } = useSWR<Integrations[]>(
-    '/integrations/list',
-    async () => {
-      const r = await fetch('/integrations/list');
-      if (!r.ok) throw new Error(t('failed_to_load_channels', 'Failed to load channels'));
-      return (await r.json()).integrations;
-    },
-    { revalidateOnFocus: false }
-  );
-
-  const PAGE_SIZE = 10;
-
-  // View mode: card is the default on mobile, list on desktop; a manual toggle overrides.
   const [isMobile, setIsMobile] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches
   );
@@ -84,14 +66,12 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
   }, []);
   const [viewOverride, setViewOverride] = useState<'list' | 'card' | null>(null);
   const view = viewOverride ?? (isMobile ? 'card' : 'list');
-
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<'all' | 'DRAFT' | 'QUEUE' | 'PUBLISHED'>('all');
   const [channel, setChannel] = useState('');
   const [sort, setSort] = useState<'newest' | 'oldest' | 'views' | 'likes' | 'comments'>('newest');
   const [page, setPage] = useState(0);
+  const PAGE_SIZE = 10;
 
-  // Reset to the first page whenever the filters change.
   const update = <T,>(setter: (v: T) => void) => (v: T) => {
     setter(v);
     setPage(0);
@@ -107,8 +87,9 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
 
   const results = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const state = filter === 'scheduled' ? 'QUEUE' : filter === 'published' ? 'PUBLISHED' : null;
     const filtered = (posts || []).filter((p) => {
-      if (status !== 'all' && p.state !== status) return false;
+      if (state && p.state !== state) return false;
       if (channel && p.integration?.id !== channel) return false;
       if (q) {
         const hay = [p.title, p.content?.replace(/<[^>]+>/g, ' '), p.integration?.name]
@@ -126,48 +107,16 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
         case 'views': return (b.lastViews || 0) - (a.lastViews || 0);
         case 'likes': return (b.lastLikes || 0) - (a.lastLikes || 0);
         case 'comments': return (b.lastComments || 0) - (a.lastComments || 0);
-        default: return time(b) - time(a); // newest
+        default: return time(b) - time(a);
       }
     });
-  }, [posts, search, status, channel, sort]);
+  }, [posts, search, filter, channel, sort]);
 
   const totalPages = Math.ceil(results.length / PAGE_SIZE);
   const paged = useMemo(
     () => results.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE),
     [results, page]
   );
-
-  const refreshDashboard = useCallback(() => {
-    swrMutate(`campaign-dashboard-${campaignId}`);
-  }, [campaignId]);
-
-  const openNewDraft = useCallback(() => {
-    setCampaignId(campaignId);
-    const close = () => {
-      useLaunchStore.getState().setCampaignId(null);
-      modal.closeAll();
-    };
-    modal.openModal({
-      withCloseButton: false,
-      fullScreen: true,
-      removeLayout: true,
-      size: '100%',
-      height: '100%',
-      children: (
-        <div className="relative w-full h-full">
-          <CloseModalButton onClick={close} />
-          <Composer
-            integrations={integrations || []}
-            allIntegrations={integrations || []}
-            reopenModal={() => undefined}
-            mutate={refreshDashboard}
-            customClose={close}
-            padding="p-0"
-          />
-        </div>
-      ),
-    });
-  }, [campaignId, integrations, modal, refreshDashboard, setCampaignId, t]);
 
   const columns = useMemo(
     () => [
@@ -186,14 +135,8 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
         header: t('channel', 'Channel'),
         render: (post: CampaignPost) => (
           <div className="flex items-center gap-[8px]">
-            <PlatformAvatar
-              picture={post.integration?.picture}
-              identifier={post.integration?.providerIdentifier}
-              size={24}
-            />
-            <span className="text-[13px] text-textColor">
-              {post.integration?.name || '—'}
-            </span>
+            <PlatformAvatar picture={post.integration?.picture} identifier={post.integration?.providerIdentifier} size={24} />
+            <span className="text-[13px] text-textColor">{post.integration?.name || '—'}</span>
           </div>
         ),
       },
@@ -211,7 +154,11 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
         header: t('status', 'Status:'),
         width: '110px',
         render: (post: CampaignPost) => {
-          const pill = STATE_PILL[post.state || ''] || { status: 'blue' as const, labelKey: `post_state_${post.state?.toLowerCase()}`, label: post.state || '—' };
+          const pill = STATE_PILL[post.state || ''] || {
+            status: 'blue' as const,
+            labelKey: `post_state_${post.state?.toLowerCase()}`,
+            label: post.state || '—',
+          };
           return <StatusPill status={pill.status} label={t(pill.labelKey, pill.label)} />;
         },
       },
@@ -232,21 +179,13 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
   );
 
   const viewToggle = (visibility: string) => (
-    <div
-      className={clsx(
-        'rounded-[8px] border border-newTableBorder overflow-hidden shrink-0',
-        visibility
-      )}
-    >
+    <div className={clsx('rounded-[8px] border border-newTableBorder overflow-hidden shrink-0', visibility)}>
       <button
         type="button"
         onClick={() => setViewOverride('list')}
         aria-label={t('list_view', 'List view')}
         aria-pressed={view === 'list'}
-        className={clsx(
-          'px-[10px] py-[8px] transition-colors',
-          view === 'list' ? 'bg-btnPrimary text-white' : 'text-newTableText hover:text-textColor'
-        )}
+        className={clsx('px-[10px] py-[8px] transition-colors', view === 'list' ? 'bg-btnPrimary text-white' : 'text-newTableText hover:text-textColor')}
       >
         {ListIcon}
       </button>
@@ -255,26 +194,55 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
         onClick={() => setViewOverride('card')}
         aria-label={t('card_view', 'Card view')}
         aria-pressed={view === 'card'}
-        className={clsx(
-          'px-[10px] py-[8px] transition-colors',
-          view === 'card' ? 'bg-btnPrimary text-white' : 'text-newTableText hover:text-textColor'
-        )}
+        className={clsx('px-[10px] py-[8px] transition-colors', view === 'card' ? 'bg-btnPrimary text-white' : 'text-newTableText hover:text-textColor')}
       >
         {GridIcon}
       </button>
     </div>
   );
 
+  const filters: { key: CampaignPostFilter; label: string }[] = [
+    { key: 'all', label: t('all', 'All') },
+    { key: 'draft', label: t('draft', 'Draft') },
+    { key: 'in-review', label: t('in_review', 'In review') },
+    { key: 'scheduled', label: t('scheduled', 'Scheduled') },
+    { key: 'published', label: t('published', 'Published') },
+  ];
+  const filterTabs = (
+    <OverflowTabs
+      items={filters}
+      activeKey={filter}
+      onSelect={(key) => {
+        setPage(0);
+        onFilterChange(key as CampaignPostFilter);
+      }}
+      variant="pill"
+      semantics="toolbar"
+      ariaLabel={t('more_post_filters', 'More post filters')}
+      listAriaLabel={t('post_filters', 'Post filters')}
+    />
+  );
+
+  if (filter === 'draft' || filter === 'in-review') {
+    return (
+      <div className="flex flex-col gap-[16px]">
+        {filterTabs}
+        <PlanningWorkspace
+          campaignId={campaignId}
+          onMutate={onMutate}
+          embedded
+          approvalFilter={filter === 'in-review' ? 'pending' : 'all'}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor flex flex-col gap-[12px]">
+      {filterTabs}
       <div className="flex items-center justify-between gap-[8px]">
         <h3 className="text-[16px] font-semibold text-textColor">{t('posts', 'Posts')}</h3>
-        <div className="flex items-center gap-[8px]">
-          <Button onClick={openNewDraft} className="h-[32px]! px-[12px]! text-[13px]">
-            {t('new_draft', 'New Draft')}
-          </Button>
-          {viewToggle('flex lg:hidden')}
-        </div>
+        {viewToggle('flex lg:hidden')}
       </div>
 
       {(posts?.length || 0) > 0 && (
@@ -286,17 +254,6 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
             placeholder={t('search_posts', 'Search content or channel...')}
             className="flex-1 min-w-[160px] px-[12px] py-[8px] bg-newBgColorInner border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
           />
-          <select
-            value={status}
-            onChange={(e) => update(setStatus)(e.target.value as typeof status)}
-            aria-label={t('status', 'Status:')}
-            className="px-[12px] py-[8px] bg-newBgColorInner border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
-          >
-            <option value="all">{t('all_statuses', 'All statuses')}</option>
-            <option value="DRAFT">{t('draft', 'Draft')}</option>
-            <option value="QUEUE">{t('scheduled', 'Scheduled')}</option>
-            <option value="PUBLISHED">{t('published', 'Published')}</option>
-          </select>
           {channels.length > 1 && (
             <select
               value={channel}
@@ -305,11 +262,7 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
               className="px-[12px] py-[8px] bg-newBgColorInner border border-newTableBorder rounded-[8px] text-[14px] outline-hidden max-w-[180px]"
             >
               <option value="">{t('all_channels', 'All channels')}</option>
-              {channels.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
+              {channels.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </select>
           )}
           <select
@@ -330,14 +283,11 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
 
       {(posts?.length || 0) > 0 && results.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-[32px] gap-[8px]">
-          <span className="text-[14px] text-newTableText">
-            {t('no_posts_match', 'No posts match your filters')}
-          </span>
+          <span className="text-[14px] text-newTableText">{t('no_posts_match', 'No posts match your filters')}</span>
           <button
             type="button"
             onClick={() => {
               setSearch('');
-              setStatus('all');
               setChannel('');
               setSort('newest');
               setPage(0);
@@ -356,32 +306,17 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
               label: post.state || '—',
             };
             return (
-              <div
-                key={post.id}
-                className="p-[12px] border border-newTableBorder rounded-[10px] bg-newBgColorInner flex flex-col gap-[8px]"
-              >
+              <div key={post.id} className="p-[12px] border border-newTableBorder rounded-[10px] bg-newBgColorInner flex flex-col gap-[8px]">
                 <div className="flex items-center justify-between gap-[8px]">
                   <div className="flex items-center gap-[8px] min-w-0">
-                    <PlatformAvatar
-              picture={post.integration?.picture}
-              identifier={post.integration?.providerIdentifier}
-              size={24}
-            />
-                    <span className="text-[13px] text-textColor truncate">
-                      {post.integration?.name || '—'}
-                    </span>
+                    <PlatformAvatar picture={post.integration?.picture} identifier={post.integration?.providerIdentifier} size={24} />
+                    <span className="text-[13px] text-textColor truncate">{post.integration?.name || '—'}</span>
                   </div>
                   <StatusPill status={pill.status} label={t(pill.labelKey, pill.label)} />
                 </div>
-                <div className="text-[13px] text-textColor line-clamp-2">
-                  {post.title || post.content?.replace(/<[^>]+>/g, ' ') || '—'}
-                </div>
+                <div className="text-[13px] text-textColor line-clamp-2">{post.title || post.content?.replace(/<[^>]+>/g, ' ') || '—'}</div>
                 <div className="flex items-center justify-between gap-[8px] flex-wrap text-[12px] text-newTableText">
-                  <span>
-                    {post.publishDate
-                      ? dayjs(post.publishDate).format(t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
-                      : '—'}
-                  </span>
+                  <span>{post.publishDate ? dayjs(post.publishDate).format(t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}</span>
                   <div className="flex items-center gap-[10px]">
                     <span>{Math.round(post.lastViews || 0).toLocaleString()} {t('views', 'Views')}</span>
                     <span>{Math.round(post.lastLikes || 0).toLocaleString()} {t('likes', 'Likes')}</span>
@@ -399,41 +334,21 @@ export const CampaignPostsSection: FC<{ campaignId: string; posts: CampaignPost[
           keyExtractor={(post) => post.id}
           emptyState={{
             title: t('no_posts', 'No posts yet'),
-            description: t(
-              'campaign_posts_empty_hint',
-              'Create a draft to start building this campaign.'
-            ),
-            action: (
-              <Button onClick={openNewDraft} className="h-[32px]! px-[12px]! text-[13px]">
-                {t('new_draft', 'New Draft')}
-              </Button>
-            ),
+            description: t('campaign_posts_empty_hint', 'Use New post to start building this campaign.'),
           }}
         />
       )}
 
       {totalPages > 1 && (
         <div className="flex items-center justify-between pt-[4px]">
-          <span className="text-[12px] text-newTableText">
-            {page + 1} / {totalPages}
-          </span>
+          <span className="text-[12px] text-newTableText">{page + 1} / {totalPages}</span>
           <div className="flex gap-[8px]">
-            <button
-              type="button"
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              disabled={page === 0}
-              className="px-[12px] py-[6px] text-[13px] bg-newBgColorInner border border-newTableBorder rounded-[8px] disabled:opacity-40"
-            >
+            <Button secondary disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
               {t('previous', 'Previous')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-              disabled={page >= totalPages - 1}
-              className="px-[12px] py-[6px] text-[13px] bg-newBgColorInner border border-newTableBorder rounded-[8px] disabled:opacity-40"
-            >
+            </Button>
+            <Button secondary disabled={page >= totalPages - 1} onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}>
               {t('next', 'Next')}
-            </button>
+            </Button>
           </div>
         </div>
       )}

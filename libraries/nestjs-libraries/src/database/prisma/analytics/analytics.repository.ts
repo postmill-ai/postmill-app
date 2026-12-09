@@ -518,13 +518,14 @@ export class AnalyticsRepository {
     orgId: string,
     integrationIds: string[],
     dateThreshold: Date,
+    now: Date = new Date(),
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
         state: 'PUBLISHED',
-        publishDate: { gte: dateThreshold, lte: new Date() },
+        publishDate: { gte: dateThreshold, lte: now },
         deletedAt: null,
       },
       select: {

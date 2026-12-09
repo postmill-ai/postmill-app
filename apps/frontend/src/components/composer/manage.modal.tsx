@@ -471,15 +471,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
       if (
-        type === 'draft' &&
-        !addEditSets &&
-        !dummy &&
-        !existingData?.posts?.[0]?.publishDate &&
+        (type === 'now' || type === 'schedule') &&
+        existingData.group &&
+        !existingData.posts?.[0]?.publishDate &&
         !dateUserPicked.current &&
         !props.dateExplicit
       ) {
         toaster.show(
-          t('choose_draft_date', 'Choose a date before saving this draft'),
+          t('choose_schedule_date', 'Choose a date before scheduling this draft'),
           'warning'
         );
         setLoading(false);
@@ -584,14 +583,40 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // Pull the local values to build the payload, but rely on the server
       // (`/posts/valid`) for the actual validation — checkValidity now lives
       // server-side so it can't be bypassed.
-      const allValues = await ref.current.getAllValues();
+      const allValues =
+        type === 'draft' && selectedIntegrations.length === 0
+          ? []
+          : await ref.current.getAllValues();
 
       const integrationById = (id: string) =>
         selectedIntegrations.find((p) => p.integration.id === id);
 
       const group = existingData.group || makeId(10);
 
-      const posts = allValues.map((post: any) => ({
+      const posts =
+        type === 'draft' && selectedIntegrations.length === 0
+          ? [
+              {
+                group,
+                type: 'draft',
+                settings: colorize({}),
+                value: global.map((value) => ({
+                  ...(value.id ? { id: value.id } : {}),
+                  content: value.content,
+                  delay: value.delay || 0,
+                  image: (value.media || []).map(
+                    ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
+                      id,
+                      path,
+                      alt,
+                      thumbnail,
+                      thumbnailTimestamp,
+                    })
+                  ),
+                })),
+              },
+            ]
+          : allValues.map((post: any) => ({
         integration: {
           id: post.id,
         },
@@ -706,7 +731,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         shortLink,
         brandId,
         ...(campaignId ? { campaignId } : {}),
-        date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
+        ...(!(
+          type === 'draft' &&
+          !dateUserPicked.current &&
+          !props.dateExplicit &&
+          !existingData?.posts?.[0]?.publishDate
+        )
+          ? { date: effectiveDate.utc().format('YYYY-MM-DDTHH:mm:ss') }
+          : {}),
         posts,
       };
 
@@ -792,6 +824,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       mutate,
       runPreflight,
       selectedIntegrations,
+      global,
       props.dateExplicit,
       t,
       toaster,
@@ -1110,7 +1143,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             )}
           </div>
           <div className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto">
-            {existingData?.integration && (
+            {(existingData?.group || existingData?.integration) && (
               <button
                 onClick={deletePost}
                 className="cursor-pointer flex text-[#FF3F3F] gap-[8px] items-center text-[13px] lg:text-[15px] font-[600]"
@@ -1136,7 +1169,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             )}
             {(dummy || addEditSets || submitMode === 'schedule') && (
-              <DatePicker onChange={pickDate} date={date} />
+              <DatePicker
+                onChange={pickDate}
+                date={date}
+                showNoDate={
+                  !!existingData.group &&
+                  !existingData.posts?.[0]?.publishDate &&
+                  !dateUserPicked.current
+                }
+              />
             )}
             {!addEditSets && !dummy && submitMode === 'schedule' && (
               <BestTimePicker
@@ -1149,9 +1190,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               <>
                 <Button
                   secondary
-                  disabled={
-                    selectedIntegrations.length === 0 || loading || locked
-                  }
+                  disabled={loading || locked}
                   onClick={schedule('draft')}
                   className="h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px]"
                 >

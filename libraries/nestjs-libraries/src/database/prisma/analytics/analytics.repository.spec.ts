@@ -432,25 +432,23 @@ describe('AnalyticsRepository — batch snapshot upserts (ANALYTICS-04 / ANALYTI
   });
 });
 
-describe('AnalyticsRepository best-time source posts', () => {
-  it('includes only published posts from the window up to now', async () => {
+
+describe('AnalyticsRepository — best-time post eligibility', () => {
+  it('queries only published posts up to now', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
     (repo as any)._post = { model: { post: { findMany } } };
-    const threshold = new Date('2026-03-01T00:00:00.000Z');
+    const from = new Date('2024-01-01T00:00:00.000Z');
+    const now = new Date('2024-01-31T23:59:59.000Z');
 
-    await repo.getBestTimePosts('org-1', ['int-1'], threshold);
+    await repo.getBestTimePosts('org1', ['i1'], from, now);
 
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          organizationId: 'org-1',
-          integrationId: { in: ['int-1'] },
-          state: 'PUBLISHED',
-          publishDate: { gte: threshold, lte: expect.any(Date) },
-          deletedAt: null,
-        },
-      })
-    );
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      organizationId: 'org1',
+      integrationId: { in: ['i1'] },
+      state: 'PUBLISHED',
+      publishDate: { gte: from, lte: now },
+      deletedAt: null,
+    });
   });
 });

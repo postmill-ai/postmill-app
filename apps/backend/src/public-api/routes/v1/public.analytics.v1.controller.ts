@@ -306,9 +306,9 @@ export class PublicAnalyticsV1Controller {
   @Get('/recommendations')
   async getRecommendations(
     @GetOrgFromRequest() org: Organization,
-    @Query('tz') timezone?: string,
+    @Query('tz') tz?: string,
   ) {
-    return this._analyticsService.getRecommendations(org, timezone);
+    return this._analyticsService.getRecommendations(org, tz);
   }
 
   // ── 6.6: data-health panel ──
