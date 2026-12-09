@@ -63,6 +63,7 @@ export interface Post {
   content: string;
   integration: { id: string; name: string; identifier: string; picture: string };
   publishedAt: string;
+  publishedEarlier?: boolean;
   metrics: Record<string, number>;
 }
 
