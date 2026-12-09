@@ -16,6 +16,7 @@ import {
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import Link from 'next/link';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
+import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 import {
   refreshSubscriptionData,
   useSubscription,
@@ -709,6 +710,7 @@ export const SubscriptionPanel: React.FC = () => {
         )}
       </div>
       )}
+      <BillingContact />
 
       {/* Add-ons (hidden for lifetime orgs — no base vendor subscription to ride on — and for providers without them) */}
       {!subscription?.isLifetime && can('addons') && (

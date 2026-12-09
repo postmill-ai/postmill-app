@@ -412,7 +412,7 @@ describe('runPostPublish handler', () => {
     expect(activity.notifyPostPublished).toHaveBeenCalledTimes(1);
   });
 
-  it('4.4f — repeat-post uses a deterministic id and carries repeat:true', async () => {
+  it('4.4f — repeat-post carries the next occurrence and uses its id', async () => {
     const post = rootPost({ intervalInDays: 1 });
     const activity = makeActivity({
       getPost: vi.fn(async () => post),
@@ -428,20 +428,24 @@ describe('runPostPublish handler', () => {
       unknown,
       any
     ];
-    expect(payload.id).toMatch(/^post_post-1_repeat_0_\d+$/);
-    expect(payload.id).toBe(`post_post-1_repeat_0_${post.createdAt.getTime()}`);
+    const nextOccurrence = new Date(post.publishDate);
+    nextOccurrence.setUTCDate(nextOccurrence.getUTCDate() + 1);
+    expect(payload.id).toBe(
+      `post_post-1_repeat_0_${nextOccurrence.getTime()}`
+    );
     expect(payload.data.repeat).toBe(true);
     expect(payload.data.postNow).toBe(true);
+    expect(payload.data.occurrenceDate).toBe(nextOccurrence.toISOString());
   });
 
-  it('4.4f — repeat-post id is stable across re-executions', async () => {
+  it('4.4f — repeat-post id is stable across retries of the same occurrence', async () => {
     const post = rootPost({ intervalInDays: 1 });
     const activity = makeActivity({
       getPost: vi.fn(async () => post),
       getPostsList: vi.fn(async () => [post]),
     });
     const handler = getHandler(activity);
-    const event = runEvent();
+    const event = runEvent({ occurrenceDate: '2026-07-02T00:00:00.000Z' });
 
     const run = async () => {
       const step = makeStep();
@@ -456,5 +460,28 @@ describe('runPostPublish handler', () => {
     const firstId = await run();
     const secondId = await run();
     expect(firstId).toBe(secondId);
+  });
+
+  it('4.4f — different occurrences never reuse an event id', async () => {
+    const post = rootPost({ intervalInDays: 1 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    const run = async (occurrenceDate: string) => {
+      const step = makeStep();
+      await handler({ step, event: runEvent({ occurrenceDate }) });
+      const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+        unknown,
+        any
+      ];
+      return payload.id;
+    };
+
+    const firstId = await run('2026-07-02T00:00:00.000Z');
+    const secondId = await run('2026-07-03T00:00:00.000Z');
+    expect(firstId).not.toBe(secondId);
   });
 });
