@@ -514,7 +514,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
           className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
         >
           {summarizing
-            ? t('summarizing', 'Summarizing...')
+            ? t('summarizing_comments', 'Summarizing...')
             : t('summarize_comments', 'Summarize Replies')}
         </button>
       </div>
