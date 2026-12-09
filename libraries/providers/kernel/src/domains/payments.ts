@@ -319,8 +319,9 @@ export interface PaymentsCapability {
     period: PaymentsPeriod;
   }): Promise<{ amountCents: number }>;
   /**
-   * `true` schedules the cancel, `false` resumes, `'toggle'` flips the live
-   * vendor state (the `/billing/cancel` contract). `canceledNow` means the
+   * `true` schedules the cancel and `false` resumes; the application service
+   * always uses these explicit actions. `'toggle'` remains available at the
+   * adapter boundary for compatibility. `canceledNow` means the
    * adapter cancelled immediately (e.g. the last payment already failed) and
    * the orchestrator must drop the subscription row.
    */
