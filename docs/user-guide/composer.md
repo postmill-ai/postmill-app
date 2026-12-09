@@ -8,9 +8,8 @@ per-channel overrides, and a preflight validation panel.
 
 The composer lives on dedicated pages:
 
-- **`/posts/post`** — create a new post. From the **Posts** page (`/posts`), the
-  **New Post** button navigates here; clicking a calendar slot prefills the slot's date and time
-  (in your timezone).
+- **`/posts/post`** — create a new post. **New post** in the header **+** create menu navigates
+  here; clicking a calendar slot prefills the slot's date and time (in your timezone).
 - **`/posts/post/<post-id>`** — edit an existing post. The edit action on a calendar card
   opens this page. If the post has been deleted or you no longer have access to it, the page
   shows **Post not found** with a **Back to posts** button instead of an empty screen.
@@ -19,9 +18,12 @@ Create and edit share the same composer form.
 
 ## Channel Multi-Select
 
-The top section lists all channels you have connected. Select one or more channels to publish
-across multiple platforms simultaneously. Each selected channel shows its icon in the multi-select
-bar. The 45 supported providers are:
+The top section shows the channels selected for this post as tiles: an **All channels** tile, then
+one tile per channel with the platform logo and the account avatar as a badge. Use **+** (**Add
+channels**) or **Edit channels** to open the channel picker below the tiles, where you can search,
+**Select all**, or **Clear**, then confirm with **Done** (**Cancel** discards the change). Removing
+a channel from the post asks for confirmation; it never disconnects the channel. A tile whose
+settings need attention is flagged. The 45 supported providers are:
 
 X, LinkedIn, LinkedIn Page, Reddit, Instagram Business, Instagram Standalone, Facebook Page,
 Threads, YouTube, Google My Business, TikTok, Pinterest, Dribbble, Discord, Slack, Kick, Twitch,
@@ -41,6 +43,14 @@ platform's content model:
   editing.
 - **Chat platforms** (Discord, Slack, Telegram) strip HTML to plain text on publish.
 
+The **Aa Text style** menu applies bold, italic, bold italic, script, small caps, monospace,
+underline, or strikethrough to selected text (or **Normal text** to clear it). Styles are converted
+to Unicode letters where a platform has no native formatting, so use them sparingly: screen
+readers may skip styled letters.
+
+The **Hashtags** popover adds hashtags you type, inserts saved hashtag sets for the selected brand,
+and can **Move to first comment** to move the post's trailing hashtags into the first comment.
+
 AI tools are integrated into the composer toolbar — see [AI Tools](./ai-tools.md) for details on
 generation, linting, and hashtag suggestions.
 
@@ -55,15 +65,30 @@ validates:
   [Supported Channels](./supported-channels.md) matrix.
 - **File size limits**: Enforced per platform.
 
-Each attached media item shows a preview thumbnail with a remove button.
+Attached media appear as numbered thumbnails with an always-visible remove button. Drag a
+thumbnail to reorder it; on platforms that use one, the first item is labelled **Cover**. Each
+thumbnail's menu offers Move left / Move right, **Make it the cover**, **Edit in Designer**, **Media
+Settings**, and **Remove**, and **View** opens an in-app media viewer with alt text, crop, replace,
+and remove actions. Uploads show per-file progress with Cancel and Retry.
+
+When you attach an image exported from the [Designer](./media/designer.md), the composer shows a
+**Postmill design** card and uses the design's matching format for each selected platform (for
+example a Story format for a story). **Change format** picks a different format of the same design
+for one channel, and a platform the design has no format for is listed with an **Add {platform}
+format** shortcut.
 
 ## Scheduling
 
 ### Date/Time Picker
 
-Select a date and time for publication. The picker uses a calendar widget and time dropdown.
-The time is displayed and edited **in your timezone** and saved as UTC (the picker is
-timezone-aware end-to-end, including dates prefilled from a calendar slot).
+Choose **Post now** or **Schedule** in the footer. In **Schedule** mode, select a date and time for
+publication. The picker uses a calendar widget and time dropdown. The time is displayed and edited
+**in your timezone**, with the zone shown beside it, and saved as UTC (the picker is timezone-aware
+end-to-end, including dates prefilled from a calendar slot).
+
+**Best time** (Schedule mode) suggests upcoming slots from how your published posts on the selected
+channels have performed; it does not need an AI provider. With too little history it shows **Not
+enough data yet**.
 
 ### Brand Picker
 
@@ -73,19 +98,24 @@ organisation's default brand.
 
 ### Scheduling Options
 
-- **Post now**: Sends the post immediately.
-- **Add to Calendar**: Queues the post for the selected date/time (the button reads **Schedule**
-  for an existing draft and **Update** for an already-scheduled post).
-- **Save as draft**: Saves the post without scheduling it.
+- **Post now**: In Post now mode, the primary button sends the post immediately.
+- **Schedule post**: In Schedule mode, queues the post for the selected date/time (the button reads
+  **Update** for an already-scheduled post).
+- **Save draft**: Saves the post without scheduling it. A draft can be saved without a channel, and
+  a new draft whose date you did not pick is saved without a date (it appears under **Drafts without
+  a date** on the [calendar](./calendar.md#drafts-without-a-date)). Scheduling such a draft asks you
+  to choose a date first. The **⋮** menu next to it offers **Save as Template**.
 
 ## Per-Channel Overrides
 
-By default, the composer edits content in **Global** mode: one text and media set is applied to all
-selected channels. Switch a channel to **Internal** mode to write channel-specific content and
-attach channel-specific media. This is useful when a platform needs a different caption, image
-crop, or media count.
+By default, the composer edits content in **Global** mode (the **All channels** tile): one text and
+media set is applied to all selected channels. Select a channel's tile to see its text, which uses
+the same text as All channels until you click **Customize for {platform}**; the channel then gets its
+own content and media. This is useful when a platform needs a different caption, image crop, or
+media count. **Back to global** discards the customisation. The selected channel's platform
+settings appear below the editor.
 
-- Select a channel from the channel bar to edit its internal version.
+- Select a channel's tile to edit its customised version.
 - Deselecting a channel discards its internal customisations.
 - In edit mode, existing per-channel content is loaded into the internal values for that channel.
 
@@ -109,6 +139,13 @@ The first-comment textarea only appears when all selected channels support the f
 - **Non-fatal**: If the first comment fails to post, the main post remains published. You receive
   an in-app notification about the failure.
 - The first comment is posted only after the main post publishes successfully.
+
+### Follow-up Comments
+
+Follow-up comments (or thread posts) added below the main post each have a delay control: **Right
+after**, a preset from 5 minutes to 2 hours, or **Custom…** up to 24 hours. Each row shows its
+active delay. In the All channels view, a note lists any selected platforms that do not accept
+comments from Postmill.
 
 ## Polls
 
@@ -150,9 +187,11 @@ stored in Settings.
 
 ## Preflight Panel
 
-Before publishing, the preflight panel runs validation checks across all selected channels. Checks
-are categorized as **warnings** (informational, does not block publishing) or **blockers**
-(publishing is prevented until resolved).
+Before publishing, the inline **Before you post** checklist runs validation checks across all
+selected channels as you edit. Checks are grouped as **Good to check** (warnings — informational,
+do not block publishing) or **Fix before posting** (blockers — publishing is prevented until
+resolved). Identical findings are grouped by platform, and most have a fix action (for example
+open settings, add a description, review media, or edit the caption).
 
 ### Character Limits
 
@@ -199,4 +238,4 @@ You can import multiple posts at once via CSV. Each row is validated and created
 and per-row successes, warnings, and errors are reported. Failed rows do not block successful rows. See [Bulk Import](./bulk-import.md)
 for details.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

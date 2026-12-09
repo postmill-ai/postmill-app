@@ -18,25 +18,40 @@ A new session always opens a required **Start a design** dialog (no silent blank
 open something from **Recent Designs** or **Templates**, or start fresh. **New Photo** lets you pick
 one or more channel-preset sizes (or a **Custom size…**) — each becomes a linked output tab.
 **New Video** takes one format to start; more video formats can be added later as output tabs.
-Untitled designs are saved automatically on your first edit — an untouched blank canvas is never
-saved.
+A new design is named after its first format and today's date (for example `Instagram Post · Dec 9`)
+and is saved automatically on your first edit — an untouched blank canvas is never saved.
+
+The design name in the top bar is editable in place, and a status beside it shows **Saving…**,
+**Unsaved changes**, **Saved · just now** (or how long ago), or a failed-save warning. Above the name,
+the design's folder (**No folder** by default) and **Move to folder** file the design into one of your
+Files folders. To return to the start screen, select the Postmill logo (**Back to designs**) in the top
+bar, or use **File ▸ Back to designs** or the command palette: the design is saved first, and if it
+still has unsaved changes you are asked before they are discarded.
 
 ## Formats, pages and versions
 
 - **Output tabs** — a design can carry several formats (sizes) at once. The **Add format** card adds
-  another size; linked elements stay in sync across formats unless you choose **Unlink edits between
-  formats** in a card's **⋮** menu. This is a global mode for whichever format is active. A
-  **Format-only editing** status stays visible beside Add format while it is on; select it to resume
-  linked editing without changing any existing element links. The card menu also renames or resizes
+  another size; linked elements stay in sync across formats. When an image design has linked formats,
+  a **This format only** / **All formats** switch beside Add format sets the editing scope for
+  whichever format is active: **All formats** (the default) adds and edits matching elements in every
+  linked format, while **This format only** keeps edits on the active format without changing any
+  existing element links. A card's **⋮** menu offers the same choice as **Unlink edits between
+  formats** / **Link edits across formats**. Delete removes an element from the current format only,
+  and frozen formats stay unchanged. Deleting a group removes its contents with it, locked layers (and
+  groups that contain one) are kept, and deleting several layers is one Undo step. The card menu also renames or resizes
   the format. Custom sizes start with a **Custom size** name, numbered when needed, and show their
   dimensions underneath. Remove is available on the selected or hovered card and shows an **Undo**
   action immediately after removal. Right-click a format or use its three-dot menu to resize, remove,
   **Duplicate linked**, or **Duplicate independently**. Duplication keeps the same dimensions and every
   page or timeline clip without reflow, and one Undo removes the copy. Choose **Independent
   copies** when adding repeated dimensions that should be edited separately. A new element on page
-  1 is added to the linked formats; it stays on the current format while **Format-only editing** is
-  on or the format is an independent copy. Linked formats remain
-  the default. Grouped presets include 1080×1350 portraits for Instagram, Facebook, LinkedIn, and
+  1 is added to the linked formats; it stays on the current format while **This format only** is
+  selected or the format is an independent copy. Linked formats remain
+  the default. A format card shows a **Needs a check** dot when it has overlapping or overflowing
+  text, content under a platform overlay (such as **Text is under the profile photo area** on a
+  LinkedIn banner), or linked elements missing from it; open its **⋮** menu to see the findings, and
+  choose **Add missing elements** to restore absent linked elements in one Undo without moving
+  existing ones. Grouped presets include 1080×1350 portraits for Instagram, Facebook, LinkedIn, and
   Threads, plus Facebook and LinkedIn squares. **View → Safe Zones** shows approximate platform UI
   regions scaled to the active format: shaded areas may be covered, so keep important content outside
   them. Custom and other formats without platform regions show an unshaded 5% title-safe outline.
@@ -82,7 +97,10 @@ saved.
   video designs, including designs that use remote stock videos.
 - **Galleries** — Recent Designs and Templates use compact S/M/L grids with search and Newest, Name,
   or Recently opened sorting. Template category/folder filters and totals come from the organization-scoped
-  catalog. Recently opened is per user; opening a design or applying a template records it. Bulk Create
+  catalog. Template cards carry a compact **Apply** button plus **Preview** (eye) and **⋯** buttons; the **⋯**
+  menu holds **Bulk Create from this template** (image templates) and **Move to folder…**. **Preview**
+  renders a sharp view of each of the template's formats (a video template shows its first-frame poster). Recently opened is per user;
+  opening a design or applying a template records it. Bulk Create
   batches appear as navigable groups rather than duplicate cards, with source context and **Back to batch**
   links preserved across reloads.
 - **Edit as Video** — converts a static design into a separate video design, leaving the source and its
@@ -98,6 +116,8 @@ saved.
 ## Workspace panels
 
 On desktop, the right panel has **Inspector**, **Layers**, **Elements**, **Brand**, and **AI** tabs.
+It docks beside the canvas rather than covering it, so the canvas, crop handles, and selection
+toolbar stay clear of it; **Hide panel** collapses it. Tabs that do not fit move into an overflow menu.
 Elements browses Photos, Videos, Vectors, Icons, Stickers, and Audio: click an asset to center it on the
 canvas, or drag it onto the canvas to center it on the drop point. Video and audio require a video design;
 in an image design, animated stickers insert their static thumbnail instead of changing the design mode.
@@ -229,9 +249,11 @@ composition; the collapse control leaves compact transport controls and the tota
 With the timeline expanded, the selected clip's exact **Start**, **End**, and **Duration** fields are
 available directly below its tracks as well as in the Inspector.
 
-Tools, Brand, and the Inspector open as inline bottom sheets rather than covering the canvas. Use
-**Half** or **Expand**, drag the sheet handle, or collapse the sheet to restore the full canvas. The
-design name remains editable beside the logo. On desktop, **Brand** is available directly from the
+In windows 1025 px wide or narrower, an open design automatically fills the browser window with a
+single compact top bar. Tools, Brand, Layers, and the Inspector open as bottom sheets over the canvas
+without resizing it. Use **Half** or **Expand**, drag the sheet handle, or collapse the sheet to
+restore the full canvas; the first tap on the canvas, or **Escape**, closes an open sheet without
+editing anything. The design name remains editable beside the logo. On desktop, **Brand** is available directly from the
 tool rail, the right-panel tabs, and **Tools ▸ Workspace**.
 
 The Brand panel works on video designs too: palette colors apply to the selected text, caption, or
@@ -283,9 +305,16 @@ linked formats update in one Undo step. Locked targets, video clips, and audio c
 targets, and images that cannot be decoded leave the old target unchanged. Existing File Library sources
 are never deleted after a failed replacement.
 
-With a text element selected, the Inspector's **Text Effects** presets apply **Arc text**, **Wave
-text**, **Circle text**, **Gradient text**, **Text outline**, **Text shadow**, or **3D Extrusion** in
-one click; the result stays editable text.
+With a text element selected, the Inspector's **Effects** tab shows **Text Effects** tiles — **Arc**,
+**Wave**, **Circle**, **Custom** path, **Gradient**, **Outline**, **Drop shadow**, and **3D Extrusion**.
+Hover a tile to preview it, click to apply it, and click an active tile to remove just that effect;
+**Clear effects** removes them all as one Undo step. Path, shadow, and outline settings are edited on
+the same tab, and the result stays editable text.
+
+The **Vertical Type** tool creates text that renders top to bottom, one character per line, on the
+canvas and in previews and exports (including video text clips). Double-click it to edit in place;
+the stored text stays horizontal. Perspective Crop is listed with the crop tools but is not
+available yet.
 
 Beyond layers, shapes, text, and pen/paint tools, the **Tools** menu carries the AI image
 actions — **Generate Image…**, **Inpaint…**, **Remove Background**, and **Expand Image (AI)…**,
@@ -322,7 +351,10 @@ rule-of-thirds guide, then choose **Done** or **Cancel**. **Reset** restores the
 session's starting rectangle; the Inspector's Reset clears a previously applied crop. Cropping
 keeps the selected pixels' aspect ratio. **Cover** fills the frame and crops around the adjustable
 focal point, **Fit** letterboxes without cropping, and **Fill** stretches; video and image clips
-default to Cover when no fit was saved. Image backgrounds, thumbnails, SVG, and video exports use
+default to Cover when no fit was saved. Newly inserted images start as centered Cover. The focal point
+is also adjustable on an image with an explicit crop (in any fit mode), where moving it repositions
+the crop without resizing it, and on an older image with no saved fit, which switches to Cover on the
+first adjustment. Each adjustment is one Undo step. Image backgrounds, thumbnails, SVG, and video exports use
 the same crop and focal-point geometry as the canvas.
 
 For static images, **Looks** applies a one-click filter preset using the selected image's own
@@ -434,7 +466,8 @@ GIF and animated WebP are deliberately excluded from the static-canvas format li
 Konva snapshot can't produce real animation, so those two only exist as video-mode exports.
 
 **Preflight** checks the outputs and pages selected for export for low solid-background contrast,
-text in unsafe areas, missing media sources, and text that still overflows after fitting. Select a
+text in unsafe areas, missing media sources, text that still overflows its box or the canvas after
+fitting, text that overlaps other text, and linked elements missing from a format. Select a
 finding to open the relevant output/page and layer or clip. These findings are warnings, not export
 blockers; Brand Kit enforcement keeps its separate blocking behavior. Hidden layers are skipped.
 Safe-zone checks use measured text lines rather than the full text box when measurement is available.
@@ -477,4 +510,4 @@ fails, the whole batch rolls back without partial designs, editable files, sourc
 Batches heartbeat while running and stop if the job is cancelled or swept as stale.
 
 ---
-> Verified against v1.6.0
+> Verified against v1.7.0

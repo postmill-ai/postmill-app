@@ -67,7 +67,8 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `media-jobs-poll` | Every minute | Poll pending external media-generation jobs, re-enqueue stale pending renders, and fail renders stuck in processing past their time budget |
 | `campaign-tag-purge` | Daily at 03:00 UTC | Delete `CampaignItem` tags for campaigns whose `endDate` is older than `CAMPAIGN_PURGE_DAYS` |
 | `payments-expire-canceled` | Daily at 03:15 UTC | Tear down subscriptions whose scheduled end has passed for providers that cannot keep a cancelled subscription alive until period end (e.g. PayPal); warns about Stripe subscriptions past their end with no teardown webhook |
-| `retention-purge` | Daily at 03:30 UTC | Bounded retention sweep for errors, notifications, multipart uploads, mastra traces, soft-deleted posts/files/design versions, blank canvases, AI Designer sessions, and IP/agent columns |
+| `retention-purge` | Daily at 03:30 UTC | Bounded retention sweep for errors, notifications, multipart uploads, mastra traces, file-usage events, soft-deleted posts/files/design versions, blank canvases, AI Designer sessions, and IP/agent columns |
+| `payments-renewal-reminders` | Daily at 03:45 UTC | Sends owner reminder emails three days before a trial ends and seven days before an annual renewal for PayPal, App Store and Google Play subscriptions, syncing their trial/period end from the provider first (Stripe reminders come from its webhooks). No-op when billing is off |
 | `digest-email-daily` | Daily at 09:00 America/New_York | Fans out one `digest/send-one` event per target for daily digests |
 | `digest-email-weekly` | Mondays at 09:00 America/New_York | Fans out one `digest/send-one` event per target for weekly digests |
 | `agent-digest` | Mondays at 07:00 America/New_York | Fans out one `agent/digest-org` event per org (disabled unless `AGENT_DIGEST_ENABLED=true`) |
@@ -137,7 +138,7 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | `MASTRA_TRACE_RETENTION_DAYS` | 30 days | Mastra traces/scorers hard-deleted |
 | `FILE_USAGE_EVENT_RETENTION_DAYS` | 30 days | `FileUsageEvent` idempotency-ledger rows hard-deleted (usage counters on `File` unaffected) |
 | `SOFT_DELETE_RETENTION_DAYS` | 30 days | Soft-deleted posts/files/design versions hard-purged |
-| `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Never-customized, content-free `Untitled Design` canvases soft-deleted |
+| `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Content-free canvases that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows) soft-deleted |
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | 90 days | AI Designer chat sessions hard-deleted |
 | `IP_RETENTION_DAYS` | 90 days | `User`/`Session` IP and user agent nulled |
 
@@ -167,6 +168,7 @@ In the Inngest dashboard (Cloud or local dev server) you should see scheduled ru
 - `media-jobs-poll` — every minute
 - `campaign-tag-purge` — daily
 - `payments-expire-canceled` — daily
+- `payments-renewal-reminders` — daily
 - `retention-purge` — daily
 - `digest-email-daily` — daily
 - `digest-email-weekly` — weekly
@@ -213,4 +215,4 @@ Enable in `.env`:
 AGENT_DIGEST_ENABLED=true
 ```
 
-> Verified against v1.6.0
+> Verified against v1.7.0

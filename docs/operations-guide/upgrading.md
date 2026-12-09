@@ -31,8 +31,8 @@ docker exec postmill-postgres pg_dump -U postmill-user postmill-db-local > pre_u
 # docker-compose.yaml or your deployment config
 services:
   postmill:
-    image: ghcr.io/postmill-ai/postmill-app:v1.6.0  # pin a specific tag, not :latest
-    # image: postmillai/postmill-app:v1.6.0         # the same image on Docker Hub
+    image: ghcr.io/postmill-ai/postmill-app:v1.7.0  # pin a specific tag, not :latest
+    # image: postmillai/postmill-app:v1.7.0         # the same image on Docker Hub
 ```
 
 Pinning specific tags gives you a known rollback target. Using `:latest` means every restart may
@@ -77,6 +77,107 @@ CHANGELOG carefully, take a backup, and follow the expand-contract path document
 
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
 Docker Compose environment, or deployment config, then redeploy if needed.
+
+## v1.7.0
+
+- **Migrations.** v1.7.0 adds fourteen additive migrations. None drops or rewrites existing data or
+  needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run
+  `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations).
+  - `20261205174352_add_brand_hashtag_sets` creates `BrandHashtagSet` for saved hashtag sets per
+    Brand Kit.
+  - `20261206125000_allow_undated_channelless_drafts` makes `Post.publishDate` and
+    `Post.integrationId` nullable so a draft can be saved without a date or channel.
+  - `20261207022357_add_subscription_reminder_schedule` adds nullable `Subscription.currentPeriodEnd`,
+    `trialEndsAt` and `scheduleCheckedAt`, each indexed.
+  - `20261207022459_add_subscription_cancellation_feedback` creates `SubscriptionCancellationFeedback`.
+  - `20261207123621_add_file_usage` adds `File.lastUsedAt` and `File.usageCount` (default `0`) and
+    creates `FileUsageEvent`.
+  - `20261207145957_add_design_folders` adds nullable `Design.folderId`, a foreign key to `FileFolder`
+    with `ON DELETE SET NULL`.
+  - `20261207161542_add_calendar_share` creates the `CalendarShareScope` enum and the `CalendarShare`
+    table, and adds five nullable client-review columns to `Post`.
+  - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
+    `Subscription.expiryCheckedAt`.
+  - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
+    new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
+    rewritten.
+  - `20261208222653_inbox_phase1` adds nullable `SocialComment.handledAt` and `handledById` and
+    creates `InboxSavedReply`.
+  - Four index-only migrations use `CREATE INDEX CONCURRENTLY`:
+    `20261208120001_file_org_last_used_concurrent_idx` (`File_organizationId_lastUsedAt_idx`),
+    `20261208120002_file_org_usage_count_concurrent_idx` (`File_organizationId_usageCount_idx`),
+    `20261208120002_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
+    `20261208223000_inbox_handled_by_concurrent_idx` (`SocialComment_handledById_idx`).
+- **Concurrent index builds.** The four index migrations do not block writes to `File`, `Design` or
+  `SocialComment`, but they take longer on large tables, so run `migrate deploy` in a low-traffic
+  window. If one fails, Postgres can leave an `INVALID` index behind. Three of them use
+  `IF NOT EXISTS`, so a plain retry would keep the invalid index. Drop the index named above, mark the
+  migration rolled back, then rerun [Apply migrations](#_5-apply-migrations). For example:
+  ```bash
+  docker exec postmill-postgres psql -U postmill-user postmill-db-local \
+    -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
+  docker exec -w /app postmill node_modules/.bin/prisma migrate resolve \
+    --rolled-back 20261208120001_file_org_last_used_concurrent_idx \
+    --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  ```
+  See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
+- **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
+  `Post.integrationId` as required. Before rolling back, give every undated or channel-less draft a
+  date and a channel, or delete it. This query lists them:
+  ```sql
+  SELECT id, "organizationId" FROM "Post" WHERE "publishDate" IS NULL OR "integrationId" IS NULL;
+  ```
+- **DesignerDoc v18.** v18 adds optional vertical text orientation (`textOrientation`) to static text
+  and video clips, and new designs are stamped v18. The v1.6.0 notes on v17 apply again: upgrade the
+  frontend and backend together, treat rollback as forward-only for v18 documents (a pre-v18 image
+  rejects them), and import organization archives that contain v18 documents only into a v1.7.0
+  destination.
+- **Re-sync the Inngest app.** One new function must register: the daily cron
+  `payments-renewal-reminders` (`TZ=UTC 45 3 * * *`). `/health` now also lists any required handler
+  missing from the build in `inngest.missingRequiredFunctions` (currently `template-store-submission`),
+  and Sell Design rejects new submissions while it is missing. Re-sync the app after the redeploy and
+  confirm both functions are registered. See
+  [Inngest & Cron → Re-syncing after deployment](./inngest-and-cron.md#re-syncing-after-deployment).
+- **Renewal reminder emails.** On billing-enabled deployments, organization owners now get an email
+  three days before a trial ends and seven days before an annual renewal (monthly renewals get none).
+  For Stripe they are triggered by webhooks: subscribe the Stripe endpoint to
+  `customer.subscription.trial_will_end` and `invoice.upcoming`, and set **Billing → Subscriptions and
+  emails → Upcoming renewal events** to 7 days. PayPal, App Store and Google Play subscriptions use the
+  daily `payments-renewal-reminders` job instead. If a provider also sends its own reminder emails,
+  customers get both. See [Subscriptions → Renewal reminders](./subscriptions.md#renewal-reminders).
+- **No new required env vars.** The new variables are optional. See [Configuration](./configuration.md):
+  - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
+    Subscription. Unset = no contact line.
+  - `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default `1800000`, 30 minutes) fails a Sell Design submission
+    that no Inngest handler has claimed, with `handler_unavailable`.
+  - `FILE_USAGE_EVENT_RETENTION_DAYS` (default `30`) sets how long `retention-purge` keeps
+    `FileUsageEvent` rows.
+- **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
+  `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
+  on large images. The bundled nginx allows 2 GB.
+- **Permission changes.**
+  - `GET /posts/inbox`, `GET /posts/inbox/unread-count`, `GET /posts/:id/social-comments` and
+    `GET /posts/:id/social-comments/unread-count` now require `comments:read`. Custom roles without
+    it lose comment reads.
+  - The media and short-link provider-configuration reads (`GET /settings/media/providers`,
+    `GET /settings/media/config`, `GET /settings/shortlinks/providers`,
+    `GET /settings/shortlinks/config`) now need `media-config:read` or `shortlink-config:read`
+    instead of `manage`. Mutations still need `manage`.
+  - Setup import is now open to an organization's actual owners and admins. The upload routes require
+    `organization:update` and the service requires a system `owner` or `admin` membership, so a
+    platform super admin without one is rejected. Export stays owner-only.
+- **Blank-canvas sweep follows the name flag.** `retention-purge` now soft-deletes content-free
+  designs that were never renamed (`isUserNamed = false`) as well as legacy `Untitled Design` rows.
+  A renamed blank design is kept.
+- **CLI commands no longer seed the database.** Commands in `apps/commands` no longer run the
+  backend's boot-time RBAC seed, backfills, featured-provider seed or design-template seed; only the
+  backend does. Two new commands audit and rebuild template format variants: `templates:audit-formats`
+  and `templates:reseed-formats` (see [Requirements → CLI commands](./requirements.md#cli-commands)).
+- **Rebuild the render image when using Podman renders.** The frame renderer now draws vertical text.
+  Rebuild `localhost/postmill-render:latest` from `docker/Containerfile.render`; a stale image keeps the
+  old behaviour. See [Video rendering](./video-rendering.md).
+- **Build from source as the service user.** See [Building from source](#building-from-source) for
+  the `EACCES` recovery when a build ran as root.
 
 ## v1.6.0
 
@@ -354,4 +455,4 @@ If an upgrade causes issues:
 - [Backup & Retention](./backup-and-retention.md) — backup before upgrade
 - [Developer Docs: Database](../developer-docs/database.md) — schema management and safety
 
-> Verified against v1.6.0
+> Verified against v1.7.0

@@ -7,6 +7,178 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-09
+
+### Added
+
+- **Client calendar sharing (#656):** share a read-only, logged-out calendar with a client, scoped to one campaign, one brand, or the whole organization. Links expire (at most one year ahead), can be disabled, and get a new token when re-enabled; previews are sanitized and use opaque share-scoped references instead of database IDs. With approvals turned on, clients can approve or request changes (with a typed name and optional note) on in-scope pending campaign drafts. The review appears in post details; approval never schedules or promotes a post. Managing links requires `posts:update` on a plan that includes Campaigns.
+- **Inbox (#772):** replies are grouped under their post, newest activity first. Threads can be marked **Needs reply / Done**, which records who handled them and when. The inbox adds a multi-select brand filter and organization- or brand-scoped **saved replies**. **Draft with AI** uses the post's brand voice, labels the result as an editable AI draft, and is hidden for organizations with no active AI provider.
+- **Composer:**
+  - An **Aa Text style** picker with nine composable styles. Normal channels receive Unicode styling, and channels that support Markdown/HTML receive native formatting. URLs, emails, hashtags, and mentions are left intact.
+  - A **Hashtags** popover with manual entry and governed AI suggestions. Trailing hashtags can move into per-channel first comments, and brands can keep saved hashtag sets. Hashtags, mentions, and URLs are highlighted in the editor and previews.
+  - A **Post now / Schedule** switch, direct Save draft, an analytics-backed **Best time** picker that needs no AI provider, and a DST-aware named time zone beside the date.
+  - An inline, collapsible **Before you post** checklist replaces the click-time preflight modal. Findings are grouped by platform and come with fix actions. Selected channels' settings forms are validated before their tab is opened, and inherited channel text stays read-only until you choose Customize.
+  - Platform-first channel tiles with account-avatar badges, **+** and **Edit channels** entry points, and a confirmation before removing a channel from a post.
+  - Numbered carousel thumbnails with drag reordering, and an accessible media viewer with alt text, replacement, a crop/Designer handoff, and undoable removal. Videos get play/pause, mute, and progress controls, and media opens in an in-app preview instead of a raw file tab.
+  - Attaching a Designer export picks the matching Feed/Story format for each channel, with a design chip and per-channel **Change format** controls.
+  - The composer Assistant knows about attached media (names, types, dimensions, alt text, source design) and no longer shows CopilotKit branding.
+  - Media-picker uploads show per-file progress, Cancel, Retry, and friendly size/type errors.
+  - Comment delays offer presets, custom minutes/hours up to 24 hours, and cumulative estimated posting times, and the composer explains which platforms can't schedule comments.
+- **Calendar:**
+  - Drafts get a dashed outline and a persistent Draft label. An untouched draft asks for a date instead of silently saving its creation time.
+  - Drafts can be saved without a channel or date. Undated drafts sit in a tray and can be dragged onto the calendar.
+  - The desktop header adds previous/next, Today, and Day/Week/Month controls plus channel, campaign, and status dropdowns. Day and Week views show a live "now" line in the user's time zone.
+  - Published posts are labeled, faded, and no longer draggable, and they offer **View on {platform}** links and stored results. Failed posts offer Retry and Reconnect, and missed drafts get their own wording. For published posts, details lock time, channel, and media while still allowing campaign, tag, and internal-note edits.
+- **Setup and onboarding:** setup now has four steps (Accounts, Brand, **Turn on AI**, Extras); saved progress carries over. The AI step recommends Google Gemini, with a key guide and cost notes, and keeps other providers one click away. A contextual **Setup guide** panel explains each step. Non-admin members see a notice while setup is unfinished. Organizations that have completed setup are redirected to the dashboard. First-visit guided tours cover Create Post, the Posts calendar, and the Designer start screen, and can be replayed from Help.
+- **Billing:**
+  - Owners get a transactional email three days before a trial converts and seven days before an annual renewal, for Stripe, PayPal, Apple, and Google. It is backed by provider webhooks and a daily `payments-renewal-reminders` job, and each charge is reminded once.
+  - Cancellation is confirmed by email and offers optional quick-reason feedback.
+  - Operators can show a billing contact link below the plan cards.
+- **File Library and design organization:** All / Photos / Videos / Documents / Audio tabs and **Recently used** / **Most used** sorting, based on successful picker and Designer inserts. Designs can be filed in folders. Design titles are editable in the Designer and show a relative save status. New designs are named after their format and date, and video exports take the design's name.
+- **Designer:**
+  - **Vertical Type** now renders vertical text on the canvas, in exports, and in video.
+  - Linked static edits get a persistent **This format only / All formats** scope. **Needs a check** now covers canvas overflow, missing linked elements, and safe-zone overlap (for example, text under the LinkedIn profile photo). **Add missing elements** restores absent elements in one Undo step.
+  - Sharp multi-format template previews, and a compact Apply / Preview / More action bar on template cards.
+  - **Back to designs** in the top bar, File menu, and command palette.
+  - In windows 1025 px wide or narrower, an open design switches to an immersive full-window editor with overlay sheets.
+  - The text Inspector is reorganized: larger alignment controls, a **More spacing** section, a unified Effects grid with Clear effects, and heading/body preset previews.
+- **Analytics:**
+  - Overview shows current and previous ranges, comparison labels, metric definitions, a metric-driven trend chart, and labeled platform bars.
+  - Insights sections are real, URL-backed tabs.
+  - Alert rules are written as plain-language sentences, and alert notifications state the rule and the observed value.
+  - Posts lists only published posts and includes earlier posts that have in-range snapshots, marked **Published earlier**.
+- **Campaigns:** the campaign dashboard is reorganized into six tabs (Overview, Posts, Files, Team notes, Activity, Settings). It adds goal-first KPI cards with exact values, a single New post action, and **Share report** in the header.
+- **Home and navigation:** a customizable **Your channels** card shows connection states with Manage, Add channel, and Reconnect. In narrow windows, the bottom bar adds a central Create button and an Inbox tab with an unread count.
+- **Brand Studio:** brands are shown as visual cards with logo, color, and font fallbacks, setup cues, and asset counts. Card logos can be edited in place, and a **New brand** dialog creates brands.
+- **Template maintenance commands:** `templates:audit-formats <report> [org]` writes a sanitized format-consistency report. `templates:reseed-formats <name> <org> [dry-run]` rebuilds template variants from their primary format, writes a recoverable mode-`0600` backup of each document, and reports per-format changes.
+
+### Changed
+
+- **Fourteen migrations:** `20261205174352_add_brand_hashtag_sets`, `20261206125000_allow_undated_channelless_drafts`, `20261207022357_add_subscription_reminder_schedule`, `20261207022459_add_subscription_cancellation_feedback`, `20261207123621_add_file_usage`, `20261207145957_add_design_folders`, `20261207161542_add_calendar_share`, `20261208040848_add_subscription_expiry_checked_at`, `20261208120001_add_design_user_named`, `20261208120001_file_org_last_used_concurrent_idx`, `20261208120002_design_folderId_concurrent_idx`, `20261208120002_file_org_usage_count_concurrent_idx`, `20261208222653_inbox_phase1`, and `20261208223000_inbox_handled_by_concurrent_idx`.
+  - Most add nullable or defaulted columns, indexes, foreign keys, an enum, and new tables, without dropping or rewriting existing data. Existing designs are marked as user-named.
+  - The four `*_concurrent_idx` migrations are single-statement `CREATE INDEX CONCURRENTLY` migrations, so those indexes on `File`, `Design`, and `SocialComment` build without blocking writes.
+  - `20261206125000_allow_undated_channelless_drafts` makes `Post.publishDate` and `Post.integrationId` nullable. v1.6.0 requires both columns, so before rolling back, give any undated or channel-less drafts a date and channel, or delete them.
+  - Run `prisma migrate deploy` during upgrade; the container does not migrate automatically.
+- **DesignerDoc is now v18:** an optional-additive horizontal/vertical text orientation for static text and video text clips. Older backends reject documents stamped above their supported version, so upgrade the frontend and backend together.
+- **Environment variables:**
+  - New and optional: `BILLING_CONTACT_EMAIL` (unset by default, which hides the billing contact line), `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default `1800000`, 30 minutes), `FILE_USAGE_EVENT_RETENTION_DAYS` (default `30`), and `TEMPLATE_RESEED_BACKUP_DIRECTORY` (default `<system temp dir>/postmill-template-reseed`). CLI commands also set `POSTMILL_DISABLE_DATABASE_SEED_ON_INIT=1` internally; leave it unset on the backend.
+  - The default `UPLOAD_IMAGE_MAX_BYTES` rises from 10 MB to 50 MB; explicit overrides and other caps are unchanged.
+- **Rescheduling published posts (#495, #775, #777):** `PUT /posts/:id/date` with `action=schedule` now returns 400 for `PUBLISHED` and `PUBLISHING` posts, so a live post can no longer be reset to the queue and published again. The same guard covers the agent's reschedule tool. Dropping a published post on the calendar offers **Just update the post details** or **Duplicate as new post**.
+- **Permissions:**
+  - Inbox and social-comment reads now require `comments:read` (see Security).
+  - Media and short-link provider listings and config reads need only `media-config:read` / `shortlink-config:read`; changes still need `manage`.
+  - Organization import is open to the destination organization's owners and admins (#749). Export stays owner-only.
+- **API additions:** these are all optional or additive, and `openapi.yml` has been regenerated.
+  - `GET /posts/:id/comments` returns internal comments.
+  - `cursorId` is available for tie-safe inbox pagination (#602).
+  - `commentContent` on `/ai/comment-reply` gives AI replies separate post and comment context (#603).
+  - Time-zone parameters are available on find-slot and recommendations.
+  - Optional media width/height metadata.
+  - A template-format preview endpoint.
+  - CRUD routes for brand hashtag sets, inbox saved replies, and calendar shares, plus a file-usage endpoint.
+  - `Retry-After` is exposed through CORS (#531).
+- **Best time to post** uses the viewer's time zone consistently across Insights, Recommendations, Home, and the composer. It counts only published posts up to now and shows the sample size.
+- **Background jobs and health:** the new daily `payments-renewal-reminders` cron runs at 03:45 UTC. `/health` now lists required Inngest functions that are missing. Sell Design refuses submissions when the `template-store-submission` handler is not registered, and a submission still queued after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` fails with an actionable error (#779). Standalone CLI commands no longer run the backend's boot-time RBAC, backfill, featured-provider, and template seeding (#547).
+- **Navigation and appearance:**
+  - **Replies** is renamed **Inbox**; the `/replies` route and existing links are unchanged.
+  - The **+** menu is reordered: New post, New design, New campaign, then Bulk import posts and Connect a channel.
+  - The Campaigns entry in Settings is marked as leaving Settings, and the Settings rail shows overflow cues with Logout pinned.
+  - Headings use Plus Jakarta Sans instead of synthetic-bold Wendy One, and dark-mode titles and labels are more readable.
+  - Mantine styles load in a CSS layer, so Tailwind utilities win.
+  - The report-a-problem dialog drops Sentry branding, follows the app theme, and is hidden when no Sentry DSN is configured.
+- **Knowledge:** unsupported advanced controls (chunk strategy, fusion weights, RRF K, BM25, auto-index) are removed. Disabled states share one contextual banner, and labels use plain language.
+- **Designer Perspective Crop** is shown as not yet available instead of activating an unimplemented tool.
+- **Documentation re-verification:** all 117 documentation pages were re-checked against v1.7.0 and restamped.
+
+### Fixed
+
+- **Calendar and time zones:**
+  - Month grids, zone-less wall times, week and range hour rows, custom ranges, and "past" row gating now follow the selected calendar time zone across DST transitions, including the repeated and skipped hours.
+  - The backend parses zone-less post dates as UTC wall time (#718).
+  - Midnight shows as 12 instead of 0.
+  - Campaign colors persist and display on calendar cards.
+  - A failed re-queue while rescheduling is now logged instead of being silently swallowed.
+- **Posts and publishing:**
+  - Hard line breaks survive normal-editor output.
+  - Past drafts stay visible in the Library.
+  - Repeating posts keep their creation timestamp and give each occurrence a distinct event id.
+  - Internal post comments load again.
+  - The post-detail comment composer's Summarize works again.
+  - Poll options work on origins without `crypto.randomUUID`.
+- **Composer and previews:**
+  - Long captions and long channel names wrap.
+  - Facebook and LinkedIn previews keep media aspect ratios.
+  - The global preview uses the selected brand's identity.
+  - Social previews show real scheduled/published times instead of invented times and engagement counts.
+  - AI Content Tools insert, append, and replace post text with one Undo.
+  - Selected options are readable.
+  - Remove badges and the drag handle no longer show a white backing.
+  - Follow-up deletion prompts are clearer.
+  - Auto-plug setup works without AI.
+  - Threads, X, Bluesky, and LinkedIn Page automation labels are corrected.
+- **Inbox and comments:**
+  - Soft-deleted posts are excluded from comment sync, the inbox, and unread counts.
+  - Cursor pagination no longer skips or repeats comments with tied timestamps.
+  - AI comment classification resolves the correct model category again.
+  - Home's Inbox widget shows the true unread total.
+- **Analytics and usage:**
+  - Overview totals are stable across caches and provider failures, which are now surfaced instead of shown as zero.
+  - The metric drill-down renders top posts and movers.
+  - Campaign follower goals use snapshot-based net growth.
+  - Usage spend breakdowns match the month-to-date headline, labeled as UTC periods.
+  - The Usage widget's loading state and billing-permission empty states are fixed.
+  - Narrow-window dashboard and chart glitches are fixed.
+  - Count axes use whole numbers.
+- **Campaigns:** cross-group draft selections are deduplicated, and the create modal no longer opens twice.
+- **Designer:**
+  - Focal points work on existing images.
+  - Linked format reflow keeps backdrops and icon proportions.
+  - Text-effect bounding boxes are correct.
+  - Static group deletion respects locks and leaves no dangling members.
+  - Gradient edits are one Undo each, and canvas caches refresh when fills change.
+  - Curved rich text exports with gradients.
+  - Partial-selection font-weight changes and selections across line breaks or uncommitted typing style the right characters.
+  - Export counts include every page.
+  - Brand Kit logos and videos load beyond the first 20 files.
+  - The selection toolbar and crop handles stay clear of the docked panel.
+  - The panel tabs and the mobile overflow menu are usable.
+  - The built-in Announcement Story CTA and LinkedIn Banner content stay out of safe zones.
+- **Channels and providers:**
+  - Pinterest shows business/account names instead of generated IDs; existing channels repair on their next token refresh.
+  - Dribbble team lookups settle on failure.
+  - Social image dimension checks are cached.
+  - Channel names are shown platform-first everywhere.
+- **Billing:**
+  - Google Play reports trial state and trial end dates, and treats unknown subscription states as incomplete instead of canceled.
+  - The `payments-expire-canceled` sweep rotates past rows it cannot tear down (#698).
+  - 402 response bodies are preserved after the payment prompt.
+  - The lifetime Billing menu link works in every language.
+- **Brands and Knowledge:**
+  - Failed brand and channel loads show errors instead of empty lists.
+  - The Knowledge learned-item count matches the table.
+  - Stored RAG vector-store secrets can be cleared with an empty string (#713).
+- **File Library:** sorting is stable across pages for rows with equal sort values.
+- **Setup:** skipped steps stay marked as skipped, and the mobile setup footer no longer overlaps.
+- **Accessibility and resilience:**
+  - KebabMenu supports arrow, Home, and End keys, and focus is restored.
+  - Escape closes modals from form fields.
+  - Back controls no longer announce arrow characters.
+  - The frontend tolerates blocked or unavailable web storage.
+  - Lazy-chunk load failures delivered as window error events trigger the one-time reload.
+- **Localization:**
+  - Strings that were missing from every catalog are now translated in all 16 languages, including post detail, Layers, Versions, preflight, Brand Kit, Home dates, and empty states.
+  - Russian, Arabic, and Polish plural forms are complete.
+  - User-supplied names no longer render as HTML entities.
+  - English catalog spelling is consistently American.
+- **Backend development:** a backend dev process that starts under init in a container is no longer killed as orphaned.
+
+### Security
+
+- Next.js is upgraded to 16.5.1 (#673). This closes seven advisories: cache handling (GHSA-mfr8-8qww-v76h, GHSA-vc7v-qv4w-wrv8, GHSA-rhh4-g77r-r9qj, GHSA-vvgp-ww4w-46vf), Edge-runtime HttpOnly cookie exposure (GHSA-f3mh-rxg3-f5g2), an SVG rejection bypass (GHSA-7qx7-33qx-rqx2), and cross-client response injection when self-hosting (GHSA-pc58-hwjq-p385).
+- Inbox and social-comment queries enforce `comments:read` (#597). Previously, custom roles denied that permission could still read organization comment data.
+- Login, registration, password reset, new-member password, and export-passphrase forms use native POST fallbacks, so a submit before hydration can no longer put credentials in the URL (#521).
+- Bluesky and the Google SDKs (YouTube, Google My Business) now route all HTTP through the channel-aware safe transport, so per-channel VPN egress and connect-time SSRF protection apply to them too (#678, #679).
+
 ## [1.6.0] - 2026-12-02
 
 ### Added

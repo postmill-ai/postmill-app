@@ -37,7 +37,7 @@ Each category can be enabled or disabled per channel. The defaults are:
 | **Announcements** | on | off | on | An admin broadcasts a message to the organisation. |
 | **Streak reminders** | on | off | on | Your posting streak is about to expire. |
 | **Agent briefs** | off | off | off | Weekly proactive agent digest (opt-in). |
-| **Analytics alerts** | on | off | on | Anomaly spike/drop or the weekly summary. |
+| **Analytics alerts** | on | off | on | Anomaly spike/drop, one of your alert rules firing, or the weekly summary. |
 
 When a media generation fails because the provider's quota or billing limit was reached, active
 organisation owners get a **Media provider quota reached** notification naming the provider and
@@ -73,7 +73,7 @@ and can choose which channels to use. Broadcasts are category `announcements` an
 
 ## Transactional emails bypass preferences
 
-A small set of single-recipient emails is sent regardless of notification preferences: account activation, password reset, team invitations, and billing cancellation notices. These are transactional and do not create in-app rows.
+A small set of single-recipient emails is sent regardless of notification preferences: account activation, password reset, team invitations, billing cancellation confirmations, and (to organisation owners) trial-ending and annual-renewal reminders. These are transactional and do not create in-app rows.
 
 ## Where to configure notifications
 
@@ -82,4 +82,4 @@ A small set of single-recipient emails is sent regardless of notification prefer
 
 > See also [Team & Roles](./team-and-roles.md) for broadcast permissions, [Settings](./settings.md) for the settings layout, and [Operations Guide → Configuration](../operations-guide/configuration.md) for email and FCM environment variables.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

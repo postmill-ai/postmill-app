@@ -466,7 +466,7 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 | `MASTRA_TRACE_RETENTION_DAYS` | `30` | Retention for Mastra traces/scorers |
 | `FILE_USAGE_EVENT_RETENTION_DAYS` | `30` | Retention for `FileUsageEvent` idempotency-ledger rows (usage counters on `File` unaffected) |
 | `SOFT_DELETE_RETENTION_DAYS` | `30` | Hard-purge window for soft-deleted posts/files |
-| `BLANK_DESIGN_RETENTION_DAYS` | `1` | Days an untouched, content-free `Untitled Design` is kept before the retention sweep soft-deletes it (with its preview file) |
+| `BLANK_DESIGN_RETENTION_DAYS` | `1` | Days an untouched, content-free design that was never renamed (or a legacy `Untitled Design`) is kept before the retention sweep soft-deletes it (with its preview file) |
 | `IP_RETENTION_DAYS` | `90` | Null `User`/`Session` IP and agent after this window |
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | `90` | Retention for AI Designer chat sessions |
 | `DESIGN_VERSIONS_KEEP_AUTO` | `10` | Automatic version snapshots kept per Designer design (oldest trimmed on insert) |
@@ -499,4 +499,4 @@ See [Video Rendering](./video-rendering.md) for the full list of `VIDEO_RENDER_*
 | `PUPPETEER_EXECUTABLE_PATH` | (bundled Chromium) | Path to a system/distro Chromium binary for design frame capture (used by the render-worker container). Unset = Puppeteer's bundled Chromium |
 | `PUPPETEER_DISABLE_SANDBOX` | `false` | Set to `true` to launch the campaign-report PDF Chromium with `--no-sandbox` (for CI/containers without user namespaces; also disabled automatically when `CI=true`). Production defaults to sandboxed mode |
 
-> Verified against v1.6.0
+> Verified against v1.7.0

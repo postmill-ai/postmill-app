@@ -160,6 +160,8 @@ All scheduled and async work runs on Inngest. The backend serves the handler at 
 | `campaign-tag-purge` | Cron | Purge tagged campaign items for ended campaigns. |
 | `retention-purge` | Cron | Prune errors, notifications, uploads, traces, soft-deleted rows and other retention-bound data. |
 | `payments-expire-canceled` | Cron | Daily teardown of cancelled subscriptions past their scheduled end (non-Stripe providers). |
+| `payments-renewal-reminders` | Cron (daily, 03:45 UTC) | Sync missing trial/renewal dates, then send trial-ending (3 days ahead) and annual-renewal (7 days ahead) reminders for non-Stripe providers. |
+| `template-store-submission` | Event `template-store/submit` | Package and upload a design submitted for sale on the template store. Required by `/health`. |
 | `comms-inbound` / `comms-matrix-sync` | Event / Cron | Inbound chat-app messages; Matrix `/sync` polling. |
 
 The full inventory with schedules is in [Inngest & Cron](../operations-guide/inngest-and-cron.md). Events are only sent when `USE_INNGEST=true`. Locally, run the Inngest dev server with `INNGEST_DEV=1`; in production, set `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`.
@@ -232,4 +234,4 @@ The AI, Media, Storage, and Shortlinks settings surfaces share one foundation:
 
 The post composer lives on dedicated routes: `/posts/post` (create — accepts `date`/`channel`/`content` query params) and `/posts/post/:id` (edit). Both render the shared `PostComposer` component; the time picker displays in the user's IANA timezone and saves UTC.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

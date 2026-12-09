@@ -20,9 +20,12 @@ and usage:
 - **Change plan** — upgrade or downgrade; the change is applied through the billing backend. A
   pending downgrade shows a banner with an **Undo** button.
 - **Cancel / resume** — cancel the subscription at the end of the current period, or resume a
-  cancelled subscription before it expires.
+  cancelled subscription before it expires. Cancelling asks you to confirm, then offers an optional
+  reason and details (**Skip and cancel** leaves them out).
 - **Payment method & invoices** — handled on the `/billing` page through your payment provider's
   customer portal.
+- **Billing contact** — when the operator sets `BILLING_CONTACT_EMAIL`, a
+  **Questions about your bill? Email …** link appears below the plans.
 
 Which of these controls appear depends on the payment provider your organisation is billed
 through — for example PayPal has no add-ons and cannot resume a cancelled subscription, and a
@@ -69,8 +72,9 @@ See [Team & Roles](./team-and-roles.md) for the full RBAC model.
 Visible only to the organisation **Owner**. Create a passphrase-protected, restorable archive of the
 organisation (configuration, members, designs, posts, provider settings, files, and custom brand
 fonts), then generate a single-use, five-minute download link. Archives are deleted from the
-server after 24 hours. The archive can be imported into a new, empty organisation from
-**Setup → Import**. See [Organization export](./organization-export.md).
+server after 24 hours. The archive can be imported into a new, empty organisation with
+**Moving from another Postmill workspace? Import it** on the setup page. See
+[Organization export](./organization-export.md).
 
 ## Broadcast tab
 
@@ -259,7 +263,7 @@ it used for brand-scoped retrieval. **Learn from
 my posts** adds only posts assigned to the selected brand; unbranded posts and media are not copied
 into every kit.
 
-The built-in **Postmill (PostgreSQL + pgvector)** store needs no configuration. Platform super-admins
+The built-in **Postmill (Default)** store (PostgreSQL + pgvector) needs no configuration. Platform super-admins
 can configure PG Vector Remote, Qdrant, or Pinecone, including connection tests and encrypted
 secrets. When a remote store is unreachable, indexing/search fall back to the built-in text path.
 
@@ -504,7 +508,8 @@ Available on every tier. Create **Auto Post Rules** that turn an RSS feed into p
 
 ## Campaigns tab
 
-A shortcut to the Campaigns hub at `/campaigns`. Organize posts, channels, files, and planning
+A shortcut to the Campaigns hub at `/campaigns`; its rail entry carries an arrow and an
+**Opens Campaigns** hint because it leaves Settings. Organize posts, channels, files, and planning
 notes into campaigns; use Discussion threads, UTM tagging, goals, and public share reports. See
 [Campaigns](./campaigns.md).
 
@@ -581,4 +586,4 @@ Settings access is permission-gated: reading and changing the org-level settings
 permissions. A member whose role lacks the grant receives **HTTP 403**; an org can grant these
 permissions to a custom role. Billing management is owner-only.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

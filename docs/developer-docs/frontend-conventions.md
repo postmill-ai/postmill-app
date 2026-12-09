@@ -16,10 +16,11 @@ Source: `apps/frontend/src/app/`
 | `(app)/auth/` | `/auth/login`, `/auth/forgot`, `/auth/activate` | Authentication flows |
 | `(app)/integrations/social/` | `/integrations/social/[provider]` | OAuth redirect handler for social providers |
 | `(app)/(preview)/p/[id]/` | `/p/[id]` | Public post preview page |
-| `(app)/(extension)/` | Extension pages | Browser extension UI |
-| `(app)/(provider)/` | Provider pages | Provider bridge UI |
+| `(extension)/` | Extension pages | Browser extension UI |
+| `(provider)/` | Provider pages | Provider bridge UI |
 | `(app)/oauth/` | `/oauth/authorize` | OAuth authorization grant page |
 | `(app)/setup/` | `/setup` | First-run setup wizard |
+| `share/` | `/share/analytics/[token]`, `/share/campaign/[token]`, `/share/design/[token]`, `/share/calendar/[token]` | Public token-gated share pages (the calendar page is the client calendar link) |
 
 ### Shared layout
 
@@ -104,6 +105,8 @@ Mantine is the sanctioned base for the few primitives where bespoke would be was
 
 Reach for an existing Mantine primitive before hand-rolling one of these; do not rip Mantine out.
 
+Mantine core CSS is imported from the layered build (`@mantine/core/styles.layer.css`) after `tailwind.css`, which declares the cascade-layer order (`mantine` above Tailwind's preflight, below `utilities`) so Tailwind utility classes still win on Mantine-reset buttons and inputs.
+
 ### Write bespoke only when nothing shared fits
 
 Match the design tokens (`colors.scss` / `tailwind.config.cjs`); don't introduce a new npm UI kit (shadcn, MUI, Chakra, etc.).
@@ -164,11 +167,11 @@ The frontend reads provider capabilities from the `PROVIDER_CAPABILITIES` matrix
 
 `apps/frontend/src/components/layout/top.menu.tsx` defines two menu groups:
 
-**Group 1 — Core features:** Home (`/dashboard`), Posts, Agent, Replies, Analytics, Files, Media, Brand Studio (`/brands`), Campaigns
+**Group 1 — Core features:** Home (`/dashboard`), Posts, Agent, Inbox (`/replies`), Analytics, Files, Media, Brand Studio (`/brands`), Campaigns
 
 **Group 2 — Account:** Billing, Settings
 
-Menu items are permission-gated (`hide` from `usePermissions()`) and billing-gated (`requireBilling` items are hidden when billing is not enabled). The `isGeneral` flag only relabels the scheduling entry ("Posts" instead of "Launches").
+Group 1 is sorted alphabetically by translated label, with Home pinned first. Menu items are permission-gated (`hide` from `usePermissions()`) and billing-gated (`requireBilling` items are hidden when billing is not enabled). The `isGeneral` flag only relabels the scheduling entry ("Posts" instead of "Launches").
 
 ---
 
@@ -184,11 +187,12 @@ Reuse the `StudioErrorBoundary` pattern for new canvas tools rather than adding 
 ## React conventions
 
 - All components are functional components with hooks.
-- Use `useT()` for translatable strings (provided by the React shared libraries).
+- Use `useT()` for translatable strings (provided by the React shared libraries). i18next HTML-escapes interpolated values by default; when interpolating user text, pass `interpolation: { escapeValue: false }` (React escapes on render).
 - The UI language is persisted per user on `UserProfile.preferredLanguage`. `usePreferredLanguageSync` (`components/layout/use-preferred-language-sync.ts`) applies the saved language on login, or saves the current one when none is stored; language switches go through `savePreferredLanguage` (`POST /user/preferred-language`) in `preferred-language.client.ts`. Do not keep the language only in a cookie or local state.
 - Use `useUser()` for the current user/org/role (in `apps/frontend/src/components/layout/user.context`).
 - Use `useVariables()` for feature flags and deployment variables (provided by the React shared libraries).
 - Modals use `useModals()` (in `apps/frontend/src/components/layout/new-modal`).
 - **No `dangerouslySetInnerHTML` without DOMPurify sanitization.**
+- Access `localStorage` / `sessionStorage` through `apps/frontend/src/lib/safe-storage.ts` (`storageGet` / `storageSet` / `storageRemove` / `getStorage`, keyed by `'local' | 'session'`) — storage can throw when site data is blocked or in private mode.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

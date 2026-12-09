@@ -1,6 +1,6 @@
 # Adding a social channel provider
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 Social channel providers are now package-per-provider like every other domain. This guide walks through adding a new social provider to Postmill. The system currently supports 45 social providers. Recent reference implementations include **Tumblr**, **Pixelfed**, and **PeerTube**.
 
@@ -201,6 +201,8 @@ const response = await safeFetch('https://api.provider.com/endpoint', {
 });
 ```
 
+`this.fetch()` applies connect-time SSRF protection and the channel's VPN egress, but it does not require HTTPS or re-validate redirect hops. Check a user-influenced URL (for example a post media URL) with `isSafePublicHttpsUrl` from `@postmill-ai/provider-kernel` before fetching it through `this.fetch()`, as the Bluesky adapter does for media downloads. Vendor SDKs must use the same channel transport: the YouTube and Google My Business adapters pass a fetch implementation built on the protected `fetchRaw()` (same transport, but non-2xx responses are returned to the SDK instead of being handled) into their Google OAuth2/Gaxios clients. A per-call `timeoutMs` option (capped at 5 minutes) raises the default `OUTBOUND_HTTP_TIMEOUT_MS` budget for known-slow requests such as video uploads.
+
 ## Step 3: Export the provider module
 
 At the bottom of `social.adapter.ts`, wrap the provider in a `ProviderModule` using `SocialProviderKernelAdapter`:
@@ -298,6 +300,8 @@ Add an entry for the new provider in `libraries/providers/kernel/src/domains/soc
 | `watchlist` | Provider supports public-metric probing for competitor tracking. |
 | `richText` | Provider's editor supports links, bullets, and headings (`false` when absent means supported). |
 
+If the adapter implements `comment` (scheduled thread comments posted after the main post), also add its identifier to `SCHEDULED_COMMENT_PROVIDERS` in the same file; the composer uses that set to tell users which selected platforms cannot take scheduled comments, and a conformance spec checks it. The `comments` capability describes the separate comment read/reply surface, not scheduled comments.
+
 ## Step 6: Register in the kernel
 
 Add the import to `apps/backend/src/providers.generated.ts`:
@@ -370,7 +374,7 @@ Use `vitest run --root libraries/providers/yourprovider` to run the package test
 2. [ ] Implement provider class extending `SocialAbstract` and implementing `SocialProvider`.
 3. [ ] Export a `ProviderModule` through `SocialProviderKernelAdapter`.
 4. [ ] Add `src/v1/metadata.ts`.
-5. [ ] Add an entry to `PROVIDER_CAPABILITIES` in the kernel.
+5. [ ] Add an entry to `PROVIDER_CAPABILITIES` in the kernel (and to `SCHEDULED_COMMENT_PROVIDERS` if the adapter implements `comment`).
 6. [ ] Register the package in `apps/backend/src/providers.generated.ts`, `tsconfig.base.json` and `apps/backend/package.json`.
 7. [ ] Optional: implement `ISocialMediaComments` for comment support.
 8. [ ] Add frontend composer component and icon.

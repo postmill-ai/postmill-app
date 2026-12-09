@@ -1,6 +1,6 @@
 # Glossary
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 Terminology reference for the Postmill platform.
 
@@ -29,7 +29,7 @@ An execution model where job state is persisted on every step. Inngest provides 
 ## Post lifecycle
 
 **Post**
-A scheduled content item. Has content (text, media, poll settings), a target set of channels, a scheduled date/time, and optional campaign, first-comment, and signature settings.
+A scheduled content item. Has content (text, media, poll settings), a target set of channels, a scheduled date/time, and optional campaign, first-comment, and signature settings. A draft may be undated and channel-less (`Post.publishDate` / `Post.integrationId` are nullable); those are listed by `GET /posts/drafts/undated`.
 
 **Posts** (previously Schedule/Launches/Calendar)
 The post scheduling interface at `/posts`. A grid/calendar view where users create, schedule, and manage posts.
@@ -120,7 +120,7 @@ A synced platform comment from a social provider. Stored in the `SocialComment` 
 Per-user read-state tracking for the comment inbox. Records which comments each user has seen, enabling unread counts and the unified inbox.
 
 **Comment Inbox**
-The unified cross-channel comment view at `/replies` (the older `/comments` URL redirects there). Filters by unread, assigned, and status. Supports bulk mark-read, quick replies, and sentiment/priority badges.
+The unified cross-channel comment view at `/replies` (labelled **Inbox** in the navigation; the older `/comments` URL redirects there). Replies are grouped under their post. Filters by unread, assigned, status, and brand. Supports bulk mark-read, quick replies, org- or brand-scoped saved replies (`InboxSavedReply`), AI reply drafts, a Needs reply / Done audit (`SocialComment.handledById` / `handledAt`), and sentiment/priority badges.
 
 **Plug**
 An automation hook attached to a social provider. Auto plugs run on a schedule; post plugs run once immediately after a successful publish.
@@ -179,7 +179,7 @@ A billing backend in the `payments` kernel domain (`payments/stripe@v1`, PayPal,
 First-party SSO federation ("Sign in with Postmill"): first-party apps authenticate a Postmill instance's users via public-client PKCE and receive scope-gated identity claims. Grants are stored as `FederationGrant` rows. See [Postmill ID](./postmill-id.md).
 
 **Organization portability**
-Owner/admin move of an organization between instances. An owner exports a passphrase-protected `postmill.org-export` archive from `/settings/data` (`POST /org-portability/exports`); on the destination, an owner or admin imports it from the `/setup` **Import** step before setup is completed. Jobs are `OrgPortabilityJob` rows processed by the `org-portability-export` / `org-portability-import` Inngest functions; archives expire and are purged hourly by `org-portability-expiry`. See [Organization export](../user-guide/organization-export.md).
+Owner/admin move of an organization between instances. An owner exports a passphrase-protected `postmill.org-export` archive from `/settings/data` (`POST /org-portability/exports`); on the destination, an owner or admin imports it from the `/setup` **Import** modal before setup is completed. Jobs are `OrgPortabilityJob` rows processed by the `org-portability-export` / `org-portability-import` Inngest functions; archives expire and are purged hourly by `org-portability-expiry`. See [Organization export](../user-guide/organization-export.md).
 
 **Content Pack**
 A premium, BYOK stock-media provider (Adobe Stock, Envato Elements, Magnific, Vecteezy) configured per organization. Resolved per capability; falls back to the free stock provider for any capability the active pack does not cover.
