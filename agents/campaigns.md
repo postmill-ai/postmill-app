@@ -121,8 +121,9 @@ Two unrelated "utm" codepaths — do not conflate:
   (public report).
 - Components: `apps/frontend/src/components/campaigns/` —
   `campaigns.page.tsx`, `index/` (card, filter bar, create/edit + copy modals,
-  tags-input), `dashboard/` (`campaign-dashboard.page.tsx` + sections: analytics, posts,
-  drafts, files, discussion, comments, channels, templates, KPIs, planning-workspace),
+  tags-input), `dashboard/` (`campaign-dashboard.page.tsx` with six URL-backed tabs: Overview,
+  Posts, Files, Team notes, Activity and Settings; Posts embeds draft review/planning and
+  Settings groups channels, templates and tagged items; shared overview/KPI/navigation/composer helpers),
   `report/campaign-report-view.tsx`, `selector/campaign-selector.tsx`,
   `hooks/campaign.hooks.ts` (one SWR hook per endpoint, via `useFetch`),
   `campaign-types.ts`, `metric-labels.ts`.

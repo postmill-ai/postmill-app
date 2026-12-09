@@ -1,15 +1,232 @@
 import 'reflect-metadata';
 import React from 'react';
 import dayjs from 'dayjs';
-import { cleanup, render } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { SWRConfig } from 'swr';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntegrationContext } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { GeneralPreviewComponent } from './general.preview.component';
 
+const fetchMock = vi.fn();
+let brandsResponse: unknown = [];
+let filesResponse: unknown = { results: [] };
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => fetchMock,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
+  useUser: () => ({ orgId: 'org-1' }),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
+
+vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
+  default: ({ src, alt }: { src: string; alt: string }) => (
+    <span data-testid="platform-icon" data-src={src} aria-label={alt} />
+  ),
+}));
+
+vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
+  SafeContent: ({
+    content,
+    className,
+  }: {
+    content: string;
+    className?: string;
+  }) => (
+    <div data-testid="preview-content" className={className}>
+      {content}
+    </div>
+  ),
+}));
+
+vi.mock('@postmill-ai/react/helpers/video.or.image', () => ({
+  VideoOrImage: () => null,
+}));
+
+const channel = {
+  id: 'channel-1',
+  identifier: 'x',
+  name: 'Channel One',
+  display: '@channelone',
+  picture: '/channel-one.png',
+} as any;
+
+const secondChannel = {
+  ...channel,
+  id: 'channel-2',
+  name: 'Channel Two',
+  display: '@channeltwo',
+  picture: '/channel-two.png',
+};
+
+const brand = {
+  id: 'brand-1',
+  name: 'Postmill AI',
+  enabled: true,
+  isDefault: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  logoFileIds: ['icon-file', 'main-file'],
+  logoRoles: [{ fileId: 'main-file', role: 'main' }],
+};
+
+const renderPreview = (integration = channel) =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <IntegrationContext.Provider
+        value={{
+          date: dayjs(),
+          integration,
+          allIntegrations: [integration],
+          value: [
+            { id: 'post', content: 'Post body', image: [] },
+            { id: 'comment', content: 'Comment body', image: [] },
+          ],
+        }}
+      >
+        <GeneralPreviewComponent maximumCharacters={100000} />
+      </IntegrationContext.Provider>
+    </SWRConfig>,
+  );
+
+const selectChannel = (integration = channel) => {
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const expectCleanGlobalIdentity = (container: HTMLElement) => {
+  expect(container.textContent).not.toContain('Global Edit');
+  expect(container.textContent).not.toContain('@username');
+  expect(screen.queryByTestId('icon-verified')).toBeNull();
+};
+
+describe('GeneralPreviewComponent identity', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useLaunchStore.getState().reset();
+    brandsResponse = [];
+    filesResponse = { results: [] };
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/brands') {
+        return { ok: true, json: async () => brandsResponse };
+      }
+      if (url.startsWith('/files/by-ids')) {
+        return { ok: true, json: async () => filesResponse };
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('uses the selected brand and main logo on the post and comment rows', async () => {
+    brandsResponse = [brand];
+    filesResponse = {
+      results: [
+        { id: 'icon-file', path: '/icon-logo.png' },
+        { id: 'main-file', path: '/main-logo.png' },
+      ],
+    };
+    useLaunchStore.getState().setBrandId(brand.id);
+    selectChannel();
+
+    const { container } = renderPreview();
+
+    expect(await screen.findAllByText('Postmill AI')).toHaveLength(2);
+    await waitFor(() => {
+      const avatars = screen.getAllByRole('img', { name: 'Postmill AI' });
+      expect(avatars).toHaveLength(2);
+      for (const avatar of avatars) {
+        expect(avatar.getAttribute('src')).toBe('/main-logo.png');
+      }
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/files/by-ids?ids=main-file');
+    expect(screen.queryByText('Channel One')).toBeNull();
+    expectCleanGlobalIdentity(container);
+  });
+
+  it('keeps the brand name with a neutral avatar when it has no logo', async () => {
+    brandsResponse = [{ ...brand, logoFileIds: [], logoRoles: [] }];
+    useLaunchStore.getState().setBrandId(brand.id);
+
+    const { container } = renderPreview();
+
+    expect(await screen.findAllByText('Postmill AI')).toHaveLength(2);
+    const avatars = screen.getAllByRole('img', { name: 'Postmill AI' });
+    expect(avatars).toHaveLength(2);
+    for (const avatar of avatars) {
+      expect(avatar.getAttribute('src')).toBe('/no-picture.jpg');
+    }
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/files/by-ids'),
+    );
+    expectCleanGlobalIdentity(container);
+  });
+
+  it('falls back to the first selected channel when no brand is selected', async () => {
+    selectChannel();
+    selectChannel(secondChannel);
+
+    const { container } = renderPreview(secondChannel);
+
+    expect(await screen.findAllByText('Channel One')).toHaveLength(2);
+    const avatars = screen.getAllByRole('img', { name: 'Channel One' });
+    expect(avatars).toHaveLength(2);
+    for (const avatar of avatars) {
+      expect(avatar.getAttribute('src')).toBe('/channel-one.png');
+    }
+    expect(screen.queryByText('Channel Two')).toBeNull();
+    expectCleanGlobalIdentity(container);
+  });
+
+  it('uses a neutral placeholder instead of an unselected available channel', async () => {
+    const { container } = renderPreview();
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands'));
+    expect(screen.queryByText('Channel One')).toBeNull();
+    const avatars = container.querySelectorAll('img');
+    expect(avatars).toHaveLength(2);
+    for (const avatar of avatars) {
+      expect(avatar.getAttribute('src')).toBe('/no-picture.jpg');
+      expect(avatar.getAttribute('alt')).toBe('');
+    }
+    expectCleanGlobalIdentity(container);
+  });
+
+  it('preserves the focused channel identity and chrome without loading brands', async () => {
+    useLaunchStore.getState().setCurrent(channel.id);
+
+    const { container } = renderPreview();
+
+    expect(await screen.findAllByText('Channel One')).toHaveLength(2);
+    expect(screen.getAllByText('@channelone')).toHaveLength(2);
+    expect(screen.getAllByTestId('icon-verified')).toHaveLength(2);
+    expect(screen.getAllByTestId('platform-icon')).toHaveLength(2);
+    const avatars = screen.getAllByRole('img', { name: 'Channel One' });
+    expect(avatars).toHaveLength(2);
+    for (const avatar of avatars) {
+      expect(avatar.getAttribute('src')).toBe('/channel-one.png');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Global Edit');
+  });
+
+  it('does not invent a username for a focused channel without a display value', async () => {
+    useLaunchStore.getState().setCurrent(channel.id);
+
+    const { container } = renderPreview({ ...channel, display: '' });
+
+    expect(await screen.findAllByText('Channel One')).toHaveLength(2);
+    expect(container.textContent).not.toContain('@username');
+    expect(container.textContent).not.toContain('@channelone');
+  });
+});
 
 describe('GeneralPreviewComponent caption wrapping', () => {
   afterEach(() => {

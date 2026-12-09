@@ -1310,10 +1310,18 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       formData.append('file', blob, task.fileName);
       // Attribution fields are deliberately not sent: the upload DTOs don't
       // declare them, so the global validation pipe (forbidNonWhitelisted)
-      // rejected the whole request — and saveFile has no metadata parameter, so
-      // they were never stored anyway. The Unsplash download obligation is
-      // discharged separately by pingDownload().
+      // would reject the whole request. The Unsplash download obligation is
+      // discharged separately by pingDownload(). Designer provenance is
+      // independent metadata supported by both upload DTOs.
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
+      const designId = store.getState().designId;
+      const output = doc.outputs.find((candidate) => candidate.id === task.outputId);
+      if (designId && output?.formatId) {
+        formData.append('designId', designId);
+        formData.append('outputId', output.id);
+        formData.append('formatId', output.formatId);
+        formData.append('pageNumber', String(task.pageNumber));
+      }
       const sourceDesignName = store.getState().designName.trim().slice(0, 200);
       if (sourceDesignName) formData.append('sourceDesignName', sourceDesignName);
 
@@ -1339,7 +1347,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         }
       }
     },
-    [fetch, selectedFolderId, store]
+    [fetch, selectedFolderId, store, doc.outputs]
   );
 
   // --- Server-side PDF render ---
