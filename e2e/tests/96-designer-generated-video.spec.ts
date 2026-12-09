@@ -1129,7 +1129,10 @@ async function generateFromDefaultProvider(page: Page, prompt: string) {
 }
 
 async function saveDesign(page: Page) {
-  await page.getByRole('button', { name: 'Save (Ctrl+S)' }).click();
+  // The top-bar Save button collapses below 1400 px (KAN-40), but the shortcut
+  // is a supported path at every width, so use it instead of a viewport-
+  // dependent locator.
+  await page.keyboard.press('Control+s');
   await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
 }
 
@@ -1884,13 +1887,15 @@ test.describe('Designer animated stock media (local non-paid fixture)', () => {
       naturalWidth: 720,
       naturalHeight: 1280,
     });
-    // The sticker is centred on document point (400, 500). Drag events report
-    // whole client pixels, and at the fitted ~0.2 zoom one screen pixel spans
-    // ~5 document pixels, so both axes allow one screen pixel of truncation.
-    expect(mocks.savedClips()[0].x).toBeGreaterThanOrEqual(35);
-    expect(mocks.savedClips()[0].x).toBeLessThanOrEqual(45);
-    expect(mocks.savedClips()[0].y).toBeGreaterThanOrEqual(-145);
-    expect(mocks.savedClips()[0].y).toBeLessThanOrEqual(-135);
+    // The sticker is centred on document point (400, 500), so its top-left is
+    // (40, -140). Drag events report whole client pixels; at the current
+    // fit-to-screen zoom one client pixel spans 1/zoom document pixels, so
+    // allow one screen pixel of truncation on each axis.
+    const oneScreenPixel = Math.ceil(1 / (await canvasFit(page, 1080, 1920)).zoom);
+    expect(mocks.savedClips()[0].x).toBeGreaterThanOrEqual(40 - oneScreenPixel);
+    expect(mocks.savedClips()[0].x).toBeLessThanOrEqual(40 + oneScreenPixel);
+    expect(mocks.savedClips()[0].y).toBeGreaterThanOrEqual(-140 - oneScreenPixel);
+    expect(mocks.savedClips()[0].y).toBeLessThanOrEqual(-140 + oneScreenPixel);
     expect(mocks.doc.outputs[0].tracks.some((track) => track.type === 'image')).toBe(false);
 
     await expectRealPlayback(page);
@@ -2561,6 +2566,15 @@ async function fitDesignerCanvas(page: Page) {
   }));
 }
 
+async function canvasFit(page: Page, outputWidth: number, outputHeight: number) {
+  const stage = await page.locator('.konvajs-content').first().boundingBox();
+  expect(stage).not.toBeNull();
+  return {
+    stage: stage!,
+    zoom: Math.min(stage!.width / outputWidth, stage!.height / outputHeight) * 0.85,
+  };
+}
+
 async function canvasDocumentPoint(
   page: Page,
   outputWidth: number,
@@ -2568,12 +2582,10 @@ async function canvasDocumentPoint(
   x: number,
   y: number
 ) {
-  const stage = await page.locator('.konvajs-content').first().boundingBox();
-  expect(stage).not.toBeNull();
-  const zoom = Math.min(stage!.width / outputWidth, stage!.height / outputHeight) * 0.85;
+  const { stage, zoom } = await canvasFit(page, outputWidth, outputHeight);
   return {
-    x: stage!.x + (stage!.width - outputWidth * zoom) / 2 + x * zoom,
-    y: stage!.y + (stage!.height - outputHeight * zoom) / 2 + y * zoom,
+    x: stage.x + (stage.width - outputWidth * zoom) / 2 + x * zoom,
+    y: stage.y + (stage.height - outputHeight * zoom) / 2 + y * zoom,
   };
 }
 
@@ -2719,16 +2731,37 @@ function loadDesignRenderService() {
   rendererModule.filename = filename;
   rendererModule.paths = Module._nodeModulePaths(path.dirname(filename));
   const originalResolve = Module._resolveFilename;
+  const originalLoad = (Module as any)._load;
+  // DesignRenderService imports FileService and StorageService only for Nest DI;
+  // the static render path never constructs them (the mock calls the constructor
+  // with a font loader and no repositories). Loading FileService through
+  // Playwright's standard-decorator transform throws on the `@Optional()`
+  // constructor parameter added in #638, so hand these modules inert stubs while
+  // the service compiles. FileService's real optional-repository behaviour is
+  // untouched for the backend.
+  const inertStubs: Record<string, unknown> = {
+    '@postmill-ai/nestjs-libraries/database/prisma/file/file.service': {
+      FileService: class FileServiceStub {},
+    },
+    '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service': {
+      StorageService: class StorageServiceStub {},
+    },
+  };
   Module._resolveFilename = function (request: string, ...args: any[]) {
     const resolved = request.startsWith('@postmill-ai/nestjs-libraries/')
       ? path.join(__dirname, '../../libraries/nestjs-libraries/src', request.slice('@postmill-ai/nestjs-libraries/'.length))
       : request;
     return originalResolve.call(this, resolved, ...args);
   };
+  (Module as any)._load = function (request: string, ...args: any[]) {
+    if (request in inertStubs) return inertStubs[request];
+    return originalLoad.call(this, request, ...args);
+  };
   try {
     rendererModule._compile(output, filename);
   } finally {
     Module._resolveFilename = originalResolve;
+    (Module as any)._load = originalLoad;
   }
   designRenderServiceClass = rendererModule.exports.DesignRenderService;
   return designRenderServiceClass;
@@ -3019,13 +3052,8 @@ test.describe('Designer crop and browser export artifacts (mocked local document
       const clip = mocks.savedClips()[0];
       expect(clip.x).toBeCloseTo(50, 0);
       expect(clip.y).toBeCloseTo(40, 0);
-      // Fit-to-screen zoom is below 2× now that the desktop panel takes part in
-      // the layout (#551), so whole-device-pixel pointer quantization can move
-      // an 8 px drag handle by up to ~1 document px. The dragged box is still
-      // square and aspect-correct (asserted below); only its exact width is
-      // subject to that quantization.
-      expect(Math.abs(clip.width - 100)).toBeLessThanOrEqual(1);
-      expect(Math.abs(clip.height - 100)).toBeLessThanOrEqual(1);
+      expect(clip.width).toBeCloseTo(100, 0);
+      expect(clip.height).toBeCloseTo(100, 0);
       expect(clip).toMatchObject({ naturalWidth: 720, naturalHeight: 1280, fitMode: 'cover' });
       expect(clip.crop!.x).toBeCloseTo(0, 0);
       expect(clip.crop!.y).toBeCloseTo(690, 0);
