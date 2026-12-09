@@ -6,7 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
 import { groupFormatPresets, preferredPresetIds, sortFormatPresetsByPreference } from './format-presets';
-import { FormatPresetIcon } from './format-preset-icon';
+import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
 
@@ -274,7 +274,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[13px] text-newTableText mb-5">
@@ -320,7 +320,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[12px] text-textColor/50 mb-4">
@@ -351,7 +351,9 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                           ✓
                         </span>
                       )}
-                      <FormatPresetIcon preset={p} size={44} />
+                      <div className="w-[44px] h-[44px] rounded-xl bg-newBgColor border border-studioBorder flex items-center justify-center overflow-hidden">
+                        <FormatIcon provider={p.provider} width={p.width} height={p.height} />
+                      </div>
                       <span className="text-[11.5px] font-medium text-textColor text-center leading-tight line-clamp-2">
                         {p.name}
                       </span>
@@ -390,7 +392,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('formats')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <div className="flex items-center gap-2 mb-5">

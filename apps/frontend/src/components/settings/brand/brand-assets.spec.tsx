@@ -132,7 +132,7 @@ describe('BrandAssets', () => {
       expect(document.getElementById(section), `#${section} target`).not.toBeNull();
     }
 
-    const colorRole = screen.getByRole('combobox', { name: 'Colour role for #111111' });
+    const colorRole = screen.getByRole('combobox', { name: 'Color role for #111111' });
     fireEvent.change(colorRole, { target: { value: 'primary' } });
     expect(screen.getByRole('status', { name: 'Brand Kit save status' }).textContent).toBe('Unsaved changes');
     fireEvent.click(screen.getByRole('button', { name: 'Fonts' }));

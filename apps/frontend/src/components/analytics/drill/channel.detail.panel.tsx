@@ -136,7 +136,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     strokeLinejoin="round"
                   />
                 </svg>
-                {t('back_to_channel', 'Back to {{name}}', { name: channel.name })}
+                {t('back_to_channel', 'Back to {{name}}', { name: channel.name, interpolation: { escapeValue: false } })}
               </button>
 
               <div className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] mb-[16px]">
@@ -159,7 +159,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       );
                     })()}
                   </div>
-                  {metricData.percentageChange !== 0 && (
+                  {metricData.percentageChange != null && metricData.percentageChange !== 0 && (
                     <div
                       className={`flex items-center gap-[4px] text-[12px] font-medium ${
                         metricData.percentageChange >= 0
@@ -295,7 +295,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
 
               const series: SeriesPoint[] =
                 (data.series?.[kpi.metric] as SeriesPoint[]) || [];
-              const isPositive = kpi.percentageChange >= 0;
+              const isPositive = (kpi.percentageChange ?? 0) >= 0;
 
               return (
                 <div
@@ -318,7 +318,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     <span className="text-[13px] font-medium text-newTableText uppercase tracking-wide">
                       {kpi.label}
                     </span>
-                    {kpi.percentageChange !== 0 && (
+                    {kpi.percentageChange != null && kpi.percentageChange !== 0 && (
                       <div
                         className={`flex items-center gap-[4px] text-[12px] font-medium ${
                           isPositive

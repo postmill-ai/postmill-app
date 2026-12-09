@@ -57,6 +57,10 @@ export interface AnalyticsOverviewResponse {
   // PostAnalyticsSnapshot joined through Post.campaignId; channel-level
   // AnalyticsSnapshot metrics (followers, page views) are excluded.
   scope?: 'campaign-posts';
+  refresh?: {
+    fallbackUsed: boolean;
+    failed: boolean;
+  };
 }
 
 export interface AnalyticsMetricDetailResponse {
@@ -76,8 +80,33 @@ export interface AnalyticsMetricDetailResponse {
     percentageChange: number | null;
     share: number;
   }[];
-  topPosts: any[];
-  movers: { up: any[]; down: any[] };
+  topPosts: {
+    postId: string;
+    content: string;
+    publishedAt: string;
+    value: number;
+    integrationId: string;
+  }[];
+  movers: {
+    up: {
+      integrationId: string;
+      name: string;
+      identifier: string;
+      picture: string | null;
+      value: number;
+      previousValue: number;
+      percentageChange: number | null;
+    }[];
+    down: {
+      integrationId: string;
+      name: string;
+      identifier: string;
+      picture: string | null;
+      value: number;
+      previousValue: number;
+      percentageChange: number | null;
+    }[];
+  };
 }
 
 // The minimal shape the aggregation/series machinery consumes. DB snapshots

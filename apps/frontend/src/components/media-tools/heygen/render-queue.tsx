@@ -58,13 +58,11 @@ export const RenderQueue: FC<{ jobs: HeyGenJob[] | undefined; isLoading: boolean
       }
       const integrations = await integrationsRes.json();
       const { Composer } = await import('@postmill-ai/frontend/components/composer/composer');
-      const dayjs = (await import('dayjs')).default;
       modal.openModal({
         fullScreen: true,
         removeLayout: true,
         children: (
           <Composer
-            date={dayjs()}
             integrations={integrations}
             allIntegrations={integrations}
             onlyValues={[{ content: '', id: 'new', image: [{ id: job.fileId, path: job.artifactUrl }] }]}

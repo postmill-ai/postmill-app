@@ -292,7 +292,7 @@ describe('MyDesignsPanel batches', () => {
         .toBeGreaterThan(1);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '← All designs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All designs' }));
     expect(await screen.findByText('Standalone')).toBeTruthy();
     expect(screen.queryByText('Catalog batch')).toBeNull();
   });
