@@ -4769,7 +4769,6 @@
   "no_channels_found": "Geen kanalen gevonden",
   "post_to_channels_one": "Plaatsen op · {{count}} kanaal",
   "post_to_channels_other": "Plaatsen op · {{count}} kanalen",
-  "remove_from_this_post": "Verwijderen uit dit bericht",
   "remove_platform_from_post_title": "{{platform}} uit dit bericht verwijderen?",
   "remove_platform_from_post_description": "Dit bericht wordt niet geplaatst op {{platform}} ({{account}}). Je {{platform}}-account blijft verbonden met Postmill.",
   "remove_from_post": "Uit bericht verwijderen",

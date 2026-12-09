@@ -4769,7 +4769,6 @@
   "no_channels_found": "未找到频道",
   "post_to_channels_one": "发布到 · {{count}} 个频道",
   "post_to_channels_other": "发布到 · {{count}} 个频道",
-  "remove_from_this_post": "从此帖子中移除",
   "remove_platform_from_post_title": "从此帖子中移除{{platform}}？",
   "remove_platform_from_post_description": "此帖子不会发布到{{platform}}（{{account}}）。您的{{platform}}账号仍将与Postmill保持连接。",
   "remove_from_post": "从帖子中移除",

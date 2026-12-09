@@ -82,15 +82,23 @@ export const AlertRulesModal: FC = () => {
   const [form, setForm] = useState<AlertRuleInput>(emptyRule());
   const [saving, setSaving] = useState(false);
 
-  const channelName = (id: string | null) => {
-    if (!id) return t('alert_any_channel', 'Any channel');
-    const channel = integrations.find((i) => i.id === id);
-    return channel
+  const channelLabel = (channel?: {
+    name?: string;
+    identifier?: string;
+    providerName?: string | null;
+  }) => {
+    if (!channel) return t('unavailable_platform', 'Unavailable platform');
+    return channel.providerName
       ? formatChannelCompactLabel({
           providerName: channel.providerName,
           accountName: channel.name,
         })
-      : t('unavailable_platform', 'Unavailable platform');
+      : channel.name || channel.identifier || t('unavailable_platform', 'Unavailable platform');
+  };
+
+  const channelName = (id: string | null) => {
+    if (!id) return t('alert_any_channel', 'Any channel');
+    return channelLabel(integrations.find((i) => i.id === id));
   };
   const metricLabel = (metric: string) => {
     const found = CANONICAL_METRICS.find((m) => m.key === metric);
@@ -264,10 +272,7 @@ export const AlertRulesModal: FC = () => {
             <option value="">{t('alert_any_channel', 'Any channel')}</option>
             {integrations.map((i) => (
               <option key={i.id} value={i.id}>
-                {formatChannelCompactLabel({
-                  providerName: i.providerName,
-                  accountName: i.name,
-                })}
+                {channelLabel(i)}
               </option>
             ))}
           </select>

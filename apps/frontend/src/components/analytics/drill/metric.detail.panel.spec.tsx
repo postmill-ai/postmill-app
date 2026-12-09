@@ -29,21 +29,22 @@ const fullData: MetricDetailResponse = {
     { date: '2024-01-03', value: 3000 },
   ],
   byChannel: [
-    { integrationId: 'i1', name: 'Twitter', identifier: '@twitter', providerName: 'X', picture: '/tw.png', value: 30000, kpis: [] },
-    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', providerName: 'LinkedIn', picture: '/li.png', value: 20000, kpis: [] },
+    { integrationId: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png', value: 30000, kpis: [] },
+    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin-page', providerName: 'LinkedIn Page', picture: '/li.png', value: 20000, kpis: [] },
   ],
   topPosts: [
     {
       postId: 'p1',
       content: 'Top post content',
       integrationId: 'i1',
+      integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
       publishedAt: '2024-01-01',
       value: 1000,
     },
   ],
   movers: {
-    up: [{ integrationId: 'i1', name: 'Twitter', percentageChange: 15.5 }],
-    down: [{ integrationId: 'i2', name: 'LinkedIn', percentageChange: -8.2 }],
+    up: [{ integrationId: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', percentageChange: 15.5 }],
+    down: [{ integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin-page', providerName: 'LinkedIn Page', percentageChange: -8.2 }],
   },
 };
 
@@ -106,8 +107,7 @@ describe('MetricDetailPanel', () => {
     render(<MetricDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Top Posts')).toBeTruthy();
     expect(screen.getByText('Top post content')).toBeTruthy();
-    expect(screen.getAllByText('X').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Twitter').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
     expect(screen.getByText('1,000')).toBeTruthy();
   });
 

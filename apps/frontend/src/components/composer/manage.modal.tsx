@@ -233,16 +233,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           ...(value.id ? { id: value.id } : {}),
           content: value.content,
           delay: value.delay || 0,
-          image:
-            (value?.media || []).map(
-              ({ id, path, alt, thumbnail, thumbnailTimestamp }: any) => ({
-                id,
-                path,
-                alt,
-                thumbnail,
-                thumbnailTimestamp,
-              })
-            ) || [],
+          image: (value?.media || []).map(serializeComposerMedia) || [],
         })),
       }));
     },

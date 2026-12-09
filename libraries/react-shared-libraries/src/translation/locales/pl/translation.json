@@ -4785,7 +4785,6 @@
   "post_to_channels_few": "Opublikuj w · {{count}} kanałach",
   "post_to_channels_many": "Opublikuj w · {{count}} kanałach",
   "post_to_channels_other": "Opublikuj w · {{count}} kanale",
-  "remove_from_this_post": "Usuń z tego posta",
   "remove_platform_from_post_title": "Usunąć {{platform}} z tego posta?",
   "remove_platform_from_post_description": "Ten post nie zostanie opublikowany w {{platform}} ({{account}}). Twoje konto {{platform}} pozostanie połączone z Postmill.",
   "remove_from_post": "Usuń z posta",

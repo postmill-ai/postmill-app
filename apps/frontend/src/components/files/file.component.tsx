@@ -589,7 +589,13 @@ export const MultiFileComponent: FC<{
             </Button>
           </div>
         )}
-        <div className="flex flex-wrap gap-[12px] px-[12px] py-[10px]">
+        <div
+          className="flex flex-wrap gap-[12px] px-[12px] py-[10px] rounded-[5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+          role="group"
+          aria-label={t('media', 'Media')}
+          tabIndex={-1}
+          data-composer-media-list
+        >
           {!!value && (
             <ReactSortable
               list={value}
@@ -695,6 +701,7 @@ export const MultiFileComponent: FC<{
                     )}
                     className="absolute bottom-[-5px] end-[-5px] z-30 opacity-0 transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                     triggerClassName="bg-newBgColorInner text-textColor shadow-menu"
+                    triggerDataAttributes={{ 'data-composer-media-settings': '' }}
                     items={[
                       ...(index > 0
                         ? [{ label: t('move_left', 'Move left'), onClick: () => moveMedia(index, index - 1) }]

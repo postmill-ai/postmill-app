@@ -4797,7 +4797,6 @@
   "post_to_channels_few": "النشر إلى · {{count}} قنوات",
   "post_to_channels_many": "النشر إلى · {{count}} قناةً",
   "post_to_channels_other": "النشر إلى · {{count}} قناة",
-  "remove_from_this_post": "إزالة من هذا المنشور",
   "remove_platform_from_post_title": "إزالة {{platform}} من هذا المنشور؟",
   "remove_platform_from_post_description": "لن يُنشر هذا المنشور على {{platform}} ({{account}}). سيبقى حساب {{platform}} الخاص بك متصلاً بـ Postmill.",
   "remove_from_post": "إزالة من المنشور",

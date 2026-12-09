@@ -4769,7 +4769,6 @@
   "no_channels_found": "Tidak ada saluran ditemukan",
   "post_to_channels_one": "Posting ke · {{count}} saluran",
   "post_to_channels_other": "Posting ke · {{count}} saluran",
-  "remove_from_this_post": "Hapus dari postingan ini",
   "remove_platform_from_post_title": "Hapus {{platform}} dari postingan ini?",
   "remove_platform_from_post_description": "Postingan ini tidak akan dipublikasikan ke {{platform}} ({{account}}). Akun {{platform}} Anda tetap terhubung ke Postmill.",
   "remove_from_post": "Hapus dari postingan",

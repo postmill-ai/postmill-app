@@ -119,6 +119,13 @@ export interface MetricDrillPost {
   postId: string;
   content: string;
   integrationId: string;
+  integration?: {
+    id: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture?: string;
+  };
   publishedAt: string;
   value: number;
 }
@@ -126,6 +133,8 @@ export interface MetricDrillPost {
 export interface MetricMover {
   integrationId: string;
   name: string;
+  identifier?: string;
+  providerName?: string;
   percentageChange: number | null;
 }
 

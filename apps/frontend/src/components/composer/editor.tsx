@@ -991,7 +991,8 @@ export const OnlyEditor = forwardRef<
     paste?: (event: ClipboardEvent | File[]) => void;
     ariaLabel?: string;
   }
->(({ editorType, value, editable, onChange, paste, ariaLabel }, ref) => {  const t = useT();
+>(({ editorType, value, editable, onChange, paste, ariaLabel }, ref) => {
+  const t = useT();
   const fetch = useFetch();
 
   const { internal } = useLaunchStore(
