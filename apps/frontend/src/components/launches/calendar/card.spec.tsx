@@ -1,15 +1,21 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 
+const dragState = vi.hoisted(() => ({ options: undefined as any }));
+
 vi.mock('react-dnd', () => ({
-  useDrag: () => [{ opacity: 1 }, vi.fn()],
+  useDrag: (factory: () => any) => {
+    dragState.options = factory();
+    return [{ opacity: 1 }, vi.fn()];
+  },
   useDrop: () => [{ canDrop: false }, vi.fn()],
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback || key,
+  useT: () => (key: string, fallback?: string, params?: Record<string, string>) =>
+    (fallback || key).replace('{{platform}}', params?.platform || '{{platform}}'),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -135,10 +141,7 @@ describe('CalendarItem card layout (C2)', () => {
         <CalendarItem {...baseProps()} post={statsPost()} />
       );
 
-      // Status dot: green = published, state carried in the tooltip
-      const dot = container.querySelector('[data-tooltip-content="Published"]');
-      expect(dot).toBeTruthy();
-      expect(dot!.className).toContain('bg-green-500');
+      expect(screen.getByText('Published')).toBeTruthy();
 
       // Identity row: channel name; no profile → no handle segment, and never
       // a literal '@username' placeholder.
@@ -277,6 +280,39 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  describe('draft post', () => {
+    it.each(['day', 'week', 'month'] as const)(
+      'shows a persistent label and dashed outline in %s view',
+      (display) => {
+        const { container } = render(
+          <CalendarItem
+            {...baseProps({ state: 'DRAFT', display })}
+            post={basePost({ state: 'DRAFT' })}
+          />
+        );
+
+        expect(screen.getByText('Draft')).toBeTruthy();
+        expect(container.querySelector('.group')!.className).toContain(
+          'border-dashed'
+        );
+      }
+    );
+
+    it('does not add draft decoration to a scheduled post', () => {
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+
+      expect(screen.queryByText('Draft')).toBeNull();
+      expect(container.querySelector('.group')!.className).not.toContain(
+        'border-dashed'
+      );
+    });
+  });
+
   describe('failed post', () => {
     it('carries the error message in the failed status dot tooltip', () => {
       const { container } = render(
@@ -289,6 +325,110 @@ describe('CalendarItem card layout (C2)', () => {
       const dot = container.querySelector('[data-tooltip-content="boom"]');
       expect(dot).toBeTruthy();
       expect(dot!.className).toContain('bg-red-500');
+    });
+  });
+
+  describe('state-specific safe actions', () => {
+    it.each(['day', 'week', 'month'] as const)(
+      'does not allow dragging a published card in %s view',
+      (display) => {
+        render(<CalendarItem {...baseProps({ display })} />);
+        expect(dragState.options.canDrag()).toBe(false);
+      }
+    );
+
+    it('keeps non-published cards draggable', () => {
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+      expect(dragState.options.canDrag()).toBe(true);
+    });
+
+    it('shows the published label, fade, lock explanation, and safe platform link', () => {
+      render(<CalendarItem {...baseProps()} />);
+
+      expect(screen.getByText('Published')).toBeTruthy();
+      expect(screen.getByText("Already published. It can't be moved.")).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'View on X' }).getAttribute('href')).toBe(
+        'https://x.com/status/123'
+      );
+      expect(screen.getByText('Hello card content').parentElement!.className).toContain(
+        'opacity-75'
+      );
+    });
+
+    it.each([undefined, 'missing', 'javascript:alert(1)'])(
+      'hides the platform link for unsafe or missing release URL %s',
+      (releaseURL) => {
+        render(
+          <CalendarItem {...baseProps()} post={basePost({ releaseURL })} />
+        );
+        expect(screen.queryByRole('link', { name: 'View on X' })).toBeNull();
+      }
+    );
+
+    it('offers duplicate and Postmill-only removal instead of full editing', () => {
+      render(<CalendarItem {...baseProps()} />);
+      fireEvent.click(screen.getByLabelText('Post actions'));
+
+      expect(screen.queryByText('Edit Post')).toBeNull();
+      expect(screen.getByText('Duplicate as new post')).toBeTruthy();
+      expect(screen.getByText('Remove from Postmill only')).toBeTruthy();
+    });
+
+    it('retries a failed post from the card', async () => {
+      const retryPost = vi.fn().mockResolvedValue(undefined);
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'ERROR', retryPost })}
+          post={basePost({ state: 'ERROR', error: 'Facebook was disconnected' })}
+        />
+      );
+
+      expect(screen.getByText('Facebook was disconnected')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(retryPost).toHaveBeenCalledTimes(1));
+    });
+
+    it('shows reconnect only when the channel needs authentication', async () => {
+      const reconnectChannel = vi.fn().mockResolvedValue(undefined);
+      const { rerender } = render(
+        <CalendarItem
+          {...baseProps({ state: 'ERROR', reconnectChannel, integrations: [] })}
+          post={basePost({ state: 'ERROR' })}
+        />
+      );
+      expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+
+      rerender(
+        <CalendarItem
+          {...baseProps({
+            state: 'ERROR',
+            reconnectChannel,
+            integrations: [{ id: 'int-1', refreshNeeded: true } as any],
+          })}
+          post={basePost({ state: 'ERROR' })}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+      await waitFor(() => expect(reconnectChannel).toHaveBeenCalledTimes(1));
+    });
+
+    it('offers a date action for a missed draft even when the cell prop is false', () => {
+      const editPost = vi.fn();
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'DRAFT', isBeforeNow: false, editPost })}
+          post={basePost({ state: 'DRAFT', publishDate: new Date('2020-01-01') })}
+        />
+      );
+
+      expect(screen.getByText('Never posted · pick a new date')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Pick a new date' }));
+      expect(editPost).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -314,6 +454,45 @@ describe('CalendarItem card layout (C2)', () => {
       const content = screen.getByText('Hello card content');
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
+    });
+  });
+
+  describe('heading colour precedence', () => {
+    const tags = [
+      { tag: { id: 'tag-1', name: 'Launch', color: '#30a46c' } },
+    ] as CalendarItemPost['tags'];
+
+    const renderedHeaderColor = (post: CalendarItemPost) => {
+      const { container } = render(
+        <CalendarItem {...baseProps()} post={post} />
+      );
+      const status = container.querySelector('[data-tooltip-content="Published"]');
+      return (status!.parentElement!.parentElement as HTMLElement).style
+        .backgroundColor;
+    };
+
+    it('keeps the post colour ahead of campaign and tag colours', () => {
+      expect(
+        renderedHeaderColor(
+          basePost({
+            color: '#e5484d',
+            campaignColor: '#0091ff',
+            tags,
+          })
+        )
+      ).toBe('rgb(229, 72, 77)');
+    });
+
+    it('uses the campaign colour ahead of the first tag colour', () => {
+      expect(
+        renderedHeaderColor(basePost({ campaignColor: '#0091ff', tags }))
+      ).toBe('rgb(0, 145, 255)');
+    });
+
+    it('falls back to the first tag colour when post and campaign colours are absent', () => {
+      expect(renderedHeaderColor(basePost({ tags }))).toBe(
+        'rgb(48, 164, 108)'
+      );
     });
   });
 });

@@ -10,10 +10,11 @@ import base from './playwright.config';
  *   npx playwright test --config playwright.audit.config.ts --project=admin # one persona
  *
  * workers:1 (inherited) avoids the 429 throttle the crawler flags. Each persona reuses the
- * storageState saved by auth.setup.ts. Only the audit specs run here (40/46/92); the older
+ * storageState saved by auth.setup.ts. Only the cascade/audit specs run here; the older
  * numbered specs are left to their own configs.
  */
 const AUDIT_SPECS = [
+  '**/24-mantine-cascade.spec.ts',
   '**/40-crawl-all-routes.spec.ts',
   '**/46-exercise-interactions.spec.ts',
   '**/92-a11y.spec.ts',

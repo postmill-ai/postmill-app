@@ -2,6 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
+import { convertTimeFormatBasedOnLocality } from './calendar/helpers';
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
+  isUSCitizen: () => true,
+}));
 
 vi.mock('react-dnd', () => ({
   useDrag: () => [{ opacity: 1 }, vi.fn()],
@@ -294,11 +299,9 @@ describe('CalendarItem', () => {
   });
 
   describe('state status dots', () => {
-    it('renders a green Published dot for PUBLISHED state', () => {
-      const { container } = render(<CalendarItem {...baseProps()} />);
-      const dot = container.querySelector('[data-tooltip-content="Published"]');
-      expect(dot).toBeTruthy();
-      expect(dot!.className).toContain('bg-green-500');
+    it('renders a visible Published label for PUBLISHED state', () => {
+      render(<CalendarItem {...baseProps()} />);
+      expect(screen.getByText('Published')).toBeTruthy();
     });
 
     it('renders a blue Scheduled dot for QUEUE state', () => {
@@ -464,5 +467,19 @@ describe('IconButton', () => {
       </IconButton>
     );
     expect(screen.getByRole('button').getAttribute('tabindex')).toBe('0');
+  });
+});
+
+describe('convertTimeFormatBasedOnLocality', () => {
+  it('uses 12 for midnight and noon in 12-hour time', () => {
+    expect(convertTimeFormatBasedOnLocality(0)).toBe('12:00 AM');
+    expect(convertTimeFormatBasedOnLocality(12)).toBe('12:00 PM');
+  });
+
+  it('keeps the surrounding hours on the correct side of noon', () => {
+    expect(convertTimeFormatBasedOnLocality(1)).toBe('1:00 AM');
+    expect(convertTimeFormatBasedOnLocality(11)).toBe('11:00 AM');
+    expect(convertTimeFormatBasedOnLocality(13)).toBe('1:00 PM');
+    expect(convertTimeFormatBasedOnLocality(23)).toBe('11:00 PM');
   });
 });
