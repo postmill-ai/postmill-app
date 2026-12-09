@@ -6250,5 +6250,7 @@
   "knowledge_operator_disabled": "المعرفة متوقفة لهذا النشر. تواصل مع مشغل المنصة لتشغيلها.",
   "knowledge_disabled_explanation": "المعرفة متوقفة لهذه المؤسسة. فعّلها لإضافة المحتوى والبحث والتعلم منه.",
   "embedding_model": "نموذج التضمين",
-  "enable_knowledge": "تفعيل المعرفة"
+  "enable_knowledge": "تفعيل المعرفة",
+  "caption_optional": "التسمية (اختياري)",
+  "designer_bg_result_outdated": "تغير التصميم أثناء إعداد هذا النتيجة. يُرجى إنشاؤها مرة أخرى."
 }

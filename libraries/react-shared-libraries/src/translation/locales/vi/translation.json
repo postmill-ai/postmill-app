@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "Kiến thức đã tắt cho triển khai này. Liên hệ nhà vận hành nền tảng để bật.",
   "knowledge_disabled_explanation": "Kiến thức đã tắt cho tổ chức này. Bật để thêm, tìm kiếm và học từ nội dung.",
   "embedding_model": "Mô hình embedding",
-  "enable_knowledge": "Bật Kiến thức"
+  "enable_knowledge": "Bật Kiến thức",
+  "caption_optional": "Chú thích (tùy chọn)",
+  "designer_bg_result_outdated": "Thiết kế đã thay đổi trong khi kết quả này đang được chuẩn bị. Vui lòng tạo lại."
 }

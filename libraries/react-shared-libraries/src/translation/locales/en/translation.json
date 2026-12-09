@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "Knowledge is turned off for this deployment. Contact the platform operator to turn it on.",
   "knowledge_disabled_explanation": "Knowledge is turned off for this organization. Enable it to add, search, and learn from content.",
   "embedding_model": "Embedding model",
-  "enable_knowledge": "Enable Knowledge"
+  "enable_knowledge": "Enable Knowledge",
+  "caption_optional": "Caption (optional)",
+  "designer_bg_result_outdated": "The design changed while this result was being prepared. Please generate it again."
 }

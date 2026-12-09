@@ -6116,5 +6116,7 @@
   "knowledge_operator_disabled": "O Conhecimento está desativado para esta implantação. Entre em contato com o operador da plataforma para ativá-lo.",
   "knowledge_disabled_explanation": "O Conhecimento está desativado para esta organização. Ative-o para adicionar, pesquisar e aprender com conteúdo.",
   "embedding_model": "Modelo de embedding",
-  "enable_knowledge": "Ativar Conhecimento"
+  "enable_knowledge": "Ativar Conhecimento",
+  "caption_optional": "Legenda (opcional)",
+  "designer_bg_result_outdated": "O design mudou enquanto este resultado estava sendo preparado. Por favor, gere-o novamente."
 }

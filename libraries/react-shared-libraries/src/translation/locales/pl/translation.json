@@ -6194,5 +6194,7 @@
   "knowledge_operator_disabled": "Wiedza jest wyłączona dla tego wdrożenia. Skontaktuj się z operatorem platformy, aby ją włączyć.",
   "knowledge_disabled_explanation": "Wiedza jest wyłączona dla tej organizacji. Włącz ją, aby dodawać, wyszukiwać i uczyć się z treści.",
   "embedding_model": "Model osadzania",
-  "enable_knowledge": "Włącz Wiedzę"
+  "enable_knowledge": "Włącz Wiedzę",
+  "caption_optional": "Podpis (opcjonalny)",
+  "designer_bg_result_outdated": "Projekt zmienił się podczas przygotowywania tego wyniku. Wygeneruj go ponownie."
 }

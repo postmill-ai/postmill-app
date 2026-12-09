@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "此部署的知识库已关闭。请联系平台运营人员开启。",
   "knowledge_disabled_explanation": "此组织的知识库已关闭。开启后可添加、搜索并从内容中学习。",
   "embedding_model": "嵌入模型",
-  "enable_knowledge": "开启知识库"
+  "enable_knowledge": "开启知识库",
+  "caption_optional": "标题（可选）",
+  "designer_bg_result_outdated": "准备此结果时设计已更改。请重新生成。"
 }

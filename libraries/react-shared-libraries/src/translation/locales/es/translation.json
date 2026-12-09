@@ -6116,5 +6116,7 @@
   "knowledge_operator_disabled": "El Conocimiento está apagado para este despliegue. Contacta al operador de la plataforma para activarlo.",
   "knowledge_disabled_explanation": "El Conocimiento está apagado para esta organización. Actívalo para añadir, buscar y aprender del contenido.",
   "embedding_model": "Modelo de embedding",
-  "enable_knowledge": "Activar Conocimiento"
+  "enable_knowledge": "Activar Conocimiento",
+  "caption_optional": "Título (opcional)",
+  "designer_bg_result_outdated": "El diseño cambió mientras se preparaba este resultado. Por favor, generarlo de nuevo."
 }

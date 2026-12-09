@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "Bilgi bu dağıtım için kapalı. Açmak için platform operatörüne başvurun.",
   "knowledge_disabled_explanation": "Bilgi bu organizasyon için kapalı. İçerik ekleme, arama ve öğrenme için etkinleştirin.",
   "embedding_model": "Embedding modeli",
-  "enable_knowledge": "Bilgiyi Etkinleştir"
+  "enable_knowledge": "Bilgiyi Etkinleştir",
+  "caption_optional": "Başlık (isteğe bağlı)",
+  "designer_bg_result_outdated": "Bu sonuç hazırlanırken tasarım değişti. Lütfen tekrar oluşturun."
 }

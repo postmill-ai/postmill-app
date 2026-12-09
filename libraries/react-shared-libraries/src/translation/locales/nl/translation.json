@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "Kennis is uitgeschakeld voor deze deployment. Neem contact op met de platformoperator om deze in te schakelen.",
   "knowledge_disabled_explanation": "Kennis is uitgeschakeld voor deze organisatie. Schakel deze in om inhoud toe te voegen, te zoeken en ervan te leren.",
   "embedding_model": "Embeddingmodel",
-  "enable_knowledge": "Kennis inschakelen"
+  "enable_knowledge": "Kennis inschakelen",
+  "caption_optional": "Bijschrift (optioneel)",
+  "designer_bg_result_outdated": "Het ontwerp is gewijzigd terwijl dit resultaat werd voorbereid. Genereer het opnieuw."
 }

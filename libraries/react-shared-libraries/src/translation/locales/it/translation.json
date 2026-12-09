@@ -6116,5 +6116,7 @@
   "knowledge_operator_disabled": "La Conoscenza è disattivata per questo deployment. Contatta l'operatore della piattaforma per attivarla.",
   "knowledge_disabled_explanation": "La Conoscenza è disattivata per questa organizzazione. Attivala per aggiungere, cercare e apprendere dai contenuti.",
   "embedding_model": "Modello di embedding",
-  "enable_knowledge": "Attiva Conoscenza"
+  "enable_knowledge": "Attiva Conoscenza",
+  "caption_optional": "Didascalia (opzionale)",
+  "designer_bg_result_outdated": "Il design è cambiato mentre questo risultato veniva preparato. Ricrealo."
 }

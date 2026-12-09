@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "Pengetahuan dimatikan untuk deployment ini. Hubungi operator platform untuk menyalakannya.",
   "knowledge_disabled_explanation": "Pengetahuan dimatikan untuk organisasi ini. Nyalakan untuk menambah, mencari, dan belajar dari konten.",
   "embedding_model": "Model embedding",
-  "enable_knowledge": "Nyalakan Pengetahuan"
+  "enable_knowledge": "Nyalakan Pengetahuan",
+  "caption_optional": "Keterangan (opsional)",
+  "designer_bg_result_outdated": "Desain berubah saat hasil ini sedang disiapkan. Silakan buat lagi."
 }

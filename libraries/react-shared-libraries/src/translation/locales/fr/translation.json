@@ -6116,5 +6116,7 @@
   "knowledge_operator_disabled": "Les Connaissances sont désactivées pour ce déploiement. Contactez l'opérateur de la plateforme pour les activer.",
   "knowledge_disabled_explanation": "Les Connaissances sont désactivées pour cette organisation. Activez-les pour ajouter, rechercher et apprendre du contenu.",
   "embedding_model": "Modèle d'embedding",
-  "enable_knowledge": "Activer les Connaissances"
+  "enable_knowledge": "Activer les Connaissances",
+  "caption_optional": "Légende (facultative)",
+  "designer_bg_result_outdated": "Le design a changé pendant la préparation de ce résultat. Veuillez le générer à nouveau."
 }

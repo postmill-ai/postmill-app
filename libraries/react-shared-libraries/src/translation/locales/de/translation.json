@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "Wissen ist für diese Bereitstellung deaktiviert. Wende dich an den Plattformbetreiber, um ihn zu aktivieren.",
   "knowledge_disabled_explanation": "Wissen ist für diese Organisation deaktiviert. Aktiviere ihn, um Inhalte hinzuzufügen, zu suchen und daraus zu lernen.",
   "embedding_model": "Einbettungsmodell",
-  "enable_knowledge": "Wissen aktivieren"
+  "enable_knowledge": "Wissen aktivieren",
+  "caption_optional": "Beschriftung (optional)",
+  "designer_bg_result_outdated": "Das Design hat sich geändert, während dieses Ergebnis erstellt wurde. Bitte generiere es erneut."
 }

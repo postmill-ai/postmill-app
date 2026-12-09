@@ -6114,5 +6114,7 @@
   "knowledge_operator_disabled": "このデプロイメントではナレッジがオフになっています。プラットフォーム運用者に有効化を依頼してください。",
   "knowledge_disabled_explanation": "この組織ではナレッジがオフになっています。コンテンツの追加、検索、学習を行うには有効化してください。",
   "embedding_model": "埋め込みモデル",
-  "enable_knowledge": "ナレッジを有効化"
+  "enable_knowledge": "ナレッジを有効化",
+  "caption_optional": "キャプション（任意）",
+  "designer_bg_result_outdated": "結果を準備中にデザインが変更されました。もう一度生成してください。"
 }
