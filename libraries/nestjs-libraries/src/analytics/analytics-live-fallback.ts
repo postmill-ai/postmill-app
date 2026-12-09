@@ -210,7 +210,9 @@ export class AnalyticsLiveFallbackService {
       }
 
       return {
-        snapshots: [...merged.values()],
+        snapshots: liveRows.length
+          ? [...merged.values()].sort((a, b) => a.date.getTime() - b.date.getTime())
+          : snapshots,
         fallbackIntegrationIds,
         failedIntegrationIds,
       };
