@@ -4133,6 +4133,8 @@
   "peer_number": "Участник {{n}}",
   "peer_selected_count": " · выбрано: {{count}}",
   "brand_colors_enforced": "Цвета бренда обязательны",
+  "color_palette": "Цвета бренда",
+  "brand_enforcement_description_v2": "Если включено, перед сохранением дизайна с цветами или шрифтами вне вашего бренда появится мягкое предупреждение.",
   "hex_color": "HEX-цвет",
   "pick_color_from_screen": "Выбрать цвет с экрана",
   "brand_locked": "Бренд (заблокировано)",

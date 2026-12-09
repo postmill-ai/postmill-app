@@ -4129,6 +4129,8 @@
   "peer_number": "参加者 {{n}}",
   "peer_selected_count": " ・{{count}}件選択",
   "brand_colors_enforced": "ブランドカラーが強制されています",
+  "color_palette": "ブランドカラー",
+  "brand_enforcement_description_v2": "オンにすると、ブランド外の色やフォントを使ったデザインを保存する前に、さりげない警告が表示されます。",
   "hex_color": "16進カラー",
   "pick_color_from_screen": "画面から色を選択",
   "brand_locked": "ブランド（ロック中）",

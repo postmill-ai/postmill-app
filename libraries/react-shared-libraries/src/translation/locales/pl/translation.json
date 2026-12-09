@@ -4162,6 +4162,8 @@
   "peer_number": "Współpracownik {{n}}",
   "peer_selected_count": " · zaznaczono: {{count}}",
   "brand_colors_enforced": "Wymuszono kolory marki",
+  "color_palette": "Kolory marki",
+  "brand_enforcement_description_v2": "Gdy włączone, przed zapisaniem projektu używającego kolorów lub czcionek spoza marki otrzymasz delikatne ostrzeżenie.",
   "hex_color": "Kolor hex",
   "pick_color_from_screen": "Pobierz kolor z ekranu",
   "brand_locked": "Marka (zablokowana)",

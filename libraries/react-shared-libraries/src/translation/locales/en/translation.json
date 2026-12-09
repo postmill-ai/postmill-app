@@ -4162,6 +4162,8 @@
   "peer_number": "Peer {{n}}",
   "peer_selected_count": " · {{count}} selected",
   "brand_colors_enforced": "Brand colors enforced",
+  "color_palette": "Your brand colors",
+  "brand_enforcement_description_v2": "When on, you'll get a gentle heads-up before saving a design that uses colors or fonts outside your brand.",
   "hex_color": "Hex color",
   "pick_color_from_screen": "Pick color from screen",
   "brand_locked": "Brand (locked)",

@@ -4129,6 +4129,8 @@
   "peer_number": "상대방 {{n}}",
   "peer_selected_count": " · {{count}}개 선택됨",
   "brand_colors_enforced": "브랜드 색상 적용됨",
+  "color_palette": "브랜드 색상",
+  "brand_enforcement_description_v2": "켜면 브랜드 외 색상이나 글꼴을 사용하는 디자인을 저장하기 전에 알림이 표시됩니다.",
   "hex_color": "16진수 색상",
   "pick_color_from_screen": "화면에서 색상 선택",
   "brand_locked": "브랜드 (잠김)",

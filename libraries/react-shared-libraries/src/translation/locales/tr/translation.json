@@ -4129,6 +4129,8 @@
   "peer_number": "Eş {{n}}",
   "peer_selected_count": " · {{count}} seçildi",
   "brand_colors_enforced": "Marka renkleri zorunlu",
+  "color_palette": "Marka renkleri",
+  "brand_enforcement_description_v2": "Etkinleştirildiğinde, markanızın dışındaki renkleri veya yazı tiplerini kullanan bir tasarımı kaydetmeden önce nazik bir uyarı görürsünüz.",
   "hex_color": "Hex renk",
   "pick_color_from_screen": "Ekrandan renk seç",
   "brand_locked": "Marka (kilitli)",

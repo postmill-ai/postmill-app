@@ -4129,6 +4129,8 @@
   "peer_number": "Đối tác {{n}}",
   "peer_selected_count": " · Đã chọn {{count}}",
   "brand_colors_enforced": "Đã áp dụng màu thương hiệu",
+  "color_palette": "Màu thương hiệu",
+  "brand_enforcement_description_v2": "Khi bật, bạn sẽ nhận được cảnh báo nhẹ trước khi lưu thiết kế dùng màu hoặc phông chữ ngoài thương hiệu.",
   "hex_color": "Mã màu Hex",
   "pick_color_from_screen": "Lấy màu từ màn hình",
   "brand_locked": "Thương hiệu (đã khóa)",

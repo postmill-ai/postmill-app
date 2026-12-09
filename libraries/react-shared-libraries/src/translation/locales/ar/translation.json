@@ -4137,6 +4137,8 @@
   "peer_number": "النظير {{n}}",
   "peer_selected_count": " · {{count}} محدد",
   "brand_colors_enforced": "ألوان العلامة التجارية مفروضة",
+  "color_palette": "ألوان العلامة التجارية",
+  "brand_enforcement_description_v2": "عند التفعيل، ستحصل على تنبيه لطيف قبل حفظ تصميم يستخدم ألوانًا أو خطوطًا خارج العلامة التجارية.",
   "hex_color": "لون Hex",
   "pick_color_from_screen": "اختيار لون من الشاشة",
   "brand_locked": "العلامة التجارية (مقفلة)",

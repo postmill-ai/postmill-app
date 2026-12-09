@@ -4156,6 +4156,8 @@
   "peer_number": "Deelnemer {{n}}",
   "peer_selected_count": " · {{count}} geselecteerd",
   "brand_colors_enforced": "Merkkleuren afgedwongen",
+  "color_palette": "Merkkleuren",
+  "brand_enforcement_description_v2": "Indien ingeschakeld krijgt u een vriendelijke waarschuwing voordat u een ontwerp opslaat met kleuren of lettertypen buiten uw merk.",
   "hex_color": "Hex-kleur",
   "pick_color_from_screen": "Kleur van scherm kiezen",
   "brand_locked": "Merk (vergrendeld)",

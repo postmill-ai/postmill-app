@@ -4129,6 +4129,8 @@
   "peer_number": "Pair {{n}}",
   "peer_selected_count": " · {{count}} sélectionné(s)",
   "brand_colors_enforced": "Couleurs de marque appliquées",
+  "color_palette": "Couleurs de votre marque",
+  "brand_enforcement_description_v2": "Lorsque cette option est activée, vous recevrez un avertissement avant d'enregistrer un design qui utilise des couleurs ou des polices hors de votre marque.",
   "hex_color": "Couleur hexadécimale",
   "pick_color_from_screen": "Choisir une couleur à l'écran",
   "brand_locked": "Marque (verrouillée)",

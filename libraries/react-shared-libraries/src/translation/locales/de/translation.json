@@ -4129,6 +4129,8 @@
   "peer_number": "Peer {{n}}",
   "peer_selected_count": " · {{count}} ausgewählt",
   "brand_colors_enforced": "Markenfarben erzwungen",
+  "color_palette": "Ihre Markenfarben",
+  "brand_enforcement_description_v2": "Wenn aktiviert, erhalten Sie einen freundlichen Hinweis, bevor Sie ein Design speichern, das Farben oder Schriftarten außerhalb Ihrer Marke verwendet.",
   "hex_color": "Hex-Farbe",
   "pick_color_from_screen": "Farbe vom Bildschirm auswählen",
   "brand_locked": "Marke (gesperrt)",
