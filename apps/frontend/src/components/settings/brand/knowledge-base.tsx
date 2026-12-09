@@ -6,7 +6,6 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR, { useSWRConfig } from 'swr';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { Slider } from '@postmill-ai/react/form/slider';
 import { Button } from '@postmill-ai/react/form/button';
 import { UtcToLocalDateRender } from '@postmill-ai/react/helpers/utc.date.render';
 import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
@@ -141,21 +140,11 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   const [pineconeConfigured, setPineconeConfigured] = useState(false);
   const [qdrantConfigured, setQdrantConfigured] = useState(false);
   const [embeddingDimension, setEmbeddingDimension] = useState(1536);
-  const [chunkStrategy, setChunkStrategy] = useState('fixed-size');
   const [chunkSize, setChunkSize] = useState(500);
   const [chunkOverlap, setChunkOverlap] = useState(100);
-  const [fusionStrategy, setFusionStrategy] = useState('rrf');
-  const [rrfK, setRrfK] = useState(60);
-  const [vectorWeight, setVectorWeight] = useState(0.5);
-  const [bm25Weight, setBm25Weight] = useState(0.5);
-  const [bm25K1, setBm25K1] = useState(1.2);
-  const [bm25B, setBm25B] = useState(0.75);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  // Tucks the technical cards (Vector Database, Auto-Index) away from beginners.
+  // Tucks the technical vector settings away from beginners.
   const [kbAdvancedOpen, setKbAdvancedOpen] = useState(false);
-  const [autoIndex, setAutoIndex] = useState(false);
-  const [autoIndexSources, setAutoIndexSources] = useState<string[]>([]);
-  const [newAutoIndexSource, setNewAutoIndexSource] = useState('');
   const [vecSaving, setVecSaving] = useState(false);
   const [vecTesting, setVecTesting] = useState(false);
   const [vecTestResult, setVecTestResult] = useState<{ ok: boolean; error?: string } | null>(null);
@@ -177,17 +166,8 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
     setPineconeHost(data.pineconeHost || '');
     setPineconeConfigured(!!data.pineconeConfigured);
     setEmbeddingDimension(data.embeddingDimension || 1536);
-    setChunkStrategy(data.chunkStrategy || 'fixed-size');
     setChunkSize(data.chunkSize || 500);
     setChunkOverlap(data.chunkOverlap || 100);
-    setFusionStrategy(data.fusionStrategy || 'rrf');
-    setRrfK(data.rrfK || 60);
-    setVectorWeight(data.vectorWeight ?? 0.5);
-    setBm25Weight(data.bm25Weight ?? 0.5);
-    setBm25K1(data.bm25K1 ?? 1.2);
-    setBm25B(data.bm25B ?? 0.75);
-    setAutoIndex(!!data.autoIndex);
-    setAutoIndexSources(Array.isArray(data.autoIndexSources) ? data.autoIndexSources : []);
   }, [fetch, canPlatformConfigure]);
   useEffect(() => { loadVecSettings(); }, [loadVecSettings]);
   const handleSaveVecSettings = useCallback(async () => {
@@ -208,18 +188,9 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
           pineconeIndex: vectorStore === 'pinecone' ? pineconeIndex : undefined,
           pineconeHost: vectorStore === 'pinecone' ? pineconeHost : undefined,
           embeddingDimension,
-          chunkStrategy,
           chunkSize,
           chunkOverlap,
-          fusionStrategy,
-          rrfK: fusionStrategy === 'rrf' ? rrfK : undefined,
-          vectorWeight: fusionStrategy === 'weighted-sum' ? vectorWeight : undefined,
-          bm25Weight: fusionStrategy === 'weighted-sum' ? bm25Weight : undefined,
-      bm25K1,
-      bm25B,
-      autoIndex,
-      autoIndexSources,
-    }),
+        }),
       });
       if (!res.ok) {
         toaster.show(t('failed_to_save_vector_store_settings', 'Failed to save vector store settings'), 'warning');
@@ -232,7 +203,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
     } finally {
       setVecSaving(false);
     }
-  }, [fetch, globalEnabled, vectorStore, qdrantUrl, qdrantApiKey, qdrantCollection, distance, pgUrl, pgTable, pineconeApiKey, pineconeIndex, pineconeHost, embeddingDimension, chunkStrategy, chunkSize, chunkOverlap, fusionStrategy, rrfK, vectorWeight, bm25Weight, bm25K1, bm25B, autoIndex, autoIndexSources, toaster, t, refreshKnowledge]);
+  }, [fetch, globalEnabled, vectorStore, qdrantUrl, qdrantApiKey, qdrantCollection, distance, pgUrl, pgTable, pineconeApiKey, pineconeIndex, pineconeHost, embeddingDimension, chunkSize, chunkOverlap, toaster, t, refreshKnowledge]);
   const handleTestConnection = useCallback(async () => {
     setVecTesting(true);
     setVecTestResult(null);
@@ -665,20 +636,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         {vectorStore !== 'pgvector' && showAdvanced && (
           <div className="flex flex-col gap-[16px]">
             <div className="text-[13px] font-medium">{t('chunking', 'Chunking')}</div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-[16px]">
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('chunk_strategy', 'Strategy')}</label>
-                <select
-                  value={chunkStrategy}
-                  onChange={(e) => setChunkStrategy(e.target.value)}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                >
-                  <option value="fixed-size">{t('chunk_strategy_fixed_size', 'Fixed Size')}</option>
-                  <option value="semantic">{t('chunk_strategy_semantic', 'Semantic')}</option>
-                  <option value="recursive">{t('chunk_strategy_recursive', 'Recursive')}</option>
-                  <option value="sliding-window">{t('chunk_strategy_sliding_window', 'Sliding Window')}</option>
-                </select>
-              </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
               <div className="flex flex-col gap-[4px]">
                 <label className="text-[12px] text-newTableText">{t('chunk_size', 'Chunk Size')}</label>
                 <input
@@ -699,91 +657,6 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
                   className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
                   value={chunkOverlap}
                   onChange={(e) => setChunkOverlap(parseInt(e.target.value, 10) || 100)}
-                />
-              </div>
-            </div>
-
-            <div className="text-[13px] font-medium">{t('fusion', 'Fusion')}</div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-[16px]">
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('fusion_strategy', 'Strategy')}</label>
-                <select
-                  value={fusionStrategy}
-                  onChange={(e) => setFusionStrategy(e.target.value)}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                >
-                  <option value="rrf">{t('fusion_strategy_rrf', 'Reciprocal Rank Fusion (RRF)')}</option>
-                  <option value="weighted-sum">{t('fusion_strategy_weighted_sum', 'Weighted Sum')}</option>
-                  <option value="normalized">{t('fusion_strategy_normalized', 'Normalized Score')}</option>
-                </select>
-              </div>
-              {fusionStrategy === 'rrf' && (
-                <div className="flex flex-col gap-[4px]">
-                  <label className="text-[12px] text-newTableText">{t('rrf_k', 'RRF K')}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={200}
-                    className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                    value={rrfK}
-                    onChange={(e) => setRrfK(parseInt(e.target.value, 10) || 60)}
-                  />
-                </div>
-              )}
-              {fusionStrategy === 'weighted-sum' && (
-                <>
-                  <div className="flex flex-col gap-[4px]">
-                    <label className="text-[12px] text-newTableText">{t('vector_weight', 'Vector Weight')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                      value={vectorWeight}
-                      onChange={(e) => setVectorWeight(parseFloat(e.target.value) || 0.5)}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-[4px]">
-                    <label className="text-[12px] text-newTableText">{t('bm25_weight', 'BM25 Weight')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                      value={bm25Weight}
-                      onChange={(e) => setBm25Weight(parseFloat(e.target.value) || 0.5)}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="text-[13px] font-medium">{t('bm25', 'BM25')}</div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('bm25_k1', 'k1')}</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={5}
-                  step={0.05}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                  value={bm25K1}
-                  onChange={(e) => setBm25K1(parseFloat(e.target.value) || 1.2)}
-                />
-              </div>
-              <div className="flex flex-col gap-[4px]">
-                <label className="text-[12px] text-newTableText">{t('bm25_b', 'b')}</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px]"
-                  value={bm25B}
-                  onChange={(e) => setBm25B(parseFloat(e.target.value) || 0.75)}
                 />
               </div>
             </div>
@@ -815,64 +688,6 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         </div>
       </div>
 
-      <div className="bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] flex flex-col gap-[16px]">
-        <div className="text-[14px] font-medium">{t('auto_index', 'Auto-Index')}</div>
-        <p className="text-[12px] text-newTableText">
-          {t('auto_index_description', 'Enable automatic indexing of content from specified URL patterns during crawl/sync operations.')}
-        </p>
-        <div className="flex items-center gap-[12px]">
-          <Slider value={autoIndex ? 'on' : 'off'} onChange={(val) => setAutoIndex(val === 'on')} />
-          <span className="text-[13px]">
-            {autoIndex ? t('auto_index_enabled', 'Enabled') : t('auto_index_disabled', 'Disabled')}
-          </span>
-        </div>
-        {autoIndex && (
-          <div className="flex flex-col gap-[8px]">
-            <div className="text-[13px]">{t('auto_index_sources', 'URL Patterns')}</div>
-            <div className="flex gap-[8px]">
-              <input
-                type="text"
-                className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px] flex-1"
-                placeholder={t('auto_index_source_placeholder', 'e.g. https://example.com/blog/*')}
-                value={newAutoIndexSource}
-                onChange={(e) => setNewAutoIndexSource(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && newAutoIndexSource.trim()) {
-                    setAutoIndexSources([...autoIndexSources, newAutoIndexSource.trim()]);
-                    setNewAutoIndexSource('');
-                  }
-                }}
-              />
-              <button
-                className="bg-btnPrimary text-white rounded-[8px] px-[12px] py-[8px] text-[13px] hover:opacity-90"
-                onClick={() => {
-                  if (newAutoIndexSource.trim()) {
-                    setAutoIndexSources([...autoIndexSources, newAutoIndexSource.trim()]);
-                    setNewAutoIndexSource('');
-                  }
-                }}
-              >
-                {t('add', 'Add')}
-              </button>
-            </div>
-            {autoIndexSources.length > 0 && (
-              <div className="flex flex-col gap-[4px]">
-                {autoIndexSources.map((src) => (
-                  <div key={src} className="flex items-center justify-between bg-newBgColorInner rounded-[8px] px-[12px] py-[6px] text-[13px]">
-                    <code className="text-textColor">{src}</code>
-                    <button
-                      className="text-red-600 dark:text-red-500 hover:underline ml-[8px] text-[12px]"
-                      onClick={() => setAutoIndexSources(autoIndexSources.filter((s) => s !== src))}
-                    >
-                      {t('remove', 'Remove')}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
         </>
       )}
 
