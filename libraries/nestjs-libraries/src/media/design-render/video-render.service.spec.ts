@@ -277,7 +277,7 @@ describe('VideoRenderService', () => {
         organizationId: orgId,
         composition,
         bitrateKbps: 4000,
-        sourceDesignName: 'Summer Launch',
+        sourceDesignName: 'Instagram Post · Nov 18',
       }),
     );
 
@@ -338,11 +338,12 @@ describe('VideoRenderService', () => {
         fps: 30,
         provider: 'chromium-ffmpeg',
         source: 'designer',
-        sourceDesignName: 'Summer Launch',
+        sourceDesignName: 'Instagram Post · Nov 18',
       }),
       expect.any(Buffer),
       undefined,
       {
+        baseName: 'Instagram Post Nov 18 - Reel',
         poster: { customPath: undefined, timestamp: 0 },
       },
     );
