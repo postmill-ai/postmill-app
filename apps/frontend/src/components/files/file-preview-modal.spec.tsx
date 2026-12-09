@@ -160,4 +160,44 @@ describe('FilePreviewModal', () => {
       method: 'POST', body: expect.stringContaining('"action":"open_in_designer"'),
     }));
   });
+
+  it('renders only the enlarged media and native video controls in media-only mode', () => {
+    const { container, rerender } = render(
+      <FilePreviewModal
+        file={file({
+          id: 'video-file',
+          name: 'clip.mov',
+          originalName: 'clip.mov',
+          path: '/uploads/clip.mov',
+          type: 'video/quicktime',
+          metadata: null,
+        })}
+        mediaOnly
+      />
+    );
+
+    expect(container.querySelector('video')?.controls).toBe(true);
+    expect(container.querySelector('video')?.getAttribute('src')).toBe('/uploads/clip.mov');
+    expect(screen.queryByLabelText('Upload custom thumbnail')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open in Designer' })).toBeNull();
+
+    rerender(
+      <FilePreviewModal
+        file={file({
+          id: 'image-file',
+          name: 'photo.png',
+          originalName: 'photo.png',
+          path: '/uploads/photo.png',
+          thumbnail: null,
+          type: 'image/png',
+          metadata: null,
+        })}
+        mediaOnly
+      />
+    );
+    expect(screen.getByRole('img').getAttribute('src')).toBe('/uploads/photo.png');
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open in Designer' })).toBeNull();
+  });
 });

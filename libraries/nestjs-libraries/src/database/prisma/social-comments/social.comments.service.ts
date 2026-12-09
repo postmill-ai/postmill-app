@@ -869,7 +869,24 @@ Return valid JSON matching the requested schema.`,
       this._socialCommentsRepository.getInbox(orgId, userId, filters),
       this.areAiReplySuggestionsAvailable(orgId),
     ]);
-    return { ...inbox, aiSuggestionsEnabled };
+    return {
+      ...inbox,
+      aiSuggestionsEnabled,
+      comments: inbox.comments.map((comment) => ({
+        ...comment,
+        post: comment.post?.integration
+          ? {
+              ...comment.post,
+              integration: {
+                ...comment.post.integration,
+                providerName: this._integrationManager.getSocialProviderName(
+                  comment.post.integration.providerIdentifier
+                ),
+              },
+            }
+          : comment.post,
+      })),
+    };
   }
 
   /**

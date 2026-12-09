@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import { useInboxPreview } from '../hooks/useInboxPreview';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -87,13 +88,13 @@ export const InboxWidget: FC<{ unreadCount?: number }> = ({ unreadCount }) => {
             </p>
             {comment.post?.integration && (
               <div className="mt-[4px] flex items-center gap-[4px] text-[10px] text-newTableText">
-                <ChannelAvatar
-                  src={comment.post.integration.picture ?? undefined}
-                  identifier={comment.post.integration.providerIdentifier ?? undefined}
-                  name={comment.post.integration.name}
+                <ChannelIdentity
+                  variant="compact"
+                  identifier={comment.post.integration.providerIdentifier}
+                  providerName={comment.post.integration.providerName}
+                  accountName={comment.post.integration.name}
                   size={12}
                 />
-                <span className="truncate">{comment.post.integration.name}</span>
               </div>
             )}
           </div>

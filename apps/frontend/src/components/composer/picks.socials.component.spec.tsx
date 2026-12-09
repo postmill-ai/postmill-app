@@ -54,7 +54,7 @@ vi.mock('@postmill-ai/react/helpers/image.with.fallback', () => ({
 }));
 
 const platformName = (index: number) =>
-  index < 2 ? 'X' : index < 4 ? 'LinkedIn' : 'Facebook';
+  index < 2 ? 'X' : index < 4 ? 'LinkedIn Page' : 'Facebook';
 
 const makeIntegrations = (count: number) =>
   Array.from({ length: count }, (_, i) => ({
@@ -132,6 +132,19 @@ describe('PicksSocialsComponent', () => {
       target: { value: 'LinkedIn' },
     });
     expect(screen.getAllByRole('option')).toHaveLength(2);
+  });
+
+  it('filters by platform name without showing raw group identifiers', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+
+    fireEvent.change(screen.getByPlaceholderText(/search channels/i), {
+      target: { value: 'LinkedIn Page' },
+    });
+
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(screen.getAllByText('LinkedIn Page').length).toBeGreaterThan(0);
+    expect(screen.queryByText('linkedin')).toBeNull();
   });
 
   it('adds an unselected channel without confirmation', () => {

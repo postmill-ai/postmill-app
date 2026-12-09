@@ -3038,7 +3038,21 @@ paths:
   /posts/find-slot:
     get:
       operationId: PostsController_findSlot
-      parameters: []
+      parameters:
+        - name: integrations
+          required: false
+          in: query
+          description: Comma-separated channel IDs whose posting schedules should be used.
+          schema:
+            type: string
+        - name: tz
+          required: false
+          in: query
+          description: IANA time zone used for legacy daytime fallback slots.
+          schema:
+            maxLength: 100
+            example: Asia/Manila
+            type: string
       responses:
         "200":
           description: ""
@@ -3051,6 +3065,11 @@ paths:
         - name: id
           required: true
           in: path
+          schema:
+            type: string
+        - name: tz
+          required: false
+          in: query
           schema:
             type: string
       responses:
@@ -10659,12 +10678,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10795,6 +10808,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -10844,6 +10861,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
     delete:

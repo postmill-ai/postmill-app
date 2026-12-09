@@ -244,6 +244,13 @@ export const getTimezoneAbbr = (d?: dayjs.Dayjs) => {
   return parts.find((p) => p.type === 'timeZoneName')?.value || tz;
 };
 
+export const getTimezoneLabel = (d?: dayjs.Dayjs) => {
+  const timezoneName = getTimezone();
+  const place = timezoneName.split('/').pop()?.replaceAll('_', ' ') || timezoneName;
+  const abbreviation = getTimezoneAbbr(d);
+  return abbreviation === place ? abbreviation : `${abbreviation} ${place}`;
+};
+
 const SetTimezone: FC = () => {
   useEffect(() => {
     dayjs.utc = (config?: ConfigType, format?: string, strict?: boolean) => {

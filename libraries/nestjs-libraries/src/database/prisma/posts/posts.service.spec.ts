@@ -672,16 +672,19 @@ function makePostsService(overrides: Record<string, any> = {}) {
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
+    getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
     ...overrides.postRepository,
   };
   const integrationManager = {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
   };
   const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
+    findFreeDateTime: vi.fn().mockResolvedValue([]),
     getIntegrationById: vi.fn(),
     ...overrides.integrationService,
   };
@@ -781,6 +784,7 @@ describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
     expect(integration.customInstanceDetails).toBeUndefined();
     expect(integration.id).toBe('int-1');
     expect(integration.providerIdentifier).toBe('x');
+    expect(integration.providerName).toBe('X');
     expect(integration.name).toBe('My X');
     expect(integration.picture).toBe('pic.png');
     expect(integration.profile).toBe('handle');
@@ -1679,6 +1683,130 @@ describe('POLL-11 — cap draft scheduling loops', () => {
   });
 });
 
+describe('findFreeDateTime selected channels', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-01T01:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('uses the next local daytime slot for an exact legacy schedule', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(integrationService.findFreeDateTime).toHaveBeenCalledWith('org-1', [
+      'int-1',
+    ]);
+    expect(result).toBe('2026-06-01T01:20:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('09:20');
+  });
+
+  it('skips an occupied legacy fallback and returns the next free daytime slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [700, 120, 400] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T06:10:00');
+    expect(postRepository.getAvailablePostingDates).toHaveBeenCalledWith(
+      'org-1',
+      expect.any(Array),
+      ['int-1']
+    );
+  });
+
+  it('does not replace a customized schedule containing a legacy time', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 600] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) =>
+        candidates.filter((candidate) => candidate > new Date())
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('10:00');
+  });
+
+  it('keeps legacy UTC behavior when no zone is supplied', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120] },
+    ]);
+    postRepository.getPostsCountsByDates.mockResolvedValue([120]);
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120],
+      expect.anything()
+    );
+  });
+
+  it('treats another channel’s post as occupying a legacy UTC slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400] },
+    ]);
+    postRepository.getPostsCountsByDates.mockImplementation(
+      (_orgId: string, times: number[]) => times.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T06:40:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120, 400],
+      expect.anything()
+    );
+  });
+
+  it('rejects an invalid IANA time zone', async () => {
+    const { service, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+
+    await expect(
+      service.findFreeDateTime('org-1', { timezone: 'Not/AZone' })
+    ).rejects.toThrow('Invalid time zone');
+  });
+});
+
 describe('getPostsByGroup', () => {
   it('returns 404 for an unknown, deleted, or inaccessible group', async () => {
     const { service, postRepository } = makePostsService();
@@ -1719,6 +1847,7 @@ describe('getPostsByGroup', () => {
     expect(result.posts[0].integration).toEqual({
       id: 'channel-1',
       providerIdentifier: 'x',
+      providerName: 'X',
       name: 'Test channel',
       picture: 'picture.png',
       profile: 'profile',
