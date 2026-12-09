@@ -374,7 +374,7 @@ export const BrandAssets = ({
 
       <BrandKitSection
         id="colors"
-        title={t('color_palette', 'Your brand colours')}
+        title={t('color_palette', 'Your brand colors')}
         description={t('brand_color_roles_hint', 'Optionally tell AI Designer how to use each color. Colors can share a role as ordered choices; unassigned colors stay in the palette.')}
       >
         <div className="flex flex-wrap items-start gap-[10px]">
@@ -613,7 +613,7 @@ export const BrandAssets = ({
       <section className="bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] flex items-center justify-between">
         <div className="flex flex-col">
           <div className="text-[14px]">{t('brand_enforcement', 'Keep me on-brand')}</div>
-          <div className="text-[12px] text-newTableText">{t('brand_enforcement_description_v2', "When on, you'll get a gentle heads-up before saving a design that uses colours or fonts outside your brand.")}</div>
+          <div className="text-[12px] text-newTableText">{t('brand_enforcement_description_v2', "When on, you'll get a gentle heads-up before saving a design that uses colors or fonts outside your brand.")}</div>
         </div>
         <Slider value={enforcementEnabled ? 'on' : 'off'} onChange={(value) => canEdit && setEnforcementEnabled(value === 'on')} fill={true} />
       </section>

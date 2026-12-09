@@ -36,10 +36,14 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     repository = {
       getInbox: vi.fn().mockResolvedValue({ comments: [], nextCursor: undefined }),
+      createSavedReply: vi.fn(),
+      updateSavedReply: vi.fn(),
     };
 
     postsService = {};
-    integrationManager = {};
+    integrationManager = {
+      getSocialProviderName: vi.fn().mockReturnValue('X'),
+    };
 
     service = new SocialCommentsService(
       repository,
@@ -49,8 +53,36 @@ describe('SocialCommentsService — controller-moved logic', () => {
       {},
       {},
       {},
-      guardrails as any
+      guardrails as any,
+      { getBrand: vi.fn() } as any,
+      undefined,
+      undefined
     );
+  });
+
+  describe('getInbox', () => {
+    it('adds the platform display name to each post integration', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            post: {
+              id: 'post-1',
+              integration: { name: 'Postmill', providerIdentifier: 'x' },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(result.comments[0].post.integration).toMatchObject({
+        name: 'Postmill',
+        providerIdentifier: 'x',
+        providerName: 'X',
+      });
+    });
   });
 
   describe('parseInboxFilters', () => {
@@ -119,6 +151,144 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(() =>
         service.parseInboxFilters({ integrationId: 'not-a-cuid' } as any)
       ).toThrow(BadRequestException);
+    });
+
+    it('splits and validates the brand filter list as cuids', () => {
+      const result = service.parseInboxFilters({
+        brandId: 'clabcdefghijklmnopqrs123, clstuvwxyz1234567890',
+      } as any);
+      expect(result.brandIds).toEqual([
+        'clabcdefghijklmnopqrs123',
+        'clstuvwxyz1234567890',
+      ]);
+    });
+
+    it('rejects invalid brandId values', () => {
+      expect(() =>
+        service.parseInboxFilters({ brandId: 'not-a-cuid' } as any)
+      ).toThrow(BadRequestException);
+    });
+  });
+
+  describe('getInbox', () => {
+    it('reports AI suggestion availability alongside the comments', async () => {
+      repository.getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+      const resolution = {
+        resolve: vi.fn().mockResolvedValue({ providerId: 'openai', version: 'v1' }),
+      };
+      const withAi = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        resolution as any,
+        undefined,
+      );
+
+      const result = await withAi.getInbox('org-1', 'user-1', {} as any);
+
+      expect(resolution.resolve).toHaveBeenCalledWith('ai', 'high-reasoning', 'org-1');
+      expect(result.aiSuggestionsEnabled).toBe(true);
+    });
+
+    it('hides AI suggestions when no default resolves', async () => {
+      repository.getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+      const resolution = { resolve: vi.fn().mockResolvedValue(null) };
+      const withAi = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        resolution as any,
+        undefined,
+      );
+
+      const result = await withAi.getInbox('org-1', 'user-1', {} as any);
+
+      expect(result.aiSuggestionsEnabled).toBe(false);
+    });
+
+    it('treats an unavailable AI stack as suggestions-off', async () => {
+      repository.getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+
+      await expect(service.getInbox('org-1', 'user-1', {} as any)).resolves.toEqual({
+        comments: [],
+        nextCursor: undefined,
+        aiSuggestionsEnabled: false,
+      });
+    });
+  });
+
+  describe('saved replies', () => {
+    it('scopes creation to the org and rejects a cross-org brand', async () => {
+      const brands = { getBrand: vi.fn().mockResolvedValue(null) };
+      const withBrands = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        brands as any,
+        undefined,
+        undefined,
+      );
+
+      await expect(
+        withBrands.createSavedReply('org-1', 'user-1', {
+          name: 'Hi',
+          content: 'Hello',
+          brandId: 'clbrandnotinorg000000000',
+        } as any)
+      ).rejects.toThrow(BadRequestException);
+      expect(repository.createSavedReply).not.toHaveBeenCalled();
+    });
+
+    it('rejects a cross-org brand when updating a saved reply', async () => {
+      repository.getSavedReply = vi
+        .fn()
+        .mockResolvedValue({ id: 'sr-1', organizationId: 'org-1' });
+      const brands = { getBrand: vi.fn().mockResolvedValue(null) };
+      const withBrands = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        brands as any,
+        undefined,
+        undefined,
+      );
+
+      await expect(
+        withBrands.updateSavedReply('org-1', 'sr-1', {
+          brandId: 'clbrandnotinorg000000000',
+        } as any)
+      ).rejects.toThrow(BadRequestException);
+      expect(repository.updateSavedReply).not.toHaveBeenCalled();
+    });
+
+    it('does not create a saved reply for a missing record on update', async () => {
+      repository.getSavedReply = vi.fn().mockResolvedValue(null);
+
+      await expect(
+        service.updateSavedReply('org-1', 'sr-1', { name: 'x' } as any)
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -271,6 +441,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         guardrails as any,
+        { getBrand: vi.fn() } as any,
         defaultsResolution,
         aiModelProvider,
       );
@@ -425,6 +596,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
         {},
         guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
       );
     });
 

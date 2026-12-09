@@ -25,7 +25,7 @@ export async function selectFirstChannel(page: Page, platform = 'X') {
     .first();
   await firstOption.click();
   await expect(firstOption).toHaveAttribute('aria-selected', 'true');
-  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(listbox).toHaveCount(0);
 }
 

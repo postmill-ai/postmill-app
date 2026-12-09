@@ -115,6 +115,8 @@ describe('BrandAssets', () => {
     renderAssets();
     expect(screen.getByText('Brand fonts')).toBeTruthy();
     expect(screen.getByText('Preferred formats')).toBeTruthy();
+    expect(screen.getByText('Your brand colors')).toBeTruthy();
+    expect(screen.getByText(/uses colors or fonts outside your brand/)).toBeTruthy();
     expect(screen.getByText('Legacy Sans')).toBeTruthy();
     expect(screen.getByText('Uploaded Sans')).toBeTruthy();
     // Every section the nav offers must have a scroll target, so a new
