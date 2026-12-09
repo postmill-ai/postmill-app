@@ -373,16 +373,18 @@ async function installMocks(
       });
     }
     if (catalog === 'gallery' && method === 'POST' && pathname === '/media/designs') {
-      const body = request.postDataJSON() as { name: string; doc: unknown; sourceTemplateId?: string };
+      const body = request.postDataJSON() as { name: string; doc: typeof state.doc; sourceTemplateId?: string };
       state.designCreates++;
+      state.designName = body.name;
+      if (body.doc) state.doc = body.doc;
       state.createdDesigns.unshift({
-        id: 'gallery-design-created', name: body.name, doc: body.doc, mode: 'image',
+        id: DESIGN_ID, name: body.name, doc: body.doc, mode: 'image',
         createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', previewUrl: PNG_DATA_URL,
       });
       if (body.sourceTemplateId) {
         state.recentTemplateIds = [body.sourceTemplateId, ...state.recentTemplateIds.filter((id) => id !== body.sourceTemplateId)];
       }
-      return json(route, { id: 'gallery-design-created', name: body.name, doc: body.doc }, 201);
+      return json(route, { id: DESIGN_ID, name: body.name, doc: body.doc }, 201);
     }
     if (method === 'GET' && pathname === '/media/designs/batches') {
       return json(route, {
@@ -2520,7 +2522,7 @@ test('mobile Layers keeps its actions and row controls available while the list 
   const layersMenuItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
   await layersMenuItem.focus();
   await layersMenuItem.press('Enter');
-  const panel = page.getByRole('dialog', { name: 'Layers', exact: true });
+  const panel = page.getByRole('region', { name: 'Layers', exact: true });
   const actions = panel.locator('[data-layers-actions]');
   await expect(actions).toBeVisible();
   const panelBox = await panel.boundingBox();
@@ -4354,6 +4356,10 @@ test('History names Inspector edits and tracks Current and Saved entries', async
 });
 
 test('VersionsPanel saves a first version, reports errors, and restores with one saved undo entry', async ({ page }) => {
+  // History and Versions are desktop-only top-bar controls
+  // (maxMedia:hidden at 1400px and below), so this journey needs a desktop
+  // viewport.
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page);
   await page.goto('/media/designer');
   await page.getByRole('button', { name: /New Photo Image design/ }).click();
@@ -4410,7 +4416,7 @@ test('VersionsPanel saves a first version, reports errors, and restores with one
   await page.getByRole('button', { name: /^Undo \(/ }).click();
   await expect(restored).toContainText('Saved');
   await expect(restored).not.toContainText('Current');
-  await expect(page.getByText('Unsaved', { exact: true })).toBeVisible();
+  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /^Redo \(/ }).click();
   await expect(restored).toContainText('Current');
   await expect(restored).toContainText('Saved');
