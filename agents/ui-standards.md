@@ -11,6 +11,7 @@ Source of truth is `apps/frontend/src/app/colors.scss` — CSS custom properties
 | Surfaces | `newBgColor` (--new-bgColor, page bg), `newBgColorInner` (card bg), `third` (alias of newBgColorInner), `newBackdrop` (--new-back-drop), `boxHover` (--new-box-hover), `newSettings` (--new-settings) | `primary`/`secondary` are legacy aliases of newBgColor/newBgColorInner |
 | Borders / lines | `newBorder` (--new-border), `newSep` (--new-sep), `newBgLineColor`, `newTableBorder`, `tableBorder` (same var), `blockSeparator` | `newTableBorder` is the default card/table border |
 | Text | `textColor` (--new-btn-text, primary text), `newTextColor` (RGB triplet — alpha-aware: `text-newTextColor/70`), `textItemFocused`, `textItemBlur`, `inputText`, `newTableText` (secondary), `newTableTextFocused`, `gray` | `newTableText` = muted/secondary text on cards |
+| Headings | `headingTitle` (--heading-h1), `headingAccent` (--heading-accent) | Page titles and explicit eyebrow labels; other headings use their component-owned text color |
 | Brand / action | `btnPrimary` (#2b5cd3), `btnPrimaryAccent` (theme-adjusted variant of btnPrimary for text on tinted chips — use it instead of `text-btnPrimary` on `bg-btnPrimary/15` surfaces for AA), `btnSimple`, `btnText`, `dangerText` (theme-adjusted error text), `ai`, `promo`, `badge` | `dangerText` flips light-red/deep-red per theme; do not use raw `text-red-*` for themed danger copy |
 | Semantic metrics | `positive` / `negative` (theme-adjusted green/red for up/down metrics, AA-tuned per theme) | Chart/delta colors; also redeclared unthemed at `:root` — the themed `.dark`/`.light` values win |
 | Priority | `priorityHigh`, `priorityMedium`, `priorityLow` | |
@@ -23,6 +24,7 @@ Rules:
 - **Avoid legacy aliases** `primary`, `secondary`, `third`, `forth`, `fifth`, `sixth`, `seventh`, `input` for new work; use the `new*`/`btn*` names they alias.
 - **`--color-custom*` vars are deprecated/removed — never use.**
 - **Every new token gets both a `.dark` and a `.light` value** in `colors.scss`, plus the mapping in `tailwind.config.cjs`.
+- **Headings inherit Plus Jakarta Sans** from the layout body; do not add bare `h1`/`h2`/`h3` font or color overrides. Use the shared `.eyebrow-label` class for small uppercase accent labels instead of relying on heading selectors.
 - **Standard card recipe** (used by `EmptyState`, `DataTable`, `SectionCard`):
   ```
   bg-newBgColorInner border border-newTableBorder rounded-[12px]
@@ -50,7 +52,7 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 
 | Primitive | Import | Key props / contract |
 |---|---|---|
-| `Button` | `@postmill-ai/react/form/button` | Native `<button>` + `secondary`, `danger`, `loading` (built-in spinner, disables), `innerClassName`. Defaults `type="button"`. |
+| `Button` | `@postmill-ai/react/form/button` | Native `<button>` + `secondary`, `danger`, `loading` (built-in spinner, disables), `innerClassName`, `size` (`default` \| `compact` \| `compact-icon`). Compact variants own height/padding/font size; do not add conflicting sizing utilities. Defaults `type="button"`. |
 | `Input` | `@postmill-ai/react/form/input` | `label`, `name` (both required), `icon`, `error`, `removeError`, `disableForm`, `customUpdate` (called when the RHF value changes), `translationKey`/`translationParams`. Reads RHF field error automatically. |
 | `Select` | `@postmill-ai/react/form/select` | `label`, `name`, `extraForm` (RegisterOptions), `hideErrors`, `disableForm`. |
 | `CustomSelect` | `@postmill-ai/react/form/custom.select` | `options: {value, label, icon?}[]`; stores the whole `{value,label}` object in RHF (`form.setValue`). **Requires FormProvider** — calls `form.watch`/`form.setValue` unconditionally; `disableForm` is declared but not implemented. |
@@ -63,8 +65,9 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 
 **There is one tab bar.** `OverflowTabs`
 (`apps/frontend/src/components/ui/overflow-tabs.tsx`) is the only way to render a horizontal
-tab/chip/sub-nav row. Below `mobile:` (≤1025px) it keeps **three items inline and folds the rest into
-a ⋮ menu**; at desktop widths everything stays inline.
+tab/chip/sub-nav row. By default, below `mobile:` (≤1025px) it keeps **three items inline and folds
+the rest into a ⋮ menu**; at desktop widths everything stays inline. Narrow docked panels can opt into
+container-width folding with `containerAware`, without changing the default behavior of other hosts.
 
 ```tsx
 <OverflowTabs
@@ -74,14 +77,24 @@ a ⋮ menu**; at desktop widths everything stays inline.
   variant="underline"        // 'underline' | 'pill' | 'outline'
   semantics="tabs"           // 'tabs' → tablist/tab · 'nav' → aria-current · 'toolbar' → aria-pressed
   ariaLabel={t('more_tabs', 'More tabs')}
+  maxVisible={7}             // optional desktop cap; mobile always keeps 3
+  containerAware             // opt-in: fold from this bar's inline size, not the viewport
+  wrap                       // pill variant only: wrap every desktop chip onto additional rows
   renderItem={…}             // only for a bespoke selected style; must apply `slotProps`
 />
 ```
 
 - Pick `semantics` by what the bar *does*: swaps an in-page panel (`tabs`), navigates (`nav`), or
   filters (`toolbar`). Don't put `role="tab"` on a `<Link>` that changes the route.
+- Default-rendered `tabs` have roving focus: Left/Right arrows select the previous/next tab with
+  wrapping, and Home/End select the first/last. The selected tab is scrolled fully into view. Set
+  item `id` and `panelId` to connect each tab to its labelled `tabpanel` with
+  `aria-controls`/`aria-labelledby`.
 - **The active item is always one of the three visible** — the component swaps it forward. Never
   re-implement `items.slice(0, 3)` by hand; two copies of that had already drifted apart.
+- Both viewport and `containerAware` folding are pure CSS; never add `matchMedia` or measurement
+  hooks. Use `wrap` only for pill bars such as Designer Elements where every desktop category should
+  remain visible on multiple rows; other variants keep the single-row scroll safety valve.
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
   which can carry 14–47 entries). Pass an **already-translated** label.
 - Using `renderItem`? You must spread `slotProps` (class + `data-overflow-slot`) or your overflow
@@ -91,7 +104,7 @@ a ⋮ menu**; at desktop widths everything stays inline.
   `matchMedia`, the component deliberately doesn't use it.
 
 Deliberately *not* using this pattern (each solves mobile another way): the bottom tab bar
-(4 pinned + a bottom sheet), the Designer menu bar (`☰`), the Designer output tabs (`…` past 6), and
+(three navigation slots around a central Create action, with More/Create bottom sheets), the Designer menu bar (`☰`), the Designer output tabs (`…` past 6), and
 the setup stepper (progress bar).
 
 ### Picking a file or media asset
@@ -123,6 +136,12 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   to PNG server-side (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
+- Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`
+  resolves. `usageAction="replace"` records replacement instead; `usageAction="none"` leaves tracking to
+  a specialized caller such as Designer insertion/drag handling. Callbacks may return `false` for a
+  rejected action or a string array of only the successfully used file IDs for partial batches. Listing,
+  selection highlighting, and previews never count; outbound drags record only after the target accepts
+  the insert/replace.
 - Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline.
 - Designer media pickers may enable outbound metadata drags through `onMediaDragStart`. My Files grid/list and stock tiles emit the same validated payload with `copyMove` negotiation; the picker remains mounted and becomes pointer-transparent only in a macrotask after `dragstart`, so Chromium does not cancel the origin before the canvas can highlight and accept a target. A cancelled drag restores the picker, an accepted copy drop closes it, and drag never also fires click selection. While that outbound gesture routes to the canvas, the transparent picker cannot also be an in-dialog folder target; ordinary folder organization and standalone `/files` drag-to-folder are unchanged.
 
@@ -135,7 +154,7 @@ Name collisions to be aware of:
 
 Notes on the v9 line (very different from the old v5 behavior):
 
-- **Styles are plain CSS, not emotion** — `@mantine/core/styles.css` and `@mantine/dates/styles.css` are imported once in `apps/frontend/src/app/(app)/layout.tsx` (before `global.scss`). No `MantineProvider` anywhere.
+- **Styles are plain CSS, not emotion** — `@mantine/core/styles.layer.css` and `@mantine/dates/styles.css` are imported once in `apps/frontend/src/app/(app)/layout.tsx` (after `tailwind.css`, before `global.scss`). Keep Mantine core on the layered build so its form-element reset cannot override Tailwind utilities. The layer order (`theme, base, mantine, components, utilities`) is established at the top of `apps/frontend/src/app/tailwind.css` so it is parsed before any Mantine or Tailwind layer, placing Mantine above Tailwind's preflight but below utilities. No `MantineProvider` anywhere.
 - **Date values are `'YYYY-MM-DD'` strings, not `Date`** — `DatePicker`/`TimeInput` `value`/`onChange` hand back strings (`TimeInput` is a native `input[type=time]`, `'HH:mm'`).
 - **`RangeCalendar` and `dayClassName` are gone** — range picking is `<DatePicker type="range" allowSingleDateInRange />`; day states (selected/weekend/outside/in-range) are styled with Tailwind `data-[selected]:` / `data-[outside]:` / `data-[in-range]:` variant classes in `classNames.day`, not a callback.
 - `@mantine/dates` needs `dayjs` as a peer — it is a declared `apps/frontend` dependency.
@@ -147,7 +166,7 @@ Notes on the v9 line (very different from the old v5 behavior):
 | `DataTable<T>` + `StatusPill` + `AvatarCell` | `data-table.tsx` | Generic table: `columns: Column<T>[]` (`key`, `header`, `align`, `width`, `sortable`, `render`), `data`, `keyExtractor`, optional `loading` (built-in skeleton), `error`+`onRetry`, sorting, row selection, pagination, `emptyState`, `onRowClick`, `leadingRows`, `rowProps`. Handles its own loading/error/empty states. `StatusPill`: `status: 'green'\|'blue'\|'amber'\|'red'`. |
 | `EmptyState` | `empty-state.tsx` | **Canonical** empty state: `icon?`, `title`, `description?`, `action?`, `className?`. Standard-card styled. |
 | `PageHeader` | `page-header.tsx` | `title`, `description?`, `action?`. The standard page top — use it (current adoption is low; it is still the standard). |
-| `KebabMenu` / `KebabMenuItem` | `kebab-menu.tsx` | `items` (label/onClick, or `href`+`download`, `divider`, `danger`), `ariaLabel` (required), `align`, `width`, `insideLink`, `active`, `size`, `triggerClassName`. Anchors to its own trigger — for pointer-anchored menus use `ContextMenu`. |
+| `KebabMenu` / `KebabMenuItem` | `kebab-menu.tsx` | `items` (label/onClick, or `href`+`download`, `divider`, `danger`), `ariaLabel` (required), `align`, `openDirection` (`down` default; use `up` for bottom-pinned controls), `width`, `insideLink`, `active`, `size`, `triggerClassName`. Anchors to its own trigger — for pointer-anchored menus use `ContextMenu`. Opening focuses an item; Arrow Up/Down and Home/End navigate, Tab closes without stealing focus, and Escape/selection restore trigger focus. |
 | `ContextMenu` / `ContextMenuItem` | `context-menu.tsx` | Pointer-anchored menu for right-click and long-press: `x`, `y`, `items` (label/onClick, `divider`, `danger`, `disabled`), `onClose`, `ariaLabel` (required), `width`. Portals to `document.body` (a `fixed` menu is otherwise clipped by scrolling or transformed ancestors), closes on outside **mousedown** (not click — click would swallow the first click of the action underneath), Escape, scroll and resize; clamps to the viewport on all four edges; `role="menu"` with arrow/Home/End roving focus and focus restored to the opener on close. |
 | `useContextMenu<T>()` | `use-context-menu.ts` | `{ menu, openAt, close }` — tracks `{x, y, target}` for a `ContextMenu`. `openAt` falls back to the element's bounding rect when `clientX/Y` are 0, so keyboard invocation (Shift+F10 / Menu key) anchors correctly. |
 | `useLongPress<T>()` | `use-long-press.ts` | Touch equivalent of right-click: `bind(payload)` returns the touch handlers for one element, so a single instance can serve a whole list. 500ms hold, cancelled by >10px drift. Its `onClickCapture` **swallows the synthetic click** touchend emits after firing — without it the underlying tile handler runs beneath the menu. Pair with `select-none` + `WebkitTouchCallout: 'none'` and `preventDefault()` in `onContextMenu` for iOS Safari. |
@@ -170,12 +189,13 @@ openModal({
 });
 ```
 
-- `openModal` params: `title?`, `children` (`ReactNode | ((close: () => void) => ReactNode)` — the render-prop `close` honors `askClose`), `size?`, `maxSize?`, `height?`, `top?`, `fullScreen?`, `center?`, `askClose?` (confirm before closing), `withCloseButton?` (default true), `closeOnEscape?`, `closeOnClickOutside?`, `onClose?`, `id?` (dedupes by id), `removeLayout?` (bare overlay, no card chrome), `classNames?.modal`.
-- Modals **stack**: each layer renders at `zIndex = 200 + index`; only the topmost responds to Escape.
+- `openModal` params: `title?`, `ariaLabel?` (accessible dialog name, especially with `removeLayout`), `children` (`ReactNode | ((close: () => void) => ReactNode)` — the render-prop `close` honors `askClose`), `size?`, `maxSize?`, `height?`, `top?`, `fullScreen?`, `center?`, `askClose?` (confirm before closing), `withCloseButton?` (default true), `closeOnEscape?`, `closeOnClickOutside?`, `onClose?`, `id?` (dedupes by id), `removeLayout?` (bare overlay, no card chrome), `classNames?.modal`.
+- Modals **stack**: each layer renders at `zIndex = 200 + index`; only the topmost responds to Escape,
+  including from focused form fields and content-editable controls. `closeOnEscape: false` opts out.
 - A11y and chrome are built in: `role="dialog"` + `aria-modal`, `aria-labelledby` from `title`, focus trap (Tab cycles, focus restored on close), body scroll-lock, backdrop blur of `.blurMe` elements.
 - `useHasOpenModals()` — true while any modal is open (e.g. to hide the mobile nav).
 - `showModalEmitter(params)` — open a modal from non-React contexts (emitter).
-- **Confirm dialogs**: `const decision = useDecisionModal(); const ok = await decision.open({ title?, description?, approveLabel?, cancelLabel?, onlyApprove? })` → `Promise<boolean>` (resolves `false` on dismiss). `areYouSure({...})` is the same thing callable outside React via `decisionModalEmitter` (handled by `<DecisionEverywhere/>`). Note `areYouSure` does **not** forward `onlyApprove` — for an OK-only dialog use the hook.
+- **Confirm dialogs**: `const decision = useDecisionModal(); const ok = await decision.open({ title?, description?, approveLabel?, cancelLabel?, onlyApprove?, approveDanger? })` → `Promise<boolean>` (resolves `false` on dismiss). Cancel/No is always secondary; set `approveDanger: true` for destructive approvals. `areYouSure({...})` is the same thing callable outside React via `decisionModalEmitter` (handled by `<DecisionEverywhere/>`). Note `areYouSure` forwards `approveDanger` but does **not** forward `onlyApprove` — for an OK-only dialog use the hook.
 - **Text input (the `prompt()` replacement)**: `const prompt = usePromptModal(); const value = await prompt.open({ title?, label?, placeholder?, initialValue?, approveLabel?, cancelLabel? })` → `Promise<string | null>`. Resolves the **trimmed** value on submit and **`null`** when cancelled or dismissed — the `null` vs `''` distinction is load-bearing (callers use it to tell "aborted" from "submitted empty", e.g. clearing a link vs. leaving it alone).
 - **Native `alert`/`confirm`/`prompt` are banned and lint-enforced** — `no-alert` + `no-restricted-globals` in the frontend block of `eslint.config.mjs`. They block the event loop, ignore theme tokens, can't be translated, can't be focus-trapped alongside stacked modals, and are auto-dismissed by Playwright in `e2e/`.
 
@@ -200,6 +220,7 @@ openModal({
 - **No icon npm package is installed** (verified: no lucide, react-icons, @tabler, @heroicons, react-feather, @phosphor, @iconify in any package.json). Do not add one.
 - Bespoke SVGs live in `apps/frontend/src/components/ui/icons/index.tsx`. Reuse first; add new ones there following the existing shape: `FC<IconProps>` where `IconProps = SVGProps<SVGSVGElement> & { size?: number }`, `stroke="currentColor"` where possible so text-color utilities theme them.
 - Platform/channel icons: static PNGs at `apps/frontend/public/icons/platforms/<identifier>.png` (38 files, e.g. `instagram.png`, `linkedin-page.png`).
+- Connected-account labels: `ChannelIdentity` from `components/shared/channel-identity.tsx` renders the platform logo + `providerName` first, then the account name. Use its compact variant for dense rows and `formatChannelCompactLabel` for Chart.js labels; keep provider identifiers only as routing/filter keys, never as display fallbacks.
 - Provider icons on settings surfaces: `ProviderIcon` (**default export**) from `components/shared/provider-icon.tsx` — `identifier`, `name?`, `size?` (28); inline SVG registry with letter-tile fallback (deterministic color from the identifier hash).
 
 ## Dates & i18n
@@ -209,6 +230,7 @@ openModal({
 - Timezone handling: `components/layout/set.timezone.tsx` — `getTimezone()` (user's stored timezone, `localStorage('timezone')`, falling back to `dayjs.tz.guess()`), `newDayjs()` (timezone-aware construction; date-only strings parse as midnight **in the user's timezone**), `getTimezoneAbbr()`.
 - UTC→local rendering: `UtcToLocalDateRender` (`@postmill-ai/react/helpers/utc.date.render`) — `date`, `format`.
 - **All user-facing strings** go through `useT()` from `@postmill-ai/react/translation/get.transation.service.client` (the filename typo `transation` is real — import it exactly). Pattern: `t('snake_case_key', 'English fallback', params?)`. Server components use `getT()` from `@postmill-ai/react/translation/get.translation.service.backend`. Form labels use `TranslatedLabel` (`label` = fallback, `translationKey` optional).
+- **Designer history labels are keys, never display strings.** Store/panel code pushes stable keys (`pushHistory('add_text')`) from `HISTORY_LABEL_DEFAULTS` (`components/media-tools/designer/history-labels.ts`); the History panel renders `t('designer_history_' + key, historyLabelDefault(key))`. Catalogs carry `designer_history_<key>` in all 16 locales, and `history-labels-parity.spec` fails on any pushed literal missing from the map or any missing catalog entry.
 - Optional literal-string audit: `I18N_LINT=1 pnpm exec eslint apps/frontend/src` enables `i18next/no-literal-string` at warn (off by default — see eslint.config.mjs).
 
 ## RBAC-aware rendering

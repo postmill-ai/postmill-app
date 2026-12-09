@@ -78,10 +78,11 @@ describe('createDesignAutosave', () => {
     expect(posts).toHaveLength(1);
     const payload = JSON.parse((posts[0][1] as RequestInit).body as string);
     expect(payload).toMatchObject({
-      name: 'Untitled Design',
+      name: store.getState().designName,
       width: 1080,
       height: 1080,
       previewFileId: 'file-1',
+      isUserNamed: false,
     });
     expect(payload.doc).toEqual(dirtyDoc);
     expect(store.getState().designId).toBe('design-1');
@@ -101,7 +102,8 @@ describe('createDesignAutosave', () => {
     expect(putPayload.doc).toEqual(nextDoc);
     // The PUT carries the current name too — a rename must survive autosave,
     // not just the doc.
-    expect(putPayload.name).toBe('Untitled Design');
+    expect(putPayload.name).toBe(store.getState().designName);
+    expect(putPayload.isUserNamed).toBe(false);
     expect(putPayload.previewFileId).toBe('file-1');
     expect(store.getState().isDirty).toBe(false);
   });
@@ -1366,7 +1368,7 @@ describe('createAutosaveSubscription', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetchMock).not.toHaveBeenCalled();
 
-    store.getState().pushHistory('Edit clip');
+    store.getState().pushHistory('edit_clip');
     store.getState().endGesture();
     await vi.advanceTimersByTimeAsync(2000);
     expect(callsTo(fetchMock, 'PUT', '/media/designs/design-video-gesture')).toHaveLength(1);

@@ -161,7 +161,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
     title: t('background_image', 'Background image'),
     kinds: ['image'],
     onSelect: (item) => {
-      if (item.type !== 'image') return;
+      if (item.type !== 'image') return false;
       store.getState().setOutputBackground({
         type: 'image',
         src: item.url,
@@ -287,8 +287,9 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
               <GradientEditor
                 value={bgGradient}
                 onChange={(g: DesignerGradient) =>
-                  store.getState().setOutputBackground({ type: 'gradient', gradient: g })
+                  store.getState().setOutputBackground({ type: 'gradient', gradient: g }, false)
                 }
+                onCommit={() => store.getState().pushHistory()}
                 brandColors={brandColors}
                 brandEnforcement={brandEnforcement}
               />
@@ -459,7 +460,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
                       texture: { ...(bg.texture as DesignerTexture), intensity: n / 100 },
                     })
                   }
-                  onCommit={() => store.getState().pushHistory('Background texture')}
+                  onCommit={() => store.getState().pushHistory('background_texture')}
                 />
                 <Slider
                   label={t('designer_texture_scale', 'Scale')}
@@ -473,7 +474,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
                       texture: { ...(bg.texture as DesignerTexture), scale: n },
                     })
                   }
-                  onCommit={() => store.getState().pushHistory('Background texture')}
+                  onCommit={() => store.getState().pushHistory('background_texture')}
                 />
               </div>
             )}

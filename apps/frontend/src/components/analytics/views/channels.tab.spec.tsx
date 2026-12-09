@@ -1,11 +1,22 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import dayjs from 'dayjs';
 import { render, screen } from '@testing-library/react';
 import { ChannelsTab } from './channels.tab';
 import { OverviewResponse } from '../utils';
 
 vi.mock('../hooks/useChannelDetail', () => ({
   useChannelDetail: () => ({ data: undefined as any }),
+}));
+
+const mockUseHealth = vi.hoisted(() => vi.fn());
+vi.mock('../hooks/useHealth', () => ({
+  useHealth: () => mockUseHealth(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (value: string) => dayjs(value),
+  getTimezoneAbbr: () => 'UTC',
 }));
 
 const baseProps = {
@@ -15,8 +26,8 @@ const baseProps = {
   compare: false,
   integrations: ['i1', 'i2'],
   channels: [
-    { integrationId: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png' },
-    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', picture: '/li.png' },
+    { integrationId: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
+    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin-page', providerName: 'LinkedIn Page', picture: '/li.png' },
   ],
   onSelectChannel: vi.fn(),
 };
@@ -29,7 +40,8 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i1',
       name: 'Twitter',
-      identifier: '@twitter',
+      identifier: 'x',
+      providerName: 'X',
       picture: '/tw.png',
       kpis: [
         {
@@ -45,7 +57,8 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i2',
       name: 'LinkedIn',
-      identifier: 'linkedin',
+      identifier: 'linkedin-page',
+      providerName: 'LinkedIn Page',
       picture: '/li.png',
       kpis: [],
     },
@@ -54,6 +67,16 @@ const sampleData: OverviewResponse = {
 };
 
 describe('ChannelsTab', () => {
+  beforeEach(() => {
+    mockUseHealth.mockReturnValue({
+      data: [
+        { integrationId: 'i1', lastSyncedAt: dayjs().subtract(5, 'hour').toISOString() },
+        { integrationId: 'i2', lastSyncedAt: null },
+      ],
+      isLoading: false,
+    });
+  });
+
   it('renders loading skeletons', () => {
     const { container } = render(
       <ChannelsTab {...baseProps} loading={true} />
@@ -90,12 +113,26 @@ describe('ChannelsTab', () => {
     expect(screen.getByText('No channel data available')).toBeTruthy();
   });
 
-  it('renders channel cards with names and identifiers', () => {
+  it('renders platform names before account names without raw identifiers', () => {
     render(<ChannelsTab {...baseProps} loading={false} data={sampleData} />);
+    expect(screen.getByText('X')).toBeTruthy();
     expect(screen.getByText('Twitter')).toBeTruthy();
-    expect(screen.getByText('@twitter')).toBeTruthy();
+    expect(screen.getByText('LinkedIn Page')).toBeTruthy();
     expect(screen.getByText('LinkedIn')).toBeTruthy();
-    expect(screen.getByText('linkedin')).toBeTruthy();
+    expect(screen.queryByText('x')).toBeNull();
+    expect(screen.queryByText('linkedin-page')).toBeNull();
+  });
+
+  it('shows relative update times, exact tooltips, and the delayed-reporting note', () => {
+    render(<ChannelsTab {...baseProps} loading={false} data={sampleData} />);
+
+    const updated = screen.getByText('Updated 5 hours ago');
+    expect(updated.getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(updated.getAttribute('data-tooltip-content')).toMatch(/\d{4}/);
+    expect(screen.getByText('Not collected yet')).toBeTruthy();
+    expect(screen.getByText(
+      'Numbers are collected once a day. Some platforms report results up to 48 hours late.'
+    )).toBeTruthy();
   });
 
   it('renders KPI values for channels that have them', () => {
@@ -116,5 +153,65 @@ describe('ChannelsTab', () => {
     );
     screen.getByText('Twitter').click();
     expect(onSelectChannel).toHaveBeenCalledWith('i1');
+  });
+
+  it('hides Slack but retains LINE because LINE supports analytics', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+            {
+              integrationId: 'line',
+              name: 'LINE',
+              identifier: 'line',
+              picture: '/line.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getAllByText('LINE').length).toBeGreaterThan(0);
+    expect(screen.queryByText('line')).toBeNull();
+  });
+
+  it('does not open a non-capable channel through a focused deep link', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        focusIntegration="slack"
+        channels={[
+          { integrationId: 'slack', name: 'Slack', identifier: 'slack', picture: '/slack.png' },
+        ]}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getByText('No channel data available')).toBeTruthy();
   });
 });
