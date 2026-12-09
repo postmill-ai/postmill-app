@@ -58,6 +58,7 @@ export default defineConfig({
       'src/components/launches/information.component.spec.{ts,tsx}',
       'src/components/launches/helpers/*.spec.{ts,tsx}',
       'src/components/launches/calendar/**/*.spec.{ts,tsx}',
+      'src/components/launches/post-pause.spec.{ts,tsx}',
       'src/components/launches/generator/**/*.spec.{ts,tsx}',
       'src/components/dashboard/**/*.spec.{ts,tsx}',
       'src/components/billing/**/*.spec.{ts,tsx}',
