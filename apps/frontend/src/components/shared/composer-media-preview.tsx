@@ -14,9 +14,10 @@ export const ComposerMediaPreview: FC<{
   media: { id: string; path: string };
   className?: string;
   controlsClassName?: string;
+  isContain?: boolean;
   onLoad?: ReactEventHandler<HTMLImageElement>;
   onLoadedMetadata?: ReactEventHandler<HTMLVideoElement>;
-}> = ({ media, className, controlsClassName, onLoad, onLoadedMetadata }) => {
+}> = ({ media, className, controlsClassName, isContain, onLoad, onLoadedMetadata }) => {
   const mediaDirectory = useMediaDirectory();
   const modals = useModals();
   const t = useT();
@@ -64,6 +65,7 @@ export const ComposerMediaPreview: FC<{
         autoplay
         showControls
         controlsClassName={controlsClassName}
+        isContain={isContain}
         suspendPlayback={previewOpen}
         onLoad={onLoad}
         onLoadedMetadata={onLoadedMetadata}

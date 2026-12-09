@@ -83,6 +83,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
 import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
@@ -505,7 +506,7 @@ export const EditorWrapper: FC<{
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
           <div className="flex gap-[5px] flex-1 min-w-0">
-            <div className="flex-1 flex min-w-0">
+            <div className="flex-1 flex min-w-0 flex-col">
               {index > 0 && (
                 <div className="flex justify-center pl-[12px] text-newSep">
                   <ConnectionLineIcon />
@@ -573,6 +574,15 @@ export const EditorWrapper: FC<{
                   </>
                 }
               />
+              {!internal && (
+                <DesignFormatAttachments
+                  valueId={g.id}
+                  media={g.media}
+                  onRemove={(mediaId) => changeImages(index)(
+                    g.media.filter((candidate) => candidate.id !== mediaId)
+                  )}
+                />
+              )}
             </div>
             {comments && (
               <div className="flex flex-col items-center gap-[10px] pe-[12px]">
@@ -636,6 +646,7 @@ export const Editor: FC<{
   dummy: boolean;
   chars: Record<string, number>;
   childButton?: React.ReactNode;
+  ariaLabel?: string;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -798,6 +809,17 @@ export const Editor: FC<{
     return stripHtmlValidation('normal', props.value || '', true);
   }, [props.value]);
 
+  const supportsCarousel = useMemo(
+    () =>
+      identifier && identifier !== 'global'
+        ? PROVIDER_CAPABILITIES[identifier]?.carousel || false
+        : props.selectedIntegration.some(
+            ({ integration }) =>
+              PROVIDER_CAPABILITIES[integration.identifier]?.carousel || false
+          ),
+    [identifier, props.selectedIntegration]
+  );
+
   const addText = useCallback(
     (emoji: string) => {
       editorInstance?.commands?.insertContent(emoji);
@@ -838,6 +860,7 @@ export const Editor: FC<{
                 editorType={editorType}
                 onChange={props.onChange}
                 paste={paste}
+                ariaLabel={props.ariaLabel}
                 ref={editorRef}
               />
             </div>
@@ -881,6 +904,7 @@ export const Editor: FC<{
             <div className="flex bg-newBgColorInner rounded-b-[6px] cursor-default">
               {setImages && (
                 <MultiFileComponent
+                  carousel={supportsCarousel}
                   mediaNotAvailable={num > 0 && comments === 'no-media'}
                   allData={allValues}
                   text={valueWithoutHtml}
@@ -1013,8 +1037,9 @@ export const OnlyEditor = forwardRef<
     value: string;
     onChange: (value: string) => void;
     paste?: (event: ClipboardEvent | File[]) => void;
+    ariaLabel?: string;
   }
->(({ editorType, value, onChange, paste }, ref) => {
+>(({ editorType, value, onChange, paste, ariaLabel }, ref) => {
   const t = useT();
   const fetch = useFetch();
 
@@ -1188,7 +1213,7 @@ export const OnlyEditor = forwardRef<
     immediatelyRender: false,
     editorProps: {
       attributes: {
-        'aria-label': t('post_content', 'Post content'),
+        'aria-label': ariaLabel ?? t('post_content', 'Post content'),
       },
     },
     // @ts-ignore

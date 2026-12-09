@@ -460,7 +460,9 @@ export class IntegrationManager {
       /* cache miss / redis down — fall through to recompute */
     }
 
-    const rows = await this._integrationRepository.getIntegrationsList(orgId);
+    const rows = (await this._integrationRepository.getIntegrationsList(orgId))
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id));
     const result = {
       integrations: (
         await Promise.all(

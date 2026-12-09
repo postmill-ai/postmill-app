@@ -431,3 +431,24 @@ describe('AnalyticsRepository — batch snapshot upserts (ANALYTICS-04 / ANALYTI
     expect(postResult).toEqual({ count: 0 });
   });
 });
+
+
+describe('AnalyticsRepository — best-time post eligibility', () => {
+  it('queries only published posts up to now', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01T00:00:00.000Z');
+    const now = new Date('2024-01-31T23:59:59.000Z');
+
+    await repo.getBestTimePosts('org1', ['i1'], from, now);
+
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      organizationId: 'org1',
+      integrationId: { in: ['i1'] },
+      state: 'PUBLISHED',
+      publishDate: { gte: from, lte: now },
+      deletedAt: null,
+    });
+  });
+});

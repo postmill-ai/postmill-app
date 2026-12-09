@@ -52,6 +52,7 @@ export const InstagramPreview: FC<{
 
     return { text: finalValue, images: p.image, id: p.id };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
   return (
     <div className="py-[10px] flex flex-col px-[15px] w-full gap-[10px] bg-bgInstagram rounded-[12px]">
       <div className="flex gap-[10px] items-center">
@@ -71,16 +72,23 @@ export const InstagramPreview: FC<{
         </div>
       </div>
       {!!renderContent?.[0]?.images?.length ? (
-        <SliderComponent
-          className="h-[585px] rounded-[8px] overflow-hidden"
-          list={renderContent?.[0]?.images.map((image) => (
-            <ComposerMediaPreview
-              key={image.id}
-              media={image}
-              controlsClassName="bottom-[32px]"
-            />
-          ))}
-        />
+        <div
+          className={designFormat ? 'w-full' : 'contents'}
+          style={designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : undefined}
+        >
+          <SliderComponent
+            className={designFormat ? 'h-full rounded-[8px] overflow-hidden' : 'h-[585px] rounded-[8px] overflow-hidden'}
+            list={renderContent?.[0]?.images.map((image) => (
+              <ComposerMediaPreview
+                key={image.id}
+                media={image}
+                isContain={!!image.designFormat}
+                controlsClassName="bottom-[32px]"
+                className={image.designFormat ? 'h-full w-full' : undefined}
+              />
+            ))}
+          />
+        </div>
       ) : (
         <div
           style={{ background: 'url(/no-video-youtube.png)' }}

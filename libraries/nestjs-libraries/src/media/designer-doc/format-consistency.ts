@@ -5,6 +5,7 @@ import type {
 } from './designer-doc.schema';
 import { outputsLinkedForInsertion } from './apply-linked';
 import { pageChildren, pageCount } from './designer-doc.pages';
+import { getEnforcedSafeZones } from './safe-zones';
 
 export type ConsistencyBox = {
   x: number;
@@ -20,6 +21,16 @@ export type OffCanvasTextFinding = {
   pageNumber: number;
   elementId: string;
   originId?: string;
+  box: ConsistencyBox;
+};
+
+export type SafeZoneOverlapFinding = {
+  outputIndex: number;
+  pageNumber: number;
+  elementId: string;
+  originId?: string;
+  elementType: DesignerElement['type'];
+  zone: string;
   box: ConsistencyBox;
 };
 
@@ -39,6 +50,7 @@ export type FormatConsistencyUnassessed = {
 
 export type ImageFormatConsistency = {
   offCanvasText: OffCanvasTextFinding[];
+  safeZoneOverlaps: SafeZoneOverlapFinding[];
   missingLinkedElements: MissingLinkedElementFinding[];
   unassessed: FormatConsistencyUnassessed[];
 };
@@ -119,6 +131,48 @@ export const findOffCanvasText = (doc: DesignerDoc): OffCanvasTextFinding[] => {
   return findings;
 };
 
+const boxesIntersect = (a: ConsistencyBox, b: ConsistencyBox) =>
+  a.x < b.x + b.width && a.x + a.width > b.x &&
+  a.y < b.y + b.height && a.y + a.height > b.y;
+
+const auditableSafeZoneElement = (element: DesignerElement, output: DesignerOutput) => {
+  if (!visible(element) || element.type === 'group') return false;
+  if (element.type === 'text' && !element.text?.trim() && !element.richText?.length) return false;
+  if (!['text', 'image', 'icon', 'path', 'shape', 'symbol', 'raster'].includes(element.type)) return false;
+  return element.width < output.width * 0.95 && element.height < output.height * 0.95;
+};
+
+export const findSafeZoneOverlaps = (doc: DesignerDoc): SafeZoneOverlapFinding[] => {
+  const findings: SafeZoneOverlapFinding[] = [];
+  doc.outputs.forEach((output, outputIndex) => {
+    if (!('children' in output)) return;
+    const zones = getEnforcedSafeZones(output.formatId, output.width, output.height)
+      .filter((zone) => zone.kind === 'obstruction');
+    if (!zones.length) return;
+    for (let pageNumber = 0; pageNumber < pageCount(output); pageNumber++) {
+      pageChildren(output, pageNumber).forEach((element) => {
+        if (!auditableSafeZoneElement(element, output)) return;
+        const box = elementBox(element);
+        if (!box) return;
+        const bounds = element.rotation ? rotatedConsistencyBox(box, element.rotation) : box;
+        for (const zone of zones) {
+          if (!boxesIntersect(bounds, zone)) continue;
+          findings.push({
+            outputIndex,
+            pageNumber,
+            elementId: element.id,
+            originId: element.originId,
+            elementType: element.type,
+            zone: zone.label,
+            box: bounds,
+          });
+        }
+      });
+    }
+  });
+  return findings;
+};
+
 export const findMissingLinkedElements = (doc: DesignerDoc): {
   findings: MissingLinkedElementFinding[];
   unassessed: FormatConsistencyUnassessed[];
@@ -167,6 +221,7 @@ export const analyzeImageFormatConsistency = (doc: DesignerDoc): ImageFormatCons
   const missing = findMissingLinkedElements(doc);
   return {
     offCanvasText: findOffCanvasText(doc),
+    safeZoneOverlaps: findSafeZoneOverlaps(doc),
     missingLinkedElements: missing.findings,
     unassessed: missing.unassessed,
   };
