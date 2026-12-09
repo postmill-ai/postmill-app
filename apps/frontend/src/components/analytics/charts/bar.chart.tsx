@@ -95,7 +95,8 @@ export const BarChart: FC<BarChartProps> = ({
             ticks: {
               color: tableText,
               font: { size: 12 },
-              maxRotation: 0,
+              autoSkip: false,
+              maxRotation: 45,
               ...(horizontal
                 ? {
                     precision: format === 'number' ? 0 : undefined,
