@@ -37,8 +37,17 @@ describe('ContentInsightsSection', () => {
 
   it('renders an empty state for a zero-post org', () => {
     stub({ data: { findings: [], totalPosts: 0, orgMean: 0 } });
-    render(<ContentInsightsSection />);
+    const onContentStatus = vi.fn();
+    render(<ContentInsightsSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/Not enough posts yet/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
+  });
+
+  it('reports a settled request error', () => {
+    const onContentStatus = vi.fn();
+    stub({ error: new Error('boom') });
+    render(<ContentInsightsSection onContentStatus={onContentStatus} />);
+    expect(onContentStatus).toHaveBeenCalledWith('error');
   });
 
   it('renders ranked findings with sample size and a bucket deep-link', () => {
@@ -52,8 +61,10 @@ describe('ContentInsightsSection', () => {
         ],
       },
     });
-    render(<ContentInsightsSection />);
+    const onContentStatus = vi.fn();
+    render(<ContentInsightsSection onContentStatus={onContentStatus} />);
     expect(screen.getByText('Videos')).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getByText('2.3×')).toBeTruthy();
     expect(screen.getByText(/based on 12 posts/i)).toBeTruthy();
     const link = screen.getByText('Videos').closest('a') as HTMLAnchorElement;

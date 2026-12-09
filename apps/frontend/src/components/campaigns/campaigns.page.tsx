@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -97,10 +97,7 @@ export const CampaignsPage: FC = () => {
       children: (
         <CreateEditCampaignModal
           editing={campaign || null}
-          onDone={() => {
-            modal.closeAll();
-            swrMutate('/campaigns');
-          }}
+          onDone={modal.closeAll}
         />
       ),
     });
@@ -111,8 +108,14 @@ export const CampaignsPage: FC = () => {
   // and both landed on a plain list. Strip it after opening so a refresh or a
   // back-navigation doesn't reopen the modal.
   const newParam = searchParams.get('new');
+  const openingNewCampaign = useRef(false);
   useEffect(() => {
-    if (newParam !== '1') return;
+    if (newParam !== '1') {
+      openingNewCampaign.current = false;
+      return;
+    }
+    if (openingNewCampaign.current) return;
+    openingNewCampaign.current = true;
     openCreateModal();
     router.replace(pathname);
   }, [newParam, openCreateModal, router, pathname]);
