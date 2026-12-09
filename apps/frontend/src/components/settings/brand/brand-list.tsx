@@ -196,7 +196,7 @@ export const BrandList = () => {
               <EmptyState
                 title={t('no_brands_yet_title', 'No brands yet')}
                 description={t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
-                action={canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create Brand')}</Button> : undefined}
+                action={canCreate ? <Button onClick={openCreate}>{t('create_first_brand', 'Create your first brand')}</Button> : undefined}
               />
             </div>
           ) : null}
