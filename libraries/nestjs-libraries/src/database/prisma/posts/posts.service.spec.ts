@@ -83,7 +83,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { State } from '@prisma/client';
+import { Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
 
 describe('PostsService.enrichPostsWithLatestStats', () => {
@@ -660,21 +660,32 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const postRepository = {
     getPost: vi.fn(),
     getPostById: vi.fn(),
+    getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn(),
+    getTags: vi.fn().mockResolvedValue([]),
+    hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
+    updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
+    createOrUpdatePost: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
+    getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
     ...overrides.postRepository,
   };
   const integrationManager = {
+    getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
   };
+  const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
+    findFreeDateTime: vi.fn().mockResolvedValue([]),
+    getIntegrationById: vi.fn(),
     ...overrides.integrationService,
   };
   const shortLinkService = {
@@ -704,15 +715,39 @@ function makePostsService(overrides: Record<string, any> = {}) {
     shortLinkService as any, // _shortLinkService
     {} as any, // _openaiService
     {} as any, // _refreshIntegrationService
-    {} as any, // _ragService
+    ragService as any, // _ragService
     {} as any, // _storageService
     campaignsRepository as any, // _campaignsRepository
     {} as any, // _auditService
     subscriptionService as any, // _subscriptionService
   );
 
-  return { service, postRepository, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
+
+describe('internal post comments', () => {
+  it('loads comments after verifying post ownership', async () => {
+    const comments = [{ id: 'comment-1', content: 'Internal note' }];
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue({ id: 'post-1', organizationId: 'org-1' });
+    postRepository.getComments.mockResolvedValue(comments);
+
+    await expect(service.getComments('org-1', 'post-1')).resolves.toEqual(comments);
+    expect(postRepository.getPost).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(postRepository.getComments).toHaveBeenCalledWith('org-1', 'post-1');
+  });
+
+  it('rejects a missing or foreign post without reading comments', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue(null);
+
+    await expect(service.getComments('org-1', 'foreign-post')).rejects.toMatchObject({
+      status: 400,
+      message: 'Post not found',
+    });
+    expect(postRepository.getComments).not.toHaveBeenCalled();
+  });
+});
 
 describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
   beforeEach(() => {
@@ -749,6 +784,7 @@ describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
     expect(integration.customInstanceDetails).toBeUndefined();
     expect(integration.id).toBe('int-1');
     expect(integration.providerIdentifier).toBe('x');
+    expect(integration.providerName).toBe('X');
     expect(integration.name).toBe('My X');
     expect(integration.picture).toBe('pic.png');
     expect(integration.profile).toBe('handle');
@@ -796,6 +832,110 @@ describe('0.8 / 4.4e — unique publish event id + inngest-disabled warning', ()
   });
 });
 
+describe('draft completeness guards', () => {
+  it('cancels a channel-less draft without resolving a provider', async () => {
+    const { service, integrationManager } = makePostsService();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+
+    await service.startWorkflow(undefined, 'draft-1', 'org-1', 'DRAFT');
+
+    expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith({
+      name: 'post/cancel',
+      data: { postId: 'draft-1' },
+    });
+  });
+
+  it('refuses to schedule a draft without a channel and date', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'draft-1',
+      state: 'DRAFT',
+      publishDate: null,
+      integration: null,
+    });
+
+    await expect(
+      service.changePostStatus('org-1', 'draft-1', 'schedule')
+    ).rejects.toThrow('A channel and date are required before scheduling');
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+  });
+
+  it('preserves draft mode through the public replaceDraft mapping', async () => {
+    const { service, integrationService } = makePostsService();
+    const result = await service.mapTypeToPost(
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+      } as any,
+      'org-1',
+      true
+    );
+
+    expect(result.type).toBe('draft');
+    expect(result.posts[0].type).toBe('draft');
+    expect(integrationService.getIntegrationById).not.toHaveBeenCalled();
+  });
+
+  it('persists a channel-less draft without provider resolution or workflow dispatch', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    postRepository.createOrUpdatePost.mockResolvedValue({
+      posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await service.createPost(
+      'org-1',
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            type: 'draft',
+            value: [{ content: 'Draft text', image: [] }],
+            settings: {},
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledWith(
+      'draft',
+      'org-1',
+      undefined,
+      expect.objectContaining({ type: 'draft' }),
+      [],
+      'WEB',
+      undefined,
+      undefined,
+      undefined,
+      undefined
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves null date and missing integration when cloning a draft', () => {
+    const { service } = makePostsService();
+    const body = service.buildCreateDtoFromPost({
+      content: 'Draft text',
+      image: '[]',
+      settings: '{}',
+      publishDate: null,
+      integration: null,
+      integrationId: null,
+    });
+
+    expect(body.date).toBeUndefined();
+    expect(body.posts[0].integration).toBeUndefined();
+  });
+});
+
 describe('1.2 — changePostStatus approval gate', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
@@ -809,6 +949,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       campaignId: 'camp-1',
       approvalStatus: 'pending',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
       integration: { providerIdentifier: 'x' },
     });
 
@@ -824,6 +965,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       campaignId: 'camp-1',
       approvalStatus: 'approved',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
       integration: { providerIdentifier: 'x' },
     });
 
@@ -833,6 +975,33 @@ describe('1.2 — changePostStatus approval gate', () => {
     });
     // 4.4a — org id is now threaded through the publish-path mutators
     expect(postRepository.changeState).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
+  });
+
+  it('logs and resolves when restarting the workflow fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).resolves.toEqual({
+      id: 'p1',
+      state: 'QUEUE',
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to re-emit post/publish after status change for post p1'
+      ),
+      PostsService.name
+    );
   });
 });
 
@@ -1090,6 +1259,117 @@ describe('1.7 — reject scheduling in the past', () => {
   });
 });
 
+describe('published post edit restrictions and metadata', () => {
+  const updateBody = {
+    type: 'update',
+    date: '2024-01-15T12:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        group: 'group-1',
+        integration: { id: 'int-1' },
+        settings: {},
+        value: [{ id: 'post-1', content: 'Changed', image: [] }],
+      },
+    ],
+  } as any;
+
+  it('rejects a composer update for a group containing a published post before validation or mutation', async () => {
+    const { service, postRepository } = makePostsService();
+    vi.spyOn(service, 'mapTypeToPost').mockResolvedValue(updateBody);
+    const validateSpy = vi.spyOn(service, 'validatePosts');
+    const createSpy = vi.spyOn(service, 'createPost');
+    postRepository.hasPublishedPostForUpdate.mockResolvedValue(true);
+
+    await expect(service.validateAndCreatePost('org-1', updateBody, 'WEB')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(postRepository.hasPublishedPostForUpdate).toHaveBeenCalledWith(
+      'org-1',
+      ['post-1'],
+      ['group-1']
+    );
+    expect(validateSpy).not.toHaveBeenCalled();
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps composer updates available for non-published groups', async () => {
+    const { service, postRepository } = makePostsService();
+    vi.spyOn(service, 'mapTypeToPost').mockResolvedValue(updateBody);
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([]);
+    const createSpy = vi.spyOn(service, 'createPost').mockResolvedValue([]);
+
+    await service.validateAndCreatePost('org-1', updateBody, 'WEB');
+
+    expect(postRepository.hasPublishedPostForUpdate).toHaveBeenCalled();
+    expect(createSpy).toHaveBeenCalled();
+  });
+
+  it('updates only campaign and validated tag metadata for the group', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1' });
+    postRepository.getTags.mockResolvedValue([
+      { id: 'tag-1', name: 'Launch' },
+      { id: 'tag-2', name: 'Evergreen' },
+    ]);
+
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', {
+        campaignId: 'campaign-1',
+        tags: [
+          { value: 'Launch', label: 'Launch' },
+          { value: 'Evergreen', label: 'Evergreen' },
+        ],
+      })
+    ).resolves.toEqual({ success: true, group: 'group-1', channels: 1 });
+    expect(postRepository.updatePostMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'post-1',
+      'campaign-1',
+      ['tag-1', 'tag-2']
+    );
+  });
+
+  it('allows clearing campaign and tags without changing delivery fields', async () => {
+    const { service, postRepository } = makePostsService();
+
+    await service.updatePostMetadata('org-1', 'post-1', { campaignId: null, tags: [] });
+
+    expect(postRepository.updatePostMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'post-1',
+      null,
+      []
+    );
+  });
+
+  it('rejects a foreign campaign or unknown tag before writing metadata', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue(null);
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', { campaignId: 'foreign' })
+    ).rejects.toMatchObject({ status: 404 });
+    expect(postRepository.updatePostMetadata).not.toHaveBeenCalled();
+
+    await expect(
+      service.updatePostMetadata('org-1', 'post-1', {
+        tags: [{ value: 'Missing', label: 'Missing' }],
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(postRepository.updatePostMetadata).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the post group no longer exists', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.updatePostMetadata.mockResolvedValue(null);
+
+    await expect(
+      service.updatePostMetadata('org-1', 'missing', { campaignId: null })
+    ).rejects.toMatchObject({ status: 404, message: 'Post not found' });
+  });
+});
+
 describe('4.1b — changeDate guards', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
@@ -1106,7 +1386,7 @@ describe('4.1b — changeDate guards', () => {
     );
   });
 
-  it('does not re-queue an already-published post on reschedule', async () => {
+  it('rejects rescheduling an already-published post before any mutation', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
       id: 'p1',
@@ -1115,10 +1395,128 @@ describe('4.1b — changeDate guards', () => {
     });
     const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
-    await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Published posts cannot be rescheduled; duplicate the post instead');
 
-    expect(postRepository.changeDate).toHaveBeenCalled();
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a draft drop to assign a date without a channel or publish event', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'draft-1',
+      state: 'DRAFT',
+      integration: null,
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'draft-1', '2030-01-01', 'schedule');
+
+    expect(postRepository.changeDate).toHaveBeenCalledWith(
+      'org-1',
+      'draft-1',
+      '2030-01-01',
+      true,
+      'schedule',
+      false
+    );
+    expect(startSpy).toHaveBeenCalledWith(
+      undefined,
+      'draft-1',
+      'org-1',
+      'DRAFT',
+      undefined
+    );
+  });
+
+  it('rejects rescheduling a post while its publish run is in flight', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHING',
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('This post is currently being published; try again in a moment');
+
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a date-only update for an already-published post', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'p1', '2030-01-01', 'update');
+
+    expect(postRepository.changeDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01',
+      false,
+      'update',
+      true
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when the post changes state before the conditional write', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'x' },
+    });
+    postRepository.changeDate.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Record not found', {
+        code: 'P2025',
+        clientVersion: '6.5.0',
+      })
+    );
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'This post is already published or being published; it cannot be rescheduled',
+    });
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('logs and resolves when restarting the workflow fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'x' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).resolves.toEqual({ date: '2030-01-01' });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to re-emit post/publish for rescheduled post p1'
+      ),
+      PostsService.name
+    );
   });
 });
 
@@ -1285,6 +1683,130 @@ describe('POLL-11 — cap draft scheduling loops', () => {
   });
 });
 
+describe('findFreeDateTime selected channels', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-01T01:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('uses the next local daytime slot for an exact legacy schedule', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(integrationService.findFreeDateTime).toHaveBeenCalledWith('org-1', [
+      'int-1',
+    ]);
+    expect(result).toBe('2026-06-01T01:20:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('09:20');
+  });
+
+  it('skips an occupied legacy fallback and returns the next free daytime slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [700, 120, 400] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T06:10:00');
+    expect(postRepository.getAvailablePostingDates).toHaveBeenCalledWith(
+      'org-1',
+      expect.any(Array),
+      ['int-1']
+    );
+  });
+
+  it('does not replace a customized schedule containing a legacy time', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 600] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) =>
+        candidates.filter((candidate) => candidate > new Date())
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('10:00');
+  });
+
+  it('keeps legacy UTC behavior when no zone is supplied', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120] },
+    ]);
+    postRepository.getPostsCountsByDates.mockResolvedValue([120]);
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120],
+      expect.anything()
+    );
+  });
+
+  it('treats another channel’s post as occupying a legacy UTC slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400] },
+    ]);
+    postRepository.getPostsCountsByDates.mockImplementation(
+      (_orgId: string, times: number[]) => times.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T06:40:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120, 400],
+      expect.anything()
+    );
+  });
+
+  it('rejects an invalid IANA time zone', async () => {
+    const { service, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+
+    await expect(
+      service.findFreeDateTime('org-1', { timezone: 'Not/AZone' })
+    ).rejects.toThrow('Invalid time zone');
+  });
+});
+
 describe('getPostsByGroup', () => {
   it('returns 404 for an unknown, deleted, or inaccessible group', async () => {
     const { service, postRepository } = makePostsService();
@@ -1325,6 +1847,7 @@ describe('getPostsByGroup', () => {
     expect(result.posts[0].integration).toEqual({
       id: 'channel-1',
       providerIdentifier: 'x',
+      providerName: 'X',
       name: 'Test channel',
       picture: 'picture.png',
       profile: 'profile',
@@ -1342,5 +1865,296 @@ describe('getPostGroupDebugExport', () => {
       message: 'Post not found',
     });
     expect(postRepository.getErrorsByPostIds).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('PostsService.preflightCheck structured findings', () => {
+  const baseResult = (overrides: Record<string, any> = {}) => ({
+    id: 'int-1',
+    identifier: 'instagram',
+    name: 'Connected account',
+    valid: true,
+    settingsError: '',
+    settingsField: undefined,
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    characterCount: 0,
+    maximumCharacters: 2200,
+    ...overrides,
+  });
+
+  const runPreflight = async (
+    results: Record<string, any>[],
+    posts: Record<string, any>[],
+    provider: Record<string, any> | null = {
+      name: 'Instagram\n(Facebook Business)',
+    }
+  ) => {
+    const integrationService = {
+      getIntegrationsByIds: vi.fn().mockResolvedValue(
+        results.map((result) => ({
+          id: result.id,
+          providerIdentifier: result.identifier,
+          providerVersion: 'v1',
+        }))
+      ),
+    };
+    const { service } = makePostsService({ integrationService });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue(results as any);
+    (service as any)._integrationManager.getSocialIntegrationUnchecked.mockReturnValue(
+      provider
+    );
+    (service as any)._integrationManager.getSocialProviderName.mockImplementation(
+      (identifier: string, options?: any) =>
+        options?.provider?.name?.split(/\r?\n/)[0].trim() ||
+        options?.fallback ||
+        'Unavailable platform'
+    );
+
+    return service.preflightCheck('org-1', { posts } as any);
+  };
+
+  it('returns an actionable Instagram media finding and preserves legacy text', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          errors: 'Should have at least one media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ]
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'media_required',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'instagram',
+        field: 'media',
+        params: { platform: 'Instagram' },
+      },
+    ]);
+    expect(response.results[0].blocks).toEqual([
+      'Should have at least one media',
+    ]);
+    expect(response.results[0].name).toBe('Connected account');
+    expect(response.results[0].providerName).toBe('Instagram');
+    expect(response.results[0].platform).toBe('Instagram');
+    expect(response.blocking).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      identifier: 'instagram',
+      providerName: 'Instagram\n(Facebook Business)',
+      accountName: 'Business account',
+    },
+    {
+      identifier: 'instagram-standalone',
+      providerName: 'Instagram\n(Standalone)',
+      accountName: 'Standalone account',
+    },
+  ])(
+    'returns the shared providerName for $identifier without using the account name',
+    async ({ identifier, providerName, accountName }) => {
+      const response = await runPreflight(
+        [baseResult({ identifier, name: accountName })],
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'Caption', image: [] }],
+          },
+        ],
+        { name: providerName }
+      );
+
+      expect(response.results[0]).toEqual(
+        expect.objectContaining({
+          identifier,
+          name: accountName,
+          providerName: 'Instagram',
+          platform: 'Instagram',
+        })
+      );
+    }
+  );
+
+  it('falls back to the provider identifier when the adapter is unavailable', async () => {
+    const response = await runPreflight(
+      [baseResult({ identifier: 'instagram-standalone' })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      null
+    );
+
+    expect(response.results[0].providerName).toBe('instagram-standalone');
+    expect(response.results[0].platform).toBe('instagram-standalone');
+    expect(response.results[0].name).toBe('Connected account');
+  });
+
+  it('does not report a non-media provider error as missing media', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'gmb',
+          errors: 'Event posts require an event title',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: { topicType: 'EVENT' },
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Google Business' }
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'provider_error',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'gmb',
+        params: {
+          platform: 'Google Business',
+          message: 'Event posts require an event title',
+        },
+      },
+    ]);
+    expect(response.results[0].findings[0].code).not.toBe('media_required');
+    expect(response.results[0].blocks).toEqual([
+      'Event posts require an event title',
+    ]);
+  });
+
+  it('retains the provider reason for an incompatible attached media item', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'pinterest',
+          errors:
+            'If posting a video you have to also include a cover image as second media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            { content: 'Caption', image: [{ path: 'video.mp4' }] },
+          ],
+        },
+      ],
+      { name: 'Pinterest' }
+    );
+
+    expect(response.results[0].findings[0]).toEqual({
+      code: 'media_invalid',
+      severity: 'block',
+      integrationId: 'int-1',
+      providerIdentifier: 'pinterest',
+      field: 'media',
+      params: {
+        platform: 'Pinterest',
+        message:
+          'If posting a video you have to also include a cover image as second media',
+      },
+    });
+  });
+
+  it('includes the failing settings field and current character count', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'dribbble',
+          valid: false,
+          settingsError: 'Title is required',
+          settingsField: 'title',
+          tooLong: true,
+          characterCount: 2301,
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Dribbble' }
+    );
+
+    expect(response.results[0].findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'too_long',
+          severity: 'block',
+          field: 'content',
+          params: {
+            platform: 'Dribbble',
+            characterCount: 2301,
+            maximumCharacters: 2200,
+          },
+        }),
+        expect.objectContaining({
+          code: 'invalid_settings',
+          severity: 'block',
+          field: 'title',
+          params: { platform: 'Dribbble', message: 'Title is required' },
+        }),
+      ])
+    );
+    expect(response.results[0].characterCount).toBe(2301);
+  });
+
+  it('de-duplicates warnings repeated across thread items and media', async () => {
+    const response = await runPreflight(
+      [baseResult({ characterCount: 20 })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            {
+              content: 'https://example.com/one',
+              image: [{ path: 'one.png' }, { path: 'two.png' }],
+            },
+            {
+              content: 'https://example.com/two',
+              image: [{ path: 'three.png' }],
+            },
+          ],
+        },
+      ],
+      { name: 'Instagram', maxMedia: 1 }
+    );
+
+    expect(response.results[0].findings.map((finding: any) => finding.code)).toEqual([
+      'missing_alt_text',
+      'too_many_media',
+      'links_present',
+    ]);
+    expect(response.results[0].warnings).toEqual([
+      'Some media items are missing alt text',
+      'Platform supports max 1 media items',
+      'Post contains links — ensure they are safe and functional',
+    ]);
+    expect(response.passed).toBe(false);
+    expect(response.blocking).toHaveLength(0);
   });
 });

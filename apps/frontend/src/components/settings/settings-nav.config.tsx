@@ -4,7 +4,8 @@ import React from 'react';
 // media/layout.tsx (a static array of { href, label, section, icon }) but adds a `gate`
 // predicate so tier/permission-restricted items hide exactly as they did in the old
 // SettingsPopup. Labels/descriptions carry i18n key+default and are resolved by the layout
-// (this is a plain data module — no hooks at module scope).
+// (this is a plain data module — no hooks at module scope). `external` marks the rare
+// destination that leaves Settings while preserving ordinary same-tab navigation.
 
 export interface SettingsGateCtx {
   user: any;
@@ -26,6 +27,8 @@ export interface SettingsNavItem {
   descDefault: string;
   section?: 'Workspace' | 'Automation' | 'Developer';
   icon: React.ReactNode;
+  /** Leaves Settings without opening a new browser tab. */
+  external?: boolean;
   gate?: (ctx: SettingsGateCtx) => boolean;
 }
 
@@ -214,8 +217,9 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
     labelDefault: 'Campaigns',
     descKey: 'campaigns_settings_description',
     descDefault:
-      'Organize posts, channels, files, and planning notes into campaigns.',
+      'Opens the Campaigns page, where you can organize posts, channels, files, and planning notes.',
     section: 'Workspace',
+    external: true,
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2a2 2 0 0 0-1.66-.9H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z" /></svg>
     ),
