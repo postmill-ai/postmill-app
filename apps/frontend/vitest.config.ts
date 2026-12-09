@@ -122,6 +122,7 @@ export default defineConfig({
       'src/components/media-tools/heygen/*.spec.{ts,tsx}',
       'src/components/media-tools/*.spec.{ts,tsx}',
       'src/components/composer/picks.socials.component.spec.{ts,tsx}',
+      'src/components/composer/picker-channel-count.spec.{ts,tsx}',
       'src/components/composer/select.current.spec.{ts,tsx}',
       'src/components/composer/channel-localization.spec.{ts,tsx}',
       'src/components/composer/delay.component.spec.{ts,tsx}',

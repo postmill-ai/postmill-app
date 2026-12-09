@@ -144,6 +144,8 @@
   "you_have_to_add_x_or_linkedin_or_threads": "你需要添加：X或LinkedIn或Threads",
   "go_to_the_calendar_to_add_channels": "前往日历添加频道",
   "channels": "频道",
+  "selected_channels_count_one": "{{count}} 个频道",
+  "selected_channels_count_other": "{{count}} 个频道",
   "activate": "激活",
   "this_channel_needs_to_be_refreshed": "该频道需要刷新，",
   "click_here_to_refresh": "点击这里刷新",

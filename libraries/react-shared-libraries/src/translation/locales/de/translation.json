@@ -144,6 +144,8 @@
   "you_have_to_add_x_or_linkedin_or_threads": "Sie müssen eines hinzufügen: X, LinkedIn oder Threads",
   "go_to_the_calendar_to_add_channels": "Gehen Sie zum Kalender, um Kanäle hinzuzufügen",
   "channels": "Kanäle",
+  "selected_channels_count_one": "{{count}} Kanal",
+  "selected_channels_count_other": "{{count}} Kanäle",
   "activate": "Aktivieren",
   "this_channel_needs_to_be_refreshed": "Dieser Kanal muss aktualisiert werden,",
   "click_here_to_refresh": "Hier klicken, um zu aktualisieren",

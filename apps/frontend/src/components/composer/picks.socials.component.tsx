@@ -334,10 +334,9 @@ export const PicksSocialsComponent: FC<{
             )}
             {selectedList.length > 0 && (
               <span className="whitespace-nowrap">
-                {selectedList.length}{' '}
-                {selectedList.length === 1
-                  ? t('channel', 'channel')
-                  : t('channels', 'Channels')}
+                {t('selected_channels_count', '{{count}} channel', {
+                  count: selectedList.length,
+                })}
               </span>
             )}
             <DropdownArrowIcon rotated={open} />
