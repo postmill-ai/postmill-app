@@ -3,17 +3,11 @@
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DesignerElement,
-  DesignerTextShadow,
   TextRun,
 } from '../designer.store';
-import { FillSection, TextStrokeSection } from './fill-section';
+import { FillSection } from './fill-section';
 import { FontFamilyPicker } from './font-family-picker';
-import {
-  ColorSwatch,
-  Slider,
-  SegmentedControl,
-  Stepper,
-} from '../controls';
+import { SegmentedControl } from '../controls';
 import { fittedFontSize, growBoxFor } from '../measure-text';
 import { serializedContentText, serializedOffsetBefore } from '../text-serialization';
 import { alignEditorTexts, domToStoreOffset } from '../text-run-map';
@@ -29,6 +23,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { TextStyleControl } from './text-style-control';
 import { elementPatchHistoryLabel } from '../history-labels';
+import { InspectorSection } from './inspector-tabs';
 
 const RUN_STYLE_KEYS = new Set(['fill', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'underline', 'lineThrough']);
 
@@ -171,21 +166,6 @@ const applyStyleToRuns = (
   return mergeRuns(out);
 };
 
-type PathMode = 'arc' | 'wave' | 'circle' | 'custom';
-
-const WAVE_PATH_RE =
-  /^M 0,\d+(\.\d+)? Q \d+(\.\d+)?,\d+(\.\d+)? \d+(\.\d+)?,\d+(\.\d+)? Q \d+(\.\d+)?,\d+(\.\d+)? \d+(\.\d+)?,\d+(\.\d+)?$/;
-const CIRCLE_PATH_RE =
-  /^M \d+(\.\d+)?,\d+(\.\d+)? A \d+(\.\d+)?,\d+(\.\d+)? 0 1,1 \d+(\.\d+)?,\d+(\.\d+)?$/;
-
-const detectPathMode = (el: DesignerElement | null): PathMode => {
-  if (el?.textPath === undefined) return 'arc';
-  if (el.textPath === '') return 'custom';
-  if (WAVE_PATH_RE.test(el.textPath)) return 'wave';
-  if (CIRCLE_PATH_RE.test(el.textPath)) return 'circle';
-  return 'custom';
-};
-
 const getSelectionOffsets = (elementId: string): { start: number; end: number } | null => {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
@@ -240,15 +220,6 @@ interface TextFormatPanelProps {
   colorTriggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
-const isValidHex = (value: string) => /^#[0-9a-fA-F]{6}$/.test(value);
-
-const DEFAULT_SHADOW: DesignerTextShadow = {
-  color: '#000000',
-  blur: 4,
-  offsetX: 2,
-  offsetY: 2,
-};
-
 export const buildFontSizeUpdate = (
   element: DesignerElement,
   fontSize: number,
@@ -276,7 +247,6 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
   }, [selectedIds, out, currentPage]);
 
   const element = textElements[0] ?? null;
-  const pathMode = useMemo(() => detectPathMode(element), [element]);
   const panelRef = useRef<HTMLDivElement>(null);
   const [savedSelection, setSavedSelection] = useState<{
     elementId: string;
@@ -410,8 +380,6 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
   const runs = element.richText;
   const isUnderline = !!runs?.length && runs.every((r) => r.underline);
   const isLineThrough = !!runs?.length && runs.every((r) => r.lineThrough);
-
-  const shadow = element.textShadow;
 
   return (
     <div
@@ -589,6 +557,8 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         <label htmlFor="text-align" className="text-[11px] text-newTextColor/60">{t('designer_label_align', 'Align')}</label>
         <SegmentedControl
           id="text-align"
+          className="flex w-full"
+          optionClassName="flex-1 h-[36px]"
           value={element.align || 'left'}
           options={([
             ['left', AlignLeftIcon, t('designer_align_left', 'Align left')],
@@ -616,12 +586,14 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         {/* Applied before the wrap (see `fit-text`), so the line breaks are the
             ones the case actually produces. */}
         <SegmentedControl
+          className="grid w-full grid-cols-2"
+          optionClassName="min-w-0 h-[32px] whitespace-nowrap"
           value={element.textTransform || 'none'}
           options={[
             { value: 'none', label: t('designer_case_none', 'As typed') },
-            { value: 'uppercase', label: t('designer_case_upper', 'AA') },
-            { value: 'lowercase', label: t('designer_case_lower', 'aa') },
-            { value: 'capitalize', label: t('designer_case_title', 'Aa') },
+            { value: 'uppercase', label: t('designer_case_upper', 'UPPERCASE') },
+            { value: 'lowercase', label: t('designer_case_lower', 'lowercase') },
+            { value: 'capitalize', label: t('designer_case_title', 'Title Case') },
           ]}
           onChange={(v) =>
             update({ textTransform: v as DesignerElement['textTransform'] })
@@ -629,6 +601,47 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         />
       </div>
 
+      <div className="grid grid-cols-2 gap-3">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="text-line-height" className="text-[11px] text-newTextColor/60">{t('designer_label_line_height', 'Line height')}</label>
+          <input
+            id="text-line-height"
+            type="number"
+            step={0.1}
+            min={0.1}
+            max={5}
+            value={element.lineHeight ?? 1.2}
+            onChange={(e) => {
+              const value = parseFloat(e.target.value);
+              if (!Number.isNaN(value) && value > 0) update({ lineHeight: value });
+            }}
+            className="w-full h-[34px] px-[8px] rounded-[6px] bg-newBgColor border border-studioBorder text-[13px] text-textColor outline-hidden focus:border-designerAccent"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="text-letter-spacing" className="text-[11px] text-newTextColor/60">
+            {t('designer_label_letter_spacing', 'Letter spacing')}
+          </label>
+          <input
+            id="text-letter-spacing"
+            type="number"
+            step={0.5}
+            value={element.letterSpacing ?? 0}
+            onChange={(e) => {
+              const value = parseFloat(e.target.value);
+              if (!Number.isNaN(value)) update({ letterSpacing: value });
+            }}
+            className="w-full h-[34px] px-[8px] rounded-[6px] bg-newBgColor border border-studioBorder text-[13px] text-textColor outline-hidden focus:border-designerAccent"
+          />
+        </div>
+      </div>
+
+      <InspectorSection
+        id="more-spacing"
+        title={t('designer_more_spacing', 'More spacing')}
+        defaultOpen={false}
+      >
       <div className="grid grid-cols-2 gap-3">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="text-paragraph-spacing" className="text-[11px] text-newTextColor/60">
@@ -669,46 +682,6 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="text-line-height" className="text-[11px] text-newTextColor/60">{t('designer_label_line_height', 'Line height')}</label>
-          <input
-            id="text-line-height"
-            type="number"
-            step={0.1}
-            min={0.1}
-            max={5}
-            value={element.lineHeight ?? 1.2}
-            onChange={(e) => {
-              const value = parseFloat(e.target.value);
-              if (!Number.isNaN(value) && value > 0) {
-                update({ lineHeight: value });
-              }
-            }}
-            className="w-full h-[34px] px-[8px] rounded-[6px] bg-newBgColor border border-studioBorder text-[13px] text-textColor outline-hidden focus:border-designerAccent"
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="text-letter-spacing" className="text-[11px] text-newTextColor/60">
-            {t('designer_label_letter_spacing', 'Letter spacing')}
-          </label>
-          <input
-            id="text-letter-spacing"
-            type="number"
-            step={0.5}
-            value={element.letterSpacing ?? 0}
-            onChange={(e) => {
-              const value = parseFloat(e.target.value);
-              if (!Number.isNaN(value)) {
-                update({ letterSpacing: value });
-              }
-            }}
-            className="w-full h-[34px] px-[8px] rounded-[6px] bg-newBgColor border border-studioBorder text-[13px] text-textColor outline-hidden focus:border-designerAccent"
-          />
-        </div>
-      </div>
-
       {/* Horizontal scale — the only way to condense, since the catalog has no
           condensed cut of most families and the document model has no
           scaleX to fall back on. */}
@@ -736,130 +709,7 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         </div>
       </div>
 
-      {/* Text path (C2) — Arc slider, Wave, Circle presets + custom SVG path */}
-      <div className="flex flex-col gap-2">
-        <label htmlFor="text-path" className="text-[11px] text-newTextColor/60">{t('designer_label_text_path', 'Text Path')}</label>
-        <SegmentedControl
-          id="text-path"
-          value={pathMode}
-          options={[
-            { value: 'arc', label: t('designer_path_arc', 'Arc') },
-            { value: 'wave', label: t('designer_path_wave', 'Wave') },
-            { value: 'circle', label: t('designer_mask_circle', 'Circle') },
-            { value: 'custom', label: t('designer_path_custom', 'Custom') },
-          ]}
-          onChange={(v) => {
-            const w = element.width;
-            const h = element.height;
-            if (v === 'arc') {
-              update({ textPath: undefined, curve: element.curve ?? 0 });
-            } else if (v === 'wave') {
-              const cy = h / 2;
-              const amp = Math.max(10, h * 0.15);
-              const wavePath = `M 0,${cy} Q ${w / 4},${cy - amp} ${w / 2},${cy} Q ${(w * 3) / 4},${cy + amp} ${w},${cy}`;
-              update({ textPath: wavePath, curve: 0 });
-            } else if (v === 'circle') {
-              const r = Math.min(w, h) * 0.4;
-              const top = h * 0.1;
-              const circlePath = `M ${w / 2},${top} A ${r},${r} 0 1,1 ${w / 2 - 0.01},${top}`;
-              update({ textPath: circlePath, curve: 0 });
-            } else {
-              update({ textPath: '', curve: 0 });
-            }
-          }}
-        />
-        {pathMode === 'custom' && (
-          <textarea
-            value={element.textPath ?? ''}
-            onChange={(e) => {
-              const value = e.target.value;
-              update({ textPath: value || undefined, curve: 0 });
-            }}
-            placeholder={t('designer_placeholder_custom_path', 'M 0,50 Q 50,0 100,50 ...')}
-            className="w-full h-[80px] px-[8px] py-[6px] rounded-[6px] bg-newBgColor border border-studioBorder text-[12px] text-textColor outline-hidden focus:border-designerAccent resize-none font-mono"
-          />
-        )}
-        {pathMode === 'arc' && (
-          <Slider
-            label={t('designer_label_arc_angle', 'Arc Angle')}
-            min={-90}
-            max={90}
-            value={element.curve ?? 0}
-            onChange={(n) => update({ curve: n }, false)}
-            onCommit={() => store.getState().pushHistory('format_text')}
-          />
-        )}
-      </div>
-
-      {/* Text effects: drop shadow (C2) */}
-      <div className="flex flex-col gap-2 pt-1 border-t border-studioBorder">
-        <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium text-textColor/60 uppercase tracking-wider">
-            {t('designer_label_drop_shadow', 'Drop shadow')}
-          </span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={!!shadow}
-            onClick={() =>
-              update({ textShadow: shadow ? undefined : { ...DEFAULT_SHADOW } })
-            }
-            className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
-              shadow ? 'bg-designerAccent' : 'bg-studioBorder'
-            }`}
-          >
-            <span
-              className={`absolute top-[2px] left-[2px] w-[18px] h-[18px] rounded-full bg-white transition-transform ${
-                shadow ? 'translate-x-[18px]' : ''
-              }`}
-            />
-          </button>
-        </div>
-        {shadow && (
-          <div className="flex flex-col gap-3">
-            <ColorSwatch
-              label={t('designer_label_shadow_color', 'Shadow color')}
-              value={isValidHex(shadow.color) ? shadow.color : '#000000'}
-              onChange={(hex) =>
-                update({ textShadow: { ...shadow, color: hex } })
-              }
-              brandColors={brandColors}
-              brandEnforcement={brandEnforcement}
-            />
-            <Slider
-              label={t('designer_label_blur', 'Blur')}
-              min={0}
-              max={40}
-              value={shadow.blur}
-              onChange={(n) => update({ textShadow: { ...shadow, blur: n } }, false)}
-              onCommit={() => store.getState().pushHistory('edit_text_effects')}
-            />
-            <Slider
-              label={t('designer_label_offset_x', 'Offset X')}
-              min={-40}
-              max={40}
-              value={shadow.offsetX}
-              onChange={(n) => update({ textShadow: { ...shadow, offsetX: n } }, false)}
-              onCommit={() => store.getState().pushHistory('edit_text_effects')}
-            />
-            <Slider
-              label={t('designer_label_offset_y', 'Offset Y')}
-              min={-40}
-              max={40}
-              value={shadow.offsetY}
-              onChange={(n) => update({ textShadow: { ...shadow, offsetY: n } }, false)}
-              onCommit={() => store.getState().pushHistory('edit_text_effects')}
-            />
-          </div>
-        )}
-      </div>
-
-      <TextStrokeSection
-        element={element}
-        set={update}
-        brandColors={brandColors}
-        brandEnforcement={brandEnforcement}
-      />
+      </InspectorSection>
     </div>
   );
 };

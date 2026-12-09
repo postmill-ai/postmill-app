@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -15,6 +16,10 @@ import { StepLlm } from '@postmill-ai/frontend/components/setup/steps/step-llm';
 import { StepChannels } from '@postmill-ai/frontend/components/setup/steps/step-channels';
 import { StepBrand, type SetupBrandHandle } from '@postmill-ai/frontend/components/setup/steps/step-brand';
 import { StepExtras } from '@postmill-ai/frontend/components/setup/steps/step-extras';
+import {
+  SetupGuidePanel,
+  useSetupGuide,
+} from '@postmill-ai/frontend/components/setup/setup-guide';
 
 const STEP_IDS = ['channels', 'brand', 'llm', 'extras'] as const;
 type SetupStepId = typeof STEP_IDS[number];
@@ -45,7 +50,7 @@ const STEP_COMPONENTS: Record<SetupStepId, React.FC<ActiveStepProps>> = {
 
 const restoreStepIndex = (): number => {
   if (typeof window === 'undefined') return 0;
-  const saved = window.sessionStorage.getItem('setup:step');
+  const saved = storageGet('session', 'setup:step');
   if (!saved) return 0;
   if (/^\d+$/.test(saved)) {
     const legacyId = LEGACY_STEP_IDS[Number(saved)];
@@ -61,6 +66,10 @@ export function SetupWizard() {
   const router = useRouter();
   const { mutate: globalMutate } = useSWRConfig();
   const { openModal } = useModals();
+  const {
+    isOpen: guideOpen,
+    setStep: setGuideStep,
+  } = useSetupGuide();
   const user = useUser();
   useEffect(() => {
     if (user?.setupCompleted) {
@@ -126,8 +135,11 @@ export function SetupWizard() {
 
   const currentStepId = STEP_IDS[currentStep];
   useEffect(() => {
+    setGuideStep(currentStepId);
+  }, [currentStepId, setGuideStep]);
+  useEffect(() => {
     if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem('setup:step', currentStepId);
+      storageSet('session', 'setup:step', currentStepId);
     }
   }, [currentStepId]);
 
@@ -187,8 +199,8 @@ export function SetupWizard() {
         { revalidate: true }
       );
       if (typeof window !== 'undefined') {
-        window.sessionStorage.removeItem('setup:step');
-        window.sessionStorage.removeItem('setup:extras:open');
+        storageRemove('session', 'setup:step');
+        storageRemove('session', 'setup:extras:open');
       }
       router.replace('/dashboard');
     } catch (err) {
@@ -256,12 +268,15 @@ export function SetupWizard() {
         onStepClick={handleStepClick}
       />
 
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <ActiveStepComponent
-          ref={activeStepRef}
-          onProviderChange={handleProviderChange}
-          onActiveChange={setLlmActive}
-        />
+      <div className="flex-1 min-h-0 overflow-hidden flex">
+        <div className={`flex-1 min-w-0 ${guideOpen ? 'mobile:hidden' : ''}`}>
+          <ActiveStepComponent
+            ref={activeStepRef}
+            onProviderChange={handleProviderChange}
+            onActiveChange={setLlmActive}
+          />
+        </div>
+        {guideOpen && <SetupGuidePanel />}
       </div>
 
       {finishError && (
@@ -280,22 +295,6 @@ export function SetupWizard() {
           >
             {t('back', 'Back')}
           </Button>
-          <div className="flex items-center gap-[16px] text-[12px] mobile:justify-between mobile:text-[11px]">
-            <a
-              href="https://docs.postmill.ai/user-guide/first-run-setup"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-btnPrimaryAccent hover:underline whitespace-nowrap"
-            >
-              {t('setup_help_guide', 'Need help? Read the setup guide')} ↗
-            </a>
-            <a
-              href="mailto:support@postmill.ai"
-              className="text-btnPrimaryAccent hover:underline whitespace-nowrap"
-            >
-              {t('setup_help_support', 'Contact support')}
-            </a>
-          </div>
         </div>
 
         <div className="flex items-center gap-[12px] mobile:justify-end">

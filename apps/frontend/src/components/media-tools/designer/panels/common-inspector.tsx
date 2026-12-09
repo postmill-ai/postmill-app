@@ -386,7 +386,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       </InspectorSection>
 
       <InspectorSection id="layer-order" title={t('designer_label_layer_order', 'Layer order')}>
-        <div className="flex gap-1">
+        <div className="grid grid-cols-2 gap-1">
           <button
             onClick={() => reorder(ids, 'back')}
             aria-label={t('designer_send_to_back', 'Send to back')}
@@ -399,14 +399,14 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
             aria-label={t('designer_send_backward', 'Send backward')}
             className="flex-1 h-7 rounded-sm text-[11px] border border-studioBorder text-textColor hover:bg-studioBorder/30"
           >
-            {t('designer_layer_btn_bwd', '↓ Bwd')}
+            {t('designer_layer_btn_bwd', '↓ Backward')}
           </button>
           <button
             onClick={() => reorder(ids, 'forward')}
             aria-label={t('designer_bring_forward', 'Bring forward')}
             className="flex-1 h-7 rounded-sm text-[11px] border border-studioBorder text-textColor hover:bg-studioBorder/30"
           >
-            {t('designer_layer_btn_fwd', '↑ Fwd')}
+            {t('designer_layer_btn_fwd', '↑ Forward')}
           </button>
           <button
             onClick={() => reorder(ids, 'front')}

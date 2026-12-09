@@ -125,6 +125,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         ),
         approveLabel: t('delete', 'Delete'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!approved || !designId) return;
       setBusyId(version.id);

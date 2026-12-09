@@ -44,8 +44,9 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
     picker.openWith({
       title: t('designer_choose_image', 'Choose an image'),
       kinds: ['image'],
+      usageAction: 'replace',
       onSelect: (item) => {
-        if (item.type !== 'image') return;
+        if (item.type !== 'image') return false;
         store.getState().updateElement(elementId, { src: item.url, fileId: item.fileId });
         store.getState().pushHistory('fill_slot');
       },

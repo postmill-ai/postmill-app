@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { defaultDesignName } from './design-name';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { detectFocalPoint } from './reflow';
 import {
@@ -62,7 +63,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -172,6 +173,8 @@ export interface ElementMutationNotice extends ElementMutationResult {
 export interface ElementMutationOptions {
   notify?: boolean;
   scope?: 'current' | 'all';
+  /** Internal actions (replace-in-place, detach symbol) may delete locked layers. */
+  includeLocked?: boolean;
 }
 
 export interface DesignerState {
@@ -208,6 +211,8 @@ export interface DesignerState {
   batchId: string | null;
   batchName: string | null;
   designName: string;
+  designFolder: { id: string; name: string } | null;
+  isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
@@ -322,6 +327,8 @@ export interface DesignerActions {
   setCharacterReferences: (references: DesignerDoc['characterReferences']) => void;
   setBrandProfileId: (brandProfileId: string | null) => void;
   setDesignName: (name: string) => void;
+  renameDesign: (name: string) => void;
+  setDesignFolder: (folder: { id: string; name: string } | null) => void;
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
   addElement: (element: DesignerElement, beforeId?: string, options?: ElementMutationOptions) => ElementMutationResult;
@@ -452,6 +459,7 @@ export interface DesignerActions {
     name: string,
     templateId?: string | null,
     batch?: { id: string; name: string } | null,
+    metadata?: { folder?: { id: string; name: string } | null; updatedAt?: string; isUserNamed?: boolean },
   ) => void;
   // video mode
   addTrack: (outputIndex: number, type: VideoTrack['type']) => void;
@@ -739,7 +747,9 @@ export const createDesignerStore = (
       savedHistoryIndex: 0,
       designId: null, designSession: 0, designTemplateId: null, templateId: null,
       batchId: null, batchName: null,
-      designName: 'Untitled Design',
+      designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
+      designFolder: null,
+      isUserNamed: false,
       isDirty: false, isSaving: false, lastSaved: null,
       previewRevision: 0,
       isPreviewing: false,
@@ -822,6 +832,8 @@ export const createDesignerStore = (
         get().pushHistory('edit_character_references');
       },
       setDesignName: (name) => mutate({ designName: name, isDirty: true }),
+      renameDesign: (name) => mutate({ designName: name, isUserNamed: true, isDirty: true }),
+      setDesignFolder: (folder) => mutate({ designFolder: folder }),
       setDesignId: (id) => mutate({ designId: id }),
       setTemplateId: (id) => mutate({ templateId: id }),
 
@@ -1097,14 +1109,43 @@ export const createDesignerStore = (
       },
 
       removeElement: (id, options) => get().removeElements([id], options),
-
       removeElements: (ids, options) => {
         const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
         if (isVideoMode() || isOutputFrozen(activeImage()) || !ids.length) return result;
         const { doc, currentOutput, currentPage, selectedIds } = get();
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
-        const remove = new Set(ids);
+
+        // Static/locked layers are not deletable from the user surface. A group
+        // that contains a locked member is protected as a whole (deleting it
+        // would otherwise orphan the locked child). Internal replace-in-place
+        // and detach actions opt out with `includeLocked`.
+        const protectedIds = new Set<string>();
+        if (!options?.includeLocked) {
+          for (const el of sourceChildren.filter((child) => ids.includes(child.id))) {
+            if (el.type === 'group') {
+              const subtree = [el.id, ...descendantIds(sourceChildren, el.id)];
+              if (subtree.some((id) => {
+                const member = sourceChildren.find((candidate) => candidate.id === id);
+                return member && isEffectivelyLocked(sourceChildren, member);
+              })) {
+                subtree.forEach((id) => protectedIds.add(id));
+              }
+            } else if (isEffectivelyLocked(sourceChildren, el)) {
+              protectedIds.add(el.id);
+            }
+          }
+        }
+
+        const remove = new Set(ids.filter((id) => !protectedIds.has(id)));
+        // Deleting a group takes its whole subtree with it (one undoable edit).
+        for (const id of [...remove]) {
+          const el = sourceChildren.find((child) => child.id === id);
+          if (el?.type === 'group') {
+            descendantIds(sourceChildren, id).forEach((childId) => remove.add(childId));
+          }
+        }
+        if (!remove.size) return result;
         const origins = new Set(
           sourceChildren.flatMap((element) => remove.has(element.id) && element.originId
             ? [element.originId]
@@ -1178,7 +1219,7 @@ export const createDesignerStore = (
           },
           isDirty: true,
         });
-        get().pushHistory('Add missing elements');
+        get().pushHistory('add_missing_elements');
         return restored.restored;
       },
 
@@ -2145,7 +2186,7 @@ export const createDesignerStore = (
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
-        if (!t) return;
+        if (!t || t.pending) return;
         mutate({
           activeTool: toolId,
           lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },
@@ -2288,7 +2329,7 @@ export const createDesignerStore = (
           history: [newDoc], historyLabels: ['new'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: 'Untitled Design', isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2304,7 +2345,7 @@ export const createDesignerStore = (
         });
       },
 
-      loadDesign: (doc, id, name, templateId = null, batch = null) => {
+      loadDesign: (doc, id, name, templateId = null, batch = null, metadata) => {
         get().clearElementPreview();
         const migrated = migrateDoc(doc);
         // Buffers from the previously open design would otherwise live (and
@@ -2314,6 +2355,9 @@ export const createDesignerStore = (
           doc: migrated, designId: id, designSession: get().designSession + 1, designName: name,
           templateId, designTemplateId: templateId,
           batchId: batch?.id || null, batchName: batch?.name || null,
+          designFolder: metadata?.folder || null,
+          isUserNamed: metadata?.isUserNamed ?? false,
+          lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset
           // them and ask for a fit: leaving a stale zoom on screen for a frame

@@ -27,6 +27,7 @@ import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
 
 interface OpenModalInterface {
   title?: any;
+  ariaLabel?: string;
   closeOnClickOutside?: boolean;
   removeLayout?: boolean;
   /** Strip the container padding/gap (and clip to its rounded corners) so the
@@ -228,6 +229,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         style={{ zIndex }}
         className={clsx(
@@ -269,6 +271,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         onClick={closeModalFunction}
         style={{ zIndex }}
@@ -468,6 +471,7 @@ export const DecisionModal: FC<{
         </Button>
         {!onlyApprove && (
           <Button
+            secondary={true}
             onClick={() => {
               resolution(false);
               closeCurrent();
@@ -491,6 +495,7 @@ export const areYouSure = ({
   ) as any,
   approveLabel = i18next.t('yes', 'Yes'),
   cancelLabel = i18next.t('no', 'No'),
+  approveDanger = false,
 } = {}): Promise<boolean> => {
   return new Promise<boolean>((newRes) => {
     decisionModalEmitter.emit('open', {
@@ -498,6 +503,7 @@ export const areYouSure = ({
       description,
       approveLabel,
       cancelLabel,
+      approveDanger,
       newRes,
     });
   });

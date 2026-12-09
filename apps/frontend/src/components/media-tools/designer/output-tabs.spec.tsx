@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import i18next from 'i18next';
 import { computePopoverLeft, computePopoverPlacement, OutputTabs } from './output-tabs';
 import { createDesignerStore } from './designer.store';
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
@@ -35,11 +36,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const tDelegate = vi.hoisted(() => ({
+  current: undefined as
+    | undefined
+    | ((_k: string, d: string, vars?: Record<string, unknown>) => string),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
     (_k: string, d: string, vars?: Record<string, unknown>) =>
-      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+      tDelegate.current
+        ? tDelegate.current(_k, d, vars)
+        : vars
+          ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k]))
+          : d,
 }));
 
 describe('computePopoverLeft', () => {
@@ -901,15 +912,12 @@ describe('OutputTabs text-layout warnings', () => {
     const store = createDesignerStore();
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     const outputId = store.getState().doc.outputs[1].id;
-    preflightFindings.push(
-      { rule: 'low-contrast', outputIndex: 1 },
-      { rule: 'safe-zone', outputIndex: 1 }
-    );
+    preflightFindings.push({ rule: 'low-contrast', outputIndex: 1 });
     const { rerender } = render(<OutputTabs store={store} />);
     await waitFor(() => expect(analyzePreflight).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull();
 
-    preflightFindings.splice(0, 2, { rule: 'text-overlap', outputIndex: 1 });
+    preflightFindings.splice(0, 1, { rule: 'text-overlap', outputIndex: 1 });
     act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
     rerender(<OutputTabs store={store} />);
     const card = document.querySelector(`[data-format-card="${outputId}"]`)!;
@@ -921,16 +929,80 @@ describe('OutputTabs text-layout warnings', () => {
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Needs a check' })).toBeNull());
   });
 
+  it('surfaces the Profile Photo finding on the card and in Format actions, then clears it', async () => {
+    const store = createDesignerStore();
+    store.getState().addOutput({ formatId: 'linkedin-banner', name: 'LinkedIn Banner', width: 1584, height: 396 });
+    preflightFindings.push({
+      rule: 'safe-zone',
+      key: 'designer_preflight_safe_zone',
+      outputIndex: 1,
+      vars: { zone: 'Title Safe (5%)', target: 'LinkedIn Banner / Page 1' },
+    }, {
+      rule: 'safe-zone',
+      key: 'designer_preflight_safe_zone',
+      outputIndex: 1,
+      vars: { zone: 'Profile Photo', target: 'LinkedIn Banner / Page 1' },
+    });
+    const { rerender } = render(<OutputTabs store={store} />);
+
+    await waitFor(() => expect(screen.getByRole('img', {
+      name: 'Text is under the profile photo area',
+    })).toBeTruthy());
+    expect(screen.getByRole('img', { name: 'Text is under the profile photo area' })
+      .getAttribute('data-tooltip-content')).toBe('Text is under the profile photo area');
+    fireEvent.click(screen.getByRole('button', { name: 'Format actions for LinkedIn Banner' }));
+    expect(screen.getAllByText('Text is under the profile photo area')).toHaveLength(1);
+
+    preflightFindings.splice(0);
+    act(() => store.getState().replaceDocTrusted({ ...store.getState().doc }));
+    rerender(<OutputTabs store={store} />);
+    await waitFor(() => expect(screen.queryByRole('img', {
+      name: 'Text is under the profile photo area',
+    })).toBeNull());
+  });
+
+  it('keeps slashes and apostrophes in the safe-zone target with real i18next interpolation', async () => {
+    // The mocked t above cannot catch i18next's default escapeValue escaping
+    // (e.g. "/" -> "&#x2F;"), so drive useT with a real instance here.
+    const instance = i18next.createInstance();
+    await instance.init({ resources: {}, lng: 'en', fallbackLng: 'en' });
+    tDelegate.current = instance.t.bind(instance);
+    try {
+      const store = createDesignerStore();
+      store.getState().addOutput({ formatId: 'linkedin-banner', name: 'LinkedIn Banner', width: 1584, height: 396 });
+      preflightFindings.push({
+        rule: 'safe-zone',
+        key: 'designer_preflight_safe_zone',
+        outputIndex: 1,
+        vars: { zone: 'Title Safe (5%)', target: 'Joe\'s banner / Page 1' },
+      });
+      render(<OutputTabs store={store} />);
+
+      const label = 'Text overlaps Title Safe (5%) on Joe\'s banner / Page 1';
+      await waitFor(() => expect(screen.getByRole('img', { name: label })).toBeTruthy());
+      expect(screen.getByRole('img', { name: label }).getAttribute('data-tooltip-content')).toBe(label);
+      fireEvent.click(screen.getByRole('button', { name: 'Format actions for LinkedIn Banner' }));
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    } finally {
+      tDelegate.current = undefined;
+    }
+  });
+
   it('shows the warning on both the inline card and its More formats row', async () => {
     const store = createDesignerStore();
     ['A', 'B', 'C', 'D', 'E', 'F'].forEach((name, index) =>
       store.getState().addOutput({ formatId: `custom-${index}`, name, width: 1000 + index, height: 1000 }));
-    preflightFindings.push({ rule: 'text-overflow', outputIndex: 6 });
+    preflightFindings.push({
+      rule: 'safe-zone',
+      key: 'designer_preflight_safe_zone',
+      outputIndex: 6,
+      vars: { zone: 'Profile Photo', target: 'F / Page 1' },
+    });
     render(<OutputTabs store={store} />);
 
-    await waitFor(() => expect(screen.getByRole('img', { name: 'Needs a check' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Text is under the profile photo area' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'More formats' }));
-    expect(screen.getAllByRole('img', { name: 'Needs a check' })).toHaveLength(2);
+    expect(screen.getAllByRole('img', { name: 'Text is under the profile photo area' })).toHaveLength(2);
   });
 
   it('runs one analysis after a burst of document changes', () => {

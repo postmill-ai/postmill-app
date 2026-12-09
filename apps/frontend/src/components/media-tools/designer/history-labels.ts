@@ -24,6 +24,7 @@ export const HISTORY_LABEL_DEFAULTS = {
   add_image_clip: 'Add image clip',
   add_layer: 'Add layer',
   add_marker: 'Add marker',
+  add_missing_elements: 'Add missing elements',
   add_page: 'Add page',
   add_paint_clip: 'Add paint clip',
   add_paint_layer: 'Add paint layer',

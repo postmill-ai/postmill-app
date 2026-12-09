@@ -53,14 +53,18 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const replacePicker = useMediaPicker({
     title: t('replace_image', 'Replace image'),
     kinds: ['image'],
-    onSelect: (item) => {
-      void replaceStaticImage({ store, elementId: element.id, item }).then((replaced) => {
+    usageAction: 'replace',
+    onSelect: async (item) => {
+      try {
+        const replaced = await replaceStaticImage({ store, elementId: element.id, item });
         if (!replaced) {
           toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
         }
-      }).catch(() => {
+        return replaced;
+      } catch {
         toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
-      });
+        return false;
+      }
     },
   });
 
