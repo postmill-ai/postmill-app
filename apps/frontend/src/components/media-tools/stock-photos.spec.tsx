@@ -10,8 +10,21 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
-    params ? Object.entries(params).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), fallback) : fallback,
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([key]) => key !== 'interpolation')
+      .reduce(
+        (text, [key, value]) =>
+          text.replace(
+            `{{${key}}}`,
+            escapeValue
+              ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(value)
+          ),
+        fallback
+      );
+  },
 }));
 
 const photo = {
@@ -66,6 +79,15 @@ describe('StockPhotos in Elements mode', () => {
     });
     expect(onSelectFull).toHaveBeenCalledWith(expected);
     expect(onDragStart).toHaveBeenCalledWith(expected, expect.anything());
+  });
+
+  it('does not HTML-escape the query in the empty-search message', async () => {
+    search.result = { ...search.result, items: [] };
+    render(<StockPhotos mode="select" compact onSelectFull={vi.fn()} onDragStart={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText('Search photos...'), {
+      target: { value: "cats' portraits" },
+    });
+    expect(await screen.findByText('No photos for "cats\' portraits"')).toBeTruthy();
   });
 
   it('retains the safe provider error and retry action', () => {

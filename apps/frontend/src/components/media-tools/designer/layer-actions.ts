@@ -77,7 +77,7 @@ export const combineElements = (
   return st.commitActivePage(
     nextChildren,
     [subject.id, ...extras.map((element) => element.id)],
-    'Pathfinder'
+    'pathfinder'
   );
 };
 
@@ -232,8 +232,8 @@ export const layerActions = (
     { id: 'symbol-create', label: 'Create Symbol', menu: 'layer', submenuPath: ['Symbol'], group: 'symbol', keywords: ['symbol', 'component', 'reusable'], enabled: () => live().hasSelection, run: () => store.getState().createSymbol(firstSelected()?.name || 'Symbol') },
     { id: 'symbol-edit', label: 'Edit Symbol Definition', menu: 'layer', submenuPath: ['Symbol'], group: 'symbol', keywords: ['symbol', 'edit', 'definition'], enabled: () => firstSelected()?.type === 'symbol', run: () => { const el = firstSelected(); const st = store.getState(); const def = (st.doc.symbols || []).find((s) => s.id === el?.symbolId); if (!el || !def) return; // Editing means unpacking the definition onto the canvas; committing it
       // back is `updateSymbolDefinition`, which every instance then follows.
-      def.children.forEach((child) => st.addElement({ ...child, id: '', x: el.x + child.x, y: el.y + child.y })); } },
-    { id: 'symbol-detach', label: 'Detach from Symbol', menu: 'layer', submenuPath: ['Symbol'], group: 'symbol', keywords: ['symbol', 'detach', 'expand'], enabled: () => firstSelected()?.type === 'symbol', run: () => { const el = firstSelected(); const st = store.getState(); const def = (st.doc.symbols || []).find((s) => s.id === el?.symbolId); if (!el || !def) return; expandSymbolInstance(el, def).forEach((child) => st.addElement({ ...child, id: '', locked: false })); st.removeElement(el.id); st.pushHistory('Detach symbol'); } },
+      def.children.forEach((child) => st.addElement({ ...child, id: '', x: el.x + child.x, y: el.y + child.y }, undefined, { notify: false })); } },
+    { id: 'symbol-detach', label: 'Detach from Symbol', menu: 'layer', submenuPath: ['Symbol'], group: 'symbol', keywords: ['symbol', 'detach', 'expand'], enabled: () => firstSelected()?.type === 'symbol', run: () => { const el = firstSelected(); const st = store.getState(); const def = (st.doc.symbols || []).find((s) => s.id === el?.symbolId); if (!el || !def) return; expandSymbolInstance(el, def).forEach((child) => st.addElement({ ...child, id: '', locked: false }, undefined, { notify: false, scope: 'current' })); st.removeElement(el.id, { includeLocked: true, notify: false, scope: 'current' }); st.pushHistory('detach_symbol'); } },
 
     ...SLOT_KINDS.map((kind) => ({
       id: `slot-${kind}`,
@@ -249,10 +249,10 @@ export const layerActions = (
         store.getState().updateElement(el.id, {
           slot: { name: el.name || el.text?.slice(0, 24) || 'Field', kind },
         });
-        store.getState().pushHistory('Mark slot');
+        store.getState().pushHistory('mark_slot');
       },
     })),
-    { id: 'slot-clear', label: 'Clear Template Slot', menu: 'layer', submenuPath: ['Template Slot'], group: 'slot', keywords: ['slot', 'clear'], enabled: () => !!firstSelected()?.slot, run: () => { const el = firstSelected(); if (!el) return; store.getState().updateElement(el.id, { slot: undefined }); store.getState().pushHistory('Clear slot'); } },
+    { id: 'slot-clear', label: 'Clear Template Slot', menu: 'layer', submenuPath: ['Template Slot'], group: 'slot', keywords: ['slot', 'clear'], enabled: () => !!firstSelected()?.slot, run: () => { const el = firstSelected(); if (!el) return; store.getState().updateElement(el.id, { slot: undefined }); store.getState().pushHistory('clear_slot'); } },
 
     // ── Group / visibility / lock ───────────────────────────────────────────
     { id: 'group', label: 'Group Layers', menu: 'layer', group: 'group', shortcut: '⌘G', keywords: ['group'], enabled: () => selected().length >= 1, run: () => store.getState().groupSelection() },

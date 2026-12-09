@@ -75,10 +75,10 @@ export class CampaignsRepository {
     organizationId: string,
     data: {
       name?: string;
-      color?: string;
-      description?: string;
-      startDate?: Date;
-      endDate?: Date;
+      color?: string | null;
+      description?: string | null;
+      startDate?: Date | null;
+      endDate?: Date | null;
       archived?: boolean;
       goals?: any;
       shareToken?: string;
@@ -243,6 +243,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         name: true,
+        startDate: true,
         endDate: true,
         goals: true,
       },
@@ -260,6 +261,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         campaignId: true,
+        integrationId: true,
         state: true,
         lastViews: true,
         lastLikes: true,

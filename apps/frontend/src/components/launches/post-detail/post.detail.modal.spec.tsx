@@ -1,10 +1,45 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
+  isUSCitizen: () => false,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (...args: any[]) => dayjs(...args),
+  getTimezone: () => 'UTC',
+  getTimezoneAbbr: () => 'UTC',
+}));
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
 const mockCloseAllFn = vi.fn();
+const mockCloseCurrentFn = vi.fn();
+const mockToastShowFn = vi.fn();
+const mockRetryPost = vi.fn();
+const mockReconnectChannel = vi.fn();
+
+vi.hoisted(() => {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return values.size;
+      },
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
+      removeItem: (key: string) => values.delete(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    } satisfies Storage,
+  });
+});
 
 vi.mock('swr', () => ({
   default: vi.fn(),
@@ -37,24 +72,49 @@ vi.mock('@postmill-ai/helpers/utils/strip.html.validation', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn(), closeAll: mockCloseAllFn }),
+  useModals: () => ({
+    openModal: vi.fn(),
+    closeAll: mockCloseAllFn,
+    closeCurrent: mockCloseCurrentFn,
+  }),
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mockToastShowFn }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.post.recovery', () => ({
+  usePostRecovery: () => ({
+    retryPost: mockRetryPost,
+    reconnectChannel: mockReconnectChannel,
+    retryingPostId: null,
+    reconnectingChannelId: null,
+  }),
+}));
+
+vi.mock('./post.metadata', () => ({
+  PostMetadataEditor: () => <div data-testid="post-metadata-editor" />,
+}));
+
+vi.mock('./post.notes', () => ({
+  PostNotes: () => <div data-testid="post-notes" />,
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: Object.assign(
     (selector: any) => selector({ current: 'global' }),
-    { getState: () => ({ current: 'global', setCurrent: vi.fn() }) }
+    { getState: () => ({ current: 'global', setCurrent: vi.fn() }) },
   ),
 }));
 
 vi.mock(
   '@postmill-ai/frontend/components/composer/providers/show.all.providers',
-  () => ({ Providers: [] })
+  () => ({ Providers: [] }),
 );
 
 vi.mock(
   '@postmill-ai/frontend/components/composer/providers/high.order.provider',
-  () => ({ getProviderSettingsMeta: () => undefined })
+  () => ({ getProviderSettingsMeta: () => undefined }),
 );
 
 // The preview mock renders what the IntegrationContext feeds it, so tests can
@@ -63,14 +123,17 @@ vi.mock(
   '@postmill-ai/frontend/components/launches/general.preview.component',
   async () => {
     const ReactActual = await import('react');
-    const { IntegrationContext } = await import(
-      '@postmill-ai/frontend/components/launches/helpers/use.integration'
-    );
+    const { IntegrationContext } =
+      await import('@postmill-ai/frontend/components/launches/helpers/use.integration');
     return {
       GeneralPreviewComponent: () => {
-        const { value } = ReactActual.useContext(IntegrationContext);
+        const { value, date, postState } = ReactActual.useContext(IntegrationContext);
         return (
-          <div data-testid="general-preview">
+          <div
+            data-testid="general-preview"
+            data-date={date.toISOString()}
+            data-post-state={postState}
+          >
             {(value || []).map((v: any) => (
               <div key={v.id}>
                 <div>{v.content || 'no content'}</div>
@@ -89,7 +152,7 @@ vi.mock(
         );
       },
     };
-  }
+  },
 );
 
 vi.mock('./comment.thread', () => ({
@@ -106,7 +169,11 @@ function basePostData(overrides?: Record<string, any>) {
     id: 'post-1',
     group: 'group-1',
     settings: {},
-    integration: { id: 'int-1', name: 'Twitter', providerIdentifier: 'twitter' },
+    integration: {
+      id: 'int-1',
+      name: 'Twitter',
+      providerIdentifier: 'twitter',
+    },
     integrationPicture: '/tw.png',
     posts: [
       {
@@ -117,11 +184,38 @@ function basePostData(overrides?: Record<string, any>) {
         releaseURL: 'https://twitter.com/status/123',
         releaseId: 'rel-1',
         publishDate: '2024-01-15T12:00:00.000Z',
-        integration: { id: 'int-1', name: 'Twitter', providerIdentifier: 'twitter' },
+        integration: {
+          id: 'int-1',
+          name: 'Twitter',
+          providerIdentifier: 'twitter',
+        },
       },
     ],
     ...overrides,
   };
+}
+
+function draftPostData(overrides?: Record<string, any>) {
+  const integration = {
+    id: 'int-1',
+    name: 'Sunny Bakery',
+    providerIdentifier: 'bluesky',
+  };
+  return basePostData({
+    integration,
+    posts: [
+      {
+        ...basePostData().posts[0],
+        id: 'post-1',
+        group: 'group-1',
+        state: 'DRAFT',
+        releaseURL: undefined,
+        releaseId: undefined,
+        integration,
+      },
+    ],
+    ...overrides,
+  });
 }
 
 function baseAnalyticsData() {
@@ -143,8 +237,12 @@ function stubData({
   groupData,
   campaignData,
   teamData,
+  bestTimeData,
+  permissionsData,
   postLoading = false,
   analyticsLoading = false,
+  bestTimeLoading = false,
+  bestTimeError,
   postError,
 }: {
   postData?: any;
@@ -153,31 +251,89 @@ function stubData({
   groupData?: any;
   campaignData?: any;
   teamData?: any;
+  bestTimeData?: any;
+  permissionsData?: any;
   postLoading?: boolean;
   analyticsLoading?: boolean;
+  bestTimeLoading?: boolean;
+  bestTimeError?: any;
   postError?: any;
 }) {
   mockUseSWR.mockImplementation((key: any) => {
     const base = { isValidating: false, mutate: vi.fn() };
     if (key === '/posts/post-1') {
-      return { ...base, data: postData, error: postError, isLoading: postLoading } as any;
+      return {
+        ...base,
+        data: postData,
+        error: postError,
+        isLoading: postLoading,
+      } as any;
+    }
+    if (
+      typeof key === 'string' &&
+      key.startsWith('/public/v1/analytics/best-time')
+    ) {
+      return {
+        ...base,
+        data: bestTimeData,
+        error: bestTimeError,
+        isLoading: bestTimeLoading,
+      } as any;
     }
     if (typeof key === 'string' && key.startsWith('/public/v1/analytics/')) {
-      return { ...base, data: analyticsData, error: undefined, isLoading: analyticsLoading } as any;
+      return {
+        ...base,
+        data: analyticsData,
+        error: undefined,
+        isLoading: analyticsLoading,
+      } as any;
     }
     if (typeof key === 'string' && key.endsWith('/statistics')) {
-      return { ...base, data: statisticsData, error: undefined, isLoading: false } as any;
+      return {
+        ...base,
+        data: statisticsData,
+        error: undefined,
+        isLoading: false,
+      } as any;
     }
     if (typeof key === 'string' && key.startsWith('/posts/group/')) {
-      return { ...base, data: groupData, error: undefined, isLoading: false } as any;
+      return {
+        ...base,
+        data: groupData,
+        error: undefined,
+        isLoading: false,
+      } as any;
     }
     if (typeof key === 'string' && key.startsWith('/campaigns/')) {
-      return { ...base, data: campaignData, error: undefined, isLoading: false } as any;
+      return {
+        ...base,
+        data: campaignData,
+        error: undefined,
+        isLoading: false,
+      } as any;
     }
     if (key === '/settings/team') {
-      return { ...base, data: teamData, error: undefined, isLoading: false } as any;
+      return {
+        ...base,
+        data: teamData,
+        error: undefined,
+        isLoading: false,
+      } as any;
     }
-    return { ...base, data: undefined, error: undefined, isLoading: false } as any;
+    if (key === '/settings/roles/me') {
+      return {
+        ...base,
+        data: permissionsData,
+        error: undefined,
+        isLoading: false,
+      } as any;
+    }
+    return {
+      ...base,
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    } as any;
   });
 }
 
@@ -185,6 +341,7 @@ describe('PostDetailModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockFetchFn.mockResolvedValue({ ok: true });
+    mockMutateFn.mockResolvedValue(undefined);
   });
 
   it('shows a skeleton mirroring the modal layout when post data is loading', () => {
@@ -212,7 +369,10 @@ describe('PostDetailModal', () => {
   });
 
   it('shows "Post not found" when the post fetch errors', () => {
-    stubData({ postData: undefined, postError: new Error('failed_to_load_post') });
+    stubData({
+      postData: undefined,
+      postError: new Error('failed_to_load_post'),
+    });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByText('Post not found')).toBeTruthy();
   });
@@ -234,7 +394,7 @@ describe('PostDetailModal', () => {
   it('renders the integration name in the header band', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
-    expect(screen.getByText('Twitter')).toBeTruthy();
+    expect(screen.getAllByText('Twitter').length).toBeGreaterThan(0);
   });
 
   it('renders post content through the preview pane', () => {
@@ -244,8 +404,21 @@ describe('PostDetailModal', () => {
     expect(screen.getByText('Hello world')).toBeTruthy();
   });
 
+  it('feeds the active post state and publish date into the preview context', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    const preview = screen.getByTestId('general-preview');
+    expect(preview.getAttribute('data-post-state')).toBe('PUBLISHED');
+    expect(new Date(preview.getAttribute('data-date')!).toISOString()).toBe(
+      '2024-01-15T12:00:00.000Z'
+    );
+  });
+
   it('shows "no content" in the preview when main post content is empty', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], content: '' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], content: '' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByText('no content')).toBeTruthy();
@@ -270,7 +443,13 @@ describe('PostDetailModal', () => {
     const data = basePostData({
       posts: [
         basePostData().posts[0],
-        { id: 'pc-2', state: 'PUBLISHED', content: 'Reply content', parentPostId: 'post-1', image: [] },
+        {
+          id: 'pc-2',
+          state: 'PUBLISHED',
+          content: 'Reply content',
+          parentPostId: 'post-1',
+          image: [],
+        },
       ],
     });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
@@ -286,14 +465,18 @@ describe('PostDetailModal', () => {
   });
 
   it('renders "Scheduled" pill for QUEUE state', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], state: 'QUEUE' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], state: 'QUEUE' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByText('Scheduled')).toBeTruthy();
   });
 
   it('renders "Draft" pill for DRAFT state', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], state: 'DRAFT' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], state: 'DRAFT' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByText('Draft')).toBeTruthy();
@@ -301,7 +484,13 @@ describe('PostDetailModal', () => {
 
   it('renders "Failed" pill and the error banner for ERROR state', () => {
     const data = basePostData({
-      posts: [{ ...basePostData().posts[0], state: 'ERROR', error: 'Token expired (demo)' }],
+      posts: [
+        {
+          ...basePostData().posts[0],
+          state: 'ERROR',
+          error: 'Token expired (demo)',
+        },
+      ],
     });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
@@ -317,7 +506,7 @@ describe('PostDetailModal', () => {
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(
-      screen.getByText('An error occurred while publishing this post')
+      screen.getByText('An error occurred while publishing this post'),
     ).toBeTruthy();
   });
 
@@ -326,42 +515,123 @@ describe('PostDetailModal', () => {
     const originalOpen = window.open;
     window.open = openMock;
     try {
-      stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+      stubData({
+        postData: basePostData(),
+        analyticsData: baseAnalyticsData(),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByLabelText('Post actions'));
-      fireEvent.click(screen.getByText('Open on platform'));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'View on {{platform}}' }));
       expect(openMock).toHaveBeenCalledWith(
         'https://twitter.com/status/123',
         '_blank',
-        'noopener,noreferrer'
+        'noopener,noreferrer',
       );
     } finally {
       window.open = originalOpen;
     }
   });
 
-  it('does not show "Open on platform" when releaseURL is "missing"', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseURL: 'missing' }] });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
-    render(<PostDetailModal postId="post-1" />);
-    expect(screen.queryByText('Open on platform')).toBeNull();
-  });
-
-  it('does not show "Open on platform" when releaseURL is absent', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseURL: undefined }] });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
-    render(<PostDetailModal postId="post-1" />);
-    expect(screen.queryByText('Open on platform')).toBeNull();
-  });
-
-  // 4.6d — release URL with a non-http(s) scheme must not become a link.
-  it('does not show "Open on platform" when releaseURL has a javascript: scheme', () => {
+  it('does not show "View on {{platform}}" when releaseURL is "missing"', () => {
     const data = basePostData({
-      posts: [{ ...basePostData().posts[0], releaseURL: 'javascript:alert(1)' }],
+      posts: [{ ...basePostData().posts[0], releaseURL: 'missing' }],
     });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
-    expect(screen.queryByText('Open on platform')).toBeNull();
+    expect(screen.queryByText('View on {{platform}}')).toBeNull();
+  });
+
+  it('does not show "View on {{platform}}" when releaseURL is absent', () => {
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], releaseURL: undefined }],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+    expect(screen.queryByText('View on {{platform}}')).toBeNull();
+  });
+
+  // 4.6d — release URL with a non-http(s) scheme must not become a link.
+  it('does not show "View on {{platform}}" when releaseURL has a javascript: scheme', () => {
+    const data = basePostData({
+      posts: [
+        { ...basePostData().posts[0], releaseURL: 'javascript:alert(1)' },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+    expect(screen.queryByText('View on {{platform}}')).toBeNull();
+  });
+
+  it('locks published delivery fields while exposing metadata, notes, and primary duplication', () => {
+    const onDuplicate = vi.fn();
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          analyticsUpdatedAt: '2024-01-16T09:00:00.000Z',
+          tags: [{ tag: { id: 'tag-1', name: 'Launch' } }],
+        },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal
+        postId="post-1"
+        onEdit={vi.fn()}
+        onDuplicate={onDuplicate}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Posted · locked')).toBeTruthy();
+    expect(screen.getByText('When')).toBeTruthy();
+    expect(screen.getByText('Channel')).toBeTruthy();
+    expect(screen.getByText('Media')).toBeTruthy();
+    expect(screen.getByText('Results so far')).toBeTruthy();
+    expect(screen.getByText('Updated {{date}}')).toBeTruthy();
+    expect(screen.getByTestId('post-metadata-editor')).toBeTruthy();
+    expect(screen.getByTestId('post-notes')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate as new post' }));
+    expect(onDuplicate).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes full editing and uses Postmill-only removal wording for published posts', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal postId="post-1" onEdit={vi.fn()} onDelete={vi.fn()} />
+    );
+    fireEvent.click(screen.getByLabelText('Post actions'));
+
+    expect(screen.queryByText('Edit Post')).toBeNull();
+    expect(screen.getByText('Remove from Postmill only')).toBeTruthy();
+  });
+
+  it('retries and reconnects a failed post from details', async () => {
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          state: 'ERROR',
+          error: 'Channel disconnected',
+          integration: {
+            id: 'int-1',
+            name: 'Twitter',
+            providerIdentifier: 'twitter',
+            refreshNeeded: true,
+          },
+        },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mockRetryPost).toHaveBeenCalledWith('post-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(mockReconnectChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'int-1', refreshNeeded: true })
+    );
   });
 
   it('renders KPI strip with metric labels and totals', () => {
@@ -414,27 +684,38 @@ describe('PostDetailModal', () => {
     for (let i = 0; i < 12; i++) {
       manyMetrics[`metric_${i}`] = [{ date: '2024-01-01', value: i * 10 }];
     }
-    stubData({ postData: basePostData(), analyticsData: { metrics: manyMetrics } });
+    stubData({
+      postData: basePostData(),
+      analyticsData: { metrics: manyMetrics },
+    });
     render(<PostDetailModal postId="post-1" />);
     const kpiCards = screen.getByText('0').closest('.grid');
     expect(kpiCards?.querySelectorAll('.bg-newTableHeader')).toBeTruthy();
   });
 
   it('shows "Scheduled / not published" for QUEUE state', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], state: 'QUEUE' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], state: 'QUEUE' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(
-      screen.getByText('Scheduled / not yet published — no engagement yet')
+      screen.getByText('Scheduled / not yet published — no engagement yet'),
     ).toBeTruthy();
   });
 
-  it('shows "Scheduled / not published" for DRAFT state', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], state: 'DRAFT' }] });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+  it('hides analytics, replies, and internal IDs for DRAFT state', () => {
+    stubData({ postData: draftPostData() });
     render(<PostDetailModal postId="post-1" />);
+    expect(screen.getByTestId('draft-task-rail')).toBeTruthy();
+    expect(screen.queryByText('Analytics')).toBeNull();
+    expect(screen.queryByText('Replies')).toBeNull();
+    expect(screen.queryByText('Post ID')).toBeNull();
+    expect(screen.queryByText('Group')).toBeNull();
     expect(
-      screen.getByText('Scheduled / not yet published — no engagement yet')
+      screen.getByText(
+        "Results and replies will show here once it's published",
+      ),
     ).toBeTruthy();
   });
 
@@ -447,27 +728,33 @@ describe('PostDetailModal', () => {
   // Published posts never see the "not yet published" empty state — the thread
   // itself reports unsupported/empty channels.
   it('renders CommentThread for PUBLISHED even when releaseId is "missing"', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseId: 'missing' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], releaseId: 'missing' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByTestId('comment-thread')).toBeTruthy();
     expect(
-      screen.queryByText('Scheduled / not yet published — no engagement yet')
+      screen.queryByText('Scheduled / not yet published — no engagement yet'),
     ).toBeNull();
   });
 
   it('renders CommentThread for PUBLISHED even when releaseId is absent', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseId: undefined }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], releaseId: undefined }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByTestId('comment-thread')).toBeTruthy();
     expect(
-      screen.queryByText('Scheduled / not yet published — no engagement yet')
+      screen.queryByText('Scheduled / not yet published — no engagement yet'),
     ).toBeNull();
   });
 
   it('does not render CommentThread for non-PUBLISHED state', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], state: 'QUEUE' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], state: 'QUEUE' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.queryByTestId('comment-thread')).toBeNull();
@@ -483,7 +770,12 @@ describe('PostDetailModal', () => {
           content: 'Channel A content',
           image: [],
           releaseId: 'rel-1',
-          integration: { id: 'int-1', providerIdentifier: 'x', name: 'X Channel', picture: '/x.png' },
+          integration: {
+            id: 'int-1',
+            providerIdentifier: 'x',
+            name: 'X Channel',
+            picture: '/x.png',
+          },
         },
         {
           id: 'post-9',
@@ -491,7 +783,12 @@ describe('PostDetailModal', () => {
           content: 'Channel B content',
           image: [],
           releaseId: 'rel-2',
-          integration: { id: 'int-2', providerIdentifier: 'linkedin', name: 'LinkedIn Page', picture: '/li.png' },
+          integration: {
+            id: 'int-2',
+            providerIdentifier: 'linkedin',
+            name: 'LinkedIn Page',
+            picture: '/li.png',
+          },
         },
       ],
     };
@@ -525,11 +822,11 @@ describe('PostDetailModal', () => {
     await waitFor(() =>
       expect(mockFetchFn).toHaveBeenCalledWith(
         '/posts/post-1/social-comments/read',
-        { method: 'POST' }
-      )
+        { method: 'POST' },
+      ),
     );
     expect(mockFetchFn).toHaveBeenCalledWith(
-      '/posts/post-1/social-comments/unread-count'
+      '/posts/post-1/social-comments/unread-count',
     );
   });
 
@@ -537,7 +834,10 @@ describe('PostDetailModal', () => {
   // cleared an unread badge.
   it('revalidates the calendar when mark-read cleared unread comments', async () => {
     mockFetchFn
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ unreadCount: 3 }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ unreadCount: 3 }),
+      })
       .mockResolvedValueOnce({ ok: true });
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
@@ -546,37 +846,44 @@ describe('PostDetailModal', () => {
 
   it('does NOT revalidate the calendar when nothing was unread', async () => {
     mockFetchFn
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ unreadCount: 0 }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ unreadCount: 0 }),
+      })
       .mockResolvedValueOnce({ ok: true });
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() =>
       expect(mockFetchFn).toHaveBeenCalledWith(
         '/posts/post-1/social-comments/read',
-        { method: 'POST' }
-      )
+        { method: 'POST' },
+      ),
     );
     expect(mockMutateFn).not.toHaveBeenCalled();
   });
 
   // 4.6e — mark-read must NOT fire for non-published / release-less posts.
   it('does not call mark-read for a DRAFT post', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], state: 'DRAFT' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], state: 'DRAFT' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(mockFetchFn).not.toHaveBeenCalledWith(
       '/posts/post-1/social-comments/read',
-      { method: 'POST' }
+      { method: 'POST' },
     );
   });
 
   it('does not call mark-read when releaseId is "missing"', () => {
-    const data = basePostData({ posts: [{ ...basePostData().posts[0], releaseId: 'missing' }] });
+    const data = basePostData({
+      posts: [{ ...basePostData().posts[0], releaseId: 'missing' }],
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(mockFetchFn).not.toHaveBeenCalledWith(
       '/posts/post-1/social-comments/read',
-      { method: 'POST' }
+      { method: 'POST' },
     );
   });
 
@@ -588,7 +895,10 @@ describe('PostDetailModal', () => {
   });
 
   it('does not crash when post has no integration', () => {
-    const data = basePostData({ integration: undefined, integrationPicture: undefined });
+    const data = basePostData({
+      integration: undefined,
+      integrationPicture: undefined,
+    });
     stubData({ postData: data, analyticsData: baseAnalyticsData() });
     expect(() => render(<PostDetailModal postId="post-1" />)).not.toThrow();
   });
@@ -603,7 +913,11 @@ describe('PostDetailModal', () => {
     stubData({
       postData: basePostData(),
       analyticsData: baseAnalyticsData(),
-      statisticsData: { clicks: [{ short: 'https://s.co/abc', original: 'https://x.com', clicks: 42 }] },
+      statisticsData: {
+        clicks: [
+          { short: 'https://s.co/abc', original: 'https://x.com', clicks: 42 },
+        ],
+      },
     });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByText('Clicks')).toBeTruthy();
@@ -614,7 +928,11 @@ describe('PostDetailModal', () => {
     stubData({
       postData: basePostData(),
       analyticsData: baseAnalyticsData(),
-      statisticsData: { clicks: [{ short: 'https://s.co/abc', original: 'https://x.com', clicks: 0 }] },
+      statisticsData: {
+        clicks: [
+          { short: 'https://s.co/abc', original: 'https://x.com', clicks: 0 },
+        ],
+      },
     });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.queryByText('Clicks')).toBeNull();
@@ -665,6 +983,319 @@ describe('PostDetailModal', () => {
     render(<PostDetailModal postId="post-1" />);
     const svgs = document.querySelectorAll('svg');
     expect(svgs.length).toBeGreaterThan(0);
+  });
+
+  describe('draft actions', () => {
+    const swrKeys = () => mockUseSWR.mock.calls.map((call) => call[0]);
+
+    it('puts the platform first and keeps Schedule as the only primary footer action', () => {
+      stubData({ postData: draftPostData() });
+      render(<PostDetailModal postId="post-1" onEdit={vi.fn()} />);
+      expect(screen.getByText('Bluesky · Sunny Bakery')).toBeTruthy();
+      const footer = screen.getByTestId('draft-footer');
+      expect(screen.getByRole('button', { name: 'Edit draft' })).toBeTruthy();
+      const primary = footer.querySelectorAll('button.bg-btnPrimary');
+      expect(primary).toHaveLength(1);
+      expect(primary[0].textContent).toBe('Schedule');
+    });
+
+    it('uses null analytics/statistics keys for drafts and enables them for published posts', () => {
+      stubData({ postData: draftPostData() });
+      const { rerender } = render(<PostDetailModal postId="post-1" />);
+      expect(swrKeys()).not.toContain(
+        '/public/v1/analytics/post/post-1?date=30',
+      );
+      expect(swrKeys()).not.toContain('/posts/post-1/statistics');
+
+      stubData({
+        postData: basePostData(),
+        analyticsData: baseAnalyticsData(),
+      });
+      rerender(<PostDetailModal postId="post-1" />);
+      expect(swrKeys()).toContain('/public/v1/analytics/post/post-1?date=30');
+      expect(swrKeys()).toContain('/posts/post-1/statistics');
+    });
+
+    it('keeps analytics/statistics disabled when switching draft channels', () => {
+      stubData({
+        postData: draftPostData(),
+        groupData: {
+          group: 'group-1',
+          posts: [
+            draftPostData().posts[0],
+            {
+              ...draftPostData().posts[0],
+              id: 'post-9',
+              integration: {
+                id: 'int-9',
+                name: 'Second Bakery',
+                providerIdentifier: 'instagram',
+              },
+            },
+          ],
+        },
+      });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByRole('tab', { name: /Second Bakery/ }));
+      expect(
+        swrKeys().some(
+          (key) => typeof key === 'string' && key.endsWith('/statistics'),
+        ),
+      ).toBe(false);
+      expect(
+        swrKeys().some(
+          (key) =>
+            typeof key === 'string' &&
+            key.startsWith('/public/v1/analytics/post/'),
+        ),
+      ).toBe(false);
+    });
+
+    it('schedules through the existing status endpoint and closes on success', async () => {
+      stubData({ postData: draftPostData() });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() => expect(mockCloseCurrentFn).toHaveBeenCalled());
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/public/v1/posts/post-1/status',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ status: 'schedule' }),
+        },
+      );
+      expect(mockToastShowFn).toHaveBeenCalledWith(
+        'Draft scheduled',
+        'success',
+      );
+      expect(mockMutateFn).toHaveBeenCalledWith('/posts/post-1');
+      expect(mockMutateFn).toHaveBeenCalledWith('/posts/group/group-1');
+    });
+
+    it('keeps the modal open and reports a scheduling failure', async () => {
+      mockFetchFn.mockResolvedValueOnce({ ok: false });
+      stubData({ postData: draftPostData() });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockToastShowFn).toHaveBeenCalledWith(
+          'Failed to schedule draft',
+          'warning',
+        ),
+      );
+      expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
+    it('requires campaign approval before scheduling', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              campaignId: 'camp-1',
+              approvalStatus: 'pending',
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        screen.getByText('Approve this draft before scheduling.'),
+      ).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+    });
+
+    it('approves a pending campaign draft and refreshes the visible status', async () => {
+      const data = draftPostData({
+        posts: [
+          {
+            ...draftPostData().posts[0],
+            campaignId: 'camp-1',
+            approvalStatus: 'pending',
+          },
+        ],
+      });
+      mockMutateFn.mockImplementation((key: any) => {
+        if (key === '/posts/post-1') {
+          data.posts[0].approvalStatus = 'approved';
+        }
+        return Promise.resolve();
+      });
+      stubData({ postData: data });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+      await waitFor(() => expect(screen.getByText('Approved')).toBeTruthy());
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/campaigns/camp-1/drafts/post-1/approve',
+        { method: 'POST' },
+      );
+      expect(mockMutateFn).toHaveBeenCalledWith('campaign-drafts-camp-1');
+      expect(screen.queryByText('Pending approval')).toBeNull();
+    });
+
+    it('rejects a pending campaign draft and refreshes the visible status', async () => {
+      const data = draftPostData({
+        posts: [
+          {
+            ...draftPostData().posts[0],
+            campaignId: 'camp-1',
+            approvalStatus: 'pending',
+          },
+        ],
+      });
+      mockMutateFn.mockImplementation((key: any) => {
+        if (key === '/posts/post-1') {
+          data.posts[0].approvalStatus = 'rejected';
+        }
+        return Promise.resolve();
+      });
+      stubData({ postData: data });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+      await waitFor(() => expect(screen.getByText('Rejected')).toBeTruthy());
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/campaigns/camp-1/drafts/post-1/reject',
+        { method: 'POST' },
+      );
+    });
+
+    it('hides draft mutations after permissions resolve without posts:update', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              campaignId: 'camp-1',
+              approvalStatus: 'pending',
+            },
+          ],
+        }),
+        permissionsData: {
+          role: 'viewer',
+          permissions: [],
+          isSuperAdmin: false,
+        },
+      });
+      render(<PostDetailModal postId="post-1" onEdit={vi.fn()} />);
+      expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Best time' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Edit draft' })).toBeNull();
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+
+    it('loads best time only on demand and applies a slot without scheduling', async () => {
+      stubData({
+        postData: draftPostData(),
+        bestTimeData: {
+          heatmap: [],
+          bestSlots: [{ day: 2, hour: 9, avgEngagement: 12 }],
+        },
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(
+        swrKeys().some(
+          (key) =>
+            typeof key === 'string' &&
+            key.startsWith('/public/v1/analytics/best-time'),
+        ),
+      ).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+      expect(
+        swrKeys().some(
+          (key) =>
+            typeof key === 'string' &&
+            key.startsWith('/public/v1/analytics/best-time') &&
+            key.includes('integration=int-1') &&
+            key.includes('tz='),
+        ),
+      ).toBe(true);
+      const suggestions = screen.getByText('Suggested times').parentElement!;
+      fireEvent.click(suggestions.querySelector('button')!);
+      await waitFor(() =>
+        expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+          method: 'PUT',
+          body: expect.stringContaining('"action":"update"'),
+        }),
+      );
+      expect(mockFetchFn).not.toHaveBeenCalledWith(
+        '/public/v1/posts/post-1/status',
+        expect.anything(),
+      );
+    });
+
+    it('shows best-time empty and failure states', () => {
+      stubData({ postData: draftPostData(), bestTimeData: { bestSlots: [] } });
+      const { rerender } = render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+      expect(screen.getByText('No best-time suggestions yet')).toBeTruthy();
+
+      stubData({
+        postData: draftPostData(),
+        bestTimeError: new Error('best_time_fetch_failed'),
+      });
+      rerender(<PostDetailModal postId="post-1" />);
+      expect(
+        screen.getByText('Best-time suggestions are unavailable'),
+      ).toBeTruthy();
+    });
+
+    it('copies draft support IDs from the actions menu', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      try {
+        stubData({ postData: draftPostData() });
+        render(<PostDetailModal postId="post-1" />);
+        fireEvent.click(screen.getByLabelText('Post actions'));
+        fireEvent.click(screen.getByText('Copy post ID (for support)'));
+        await waitFor(() =>
+          expect(writeText).toHaveBeenCalledWith(
+            'Post ID: post-1\nGroup: group-1',
+          ),
+        );
+        expect(mockToastShowFn).toHaveBeenCalledWith(
+          'Post ID copied',
+          'success',
+        );
+      } finally {
+        if (original) {
+          Object.defineProperty(navigator, 'clipboard', original);
+        }
+      }
+    });
+
+    it('reports clipboard failures', async () => {
+      const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+      });
+      try {
+        stubData({ postData: draftPostData() });
+        render(<PostDetailModal postId="post-1" />);
+        fireEvent.click(screen.getByLabelText('Post actions'));
+        fireEvent.click(screen.getByText('Copy post ID (for support)'));
+        await waitFor(() =>
+          expect(mockToastShowFn).toHaveBeenCalledWith(
+            'Copy failed',
+            'warning',
+          ),
+        );
+      } finally {
+        if (original) {
+          Object.defineProperty(navigator, 'clipboard', original);
+        }
+      }
+    });
   });
 
   describe('details section', () => {
@@ -721,7 +1352,7 @@ describe('PostDetailModal', () => {
 
     it('renders the campaign name when the post belongs to a campaign', () => {
       stubData({
-        postData: detailsPost({ campaignId: 'camp-1' }),
+        postData: detailsPost({ campaignId: 'camp-1', state: 'QUEUE' }),
         campaignData: { id: 'camp-1', name: 'Winter Drop Launch' },
         analyticsData: baseAnalyticsData(),
       });
@@ -739,7 +1370,13 @@ describe('PostDetailModal', () => {
         }),
         teamData: {
           users: [
-            { user: { id: 'user-9', email: 'jane@x.com', profile: { name: 'Jane Doe' } } },
+            {
+              user: {
+                id: 'user-9',
+                email: 'jane@x.com',
+                profile: { name: 'Jane Doe' },
+              },
+            },
           ],
         },
         analyticsData: baseAnalyticsData(),
@@ -748,6 +1385,37 @@ describe('PostDetailModal', () => {
       expect(screen.getByText('Approval')).toBeTruthy();
       expect(screen.getByText('Approved')).toBeTruthy();
       expect(screen.getByText(/Jane Doe/)).toBeTruthy();
+    });
+
+    it('shows a client approval with the typed name and time', () => {
+      stubData({
+        postData: detailsPost({
+          approvalStatus: 'approved',
+          clientApprovedBy: 'Client Name',
+          clientApprovedAt: '2024-01-14T08:00:00.000Z',
+        }),
+        analyticsData: baseAnalyticsData(),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Approved')).toBeTruthy();
+      expect(screen.getByText(/Client Name/)).toBeTruthy();
+      expect(screen.getByText(/Jan 14, 2024/)).toBeTruthy();
+    });
+
+    it('shows the client requester, time, and change note', () => {
+      stubData({
+        postData: detailsPost({
+          approvalStatus: 'rejected',
+          clientChangesRequestedBy: 'Reviewer Name',
+          clientChangesRequestedAt: '2024-01-14T08:00:00.000Z',
+          clientChangeNote: 'Revise the opening caption',
+        }),
+        analyticsData: baseAnalyticsData(),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Rejected')).toBeTruthy();
+      expect(screen.getByText(/Reviewer Name/)).toBeTruthy();
+      expect(screen.getByText('Revise the opening caption')).toBeTruthy();
     });
 
     it('renders the recurring row only for interval posts', () => {
@@ -772,7 +1440,13 @@ describe('PostDetailModal', () => {
         postData: detailsPost({ createdById: 'user-9' }),
         teamData: {
           users: [
-            { user: { id: 'user-9', email: 'jane@x.com', profile: { name: 'Jane Doe' } } },
+            {
+              user: {
+                id: 'user-9',
+                email: 'jane@x.com',
+                profile: { name: 'Jane Doe' },
+              },
+            },
           ],
         },
         analyticsData: baseAnalyticsData(),

@@ -74,7 +74,7 @@ export const ImageFilterControls: FC<ImageFilterControlsProps> = ({ element, ids
   const commit = () => {
     if (!changed.current) return;
     changed.current = false;
-    store.getState().pushHistory('Adjust image filters');
+    store.getState().pushHistory('adjust_image_filters');
   };
 
   const toggleFilter = (token: string) => {
