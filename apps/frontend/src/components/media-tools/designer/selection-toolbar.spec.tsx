@@ -50,6 +50,20 @@ describe('SelectionToolbar Crop', () => {
     expect(screen.queryByRole('button', { name: 'Crop', exact: true })).toBeNull();
   });
 
+  it('offers guided Object Selection only for an eligible AI-enabled image', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(image());
+    const { unmount } = render(<SelectionToolbar store={store} aiActive={false} />);
+    expect(screen.queryByRole('button', { name: 'Object Selection', exact: true })).toBeNull();
+    unmount();
+
+    render(<SelectionToolbar store={store} aiActive />);
+    const button = screen.getByRole('button', { name: 'Object Selection', exact: true });
+    expect(button.getAttribute('data-tooltip-content')).toContain('Click an image');
+    fireEvent.click(button);
+    expect(store.getState().activeTool).toBe('object-select');
+  });
+
   it('respects locked, hidden, and frozen-output guards', () => {
     for (const scenario of ['locked', 'hidden', 'frozen'] as const) {
       const store = createDesignerStore();

@@ -15,6 +15,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
   getTimezone: () => 'UTC',
   getTimezoneAbbr: () => 'UTC',
+  getTimezoneLabel: () => 'UTC',
 }));
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });

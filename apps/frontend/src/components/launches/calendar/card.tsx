@@ -66,7 +66,7 @@ export const CalendarItem: FC<{
   };
 }> = memo(function CalendarItem(props) {
   const t = useT();
-  const { pauseStatus } = useCalendar();
+  const { timezone, userTimezone, pauseStatus } = useCalendar();
   const {
     editPost,
     editTags,
@@ -336,11 +336,22 @@ export const CalendarItem: FC<{
               />
             )
           )}
-          {showTime && post.publishDate && (
-            <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
-              {newDayjs(post.publishDate)
-                .local()
-                .format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
+          {(showTime || timezone !== userTimezone) && post.publishDate && (
+            <span className="flex flex-col items-end text-[9px] leading-none opacity-80 whitespace-nowrap">
+              <span>
+                {newDayjs(post.publishDate, timezone).format(
+                  isUSCitizen() ? 'hh:mm A' : 'HH:mm'
+                )}
+              </span>
+              {timezone !== userTimezone && (
+                <span className="mt-[2px] text-[8px]">
+                  {t('your_time', '{{time}} your time', {
+                    time: newDayjs(post.publishDate, userTimezone).format(
+                      isUSCitizen() ? 'hh:mm A' : 'HH:mm'
+                    ),
+                  })}
+                </span>
+              )}
             </span>
           )}
           <KebabMenu

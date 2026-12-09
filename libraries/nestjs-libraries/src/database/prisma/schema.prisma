@@ -301,6 +301,7 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  staleStripeCheckedAt DateTime? // last stale-Stripe sample touch; see findStaleStripeCancellations
   expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
   createdAt         DateTime         @default(now())
@@ -313,6 +314,7 @@ model Subscription {
   @@index([trialEndsAt])
   @@index([currentPeriodEnd])
   @@index([scheduleCheckedAt])
+  @@index([staleStripeCheckedAt])
   @@index([expiryCheckedAt])
 }
 
@@ -1654,6 +1656,7 @@ model AIBrandProfile {
   organizationId    String
   instructions      String?
   language          String?
+  timezone          String?
   platformInstructions Json?    @default("{}")
   // Per-language datasets: { [lang]: { instructions, overrides: { [channelId]: string } } }.
   // `language` is the active language; instructions/platformInstructions mirror its profile.
@@ -1670,7 +1673,7 @@ model AIBrandProfile {
   introFileId       String?
   outroFileId       String?
   enforcement       Json?        @default("{}")
-  // Attached brand assets — [{ fileId, url, caption }] (logos, reference imagery, etc.).
+  // Attached brand assets — [{ fileId, url, caption, kind? }] (reference imagery or kind: 'sticker').
   assets            Json?        @default("[]")
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt

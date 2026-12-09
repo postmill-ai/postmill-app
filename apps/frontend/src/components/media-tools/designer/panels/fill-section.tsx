@@ -18,12 +18,13 @@ export const FillSection: FC<{
   element: FillFields;
   set: (patch: Partial<FillFields>, commit?: boolean) => void;
   onCommit?: () => void;
+  onDraw?: () => void;
   label?: string;
   defaultColor?: string;
   brandColors?: string[];
   brandEnforcement?: boolean;
   colorTriggerRef?: React.RefObject<HTMLButtonElement | null>;
-}> = ({ element, set, onCommit, label, defaultColor = '#2B5CD3', brandColors, brandEnforcement, colorTriggerRef }) => {
+}> = ({ element, set, onCommit, onDraw, label, defaultColor = '#2B5CD3', brandColors, brandEnforcement, colorTriggerRef }) => {
   const t = useT();
   const isGradient = !!element.fillGradient?.stops?.length;
 
@@ -69,6 +70,15 @@ export const FillSection: FC<{
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
+      )}
+      {onDraw && (
+        <button
+          type="button"
+          onClick={onDraw}
+          className="min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover"
+        >
+          {t('designer_draw_gradient', 'Draw on canvas')}
+        </button>
       )}
     </div>
   );
