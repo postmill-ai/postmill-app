@@ -33,6 +33,7 @@ import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/user
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { createGracefulShutdown } from './services/graceful-shutdown';
 import { shouldExitOnParentDeath } from './services/parent-process-guard';
+import { CORS_EXPOSED_HEADERS } from './cors.config';
 
 // v3.6.0 added BigInt columns (e.g. Organization.localStorageQuotaBytes,
 // StorageProviderConfig.quotaBytes). Express serializes responses with
@@ -74,10 +75,7 @@ async function start() {
         'x-copilotkit-runtime-client-gql-version',
       ],
       exposedHeaders: [
-        'reload',
-        'onboarding',
-        'activate',
-        'x-copilotkit-runtime-client-gql-version',
+        ...CORS_EXPOSED_HEADERS,
         ...(process.env.NODE_ENV === 'development' && process.env.NOT_SECURED ? ['auth', 'showorg', 'impersonate'] : []),
       ],
       origin: [

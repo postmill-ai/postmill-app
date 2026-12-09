@@ -129,6 +129,8 @@ describe('verifyPurchase', () => {
           cancelAt: null,
           pendingTier: null,
           expiresAt: new Date('2030-01-01T00:00:00Z'),
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2030-01-01T00:00:00Z'),
         },
       },
     ]);
@@ -311,6 +313,27 @@ describe('verification status handling', () => {
       lib.decodeTransaction.mockImplementation(async () => tx(fields));
       expect((await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } }))[0]).toMatchObject({ state: { isTrialing: expected } });
     }
+  });
+
+  it('maps the signed renewal date and milliunit renewal price', async () => {
+    lib.decodeTransaction.mockImplementation(async () =>
+      tx({ offerType: 1, offerDiscountType: 'FREE_TRIAL' }),
+    );
+    lib.decodeRenewal.mockImplementation(async () => ({
+      autoRenewStatus: 1,
+      renewalDate: Date.parse('2030-01-15T00:00:00Z'),
+      renewalPrice: 29990,
+      currency: 'USD',
+    }));
+    expect((await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } }))[0]).toMatchObject({
+      state: {
+        isTrialing: true,
+        trialEndsAt: new Date('2030-01-15T00:00:00Z'),
+        currentPeriodEnd: new Date('2030-01-15T00:00:00Z'),
+        upcomingAmountCents: 2999,
+        upcomingCurrency: 'usd',
+      },
+    });
   });
 
   it('falls back to a deterministic event id when the notification has no UUID', async () => {
