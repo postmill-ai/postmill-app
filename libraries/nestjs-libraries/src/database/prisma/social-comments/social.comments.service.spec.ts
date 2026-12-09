@@ -11,6 +11,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 }));
 
 import { SocialCommentsService } from './social.comments.service';
+import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 
@@ -281,10 +282,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
     it('skips when no active AI provider / low-reasoning default is resolved', async () => {
       await classifyService.classifyPostComments('org-1', makePost());
 
+      // The category must match the AI model catalog exactly — an invalid
+      // category resolves no provider and silently disables classification.
       expect(defaultsResolution.resolve).toHaveBeenCalledWith(
         'ai',
-        'low_reasoning',
+        'low-reasoning',
         'org-1',
+      );
+      expect(AI_MODEL_CATEGORIES).toContain(
+        defaultsResolution.resolve.mock.calls[0][1],
       );
       expect(classifyRepo.getUnclassifiedComments).not.toHaveBeenCalled();
       expect(aiModelProvider.generateObjectWithModel).not.toHaveBeenCalled();
