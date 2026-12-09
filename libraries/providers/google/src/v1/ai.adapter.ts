@@ -150,6 +150,13 @@ export const googleAiModule: ProviderModule<any, any> = {
     docsUrl: 'https://ai.google.dev/gemini-api/docs',
     keysUrl: 'https://aistudio.google.com/apikey',
     freeTier: true,
+    costNote: 'Free tier covers light use; after that you pay Google directly.',
+    setupSteps: [
+      'Open Google AI Studio and sign in with a Google account.',
+      'Choose Get API key, then create an API key.',
+      'Copy the key and keep it private.',
+      'Paste the key into Postmill and save it.',
+    ],
   },
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);

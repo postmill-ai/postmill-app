@@ -169,6 +169,7 @@ const DesignerPage = dynamic(
 function DesignerWithParams() {
   const sp = useSearchParams();
   const url = sp.get('url') || undefined;
+  const initialTool = sp.get('tool') === 'crop' ? ('crop' as const) : undefined;
   const designId = sp.get('designId') || undefined;
   const batchId = sp.get('batchId') || undefined;
   const num = (k: string) => (sp.get(k) ? Number(sp.get(k)) : undefined);
@@ -237,6 +238,7 @@ function DesignerWithParams() {
       }
       designId={designId}
       batchId={batchId}
+      initialTool={initialAsset ? initialTool : undefined}
       initialAsset={initialAsset}
       initialAssets={initialAssets}
       initialCaptionVideo={initialCaptionVideo}
