@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useMemo, useState } from 'react';
+import { FC, useEffect, useMemo, useState } from 'react';
 import { useBestTime, BestTimeEntry } from '../hooks/useBestTime';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { heatmapColor } from '../kit/palette';
@@ -13,9 +13,11 @@ import {
 } from '../utils';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import { InsightsContentStatus } from './insights.types';
 
 interface BestTimeTabProps {
   integrations?: string[];
+  onContentStatus?: (status: InsightsContentStatus) => void;
 }
 
 // A cell is low-confidence when the backend says so, or (fallback) when its
@@ -25,10 +27,13 @@ function isLowConfidence(entry: BestTimeEntry): boolean {
   return entry.postCount < 3;
 }
 
-export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
+export const BestTimeTab: FC<BestTimeTabProps> = ({
+  integrations,
+  onContentStatus,
+}) => {
   const t = useT();
   const [channel, setChannel] = useState('');
-  const { data, isLoading, DAY_LABELS, HOUR_LABELS } = useBestTime(
+  const { data, error, isLoading, DAY_LABELS, HOUR_LABELS } = useBestTime(
     integrations,
     channel || undefined
   );
@@ -47,6 +52,12 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({ integrations }) => {
     () => (data?.heatmap || []).reduce((sum, e) => sum + (e.postCount || 0), 0),
     [data]
   );
+  const hasContent = !!data?.heatmap?.length;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   if (isLoading) {
     return <TabSkeleton variant="chart" />;

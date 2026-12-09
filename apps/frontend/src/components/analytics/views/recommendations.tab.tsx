@@ -1,6 +1,6 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useRecommendations, RecommendationItem } from '../hooks/useRecommendations';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -11,6 +11,11 @@ import {
   formatBestTimeZone,
   hasEnoughBestTimeSample,
 } from '../utils';
+import { InsightsContentStatus } from './insights.types';
+
+interface RecommendationsTabProps {
+  onContentStatus?: (status: InsightsContentStatus) => void;
+}
 
 const PRIORITY_COLORS: Record<number, string> = {
   1: 'text-priorityHigh border-priorityHigh',
@@ -18,10 +23,20 @@ const PRIORITY_COLORS: Record<number, string> = {
   3: 'text-priorityLow border-priorityLow',
 };
 
-export const RecommendationsTab: FC = () => {
+export const RecommendationsTab: FC<RecommendationsTabProps> = ({
+  onContentStatus,
+}) => {
   const t = useT();
   const router = useRouter();
   const { data, isLoading, error, mutate } = useRecommendations();
+  const items = data?.recommendations || [];
+  const hasContent = items.length > 0;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
+
   const priorityLabels: Record<number, string> = {
     1: t('priority_high', 'High'),
     2: t('priority_medium', 'Medium'),
@@ -40,8 +55,6 @@ export const RecommendationsTab: FC = () => {
       />
     );
   }
-
-  const items = data?.recommendations || [];
 
   if (items.length === 0) {
     return (

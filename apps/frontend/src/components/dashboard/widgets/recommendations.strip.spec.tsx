@@ -161,7 +161,8 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
   });
 
-  it('limits the rendered cards to the first four recommendations', () => {
+  it('limits the rendered cards to the first four recommendations without duplicate keys', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockUseRecommendations.mockReturnValue({
       data: { recommendations: [...recommendations, ...recommendations] },
       isLoading: false,
@@ -171,5 +172,9 @@ describe('RecommendationsStrip', () => {
 
     expect(screen.getAllByText(/Post on Tuesday mornings|Connect LinkedIn|Engagement is down/).length).toBeGreaterThanOrEqual(4);
     expect(screen.getAllByRole('button').length).toBe(4);
+    expect(
+      error.mock.calls.flat().some((value) => String(value).includes('same key'))
+    ).toBe(false);
+    error.mockRestore();
   });
 });
