@@ -2911,6 +2911,30 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/{id}/tags:
+    put:
+      operationId: PostsController_updatePostTags
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePostTagsDto"
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Posts
   /posts/tags:
     get:
       operationId: PostsController_getTags
@@ -12329,6 +12353,16 @@ components:
           description: The internal comment/note body to attach to the post.
       required:
         - comment
+    UpdatePostTagsDto:
+      type: object
+      properties:
+        tags:
+          description: Tags to attach to the post.
+          type: array
+          items:
+            $ref: "#/components/schemas/Tags"
+      required:
+        - tags
     CreateTagDto:
       type: object
       properties:

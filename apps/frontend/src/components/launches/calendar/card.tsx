@@ -42,6 +42,7 @@ export const CalendarItem: FC<{
   date: dayjs.Dayjs;
   isBeforeNow: boolean;
   editPost: () => void;
+  editTags?: () => void;
   duplicatePost: () => void;
   copyDebugJson?: () => void;
   deletePost?: () => void;
@@ -65,6 +66,7 @@ export const CalendarItem: FC<{
   const { timezone, userTimezone, pauseStatus } = useCalendar();
   const {
     editPost,
+    editTags,
     statistics,
     duplicatePost,
     copyDebugJson,
@@ -99,10 +101,12 @@ export const CalendarItem: FC<{
   const mediaDir = useMediaDirectory();
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const isImported = post.creationMethod === 'IMPORT';
   const showCreationMethodBadge =
-    user?.impersonate &&
-    post.creationMethod &&
-    post.creationMethod !== 'UNKNOWN';
+    isImported ||
+    (user?.impersonate &&
+      post.creationMethod &&
+      post.creationMethod !== 'UNKNOWN');
   const [recovering, setRecovering] = useState(false);
   const isPublished = state === 'PUBLISHED';
   const isMissedDraft =
@@ -129,7 +133,7 @@ export const CalendarItem: FC<{
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
-      canDrag: () => !isPublished,
+      canDrag: () => !isImported && !isPublished,
       item: {
         id: post.id,
         group: card.group,
@@ -145,12 +149,12 @@ export const CalendarItem: FC<{
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    [card, date, isPublished]
+    [card, date, isImported, isPublished]
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
   const actionItems: KebabMenuItem[] = [
-    ...(!isPublished
+    ...(!isImported && !isPublished
       ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
       : []),
     {
@@ -183,34 +187,39 @@ export const CalendarItem: FC<{
       actionItems.push({ label: t('statistics', 'Statistics'), onClick: statistics });
     }
   }
+  if (isImported && editTags) {
+    actionItems.push({ label: t('edit_tags', 'Edit tags'), onClick: editTags });
+  }
   if (copyDebugJson) {
     actionItems.push({
       label: t('copy_debug_json', 'Copy debug JSON'),
       onClick: copyDebugJson,
     });
   }
-  actionItems.push({
-    label: t('change_color', 'Change color'),
-    onClick: changeColor,
-  });
-  if (deletePost || deletePostFromPlatforms) {
-    actionItems.push({ divider: true });
-  }
-  if (deletePostFromPlatforms) {
+  if (!isImported) {
     actionItems.push({
-      label: t('delete_from_platforms_menu', 'Delete from platforms too'),
-      onClick: deletePostFromPlatforms,
-      danger: true,
+      label: t('change_color', 'Change color'),
+      onClick: changeColor,
     });
-  }
-  if (deletePost) {
-    actionItems.push({
-      label: isPublished
-        ? t('remove_from_postmill_only', 'Remove from Postmill only')
-        : t('delete_post', 'Delete Post'),
-      onClick: deletePost,
-      danger: true,
-    });
+    if (deletePost || deletePostFromPlatforms) {
+      actionItems.push({ divider: true });
+    }
+    if (deletePostFromPlatforms) {
+      actionItems.push({
+        label: t('delete_from_platforms_menu', 'Delete from platforms too'),
+        onClick: deletePostFromPlatforms,
+        danger: true,
+      });
+    }
+    if (deletePost) {
+      actionItems.push({
+        label: isPublished
+          ? t('remove_from_postmill_only', 'Remove from Postmill only')
+          : t('delete_post', 'Delete Post'),
+        onClick: deletePost,
+        danger: true,
+      });
+    }
   }
 
   // Mini-post identity: the channel's real handle when it provides one. Page-style

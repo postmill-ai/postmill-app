@@ -32,6 +32,7 @@ export const MobileView = () => {
   } = useCalendar();
   const {
     editPost,
+    editTags,
     deletePost,
     deletePostFromPlatforms,
     copyDebugJson,
@@ -206,6 +207,7 @@ export const MobileView = () => {
                     statistics={openStatistics(post.id)}
                     missingRelease={openMissingRelease(post.id)}
                     editPost={editPost(post, false)}
+                    editTags={editTags(post)}
                     duplicatePost={editPost(post, true)}
                     copyDebugJson={
                       user?.isSuperAdmin ? copyDebugJson(post) : undefined

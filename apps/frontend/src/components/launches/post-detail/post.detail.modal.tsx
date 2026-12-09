@@ -41,6 +41,7 @@ import { Providers } from '@postmill-ai/frontend/components/composer/providers/s
 import { getProviderSettingsMeta } from '@postmill-ai/frontend/components/composer/providers/high.order.provider';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { CommentThread } from './comment.thread';
+import { CreationMethodBadge } from '@postmill-ai/frontend/components/launches/creation.method.badge';
 import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
 import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 import { PostMetadataEditor } from './post.metadata';
@@ -55,6 +56,7 @@ interface PostDetailModalProps {
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
   onEdit?: () => void;
+  onEditTags?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
   onDeleteFromPlatforms?: () => void;
@@ -566,6 +568,7 @@ const PostDetailSkeleton: FC = () => (
 export const PostDetailModal: FC<PostDetailModalProps> = ({
   postId,
   onEdit,
+  onEditTags,
   onDuplicate,
   onDelete,
   onDeleteFromPlatforms,
@@ -947,6 +950,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     API: t('creation_method_api', 'API'),
     AUTOPOST: t('creation_method_autopost', 'auto-post'),
     CLI: t('creation_method_cli', 'CLI'),
+    IMPORT: t('creation_method_import', 'channel import'),
   };
   const creationMethodLabel =
     creationMethodLabels[activePost?.creationMethod || ''] || null;
@@ -1142,6 +1146,9 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           },
         ]
       : []),
+    ...(onEditTags
+      ? [{ label: t('edit_tags', 'Edit tags'), onClick: onEditTags }]
+      : []),
     ...(hasValidReleaseUrl
       ? [
           {
@@ -1248,6 +1255,9 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           )}
         </div>
         <StatePill state={state} error={activePost?.error} />
+        {activePost?.creationMethod === 'IMPORT' && (
+          <CreationMethodBadge creationMethod="IMPORT" size="sm" />
+        )}
         {actionItems.length > 0 && (
           <KebabMenu
             ariaLabel={t('post_actions', 'Post actions')}

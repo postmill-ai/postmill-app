@@ -22,6 +22,7 @@ vi.mock('./card', () => ({ CalendarItem: () => null }));
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => undefined,
+    editTags: () => undefined,
     deletePost: () => undefined,
     deletePostFromPlatforms: () => undefined,
     copyDebugJson: () => undefined,

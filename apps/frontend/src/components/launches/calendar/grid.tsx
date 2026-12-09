@@ -107,7 +107,7 @@ const CalendarColumn: FC<{
   const toaster = useToaster();
   const fetch = useFetch();
 
-  const { editPost, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
+  const { editPost, editTags, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
   const postList = useMemo(() => {
     return posts.filter((post) => {
       const pList = newDayjs(post.publishDate, timezone);
@@ -449,6 +449,7 @@ const CalendarColumn: FC<{
                     statistics={openStatistics(card.post.id)}
                     missingRelease={openMissingRelease(card.post.id)}
                     editPost={editPost(card.post, false)}
+                    editTags={editTags(card.post)}
                     duplicatePost={editPost(card.post, true)}
                     copyDebugJson={
                       user?.isSuperAdmin ? copyDebugJson(card.post) : undefined

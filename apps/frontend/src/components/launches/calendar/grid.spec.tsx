@@ -98,6 +98,7 @@ vi.mock('./context', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: mocks.editPost,
+    editTags: () => vi.fn(),
     deletePost: () => vi.fn(),
     deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),

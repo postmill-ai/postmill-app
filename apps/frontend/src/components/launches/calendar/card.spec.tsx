@@ -387,6 +387,28 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  describe('imported post', () => {
+    it('shows the origin marker and only non-destructive actions', () => {
+      const editTags = vi.fn();
+      render(
+        <CalendarItem
+          {...baseProps({ editTags })}
+          post={basePost({ creationMethod: 'IMPORT' })}
+        />
+      );
+
+      expect(screen.getByTestId('creation-method-badge')).toBeTruthy();
+      fireEvent.click(screen.getByLabelText('Post actions'));
+      expect(screen.getByText('Edit tags')).toBeTruthy();
+      expect(screen.getByText('Duplicate as new post')).toBeTruthy();
+      expect(screen.queryByText('Preview Post')).toBeNull();
+      expect(screen.getByText('Statistics')).toBeTruthy();
+      expect(screen.queryByText('Edit Post')).toBeNull();
+      expect(screen.queryByText('Delete Post')).toBeNull();
+      expect(screen.queryByText('Change color')).toBeNull();
+    });
+  });
+
   describe('state-specific safe actions', () => {
     it.each(['day', 'week', 'month'] as const)(
       'does not allow dragging a published card in %s view',

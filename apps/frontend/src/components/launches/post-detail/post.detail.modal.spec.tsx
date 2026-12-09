@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 
@@ -1474,6 +1475,33 @@ describe('PostDetailModal', () => {
   });
 });
 
+describe('imported post details', () => {
+  it('uses the lowercase channel-import label from the English catalog', () => {
+    expect(en.creation_method_import).toBe('channel import');
+  });
+
+  it('shows the Imported marker and tag action without general edit actions', () => {
+    const onEditTags = vi.fn();
+    const data = basePostData({
+      posts: [{
+        ...basePostData().posts[0],
+        creationMethod: 'IMPORT',
+        createdAt: '2024-01-10T09:00:00.000Z',
+      }],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" onEditTags={onEditTags} />);
+
+    expect(screen.getByText('Imported')).toBeTruthy();
+    expect(screen.getByText(/via channel import/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Post actions'));
+    expect(screen.queryByText('Edit Post')).toBeNull();
+    expect(screen.queryByText('Delete Post')).toBeNull();
+    expect(screen.queryByText('Change color')).toBeNull();
+    fireEvent.click(screen.getByText('Edit tags'));
+    expect(onEditTags).toHaveBeenCalledOnce();
+  });
+});
 
 describe('PostDetailModal remote deletion action', () => {
   it('uses distinct remote and Postmill-only callbacks', () => {

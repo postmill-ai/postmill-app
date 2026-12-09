@@ -19,6 +19,7 @@ import { ColorPicker } from '@postmill-ai/frontend/components/ui/color-picker';
 import { PostAnalyticsDrawer } from '@postmill-ai/frontend/components/analytics/post-analytics.drawer';
 import { MissingReleaseModal } from '@postmill-ai/frontend/components/launches/missing-release.modal';
 import { PostDetailModal } from '@postmill-ai/frontend/components/launches/post-detail/post.detail.modal';
+import { TagsComponent } from '@postmill-ai/frontend/components/launches/tags.component';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import copy from 'copy-to-clipboard';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
@@ -207,6 +208,25 @@ export const DeletePost = () => {
         fill="currentColor"
       />
     </svg>
+  );
+};
+
+const EditTagsModalBody: FC<{
+  initial: { value: string; label: string }[];
+  onApply: (tags: { value: string; label: string }[]) => void;
+}> = ({ initial, onApply }) => {
+  const t = useT();
+  const [tags, setTags] = useState(initial);
+  return (
+    <div className="flex flex-col gap-[18px] min-w-[280px]">
+      <TagsComponent
+        name="tags"
+        label={t('tags', 'Tags')}
+        initial={initial}
+        onChange={(event) => setTags(event.target.value)}
+      />
+      <Button onClick={() => onApply(tags)}>{t('save_tags', 'Save tags')}</Button>
+    </div>
   );
 };
 
@@ -459,6 +479,43 @@ export const usePostActions = (onMutate?: () => void) => {
     [modal, t, mutate]
   );
 
+  const editTags = useCallback(
+    (post: any) => () => {
+      const initial = (post.tags || []).map((entry: any) => ({
+        value: entry.tag.name,
+        label: entry.tag.name,
+      }));
+      modal.openModal({
+        title: t('edit_tags', 'Edit tags'),
+        withCloseButton: true,
+        children: (
+          <EditTagsModalBody
+            initial={initial}
+            onApply={async (tags) => {
+              const res = await fetch(`/posts/${post.id}/tags`, {
+                method: 'PUT',
+                body: JSON.stringify({ tags }),
+              });
+
+              if (!res.ok) {
+                toaster.show(
+                  t('tags_update_failed', 'Failed to update tags'),
+                  'warning'
+                );
+                return;
+              }
+
+              modal.closeAll();
+              toaster.show(t('tags_updated', 'Tags updated'), 'success');
+              mutate();
+            }}
+          />
+        ),
+      });
+    },
+    [modal, fetch, mutate, toaster, t]
+  );
+
   const changeColor = useCallback(
     (post: Post & { color?: string | null }) => () => {
       modal.openModal({
@@ -495,6 +552,7 @@ export const usePostActions = (onMutate?: () => void) => {
   const openPostDetail = useCallback(
     (post: any) => (e: React.MouseEvent) => {
       e.stopPropagation();
+      const isImported = post.creationMethod === 'IMPORT';
       modal.openModal({
         title: '',
         closeOnClickOutside: true,
@@ -510,17 +568,26 @@ export const usePostActions = (onMutate?: () => void) => {
         children: (
           <PostDetailModal
             postId={post.id}
-            onEdit={editPost(post, false)}
+            onEdit={isImported ? undefined : editPost(post, false)}
+            onEditTags={isImported ? editTags(post) : undefined}
             onDuplicate={editPost(post, true)}
-            onDelete={canDeletePosts ? deletePost(post) : undefined}
-            onDeleteFromPlatforms={deletePostFromPlatforms(post)}
-            onChangeColor={changeColor(post)}
+            onDelete={
+              isImported
+                ? undefined
+                : canDeletePosts
+                  ? deletePost(post)
+                  : undefined
+            }
+            onDeleteFromPlatforms={
+              isImported ? undefined : deletePostFromPlatforms(post)
+            }
+            onChangeColor={isImported ? undefined : changeColor(post)}
           />
         ),
         size: '80%',
       });
     },
-    [modal, editPost, deletePost, deletePostFromPlatforms, changeColor, canDeletePosts]
+    [modal, editPost, editTags, deletePost, deletePostFromPlatforms, changeColor, canDeletePosts]
   );
 
   const postAnalyticsDrawer = (
@@ -533,6 +600,7 @@ export const usePostActions = (onMutate?: () => void) => {
 
   return {
     editPost,
+    editTags,
     deletePost,
     deletePostFromPlatforms,
     copyDebugJson,

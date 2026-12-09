@@ -422,6 +422,106 @@ describe('PostActivity.notifyPostFailed post.failed dispatch', () => {
   });
 });
 
+describe('PostActivity.importPublishedPosts', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerVersion: 'v1',
+    internalId: 'account-1',
+    providerConfigId: 'config-1',
+    type: 'social',
+    token: 'token',
+    tokenExpiration: null,
+  };
+  const imported = [{
+    id: 'release-1',
+    url: 'https://example.com/release-1',
+    text: 'imported',
+    publishedAt: '2026-02-15T12:00:00.000Z',
+    media: [],
+  }];
+
+  it('no-ops for providers without the capability', async () => {
+    const importPublishedPosts = vi.fn();
+    const { activity } = build({
+      _integrationService: { getIntegrationById: vi.fn().mockResolvedValue(integration) },
+      _integrationManager: { getSocialIntegrationUnchecked: vi.fn().mockReturnValue({}) },
+      _postsRepository: { importPublishedPosts },
+    });
+
+    await expect(activity.importPublishedPosts({
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+    })).resolves.toEqual({ fetched: 0, inserted: 0, skipped: 0 });
+    expect(importPublishedPosts).not.toHaveBeenCalled();
+  });
+
+  it('imports through the repository without composer or publish side effects', async () => {
+    const listPublishedPosts = vi.fn().mockResolvedValue(imported);
+    const importPublishedPosts = vi.fn().mockResolvedValue({ inserted: 1, skipped: 0 });
+    const clientInformation = { client_id: 'client', client_secret: 'secret', instanceUrl: '' };
+    const postService = { startWorkflow: vi.fn() };
+    const notificationService = { notifyPostPublished: vi.fn() };
+    const webhookService = { dispatchEvent: vi.fn() };
+    const { activity } = build({
+      _postService: postService,
+      _notificationService: notificationService,
+      _webhookService: webhookService,
+      _integrationService: { getIntegrationById: vi.fn().mockResolvedValue(integration) },
+      _integrationManager: {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ listPublishedPosts }),
+        requireClientInformation: vi.fn().mockResolvedValue(clientInformation),
+        mergeExternalInstanceDetails: vi.fn().mockReturnValue(clientInformation),
+      },
+      _postsRepository: { importPublishedPosts },
+    });
+
+    await expect(activity.importPublishedPosts({
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+    })).resolves.toEqual({ fetched: 1, inserted: 1, skipped: 0 });
+    expect(listPublishedPosts).toHaveBeenCalledWith(
+      'account-1',
+      'token',
+      expect.any(Date),
+      50,
+      integration,
+      clientInformation
+    );
+    const since = listPublishedPosts.mock.calls[0][2] as Date;
+    expect(Date.now() - since.getTime()).toBeGreaterThanOrEqual(29 * 24 * 60 * 60 * 1000);
+    expect(Date.now() - since.getTime()).toBeLessThan(31 * 24 * 60 * 60 * 1000);
+    expect(importPublishedPosts).toHaveBeenCalledWith('org-1', 'int-1', 'x', imported);
+    expect(postService.startWorkflow).not.toHaveBeenCalled();
+    expect(notificationService.notifyPostPublished).not.toHaveBeenCalled();
+    expect(webhookService.dispatchEvent).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('contains provider failures and does not write partial input', async () => {
+    const importPublishedPosts = vi.fn();
+    const { activity } = build({
+      _integrationService: { getIntegrationById: vi.fn().mockResolvedValue(integration) },
+      _integrationManager: {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+          listPublishedPosts: vi.fn().mockRejectedValue(new Error('provider unavailable')),
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        mergeExternalInstanceDetails: vi.fn().mockReturnValue(undefined),
+      },
+      _postsRepository: { importPublishedPosts },
+    });
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+
+    await expect(activity.importPublishedPosts({
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+    })).resolves.toEqual({ fetched: 0, inserted: 0, skipped: 0 });
+    expect(importPublishedPosts).not.toHaveBeenCalled();
+  });
+});
+
 describe('XDto poll validation (2.2)', () => {
   const makeX = (poll: any) =>
     plainToInstance(XDto, { who_can_reply_post: 'everyone', poll });
