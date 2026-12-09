@@ -62,6 +62,14 @@ export function StepLlm({
   return (
     <StepFrame
       title={t('setup_llm_title', 'Turn on AI')}
+      titleAccessory={
+        <a
+          href="#setup-ai-key-guide"
+          className="text-[13px] text-btnPrimaryAccent hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/40 rounded-[4px]"
+        >
+          {t('setup_ai_key_help_link', 'How do I get a key? (2 min)')}
+        </a>
+      }
       subtitle={t(
         'setup_llm_subtitle',
         'Postmill uses AI to help you write posts, replies and media descriptions. To turn it on you need an API key — think of it as a password that lets Postmill use the AI provider on your behalf; you get it from the provider\'s website and we store it encrypted. This step is required, but you can change or remove the provider anytime in Settings.'
@@ -70,8 +78,20 @@ export function StepLlm({
       <ProviderSettingsPanel
         descriptor={aiDescriptor}
         hideHeader
+        presentation="setup"
+        recommendedProviderId="google"
         onChange={handleChange}
-      />
+      >
+        <div
+          role="note"
+          className="rounded-[8px] border border-amber-500/30 bg-amber-500/10 px-[12px] py-[10px] text-[13px] leading-[1.5] text-amber-800 dark:text-amber-400"
+        >
+          {t(
+            'setup_ai_chat_subscription_warning',
+            "Heads up: a ChatGPT Plus or Claude Pro chat subscription doesn't include an API key. Keys come from the AI company's developer site and are billed separately there."
+          )}
+        </div>
+      </ProviderSettingsPanel>
     </StepFrame>
   );
 }
