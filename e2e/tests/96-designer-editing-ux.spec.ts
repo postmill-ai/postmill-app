@@ -2520,7 +2520,9 @@ test('mobile Layers keeps its actions and row controls available while the list 
   const layersMenuItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
   await layersMenuItem.focus();
   await layersMenuItem.press('Enter');
-  const panel = page.getByRole('dialog', { name: 'Layers', exact: true });
+  // MobileWorkspaceSheet renders the mobile Layers sheet as a named <section>
+  // (region), not a dialog.
+  const panel = page.getByRole('region', { name: 'Layers', exact: true });
   const actions = panel.locator('[data-layers-actions]');
   await expect(actions).toBeVisible();
   const panelBox = await panel.boundingBox();
@@ -4354,7 +4356,10 @@ test('History names Inspector edits and tracks Current and Saved entries', async
 });
 
 test('VersionsPanel saves a first version, reports errors, and restores with one saved undo entry', async ({ page }) => {
-  const state = await installMocks(page);
+  // History/Versions sit inside maxMedia:hidden (max-width: 1400px); use a
+  // desktop width where the top-bar control is visible.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
   await page.goto('/media/designer');
   await page.getByRole('button', { name: /New Photo Image design/ }).click();
   await page.getByRole('button', { name: 'Custom size…', exact: true }).click();
@@ -4410,7 +4415,7 @@ test('VersionsPanel saves a first version, reports errors, and restores with one
   await page.getByRole('button', { name: /^Undo \(/ }).click();
   await expect(restored).toContainText('Saved');
   await expect(restored).not.toContainText('Current');
-  await expect(page.getByText('Unsaved', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Unsaved changes');
   await page.getByRole('button', { name: /^Redo \(/ }).click();
   await expect(restored).toContainText('Current');
   await expect(restored).toContainText('Saved');
