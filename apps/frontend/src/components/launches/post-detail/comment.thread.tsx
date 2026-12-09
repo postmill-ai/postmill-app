@@ -246,6 +246,7 @@ const CommentItem: FC<{
             replyToCommentId={comment.id}
             onClose={() => setReplying(false)}
             integrationName={integrationName}
+            parentCommentText={comment.content}
             onSubmitted={() => {
               setReplying(false);
               mutate();
