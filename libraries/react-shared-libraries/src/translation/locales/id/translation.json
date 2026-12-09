@@ -6417,5 +6417,6 @@
   "hashtags_moved_destination": "Ditambahkan ke pengaturan Komentar pertama untuk: {{channels}}",
   "first_comment_overridden_channels": "Pindahkan hashtag untuk saluran dengan keterangan yang diedit terpisah melalui editor masing-masing.",
   "hashtag_set_name_exists": "Set tersimpan dengan nama ini sudah ada",
-  "hashtag_set_limit_reached": "Satu merek dapat memiliki maksimal 100 set tersimpan"
+  "hashtag_set_limit_reached": "Satu merek dapat memiliki maksimal 100 set tersimpan",
+  "designer_bg_result_sizing": "Ukuran hasil"
 }

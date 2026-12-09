@@ -6417,5 +6417,6 @@
   "hashtags_moved_destination": "다음 채널의 첫 댓글 설정에 추가했습니다: {{channels}}",
   "first_comment_overridden_channels": "캡션을 개별적으로 수정한 채널은 각 채널의 편집기에서 해시태그를 이동하세요.",
   "hashtag_set_name_exists": "같은 이름의 저장된 세트가 이미 있습니다",
-  "hashtag_set_limit_reached": "브랜드당 저장된 세트는 최대 100개까지 가능합니다"
+  "hashtag_set_limit_reached": "브랜드당 저장된 세트는 최대 100개까지 가능합니다",
+  "designer_bg_result_sizing": "결과 크기"
 }

@@ -6417,5 +6417,6 @@
   "hashtags_moved_destination": "Toegevoegd aan de instellingen voor de eerste reactie voor: {{channels}}",
   "first_comment_overridden_channels": "Verplaats hashtags voor kanalen met afzonderlijk bewerkte bijschriften in hun eigen editors.",
   "hashtag_set_name_exists": "Er bestaat al een opgeslagen set met deze naam",
-  "hashtag_set_limit_reached": "Een merk kan maximaal 100 opgeslagen sets hebben"
+  "hashtag_set_limit_reached": "Een merk kan maximaal 100 opgeslagen sets hebben",
+  "designer_bg_result_sizing": "Grootte van resultaat"
 }
