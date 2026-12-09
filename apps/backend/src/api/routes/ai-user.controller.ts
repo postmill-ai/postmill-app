@@ -213,7 +213,17 @@ class CommentActionDto {
 
   @IsOptional()
   @IsString()
+  commentContent?: string;
+
+  @IsOptional()
+  @IsString()
   action?: 'reply' | 'sentiment' | 'summary';
+
+  // The inbox comment's brand, so the draft uses that brand voice.
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  brandId?: string;
 }
 
 class CommentReplyDto {
@@ -499,8 +509,8 @@ export class AiUserController {
       });
 
       const platformNames: Record<string, string> = {
-        x: 'X/Twitter',
-        twitter: 'X/Twitter',
+        x: 'X',
+        twitter: 'X',
         linkedin: 'LinkedIn',
         instagram: 'Instagram',
         facebook: 'Facebook',
@@ -619,17 +629,19 @@ Provide a concise summary, key points raised, and suggested action items.`;
       }
     }
 
-    const prompt = `The post content is: "${body.postContent}"
+    const prompt = `Original post content:
+"${body.postContent}"
 
-Draft a friendly, professional reply from the social media manager's perspective. Keep the reply concise, engaging, and on-brand.`;
+${body.commentContent ? `Comment to reply to:\n"${body.commentContent}"\n\n` : ''}Draft a friendly, professional reply from the social media manager's perspective. Keep the reply concise, engaging, and on-brand.`;
 
     const reply = await this._aiModelProvider.generateText(
       'agent',
       prompt,
       {
         system:
-          'You are a helpful social media assistant. Draft a reply to a comment on a social media post.',
+          'You are a helpful social media assistant. Draft a reply to a comment on a social media post. Return only the reply text — no preamble, quotes, or explanation.',
         orgId: org.id,
+        brandId: body.brandId,
       },
     );
 
