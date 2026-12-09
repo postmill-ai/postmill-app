@@ -488,7 +488,9 @@ class DesignerMocks {
         return;
       }
       if (method === 'GET' && pathname === '/brands') {
-        await json(route, this.brand ? [this.brand] : []);
+        // The Designer brand context only treats enabled brands as selectable;
+        // the fixtures predate that flag.
+        await json(route, this.brand ? [{ ...this.brand, enabled: true }] : []);
         return;
       }
       if (method === 'GET' && ['/announcements', '/notifications', '/integrations/list'].includes(pathname)) {
@@ -600,6 +602,31 @@ class DesignerMocks {
         return;
       }
 
+      if (pathname === '/files/by-ids' && method === 'GET') {
+        // Brand Kits now resolve their referenced logo/intro/outro files
+        // through this endpoint; without a mock the request escapes to the real
+        // backend and fails CORS in the production-build harness.
+        const ids = (new URL(route.request().url()).searchParams.get('ids') || '').split(',');
+        await json(route, {
+          results: ids.includes('replacement-image-file') ? [{
+            id: 'replacement-image-file',
+            name: 'replacement-image.png',
+            originalName: 'replacement-image.png',
+            path: REPLACEMENT_IMAGE_URL,
+            thumbnail: REPLACEMENT_IMAGE_URL,
+            alt: null,
+            thumbnailTimestamp: null,
+            fileSize: 1234,
+            type: 'image',
+            tags: null,
+            description: null,
+            folderId: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            metadata: { dimensions: { width: 8, height: 2 }, mimeType: 'image/png' },
+          }] : [],
+        });
+        return;
+      }
       if (pathname === '/files' && method === 'GET' && request.resourceType() !== 'document') {
         await json(route, {
           results: [
@@ -1482,12 +1509,16 @@ test.describe('Designer motion graphics editing (mocked local document)', () => 
     expect(mocks.doc.outputs[0].tracks.filter((track) => track.type === 'video')).toHaveLength(2);
 
     source = await clipOnTrack(page, 'Video 2').first().boundingBox();
-    const lastTrack = await page.getByTitle('text', { exact: true }).boundingBox();
+    const lastTrack = await timelineTrackRow(page, 'text').boundingBox();
     expect(source).not.toBeNull();
     expect(lastTrack).not.toBeNull();
+    // The new-track zone is the single row slot immediately below the last
+    // track. Measure the whole row (not its title label) and drop just past
+    // its bottom so the pointer maps to trackCount rather than another track.
+    const newTrackY = lastTrack!.y + lastTrack!.height + 8;
     await page.mouse.move(source!.x + source!.width / 2, source!.y + source!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(source!.x + source!.width / 2, lastTrack!.y + 40, { steps: 8 });
+    await page.mouse.move(source!.x + source!.width / 2, newTrackY, { steps: 8 });
     await page.mouse.up();
     await expect.poll(() => mocks.doc.outputs[0].tracks.filter((track) => track.type === 'video').length).toBe(3);
 
@@ -1513,7 +1544,12 @@ test.describe('Designer motion graphics editing (mocked local document)', () => 
     await page.mouse.down();
     await page.mouse.move(handleX + 110 * zoom, handleY + 25 * zoom, { steps: 8 });
     await page.mouse.up();
-    await expect.poll(() => mocks.savedClips().find((clip) => clip.id === 'text-1')?.fontSize).toBe(48);
+    // Whole-client-pixel pointer moves can quantize the fitted drag by one
+    // font unit.
+    await expect.poll(() => {
+      const fontSize = mocks.savedClips().find((clip) => clip.id === 'text-1')?.fontSize;
+      return fontSize !== undefined && Math.abs(fontSize - 48) <= 1;
+    }).toBe(true);
     const resizedText = mocks.savedClips().find((clip) => clip.id === 'text-1');
     expect(resizedText?.width).toBeGreaterThan(320);
     expect(resizedText?.width).toBeLessThan(340);
@@ -1535,7 +1571,9 @@ test.describe('Designer motion graphics editing (mocked local document)', () => 
     expect(mocks.doc.outputs[0].tracks.filter((track) => track.type === 'video')).toHaveLength(3);
     expect(mocks.savedClips().find((clip) => clip.id === duplicateId)).toMatchObject({ startMs: 100, endMs: 2100 });
     const persistedText = mocks.savedClips().find((clip) => clip.id === 'text-1');
-    expect(persistedText).toMatchObject({ fontSize: 48, align: 'justify' });
+    expect(persistedText).toMatchObject({ align: 'justify' });
+    expect(persistedText?.fontSize).toBeGreaterThanOrEqual(48);
+    expect(persistedText?.fontSize).toBeLessThanOrEqual(49);
     expect(persistedText?.width).toBeGreaterThan(320);
     expect(persistedText?.width).toBeLessThan(340);
     expect(persistedText?.height).toBeGreaterThan(70);
@@ -2875,7 +2913,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
+    await page.getByRole('button', { name: 'Crop on canvas', exact: true }).click();
     await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
@@ -2884,7 +2922,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect(page.getByTestId('crop-actions')).toHaveCount(0);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
-    await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
+    await page.getByRole('button', { name: 'Crop on canvas', exact: true }).click();
     await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
@@ -3230,17 +3268,23 @@ test.describe('Designer video canvas movement and grouping (mocked local documen
 
     const point = (x: number, y: number) => canvasDocumentPoint(page, 400, 300, x, y);
     const clip = (id: string) => mocks.savedClips().find((item) => item.id === id)!;
-    const expectPosition = async (id: string, x: number, y: number) => {
-      await expect.poll(() => clip(id).x).toBeCloseTo(x, 0);
-      await expect.poll(() => clip(id).y).toBeCloseTo(y, 0);
+    // Pointer events report whole client pixels. At the fitted zoom one client
+    // pixel can be more than half a document unit, so pointer-driven positions
+    // allow one screen pixel of truncation. Keyboard moves stay sub-pixel.
+    const pointerTolerance = 1 / (await canvasFit(page, 400, 300)).zoom;
+    const expectPosition = async (id: string, x: number, y: number, tolerance = 0.5) => {
+      await expect.poll(() => Math.abs(clip(id).x - x)).toBeLessThanOrEqual(tolerance);
+      await expect.poll(() => Math.abs(clip(id).y - y)).toBeLessThanOrEqual(tolerance);
     };
+    const expectPositionAfterPointer = async (id: string, x: number, y: number) =>
+      expectPosition(id, x, y, pointerTolerance + 0.5);
     const clickPoint = async (x: number, y: number) => {
       const target = await point(x, y);
       await page.mouse.click(target.x, target.y);
     };
 
     await dragDocumentPoints(page, await point(70, 65), await point(100, 85));
-    await expectPosition('clip-a', 70, 60);
+    await expectPositionAfterPointer('clip-a', 70, 60);
     await page.keyboard.press('Control+z');
     await expectPosition('clip-a', 40, 40);
     await expectPosition('clip-b', 150, 40);
@@ -3256,23 +3300,23 @@ test.describe('Designer video canvas movement and grouping (mocked local documen
     expect(clip('clip-c').groupId).toBeUndefined();
 
     await dragDocumentPoints(page, await point(70, 65), await point(100, 85));
-    await expectPosition('clip-a', 70, 60);
-    await expectPosition('clip-b', 180, 60);
+    await expectPositionAfterPointer('clip-a', 70, 60);
+    await expectPositionAfterPointer('clip-b', 180, 60);
     await expectPosition('clip-c', 40, 160);
     await page.keyboard.press('Control+z');
     await expectPosition('clip-a', 40, 40);
     await expectPosition('clip-b', 150, 40);
     await page.keyboard.press('Control+Shift+z');
-    await expectPosition('clip-a', 70, 60);
-    await expectPosition('clip-b', 180, 60);
+    await expectPositionAfterPointer('clip-a', 70, 60);
+    await expectPositionAfterPointer('clip-b', 180, 60);
 
     await saveDesign(page);
     const savedGroupId = clip('clip-a').groupId;
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('slider', { name: 'Clip', exact: true })).toHaveCount(3);
     await expect.poll(() => mocks.dashboardJobReads).toBeGreaterThan(1);
-    await expectPosition('clip-a', 70, 60);
-    await expectPosition('clip-b', 180, 60);
+    await expectPositionAfterPointer('clip-a', 70, 60);
+    await expectPositionAfterPointer('clip-b', 180, 60);
     expect(clip('clip-a').groupId).toBe(savedGroupId);
     expect(clip('clip-b').groupId).toBe(savedGroupId);
 
@@ -3290,25 +3334,26 @@ test.describe('Designer video canvas movement and grouping (mocked local documen
     expect(clip('clip-c').groupId).toBeUndefined();
 
     await dragDocumentPoints(page, await point(100, 85), await point(110, 90));
-    await expectPosition('clip-a', 80, 65);
-    await expectPosition('clip-b', 190, 65);
+    await expectPositionAfterPointer('clip-a', 80, 65);
+    await expectPositionAfterPointer('clip-b', 190, 65);
     await expectPosition('clip-c', 40, 160);
     await page.keyboard.press('Control+z');
-    await expectPosition('clip-a', 70, 60);
-    await expectPosition('clip-b', 180, 60);
+    await expectPositionAfterPointer('clip-a', 70, 60);
+    await expectPositionAfterPointer('clip-b', 180, 60);
 
+    const beforeArrow = { a: clip('clip-a').x, b: clip('clip-b').x };
     await page.keyboard.press('ArrowRight');
-    await expectPosition('clip-a', 71, 60);
-    await expectPosition('clip-b', 181, 60);
+    await expect.poll(() => clip('clip-a').x).toBeCloseTo(beforeArrow.a + 1, 6);
+    await expect.poll(() => clip('clip-b').x).toBeCloseTo(beforeArrow.b + 1, 6);
     await page.keyboard.press('Control+z');
-    await expectPosition('clip-a', 70, 60);
-    await expectPosition('clip-b', 180, 60);
+    await expect.poll(() => clip('clip-a').x).toBeCloseTo(beforeArrow.a, 6);
+    await expect.poll(() => clip('clip-b').x).toBeCloseTo(beforeArrow.b, 6);
     await page.keyboard.press('Delete');
     await expect.poll(() => mocks.savedClips().map((item) => item.id)).toEqual(['clip-c']);
     await page.keyboard.press('Control+z');
     await expect.poll(() => mocks.savedClips().map((item) => item.id).sort()).toEqual(['clip-a', 'clip-b', 'clip-c']);
-    await expectPosition('clip-a', 70, 60);
-    await expectPosition('clip-b', 180, 60);
+    await expectPositionAfterPointer('clip-a', 70, 60);
+    await expectPositionAfterPointer('clip-b', 180, 60);
     expect(mocks.generatePosts).toHaveLength(0);
     mocks.expectClean();
   });
@@ -3341,8 +3386,18 @@ async function touchDragDocumentPoints(
 
 async function selectMobileTool(page: Page, name: string) {
   await page.getByRole('button', { name: 'Tools', exact: true }).click();
-  await page.getByRole('region', { name: 'Tools', exact: true }).getByRole('button', { name, exact: true }).click();
-  await page.keyboard.press('Escape');
+  const sheet = page.getByRole('region', { name: 'Tools', exact: true });
+  await expect(sheet).toBeVisible();
+  // KAN-22 groups tools, but the rail remembers one visible tool per group and
+  // these journeys use each group's default tool, so it is shown directly.
+  const toolButton = sheet.getByRole('button', { name, exact: true });
+  await toolButton.click();
+  await expect(toolButton).toHaveAttribute('aria-pressed', 'true');
+  // Close via the sheet's own control rather than Escape: Escape is also the
+  // immersive-surface shortcut and the sheet is not a dialog, so it can exit
+  // fullscreen instead of only closing the tool picker.
+  await sheet.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await expect(sheet).toBeHidden();
 }
 
 test.describe('Designer mobile touch editing (mocked local document)', () => {
@@ -3472,7 +3527,10 @@ test.describe('Designer mobile touch editing (mocked local document)', () => {
     await expect(toolsDialog.getByRole('button', { name: 'Rectangle', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await toolsDialog.getByLabel('Radius', { exact: true }).fill('18');
     await expect(toolsDialog.getByLabel('Radius', { exact: true })).toHaveValue('18');
-    await page.keyboard.press('Escape');
+    // Close the sheet with its own control; Escape is also the immersive-surface
+    // shortcut now that the tool picker is not a dialog.
+    await toolsDialog.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+    await expect(toolsDialog).toBeHidden();
     const point = await canvasDocumentPoint(page, 1080, 1920, 540, 960);
     await page.touchscreen.tap(point.x, point.y);
     await expect.poll(() => mocks.savedClips().length).toBe(1);
@@ -3634,6 +3692,8 @@ test.describe('Designer stock vectors and repeated output dimensions', () => {
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.type).toBe('icon');
     const before = await canvasFingerprint(page);
 
+    // Icon fill now lives on the Inspector Style tab (Layout is the default).
+    await page.getByRole('tab', { name: 'Style', exact: true }).click();
     await page.getByRole('button', { name: '#2B5CD3', exact: true }).click();
     await page.getByRole('textbox', { name: 'Hex color', exact: true }).fill('#123456');
     await page.getByRole('textbox', { name: 'Hex color', exact: true }).press('Enter');
@@ -3933,7 +3993,8 @@ test.describe('Designer desktop Brand rail', () => {
     const panel = page.getByRole('region', { name: 'Brand', exact: true });
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('button', { name: '#123456', exact: true })).toBeVisible();
-    await panel.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+    // Brand is now a docked workspace tab, closed by its Hide panel control.
+    await panel.getByRole('button', { name: 'Hide panel', exact: true }).click();
     await expect(panel).toBeHidden();
     expect(mocks.generatePosts).toHaveLength(0);
     mocks.expectClean();
@@ -4679,7 +4740,7 @@ test.describe('Designer rich text editing (real browser)', () => {
     await mocks.install(page);
     await openStaticDesigner(page, mocks);
     await page.keyboard.press('Control+k');
-    await page.getByRole('button', { name: 'Layers View', exact: true }).click();
+    await page.getByRole('button', { name: /Workspace ▸ Layers/ }).click();
 
     await page.getByRole('option', { name: /Original headline/ }).click();
     await page.getByRole('application', { name: 'Design canvas' }).focus();
