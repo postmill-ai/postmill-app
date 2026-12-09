@@ -83,7 +83,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { State } from '@prisma/client';
+import { Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
 
 describe('PostsService.enrichPostsWithLatestStats', () => {
@@ -664,6 +664,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const postRepository = {
     getPost: vi.fn(),
     getPostById: vi.fn(),
+    getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
@@ -717,6 +718,30 @@ function makePostsService(overrides: Record<string, any> = {}) {
 
   return { service, postRepository, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService };
 }
+
+describe('internal post comments', () => {
+  it('loads comments after verifying post ownership', async () => {
+    const comments = [{ id: 'comment-1', content: 'Internal note' }];
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue({ id: 'post-1', organizationId: 'org-1' });
+    postRepository.getComments.mockResolvedValue(comments);
+
+    await expect(service.getComments('org-1', 'post-1')).resolves.toEqual(comments);
+    expect(postRepository.getPost).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(postRepository.getComments).toHaveBeenCalledWith('org-1', 'post-1');
+  });
+
+  it('rejects a missing or foreign post without reading comments', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue(null);
+
+    await expect(service.getComments('org-1', 'foreign-post')).rejects.toMatchObject({
+      status: 400,
+      message: 'Post not found',
+    });
+    expect(postRepository.getComments).not.toHaveBeenCalled();
+  });
+});
 
 describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
   beforeEach(() => {
@@ -837,6 +862,32 @@ describe('1.2 — changePostStatus approval gate', () => {
     });
     // 4.4a — org id is now threaded through the publish-path mutators
     expect(postRepository.changeState).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
+  });
+
+  it('logs and resolves when restarting the workflow fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      integration: { providerIdentifier: 'x' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).resolves.toEqual({
+      id: 'p1',
+      state: 'QUEUE',
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to re-emit post/publish after status change for post p1'
+      ),
+      PostsService.name
+    );
   });
 });
 
@@ -1110,7 +1161,7 @@ describe('4.1b — changeDate guards', () => {
     );
   });
 
-  it('does not re-queue an already-published post on reschedule', async () => {
+  it('rejects rescheduling an already-published post before any mutation', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
       id: 'p1',
@@ -1119,10 +1170,100 @@ describe('4.1b — changeDate guards', () => {
     });
     const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
-    await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Published posts cannot be rescheduled; duplicate the post instead');
 
-    expect(postRepository.changeDate).toHaveBeenCalled();
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects rescheduling a post while its publish run is in flight', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHING',
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('This post is currently being published; try again in a moment');
+
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a date-only update for an already-published post', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'p1', '2030-01-01', 'update');
+
+    expect(postRepository.changeDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01',
+      false,
+      'update',
+      true
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when the post changes state before the conditional write', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'x' },
+    });
+    postRepository.changeDate.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Record not found', {
+        code: 'P2025',
+        clientVersion: '6.5.0',
+      })
+    );
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'This post is already published or being published; it cannot be rescheduled',
+    });
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('logs and resolves when restarting the workflow fails', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'QUEUE',
+      integration: { providerIdentifier: 'x' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).resolves.toEqual({ date: '2030-01-01' });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to re-emit post/publish for rescheduled post p1'
+      ),
+      PostsService.name
+    );
   });
 });
 

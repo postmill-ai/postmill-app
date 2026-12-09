@@ -2,6 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+const h = vi.hoisted(() => ({
+  date: null as string | null,
+  composerProps: undefined as any,
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
@@ -11,7 +16,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (key: string) => key === 'date' ? h.date : null }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -21,7 +26,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 // Composer pulls in the whole launch store tree; stub it — this spec covers the
 // page-level zero-channel guard, not the composer.
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => <div data-testid="composer" />,
+  Composer: (props: any) => {
+    h.composerProps = props;
+    return <div data-testid="composer" />;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
@@ -68,6 +76,8 @@ function stubPermissions(over: any = {}) {
 describe('CreatePostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    h.date = null;
+    h.composerProps = undefined;
     stubPermissions();
   });
 
@@ -81,6 +91,19 @@ describe('CreatePostPage', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     render(<CreatePostPage />);
     expect(screen.getByTestId('composer')).toBeTruthy();
+  });
+
+  it('leaves the date unset when no calendar slot was supplied', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    render(<CreatePostPage />);
+    expect(h.composerProps.date).toBeUndefined();
+  });
+
+  it('passes an explicitly supplied calendar date to the composer', () => {
+    h.date = '2030-01-02T10:30:00';
+    stubSWR({ data: [{ id: 'int-1' }] });
+    render(<CreatePostPage />);
+    expect(h.composerProps.date.format('YYYY-MM-DDTHH:mm:ss')).toBe(h.date);
   });
 
   it('renders an empty state with Add Channel when no channels exist', () => {

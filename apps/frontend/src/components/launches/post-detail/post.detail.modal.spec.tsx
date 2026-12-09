@@ -7,6 +7,23 @@ const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
 const mockCloseAllFn = vi.fn();
 
+vi.hoisted(() => {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return values.size;
+      },
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
+      removeItem: (key: string) => values.delete(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    } satisfies Storage,
+  });
+});
+
 vi.mock('swr', () => ({
   default: vi.fn(),
   useSWRConfig: vi.fn(() => ({ mutate: mockMutateFn })),
@@ -69,9 +86,13 @@ vi.mock(
     );
     return {
       GeneralPreviewComponent: () => {
-        const { value } = ReactActual.useContext(IntegrationContext);
+        const { value, date, postState } = ReactActual.useContext(IntegrationContext);
         return (
-          <div data-testid="general-preview">
+          <div
+            data-testid="general-preview"
+            data-date={date.toISOString()}
+            data-post-state={postState}
+          >
             {(value || []).map((v: any) => (
               <div key={v.id}>
                 <div>{v.content || 'no content'}</div>
@@ -243,6 +264,17 @@ describe('PostDetailModal', () => {
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByTestId('general-preview')).toBeTruthy();
     expect(screen.getByText('Hello world')).toBeTruthy();
+  });
+
+  it('feeds the active post state and publish date into the preview context', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    const preview = screen.getByTestId('general-preview');
+    expect(preview.getAttribute('data-post-state')).toBe('PUBLISHED');
+    expect(new Date(preview.getAttribute('data-date')!).toISOString()).toBe(
+      '2024-01-15T12:00:00.000Z'
+    );
   });
 
   it('shows "no content" in the preview when main post content is empty', () => {
@@ -749,6 +781,37 @@ describe('PostDetailModal', () => {
       expect(screen.getByText('Approval')).toBeTruthy();
       expect(screen.getByText('Approved')).toBeTruthy();
       expect(screen.getByText(/Jane Doe/)).toBeTruthy();
+    });
+
+    it('shows a client approval with the typed name and time', () => {
+      stubData({
+        postData: detailsPost({
+          approvalStatus: 'approved',
+          clientApprovedBy: 'Client Name',
+          clientApprovedAt: '2024-01-14T08:00:00.000Z',
+        }),
+        analyticsData: baseAnalyticsData(),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Approved')).toBeTruthy();
+      expect(screen.getByText(/Client Name/)).toBeTruthy();
+      expect(screen.getByText(/Jan 14, 2024/)).toBeTruthy();
+    });
+
+    it('shows the client requester, time, and change note', () => {
+      stubData({
+        postData: detailsPost({
+          approvalStatus: 'rejected',
+          clientChangesRequestedBy: 'Reviewer Name',
+          clientChangesRequestedAt: '2024-01-14T08:00:00.000Z',
+          clientChangeNote: 'Revise the opening caption',
+        }),
+        analyticsData: baseAnalyticsData(),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Rejected')).toBeTruthy();
+      expect(screen.getByText(/Reviewer Name/)).toBeTruthy();
+      expect(screen.getByText('Revise the opening caption')).toBeTruthy();
     });
 
     it('renders the recurring row only for interval posts', () => {

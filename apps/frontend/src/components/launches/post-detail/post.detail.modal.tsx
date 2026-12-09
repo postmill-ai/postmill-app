@@ -1,6 +1,7 @@
 'use client';
 
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Post } from '@prisma/client';
 import useSWR, { useSWRConfig } from 'swr';
 import clsx from 'clsx';
 import Link from 'next/link';
@@ -297,7 +298,8 @@ const ChannelPreview: FC<{
   thread: any[];
   allIntegrations: any[];
   publishDate?: string;
-}> = ({ integration, thread, allIntegrations, publishDate }) => {
+  postState?: Post['state'];
+}> = ({ integration, thread, allIntegrations, publishDate, postState }) => {
   // The previews read `current` from the launch store to decide global vs.
   // channel chrome — pin it to this channel while the preview is mounted.
   useEffect(() => {
@@ -312,6 +314,7 @@ const ChannelPreview: FC<{
     () =>
       ({
         date: publishDate ? newDayjs(publishDate) : newDayjs(),
+        postState,
         integration: toContextIntegration(integration),
         allIntegrations: allIntegrations.map(toContextIntegration),
         value: thread.map((p: any) => ({
@@ -320,7 +323,7 @@ const ChannelPreview: FC<{
           image: Array.isArray(p.image) ? p.image : tryParseJSON(p.image, []),
         })),
       } as any),
-    [integration, allIntegrations, thread, publishDate]
+    [integration, allIntegrations, thread, publishDate, postState]
   );
 
   const CustomPreviewComponent =
@@ -974,6 +977,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               .map((c) => c.integration)
               .filter(Boolean)}
             publishDate={activePost?.publishDate}
+            postState={activePost?.state}
           />
         </div>
         <div className="flex flex-col gap-[10px] min-w-0">
@@ -1155,6 +1159,27 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                   {' '}
                   · {t('by', 'by')} {approverName}
                 </span>
+              )}
+              {!!activePost?.clientApprovedAt && (
+                <span className="text-newTableText">
+                  {' '}
+                  · {t('by', 'by')} {activePost.clientApprovedBy || t('client', 'Client')}
+                  {' '}
+                  · {formatDateTime(activePost.clientApprovedAt)}
+                </span>
+              )}
+              {!!activePost?.clientChangesRequestedAt && (
+                <span className="text-newTableText">
+                  {' '}
+                  · {t('by', 'by')} {activePost.clientChangesRequestedBy || t('client', 'Client')}
+                  {' '}
+                  · {formatDateTime(activePost.clientChangesRequestedAt)}
+                </span>
+              )}
+              {!!activePost?.clientChangeNote && (
+                <div className="mt-[4px] whitespace-pre-wrap text-newTableText">
+                  {activePost.clientChangeNote}
+                </div>
               )}
             </DetailRow>
           )}
