@@ -1223,7 +1223,7 @@ const DesignerContent: FC<
     for (const outline of data.elements) {
       store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
     }
-    store.getState().removeElements([el.id], { notify: false, scope: 'current' });
+    store.getState().removeElements([el.id], { includeLocked: true, notify: false, scope: 'current' });
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
