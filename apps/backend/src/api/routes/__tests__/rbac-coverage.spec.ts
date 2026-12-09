@@ -11,6 +11,7 @@ import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/
 // (RBAC) — @CheckPolicies alone is the billing gate and does not count. Kept as static imports so Nest/reflect-metadata is deterministic.
 import { IntegrationsController } from '../integrations.controller';
 import { CampaignsController } from '../campaigns.controller';
+import { CalendarShareController } from '../calendar-share.controller';
 import { SocialCommentsController } from '../social-comments.controller';
 import { AiUserController } from '../ai-user.controller';
 import { RolesController } from '../roles.controller';
@@ -138,6 +139,7 @@ const OPS_CONTROLLERS = new Set<string>([
 const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
   { name: 'IntegrationsController', ctor: IntegrationsController },
   { name: 'CampaignsController', ctor: CampaignsController },
+  { name: 'CalendarShareController', ctor: CalendarShareController },
   { name: 'SocialCommentsController', ctor: SocialCommentsController },
   { name: 'AiUserController', ctor: AiUserController },
   { name: 'RolesController', ctor: RolesController },

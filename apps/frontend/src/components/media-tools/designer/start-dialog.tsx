@@ -3,13 +3,13 @@
 import React, { FC, useCallback, useMemo, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
-import { fitWithin } from './panels/fit-within';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { groupFormatPresets, preferredPresetIds, sortFormatPresetsByPreference } from './format-presets';
+import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
+import { defaultDesignName } from './design-name';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -25,6 +25,13 @@ interface StartDialogProps {
 }
 
 type Step = 'home' | 'formats' | 'custom' | 'bulk';
+
+const FORMAT_GROUPS = groupFormatPresets();
+
+// `ig-reel`/`tiktok` are tagged category:'story' but are video surfaces
+// (they have dedicated category:'video' twins `reel`/`tiktok-video`),
+// so keep them out of the photo list.
+const VIDEO_SURFACE_IDS = new Set(['ig-reel', 'tiktok']);
 
 // Required startup modal over the editor (no dismiss): the user must Open an
 // existing design/template, or create a New one and pick ≥1 format. This
@@ -43,30 +50,21 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   const { activeBrand } = useBrandKit();
 
   const presets = useMemo(() => {
-    const isVideoSurface = (p: (typeof CHANNEL_PRESETS)[number]) =>
-      p.category === 'video' || p.id === 'ig-reel' || p.id === 'tiktok';
-    const preferred = activeBrand?.preferredFormats || [];
-    return CHANNEL_PRESETS.filter((p) =>
-      mode === 'video'
-        ? p.category === 'video'
-        : !isVideoSurface(p) && p.category !== 'custom'
-    ).sort((a, b) => {
-      const aIndex = preferred.indexOf(a.id);
-      const bIndex = preferred.indexOf(b.id);
-      return (aIndex < 0 ? preferred.length : aIndex) - (bIndex < 0 ? preferred.length : bIndex);
-    });
+    const modePresets = FORMAT_GROUPS[mode]
+      .flatMap((group) => group.presets)
+      .filter((preset) =>
+        mode === 'video'
+          ? preset.category !== 'custom'
+          : preset.category !== 'custom' && !VIDEO_SURFACE_IDS.has(preset.id),
+      );
+    return sortFormatPresetsByPreference(modePresets, activeBrand?.preferredFormats || []);
   }, [activeBrand?.preferredFormats, mode]);
 
   const startNew = (m: 'image' | 'video') => {
     setMode(m);
-    const preferred = (activeBrand?.preferredFormats || []).filter((id) => {
-      const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === id);
-      if (!preset) return false;
-      return m === 'video'
-        ? preset.category === 'video'
-        : preset.category !== 'video' && preset.category !== 'custom' && id !== 'ig-reel' && id !== 'tiktok';
-    });
-    setSelected(preferred);
+    const preferred = preferredPresetIds(activeBrand?.preferredFormats || [], m)
+      .filter((id) => m === 'video' ? id !== 'custom' : id !== 'custom' && !VIDEO_SURFACE_IDS.has(id));
+    setSelected(m === 'video' ? preferred.slice(0, 1) : preferred);
     setStep('formats');
   };
 
@@ -91,6 +89,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(first.width, first.height);
     s.resizeOutput(0, first.width, first.height, first.id, first.name);
+    s.setDesignName(defaultDesignName(first.name));
     if (mode === 'video') {
       s.setMode('video');
     } else {
@@ -109,17 +108,22 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     const s = store.getState();
     s.reset(w, h);
     s.resizeOutput(0, w, h, mode === 'video' ? 'custom-video' : 'custom', `${w}×${h}`);
+    s.setDesignName(defaultDesignName(translate('designer_custom_size_title', 'Custom size')));
     if (mode === 'video') s.setMode('video');
     s.setCurrentOutput(0);
     onDone();
-  }, [cw, ch, mode, store, onDone]);
+  }, [cw, ch, mode, store, onDone, translate]);
 
   const openDesign = useCallback(
     async (d: { id: string }) => {
       const res = await fetchFn(`/media/designs/${d.id}`);
       if (!res.ok) return;
       const full = await res.json();
-      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+      store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+        folder: full.folder,
+        updatedAt: full.updatedAt,
+        isUserNamed: full.isUserNamed,
+      });
       onImportSuccess(full.id);
       onDone();
     },
@@ -131,7 +135,11 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
     if (!response.ok) return;
     const full = await response.json();
     if (full.doc.mode !== 'image') return;
-    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+    store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+      folder: full.folder,
+      updatedAt: full.updatedAt,
+      isUserNamed: full.isUserNamed,
+    });
     onImportSuccess(full.id);
     onDone();
     onBulkCreate({ kind: 'design', id: full.id, name: full.name });
@@ -167,7 +175,11 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
         }
-        store.getState().loadDesign(data.doc, data.id, data.name, null);
+        store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
+          folder: data.folder,
+          updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
+        });
         onImportSuccess(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
         onDone();
@@ -197,7 +209,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               {translate('designer_start_dialog_subtitle', 'Create a new design or open an existing one.')}
             </p>
 
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+            <div
+              data-tour="designer-start-new"
+              className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6"
+            >
               <button
                 onClick={() => startNew('image')}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left"
@@ -226,6 +241,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 <span className="text-[11px] text-newTableText">{translate('designer_bulk_card_description', 'Turn a spreadsheet into editable design variations')}</span>
               </button>
               <button
+                data-tour="designer-start-import"
                 onClick={() => importInputRef.current?.click()}
                 disabled={importing}
                 className="flex flex-col items-start gap-1 p-4 rounded-xl border border-studioBorder hover:border-designerAccent hover:bg-designerAccent/5 transition-colors text-left disabled:opacity-50 disabled:cursor-not-allowed"
@@ -247,6 +263,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
             <div className="flex border-b border-studioBorder mb-3">
               {(['my-designs', 'templates'] as const).map((t) => (
                 <button
+                  data-tour={t === 'my-designs' ? 'designer-start-recent' : 'designer-start-templates'}
                   key={t}
                   onClick={() => setTab(t)}
                   className={`px-3 py-2 text-[13px] font-medium transition-colors ${
@@ -277,7 +294,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[13px] text-newTableText mb-5">
@@ -323,7 +340,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('home')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <p className="text-[12px] text-textColor/50 mb-4">
@@ -336,11 +353,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <div className="grid grid-cols-3 xs:grid-cols-2 gap-2.5">
                 {presets.map((p) => {
                   const active = selected.includes(p.id);
-                  // Generic (no provider) formats get an aspect-ratio shape cue.
-                  const gf = fitWithin(p.width, p.height, 26, 26);
                   return (
                     <button
                       key={p.id}
+                      data-format-id={p.id}
                       onClick={() => toggle(p.id)}
                       aria-pressed={active}
                       title={`${p.name} · ${p.width} × ${p.height}`}
@@ -356,20 +372,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                         </span>
                       )}
                       <div className="w-[44px] h-[44px] rounded-xl bg-newBgColor border border-studioBorder flex items-center justify-center overflow-hidden">
-                        {p.provider ? (
-                          <SafeImage
-                            src={`/icons/platforms/${p.provider}.png`}
-                            alt={p.provider}
-                            width={28}
-                            height={28}
-                            className="w-[28px] h-[28px] object-contain"
-                          />
-                        ) : (
-                          <span
-                            className="rounded-[2px] border-2 border-textColor/40"
-                            style={{ width: Math.max(gf.width, 12), height: Math.max(gf.height, 12) }}
-                          />
-                        )}
+                        <FormatIcon provider={p.provider} width={p.width} height={p.height} />
                       </div>
                       <span className="text-[11.5px] font-medium text-textColor text-center leading-tight line-clamp-2">
                         {p.name}
@@ -409,7 +412,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                 onClick={() => setStep('formats')}
                 className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
               >
-                {translate('designer_back_arrow', '← Back')}
+                {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
             <div className="flex items-center gap-2 mb-5">

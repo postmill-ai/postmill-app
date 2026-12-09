@@ -160,7 +160,7 @@ export const applyAiRemoveBackground = async ({
       ? { ...reviewedPatch, maskSrc: mask.src, maskFileId: mask.fileId, maskEnabled: true }
       : flattenedBackgroundRemovalPatch({ asset: candidate.asset, output, fit })
   );
-  store.getState().pushHistory('Remove background');
+  store.getState().pushHistory('remove_background');
   return true;
 };
 

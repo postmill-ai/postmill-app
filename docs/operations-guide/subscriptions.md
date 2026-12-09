@@ -13,6 +13,14 @@ that set **no** provider keys, billing is bypassed and every organization is tre
 Want to plug in a provider that isn't shipped (a regional PSP, say)? See the developer guide:
 [Writing a payment provider](../developer-docs/payment-providers.md).
 
+## Billing contact
+
+Set `BILLING_CONTACT_EMAIL` to the public address that should answer billing questions,
+for example `billing@example.com`. Both `/billing` and Settings → Subscription then show a
+`Questions about your bill?` email link below the plan area. This is independent of the payment
+provider and works for self-hosted deployments; use an address controlled by your organization.
+Leave the variable unset to hide the line. Restart or redeploy Postmill after changing it.
+
 ## Choosing the default provider
 
 `PAYMENTS_PROVIDER=<id>` names the provider that serves checkout on the web app. You only need

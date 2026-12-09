@@ -11,6 +11,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import type { VideoClip } from '../designer.store';
+import { clipPatchHistoryLabel } from '../history-labels';
 import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, canRepeatTextAnimationCategory, clearTextAnimationCategory, matchTextAnimationPresets, setTextAnimationLoop } from '../text-animation-presets';
 import { GraphEditor, GRAPH_PROPS } from '../graph-editor';
 import { keyframeIdentityMatches, PROP_DOT_COLORS, type ClipKeyframe } from '../keyframe-props';
@@ -443,6 +444,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const filters = useMemo(() => clip?.filters || [], [clip?.filters]);
   const activeLook = useMemo(() => activeLookForFilters(clip?.filters), [clip?.filters]);
   const totalMs = clip ? (clip.endMs + (clip.freezeAtMs || 0)) - clip.startMs : 1;
+  const pendingClipHistoryLabel = useRef<string | null>(null);
 
   const updateClip = useCallback(
     (updates: Partial<VideoClip>) => {
@@ -456,7 +458,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         );
         return;
       }
-      st.pushHistory();
+      st.pushHistory(clipPatchHistoryLabel(updates));
     },
     [store, outputIndex, trackId, clipId, toaster, translate],
   );
@@ -466,29 +468,40 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   // `updateElementsSilent` gives the element inspector.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
-      store.getState().updateClipSilent(outputIndex, trackId, clipId, updates);
+      if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
+        pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
+      }
     },
     [store, outputIndex, trackId, clipId],
   );
 
   const commitClip = useCallback(() => {
-    store.getState().pushHistory();
+    store.getState().pushHistory(pendingClipHistoryLabel.current || 'edit_clip');
+    pendingClipHistoryLabel.current = null;
   }, [store]);
+  const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
+    if (commit) updateClip(updates);
+    else updateClipSilent(updates);
+  }, [updateClip, updateClipSilent]);
 
   const replacePicker = useMediaPicker({
     title: translate('replace_image', 'Replace image'),
     kinds: ['image'],
-    onSelect: (item) => {
-      void replaceClipImage({
-        store,
-        target: { outputIndex, trackId, clipId },
-        item,
-      }).catch(() => {
+    usageAction: 'replace',
+    onSelect: async (item) => {
+      try {
+        return await replaceClipImage({
+          store,
+          target: { outputIndex, trackId, clipId },
+          item,
+        });
+      } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-      });
+        return false;
+      }
     },
   });
 
@@ -834,7 +847,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         store,
         target: { outputIndex, trackId, clipId },
       });
-      if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The image changed before the result was ready. Please try again.'));
+      if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
       modals.openModal({
         title: translate('designer_review_background_removal', 'Review background removal'),
         size: 720,
@@ -854,7 +867,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
                 fetch,
               });
               if (applied) close();
-              else throw new Error(translate('designer_bg_result_outdated', 'The image changed before the result was ready. Please try again.'));
+              else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
             }}
           />
         ),
@@ -1446,7 +1459,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           <div className="text-[11px] text-textColor/50">{translate('fill_button', 'Fill')}</div>
           <FillSection
             element={clip}
-            set={(patch) => updateClip(patch)}
+            set={updateClipGradient}
+            onCommit={commitClip}
             label={translate('fill_button', 'Fill')}
             brandEnforcement={brandEnforcement}
           />
@@ -1696,7 +1710,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           </div>
           <FillSection
             element={clip}
-            set={updateClip}
+            set={updateClipGradient}
+            onCommit={commitClip}
             label={translate('color', 'Color')}
             defaultColor={clipTrackType === 'caption' ? '#FFFFFF' : '#000000'}
             brandEnforcement={brandEnforcement}
@@ -1759,7 +1774,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           />
           <FillSection
             element={clip}
-            set={updateClip}
+            set={updateClipGradient}
+            onCommit={commitClip}
             label={translate('color', 'Color')}
             defaultColor={clipTrackType === 'caption' ? '#FFFFFF' : '#000000'}
             brandEnforcement={brandEnforcement}
