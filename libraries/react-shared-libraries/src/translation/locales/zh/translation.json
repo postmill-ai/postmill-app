@@ -6272,5 +6272,6 @@
   "hashtags_moved_destination": "已添加到以下渠道的首条评论设置：{{channels}}",
   "first_comment_overridden_channels": "对于单独编辑过文案的渠道，请在各自的编辑器中移动话题标签。",
   "hashtag_set_name_exists": "同名保存标签集已存在",
-  "hashtag_set_limit_reached": "每个品牌最多可有 100 个保存的标签集"
+  "hashtag_set_limit_reached": "每个品牌最多可有 100 个保存的标签集",
+  "designer_bg_result_sizing": "结果尺寸"
 }

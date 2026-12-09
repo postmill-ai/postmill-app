@@ -6428,5 +6428,6 @@
   "hashtags_moved_destination": "تمت الإضافة إلى إعدادات التعليق الأول لـ: {{channels}}",
   "first_comment_overridden_channels": "انقل الوسوم للقنوات ذات التسميات المعدلة بشكل منفصل من المحررات الخاصة بكل قناة.",
   "hashtag_set_name_exists": "توجد بالفعل مجموعة محفوظة بهذا الاسم",
-  "hashtag_set_limit_reached": "يمكن أن تحتوي العلامة التجارية على 100 مجموعة محفوظة كحد أقصى"
+  "hashtag_set_limit_reached": "يمكن أن تحتوي العلامة التجارية على 100 مجموعة محفوظة كحد أقصى",
+  "designer_bg_result_sizing": "تحجيم النتيجة"
 }

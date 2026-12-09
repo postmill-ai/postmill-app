@@ -280,6 +280,27 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  describe('post actions', () => {
+    it('does not offer the unsupported public preview route', () => {
+      const props = baseProps({
+        state: 'DRAFT',
+        post: basePost({ state: 'DRAFT' }),
+      });
+      render(<CalendarItem {...props} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
+      const edit = screen.getByRole('menuitem', { name: 'Edit Post' });
+      expect(screen.getByRole('menuitem', { name: 'Duplicate Post' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Statistics' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Delete Post' })).toBeTruthy();
+
+      fireEvent.click(edit);
+      expect(props.editPost).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('draft post', () => {
     it.each(['day', 'week', 'month'] as const)(
       'shows a persistent label and dashed outline in %s view',
@@ -354,7 +375,7 @@ describe('CalendarItem card layout (C2)', () => {
       fireEvent.click(screen.getByLabelText('Post actions'));
       expect(screen.getByText('Edit tags')).toBeTruthy();
       expect(screen.getByText('Duplicate as new post')).toBeTruthy();
-      expect(screen.getByText('Preview Post')).toBeTruthy();
+      expect(screen.queryByText('Preview Post')).toBeNull();
       expect(screen.getByText('Statistics')).toBeTruthy();
       expect(screen.queryByText('Edit Post')).toBeNull();
       expect(screen.queryByText('Delete Post')).toBeNull();
