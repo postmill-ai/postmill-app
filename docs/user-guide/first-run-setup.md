@@ -1,6 +1,6 @@
 # First-run setup
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 When a brand-new organization is created, Postmill shows a one-time onboarding wizard at **`/setup`**. It takes about five minutes and has four steps:
 
@@ -41,8 +41,9 @@ Brand Kits depend on your plan and permissions. If they are unavailable, skip th
 
 Postmill uses AI to help write posts, replies, and media descriptions, so this step needs an API key from an AI provider. The key is stored encrypted, and you can change or remove the provider at any time in **Settings**.
 
-- Providers marked **Easiest to start** are the recommended picks for first-timers; **Free tier available** marks providers that offer a free tier. The setup guide suggests Google Gemini if you are not sure where to start.
-- A provider's form shows a **Where do I get my API key?** link to that provider's API-keys page and, where available, a **Docs** link. A chat subscription such as ChatGPT Plus or Claude Pro does not include a developer API key.
+- **How do I get a key? (2 min)** next to the step title jumps to a short **Get a free Google Gemini key** guide with numbered steps, a **Get my key** link, and a **What will it cost?** note.
+- Under **Use my own AI key**, the list starts with Google Gemini, marked **Not sure? Start here**; **Free tier available** marks providers that offer a free tier. Choose **Other providers** to see and search the rest. Each provider's technical capability details are under **More details**.
+- A provider's form shows a **Where do I get my API key?** link to that provider's API-keys page and, where available, a **Docs** link and a **What will it cost?** note. A chat subscription such as ChatGPT Plus or Claude Pro does not include a developer API key — the step shows this warning before you pick a provider.
 - If a pasted key doesn't match the provider's usual prefix, a non-blocking warning asks you to double-check it.
 - Saving tests the connection first. If the test fails, nothing is saved and the provider's actual error (for example, an invalid API key) is shown; **Save anyway** stores the configuration regardless.
 
