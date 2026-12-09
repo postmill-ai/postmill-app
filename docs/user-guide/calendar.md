@@ -100,7 +100,6 @@ The **⋮** button on the card's header band opens the post actions menu:
 - **Edit Post**: Opens the post edit page at `/posts/post/<post-id>` (not offered for published
   posts)
 - **Duplicate Post** (**Duplicate as new post** for a published post): Creates a copy of the post
-- **Preview Post**: Opens a live preview of how the post renders
 - **View on {platform}**: Opens the published post on the platform, when its link is known
 - **Statistics**: Opens the post's statistics (or **Link to published post** when the platform
   post could not be found)
