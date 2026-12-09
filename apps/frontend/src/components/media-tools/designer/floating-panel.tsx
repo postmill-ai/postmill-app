@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { trySetPointerCapture } from './pointer-capture';
 
@@ -36,6 +37,21 @@ interface FloatingPanelProps {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** Portal to the viewport when an off-screen editor row would clip the panel. */
+  mobile?: boolean;
+  /**
+   * Bottom edge of the Designer header, in viewport coordinates — the floor
+   * for a mobile panel's y position. The Designer measures its header so the
+   * clamp tracks the real layout instead of a hard-coded height. Only the
+   * pre-measure fallback lives here.
+   */
+  topInset?: number;
+  /**
+   * Where the mobile portal mounts. Pass the Designer root so the panel
+   * inherits the Designer's stacking context — above the full-screen studio
+   * layer (z-100) and inside modals (z-200+) — instead of document.body.
+   */
+  portalContainer?: HTMLElement | null;
   /**
    * Pinned below the scroll area — an action row belongs to the panel, not to
    * its content, so it must not scroll away with a long list.
@@ -50,12 +66,18 @@ interface FloatingPanelProps {
 }
 
 const MARGIN = 8;
+// The Designer measures its real header bottom and passes it as `topInset`;
+// this only covers renders that happen before the first measurement.
+const TOP_INSET_FALLBACK = 176;
 
 export const FloatingPanel: FC<FloatingPanelProps> = ({
   title,
   onClose,
   children,
   footer,
+  mobile = false,
+  topInset = TOP_INSET_FALLBACK,
+  portalContainer,
   width = 260,
   position,
   onPositionChange,
@@ -72,27 +94,29 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   const [resizing, setResizing] = useState(false);
 
   const bounds = useCallback(() => {
+    if (mobile) return { w: window.innerWidth, h: window.innerHeight };
     const parent = panelRef.current?.offsetParent as HTMLElement | null;
     return {
       w: parent?.clientWidth ?? window.innerWidth,
       h: parent?.clientHeight ?? window.innerHeight,
     };
-  }, []);
+  }, [mobile]);
 
   const clamp = useCallback(
     (next: FloatingPanelPosition): FloatingPanelPosition => {
       const { w, h } = bounds();
+      const topMargin = mobile ? Math.max(topInset, MARGIN) : MARGIN;
       const height = Math.max(
         minHeight,
-        Math.min(next.height, maxHeight, h - MARGIN * 2)
+        Math.min(next.height, maxHeight, h - topMargin - MARGIN)
       );
       return {
         x: Math.max(MARGIN, Math.min(next.x, w - width - MARGIN)),
-        y: Math.max(MARGIN, Math.min(next.y, h - height - MARGIN)),
+        y: Math.max(topMargin, Math.min(next.y, h - height - MARGIN)),
         height,
       };
     },
-    [bounds, width, minHeight, maxHeight]
+    [bounds, mobile, topInset, width, minHeight, maxHeight]
   );
 
   // A restored position can land off-screen if the window shrank since it was
@@ -185,15 +209,15 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
     );
   };
 
-  return (
+  const panel = (
     <div
       ref={panelRef}
       role="dialog"
       aria-label={title}
-      style={{ left: position.x, top: position.y, width, height: position.height }}
+      style={{ left: position.x, top: position.y, width, height: position.height, maxWidth: mobile ? 'calc(100vw - 16px)' : undefined }}
       // z-40 sits above the side panel and inspector (z-20) and the rail (z-30),
       // below the collaboration cursors (z-50) and context menus.
-      className="absolute z-40 flex flex-col rounded-xl border border-studioBorder bg-newBgColorInner shadow-2xl overflow-hidden"
+      className={`${mobile ? 'fixed' : 'absolute'} z-40 flex flex-col rounded-xl border border-studioBorder bg-newBgColorInner shadow-2xl overflow-hidden`}
     >
       <div
         onPointerDown={onDragPointerDown}
@@ -244,4 +268,8 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
       </div>
     </div>
   );
+
+  return mobile && typeof document !== 'undefined'
+    ? createPortal(panel, portalContainer ?? document.body)
+    : panel;
 };
