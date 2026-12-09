@@ -17,12 +17,15 @@ const snippet = (content: string, max = 60) => {
   return text.length > max ? text.slice(0, max) + '…' : text;
 };
 
-export const InboxWidget: FC = () => {
+export const InboxWidget: FC<{ unreadCount?: number }> = ({ unreadCount }) => {
   const router = useRouter();
   const t = useT();
   const { data, isLoading } = useInboxPreview(4);
 
   const comments = data?.comments ?? [];
+  // The preview is capped at 4, so its length is not the unread total. The
+  // dashboard already has the true count from /dashboard/summary.
+  const totalUnread = unreadCount ?? comments.length;
 
   if (isLoading) return <TabSkeleton variant="list" />;
   if (!comments.length) {
@@ -46,9 +49,9 @@ export const InboxWidget: FC = () => {
     <div className="flex flex-col gap-[8px]">
       <div className="flex items-center gap-[8px] mb-[4px]">
         <span className="text-[13px] font-medium text-textColor">
-          {t('n_unread', '{{count}} unread', { count: comments.length })}
+          {t('n_unread', '{{count}} unread', { count: totalUnread })}
         </span>
-        {comments.length > 4 && (
+        {data?.nextCursor && (
           <span className="text-[11px] text-newTableText">
             {t('showing_4', 'showing 4')}
           </span>

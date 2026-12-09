@@ -126,6 +126,24 @@ describe('Designer format-scope translation catalogs', () => {
   });
 });
 
+const safeZoneKeys = ['designer_format_profile_photo_safe_zone'];
+
+describe('Designer safe-zone translation catalogs', () => {
+  it('localizes the profile-photo warning outside English with matching placeholders', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of safeZoneKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
 const pluralKeys = [
   'designer_format_text_issues',
   'designer_format_missing_elements',

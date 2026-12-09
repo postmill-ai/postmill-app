@@ -99,6 +99,7 @@ interface DesignerProps {
   closeModal?: () => void;
   width?: number;
   height?: number;
+  initialTool?: 'crop';
   initialAsset?: {
     url: string;
     thumbUrl?: string;
@@ -226,6 +227,7 @@ const DesignerContent: FC<
   closeModal,
   width,
   height,
+  initialTool,
   initialAsset,
   initialAssets,
   initialCaptionVideo,
@@ -903,8 +905,11 @@ const DesignerContent: FC<
         hidden: false,
         src: imgUrl,
       });
+      if (initialTool === 'crop') {
+        store.getState().setActiveTool('crop');
+      }
     }
-  }, [initialAssets, initialAsset, store]);
+  }, [initialAssets, initialAsset, initialTool, store]);
 
   // Caption handoff (Deepgram studio): open a video project — the source clip on a video
   // track + a caption track pre-built from the word timings. Loads the video's metadata

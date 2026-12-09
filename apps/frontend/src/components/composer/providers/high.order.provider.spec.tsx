@@ -14,6 +14,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { withProvider } from './high.order.provider';
+import { designAttachmentKey } from '@postmill-ai/frontend/components/composer/design-format-matching';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -292,5 +293,90 @@ describe('withProvider selection lifecycle', () => {
     expect(getByTestId('preview').getAttribute('data-date')).toBe(
       nextDate.toISOString()
     );
+  });
+});
+
+
+describe('withProvider Designer format media', () => {
+  const catalog = {
+    design: { id: 'design-1', name: 'Launch' },
+    sourceFileId: 'file-ig',
+    sourceOutputId: 'ig',
+    formats: [
+      {
+        outputId: 'ig', formatId: 'ig-portrait', name: 'IG', width: 1080, height: 1350,
+        provider: 'instagram', category: 'social', file: { id: 'file-ig', path: '/ig.png' },
+      },
+      {
+        outputId: 'fb', formatId: 'fb-post', name: 'Facebook', width: 1200, height: 630,
+        provider: 'facebook', category: 'social', file: { id: 'file-fb', path: '/fb.png' },
+      },
+      {
+        outputId: 'story', formatId: 'ig-story', name: 'Story', width: 1080, height: 1920,
+        provider: 'instagram', category: 'story', file: { id: 'file-story', path: '/story.png' },
+      },
+    ],
+  } as const;
+
+  beforeEach(() => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setDummy(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('returns per-channel media with the same caption and no internal text fork', () => {
+    const instagram = { ...channel, id: 'ig', identifier: 'instagram' };
+    const facebook = { ...channel, id: 'fb', identifier: 'facebook' };
+    useLaunchStore.getState().setAllIntegrations([instagram, facebook]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(instagram, { post_type: 'post' });
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(facebook, { post_type: 'post' });
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'value-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+    ]);
+    const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+    useLaunchStore.getState().setDesignAttachment(attachmentKey, catalog as any);
+    const igRef = React.createRef<any>();
+    const fbRef = React.createRef<any>();
+
+    render(<><TestProvider ref={igRef} id="ig" /><TestProvider ref={fbRef} id="fb" /></>);
+
+    expect(igRef.current.getValues().values[0]).toMatchObject({
+      content: '<p>Same caption</p>', media: [{ id: 'file-ig' }],
+    });
+    expect(fbRef.current.getValues().values[0]).toMatchObject({
+      content: '<p>Same caption</p>', media: [{ id: 'file-fb' }],
+    });
+    expect(useLaunchStore.getState().internal).toEqual([]);
+
+    act(() => useLaunchStore.getState().setDesignManualSelection(attachmentKey, 'ig', 'story'));
+    expect(igRef.current.getValues().values[0].media[0].id).toBe('file-story');
+
+    act(() => useLaunchStore.getState().addRemoveInternal('ig'));
+    act(() => useLaunchStore.getState().setInternalValueMedia('ig', 0, [{ id: 'hand-picked', path: '/hand.png' }]));
+    act(() => useLaunchStore.getState().setDesignManualSelection(attachmentKey, 'ig', 'ig'));
+    expect(igRef.current.getValues().values[0].media).toEqual([{ id: 'hand-picked', path: '/hand.png' }]);
+  });
+
+  it('uses the provider form post_type to select Story media', () => {
+    const instagram = { ...channel, id: 'ig', identifier: 'instagram' };
+    useLaunchStore.getState().setAllIntegrations([instagram]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(instagram, { post_type: 'story' });
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'value-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+    ]);
+    useLaunchStore.getState().setDesignAttachment(
+      designAttachmentKey('value-1', 'file-ig'),
+      catalog as any,
+    );
+    const igRef = React.createRef<any>();
+
+    render(<TestProvider ref={igRef} id="ig" />);
+
+    expect(igRef.current.getValues().values[0].media[0].id).toBe('file-story');
+    expect(useLaunchStore.getState().internal).toEqual([]);
   });
 });

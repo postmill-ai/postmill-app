@@ -3060,6 +3060,19 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/drafts/undated:
+    get:
+      operationId: PostsController_getUndatedDrafts
+      parameters: []
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Posts
   /posts/{id}:
     get:
       operationId: PostsController_getPost
@@ -3148,6 +3161,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/SetPostColorDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+  /posts/{id}/metadata:
+    put:
+      operationId: PostsController_updatePostMetadata
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePostMetadataDto"
       responses:
         "200":
           description: ""
@@ -7793,6 +7826,38 @@ paths:
           description: ""
       tags:
         - Design
+  /media/designs/exported-formats:
+    get:
+      operationId: DesignController_getExportedFormatsBatch
+      parameters:
+        - name: ids
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Design
+  /media/designs/exported-formats/{fileId}:
+    get:
+      operationId: DesignController_getExportedFormats
+      parameters:
+        - name: fileId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Design
   /media/designs/{id}:
     get:
       operationId: DesignController_get
@@ -10344,7 +10409,12 @@ paths:
   /public/v1/analytics/recommendations:
     get:
       operationId: PublicAnalyticsV1Controller_getRecommendations
-      parameters: []
+      parameters:
+        - name: tz
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -11746,7 +11816,6 @@ components:
           type: object
           description: Per-provider settings (poll, first comment, etc.).
       required:
-        - integration
         - value
     CreatePostDto:
       type: object
@@ -11779,7 +11848,7 @@ components:
           description: Repeat interval in days, if recurring.
         date:
           type: string
-          description: Publish date (ISO 8601).
+          description: Publish date (ISO 8601). Optional only for drafts.
           example: 2026-02-01T12:00:00.000Z
         tags:
           description: Tags to attach.
@@ -11796,7 +11865,6 @@ components:
       required:
         - type
         - shortLink
-        - date
         - tags
         - posts
     PromoteDraftsDto:
@@ -11965,8 +12033,6 @@ components:
           type: string
         settings:
           type: object
-      required:
-        - integration
     ValidatePostsDto:
       type: object
       properties:
@@ -12069,6 +12135,31 @@ components:
           pattern: ^#?([0-9A-F]{3}|[0-9A-F]{4}|[0-9A-F]{6}|[0-9A-F]{8})$
       required:
         - color
+    PostMetadataTagDto:
+      type: object
+      properties:
+        value:
+          type: string
+          description: Tag value/slug.
+        label:
+          type: string
+          description: Human-readable tag label.
+      required:
+        - value
+        - label
+    UpdatePostMetadataDto:
+      type: object
+      properties:
+        campaignId:
+          type: string
+          nullable: true
+          description: Campaign id to apply to the whole post group, or null to clear it.
+        tags:
+          maxItems: 3
+          description: Replacement tag list for every channel root in the post group.
+          type: array
+          items:
+            $ref: "#/components/schemas/PostMetadataTagDto"
     ChangePostDateDto:
       type: object
       properties:
@@ -12491,6 +12582,18 @@ components:
           enum:
             - design-preview
             - design-asset
+        designId:
+          type: string
+          maxLength: 128
+        outputId:
+          type: string
+          maxLength: 128
+        formatId:
+          type: string
+          maxLength: 64
+        pageNumber:
+          type: number
+          minimum: 0
         sourceDesignName:
           type: string
           maxLength: 200
@@ -12514,6 +12617,18 @@ components:
           maxLength: 200
         attribution:
           type: object
+        designId:
+          type: string
+          maxLength: 128
+        outputId:
+          type: string
+          maxLength: 128
+        formatId:
+          type: string
+          maxLength: 64
+        pageNumber:
+          type: number
+          minimum: 0
         aiDesigner:
           type: string
           enum:
