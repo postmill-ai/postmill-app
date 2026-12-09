@@ -20,6 +20,87 @@ const oldMenuKey = 'designer_action_convert_mode_convert_to_video_mode';
 const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
 
+describe('Designer title and status translation catalogs', () => {
+  const keys = [
+    'designer_applying_filters',
+    'designer_click_to_rename',
+    'designer_folders_failed',
+    'designer_move_failed',
+    'designer_move_to_folder',
+    'designer_moved_to_folder',
+    'designer_save_failed_paused',
+    'designer_save_failed_retrying',
+    'designer_save_status',
+    'designer_saved_just_now',
+    'designer_saved_relative',
+    'just_now',
+    'unsaved_changes',
+  ];
+
+  it('has localized values and matching placeholders in every locale', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of keys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+const missingKeys = ['caption_optional', 'designer_bg_result_outdated'];
+
+const uploadKeys = [
+  'add_more',
+  'add_more_files',
+  'browse_files',
+  'cancel_upload',
+  'could_not_upload_file',
+  'drop_files_browse',
+  'drop_files_here',
+  'error',
+  'file_upload_limit_exceeded_detailed',
+  'only_video_formats_supported',
+  'processing_video',
+  'remove_file',
+  'retry_upload',
+  'unnamed_file',
+  'upload_complete',
+  'upload_media',
+  'uploaded_file_success',
+  'upload_category_image',
+  'upload_category_video',
+  'upload_category_audio',
+  'upload_category_document',
+] as const;
+
+const uppyPlaceholders = (value: string) => [...value.matchAll(/%\{([^}]+)\}/g)]
+  .map((match) => match[1])
+  .sort();
+
+describe('Media picker upload translation catalogs', () => {
+  it('contains every uploader string with matching placeholders in all 16 locales', () => {
+    const locales = fs.readdirSync(localeRoot);
+    expect(locales).toHaveLength(16);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of uploadKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        expect(uppyPlaceholders(catalog[key]), `${locale} ${key} Uppy placeholders`)
+          .toEqual(uppyPlaceholders(english[key]));
+
+      }
+    }
+  });
+});
+
 describe('Edit as Video translation catalogs', () => {
   it('uses the generated menu key and localized dialog strings in every locale', () => {
     expect(menuKey).toBe('designer_action_convert_mode_edit_as_video');
@@ -39,6 +120,149 @@ describe('Edit as Video translation catalogs', () => {
       }
       if (locale !== 'en') {
         expect(catalog[menuKey], `${locale} menu label is translated`).not.toBe(english[menuKey]);
+      }
+    }
+  });
+});
+
+describe('pending-tool hint translation catalogs', () => {
+  it('ships tool_pending_hint in every locale with matching placeholders', () => {
+    expect(english.tool_pending_hint).toBeTruthy();
+    expect(placeholders(english.tool_pending_hint)).toEqual(['tool']);
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog.tool_pending_hint, `${locale} tool_pending_hint`).toBeTruthy();
+      expect(placeholders(catalog.tool_pending_hint!), `${locale} tool_pending_hint placeholders`)
+        .toEqual(placeholders(english.tool_pending_hint!));
+      if (locale !== 'en') {
+        expect(catalog.tool_pending_hint, `${locale} tool_pending_hint is translated`)
+          .not.toBe(english.tool_pending_hint);
+      }
+    }
+  });
+});
+
+const formatScopeKeys = [
+  'designer_needs_a_check_hint',
+  'designer_format_text_issues',
+  'designer_format_missing_elements',
+  'designer_add_missing_elements',
+  'designer_missing_elements_restored',
+  'designer_no_missing_elements',
+  'designer_element_editing_scope',
+  'designer_this_format_only',
+  'designer_all_formats',
+  'designer_all_formats_hint',
+  'designer_element_added_this_format',
+  'designer_element_removed_this_format',
+  'designer_element_added_linked_formats',
+  'designer_element_removed_linked_formats',
+  'designer_frozen_formats_skipped',
+  'designer_preflight_text_overflow',
+  'designer_preflight_missing_linked_elements',
+];
+
+describe('Designer format-scope translation catalogs', () => {
+  it('has every key localized outside English with matching placeholders', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of formatScopeKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+const safeZoneKeys = ['designer_format_profile_photo_safe_zone'];
+
+describe('Designer safe-zone translation catalogs', () => {
+  it('localizes the profile-photo warning outside English with matching placeholders', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of safeZoneKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+const pluralKeys = [
+  'designer_format_text_issues',
+  'designer_format_missing_elements',
+  'designer_missing_elements_restored',
+  'designer_frozen_formats_skipped',
+  'designer_preflight_missing_linked_elements',
+  'designer_element_added_linked_formats',
+  'designer_element_removed_linked_formats',
+];
+const basePluralSuffixes = ['one', 'other'];
+const extraPluralSuffixes: Record<string, string[]> = {
+  ar: ['zero', 'two', 'few', 'many'],
+  pl: ['few', 'many'],
+  ru: ['few', 'many'],
+};
+
+describe('Designer format-scope plural catalogs', () => {
+  it('has plural forms for every counted string, with placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of pluralKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        for (const suffix of [...basePluralSuffixes, ...(extraPluralSuffixes[locale] ?? [])]) {
+          const formKey = `${key}_${suffix}`;
+          expect(catalog[formKey], `${locale} ${formKey}`).toBeTruthy();
+          expect(placeholders(catalog[formKey]), `${locale} ${formKey} placeholders`)
+            .toEqual(placeholders(english[key]));
+          expect(catalog[formKey], `${locale} ${formKey} keeps the count`)
+            .toContain('{{count}}');
+          if (locale !== 'en') {
+            expect(catalog[formKey], `${locale} ${formKey} is translated`)
+              .not.toBe(english[formKey] ?? english[key]);
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('Background removal translation catalogs', () => {
+  it('has designer_bg_result_sizing in every locale with a translation', () => {
+    const key = 'designer_bg_result_sizing';
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+        .toEqual(placeholders(english[key]));
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
+
+describe('Missing i18n keys translation catalogs', () => {
+  it('has caption_optional and designer_bg_result_outdated in every locale with matching placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of missingKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
       }
     }
   });

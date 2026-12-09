@@ -10,21 +10,14 @@ import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/i
 import { usePostActions } from './helpers';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { PostsEmptyState } from './posts-empty-state';
 
 export const ListView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts, listState } = useCalendar();
-  const emptyMessage =
-    listState === 'scheduled'
-      ? t('no_upcoming_posts', 'No upcoming posts scheduled')
-      : listState === 'draft'
-      ? t('no_draft_posts', 'No draft posts')
-      : listState === 'published'
-      ? t('no_published_posts', 'No published posts')
-      : t('no_posts', 'No posts');
+  const { integrations, loading, posts } = useCalendar();
 
-  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer } = usePostActions();
+  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
   // The list renders the same date-range window as the calendar. Both the state
   // filter (Scheduled/Draft/Published) and engagement filter are already applied
@@ -66,8 +59,8 @@ export const ListView = () => {
               {t('loading', 'Loading')}
             </div>
           ) : posts.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-textColor text-[16px]">
-              {emptyMessage}
+            <div className="flex-1 flex items-center justify-center p-[16px]">
+              <PostsEmptyState />
             </div>
           ) : (
             pageGroups.map(([dateKey, datePosts]) => (
@@ -93,6 +86,8 @@ export const ListView = () => {
                       post={post}
                       integrations={integrations}
                       deletePost={deletePost(post)}
+                      retryPost={() => retryPost(post.id)}
+                      reconnectChannel={() => reconnectChannel(post.integration)}
                       showTime={true}
                     />
                   ))}

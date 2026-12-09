@@ -424,10 +424,10 @@ is used. After rendering, you can switch between the generated and custom poster
 saved to the rendered file in Files. Video renders run asynchronously; progress shows in the dialog.
 
 Static PNG, JPEG, transparent PNG, and WebP files are rendered on the server one output at a time,
-so exporting every output stays responsive at high scales. A file saved to Files must be 10 MB or
+so exporting every output stays responsive at high scales. A file saved to Files must be 50 MB or
 smaller: an oversized export keeps the format you chose and steps down the scale (and, for JPEG or
 WebP, the quality) until it fits, and a warning says what was reduced. If it still cannot fit, the
-export fails with "Could not reduce PNG under 10 MB" (or the chosen format) — pick a smaller scale
+export fails with "Could not reduce PNG under 50 MB" (or the chosen format) — pick a smaller scale
 or JPEG.
 
 GIF and animated WebP are deliberately excluded from the static-canvas format list — a single-frame
