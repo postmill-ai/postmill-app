@@ -4,6 +4,7 @@ import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
 import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
 import { manualSaveToastKind, runManualSave } from './manual-save';
+import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
 import type { TimelineAwareness, ImageAwareness } from './collaboration';
@@ -20,6 +21,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { getStorage } from '@postmill-ai/frontend/lib/safe-storage';
 import { TemplatesPanel } from './panels/templates-panel';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { LayersPanel } from './panels/layers-panel';
@@ -42,7 +44,7 @@ import { PagesPanel } from './panels/pages-panel';
 import { ShortcutsOverlay } from './shortcuts';
 import { CommandPalette } from './command-palette';
 import { ExportDialog } from './export-dialog';
-import { renderLibraryPreview } from './output-thumbnail';
+import { renderDesignLibraryPreview } from './output-thumbnail';
 import { VideoTimeline } from './video-timeline';
 import { fitWithin } from './panels/fit-within';
 import { MenuBar } from './menu-bar';
@@ -61,6 +63,8 @@ import {
 import { HistoryIcon, VersionsIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import { useMediaPicker } from '../use-media-picker';
 import { StartDialog } from './start-dialog';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
@@ -89,6 +93,7 @@ import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { DesignerTitle } from './designer-title';
 
 // 4.4: hoisted so the memoized onPeerTimeline callback has no changing closure dep.
 const PEER_COLORS = ['#f43f5e', '#8b5cf6', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899'];
@@ -98,6 +103,7 @@ interface DesignerProps {
   closeModal?: () => void;
   width?: number;
   height?: number;
+  initialTool?: 'crop';
   initialAsset?: {
     url: string;
     thumbUrl?: string;
@@ -225,6 +231,7 @@ const DesignerContent: FC<
   closeModal,
   width,
   height,
+  initialTool,
   initialAsset,
   initialAssets,
   initialCaptionVideo,
@@ -273,6 +280,24 @@ const DesignerContent: FC<
       !designId &&
       !(width && height)
   );
+  const [startReview, setStartReview] = useState(false);
+  const closeStartAfterReview = useRef(false);
+  const prepareDesignerTourReplay = useCallback(() => {
+    closeStartAfterReview.current = !showStart;
+    setStartReview(true);
+    setShowStart(true);
+  }, [showStart]);
+  const closeDesignerTourReplay = useCallback(() => {
+    if (closeStartAfterReview.current) setShowStart(false);
+    closeStartAfterReview.current = false;
+    setStartReview(false);
+  }, []);
+  useGuidedTourRegistration({
+    definition: DESIGNER_START_TOUR,
+    enabled: showStart && !startReview,
+    prepareReplay: prepareDesignerTourReplay,
+    onReplayClose: closeDesignerTourReplay,
+  });
   const [designLoadError, setDesignLoadError] = useState(false);
   const aiActive = useAiActive();
   // Per-operation media-tool availability gates the AI generation actions (remove-bg,
@@ -309,14 +334,14 @@ const DesignerContent: FC<
   useEffect(() => {
     setWorkspacePreferenceReady(false);
     if (mobileLayout || isMobileDesignerViewport()) return;
-    const preference = readDesktopWorkspacePreference(localStorage, user?.orgId);
+    const preference = readDesktopWorkspacePreference(getStorage('local'), user?.orgId);
     setWorkspaceTab(preference.activeTab);
     setInspectorCollapsed(preference.collapsed);
     setWorkspacePreferenceReady(true);
   }, [mobileLayout, user?.orgId]);
   useEffect(() => {
     if (!workspacePreferenceReady || mobileLayout) return;
-    writeDesktopWorkspacePreference(localStorage, user?.orgId, {
+    writeDesktopWorkspacePreference(getStorage('local'), user?.orgId, {
       activeTab: workspaceTab,
       collapsed: inspectorCollapsed,
     });
@@ -390,13 +415,10 @@ const DesignerContent: FC<
   // the action layer can't reach, so they are built here and passed in.
   const pixelOps = usePixelOps({ store, fetchFn: fetch });
 
-  const designName = store((s) => s.designName);
   const currentDesignId = store((s) => s.designId);
   const currentBatchId = store((s) => s.batchId);
   const isDirty = store((s) => s.isDirty);
   const isSaving = store((s) => s.isSaving);
-  const saveFailed = store((s) => s.saveFailed);
-  const saveRetryPaused = store((s) => s.saveRetryPaused);
   // Narrow slices instead of the whole doc: a root-level `doc` subscription
   // re-rendered the entire app chrome on every edit. Anything that needs the
   // full doc reads it imperatively (store.getState()) or subscribes outside
@@ -624,7 +646,11 @@ const DesignerContent: FC<
     fetchDesignForEditor(fetch, designId)
       .then((design) => {
         if (!design) throw new Error('Design unavailable');
-        if (!cancelled) store.getState().loadDesign(design.doc, design.id, design.name, null, design.batch);
+        if (!cancelled) store.getState().loadDesign(design.doc, design.id, design.name, null, design.batch, {
+          folder: design.folder,
+          updatedAt: design.updatedAt,
+          isUserNamed: design.isUserNamed,
+        });
       })
       .catch(() => {
         if (!cancelled) setDesignLoadError(true);
@@ -644,15 +670,7 @@ const DesignerContent: FC<
   }> => {
     if (doc.mode === 'video') return {};
     try {
-      // The design thumbnail is ALWAYS page 1 of output 0 (multi-page docs,
-      // doc v8) — not whatever page/output the stage happens to be showing.
-      const first = doc.outputs[0] as DesignerOutput | undefined;
-      const previewDataUrl = first && 'children' in first
-        ? await renderLibraryPreview(
-            { ...first, children: pageChildren(first, 0) },
-            doc.symbols as never
-          )
-        : undefined;
+      const previewDataUrl = await renderDesignLibraryPreview(doc);
       const previewBlob = previewDataUrl ? dataUrlToBlob(previewDataUrl) : null;
       if (previewBlob) {
         try {
@@ -759,6 +777,30 @@ const DesignerContent: FC<
     }
   }, [toaster, store, getBrandViolationsNow, translate, designAutosave]);
 
+  const handleMoveFolder = useCallback(async (folder: { id: string; name: string } | null) => {
+    try {
+      if (!store.getState().designId) {
+        const current = store.getState();
+        if (!current.isDirty) current.setDesignName(current.designName);
+        await runManualSave(store, designAutosave);
+      }
+      const designId = store.getState().designId;
+      if (!designId) throw new Error(translate('save_failed', 'Failed to save'));
+      const response = await fetch(`/media/designs/${designId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ folderId: folder?.id || null }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.message || translate('designer_move_failed', 'Failed to move design'));
+      store.getState().setDesignFolder(folder);
+      toaster.show(translate('designer_moved_to_folder', 'Design moved'), 'success');
+      return true;
+    } catch (error) {
+      toaster.show((error as Error)?.message || translate('designer_move_failed', 'Failed to move design'), 'warning');
+      return false;
+    }
+  }, [designAutosave, fetch, store, toaster, translate]);
+
   const sellDesignDirtyRef = useRef(false);
   const onSellDesignDirtyChange = useCallback((dirty: boolean) => {
     sellDesignDirtyRef.current = dirty;
@@ -794,20 +836,8 @@ const DesignerContent: FC<
     s.setSaving(true);
     let thumbnailFileId: string | undefined;
     try {
-      const previewDataUrl = s.doc.mode === 'image' ? captureStageThumbnail() : undefined;
-      const previewBlob = previewDataUrl ? dataUrlToBlob(previewDataUrl) : null;
-      if (previewBlob) {
-        try {
-          const form = new FormData();
-          form.append('file', previewBlob, 'thumbnail.jpg');
-          form.append('internal', 'design-preview');
-          const uploadRes = await fetch('/files/upload-simple', { method: 'POST', body: form });
-          if (uploadRes.ok) {
-            const uploadData = await uploadRes.json();
-            thumbnailFileId = uploadData.id;
-          }
-        } catch {}
-      }
+      const { previewFileId } = await uploadPreview(s.doc);
+      thumbnailFileId = previewFileId;
       const payload: Record<string, unknown> = {
         name: s.designName,
         category: s.doc.mode === 'video' ? 'Video' : s.doc.outputs[0]?.formatId || 'custom',
@@ -838,7 +868,7 @@ const DesignerContent: FC<
     } finally {
       s.setSaving(false);
     }
-  }, [fetch, toaster, store, getBrandViolationsNow, translate]);
+  }, [fetch, toaster, store, getBrandViolationsNow, translate, uploadPreview]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -922,8 +952,11 @@ const DesignerContent: FC<
         hidden: false,
         src: imgUrl,
       });
+      if (initialTool === 'crop') {
+        store.getState().setActiveTool('crop');
+      }
     }
-  }, [initialAssets, initialAsset, store]);
+  }, [initialAssets, initialAsset, initialTool, store]);
 
   // Caption handoff (Deepgram studio): open a video project — the source clip on a video
   // track + a caption track pre-built from the word timings. Loads the video's metadata
@@ -1023,10 +1056,59 @@ const DesignerContent: FC<
       // user sees is exactly what the native confirm() showed (message only).
       return decision.open({
         description: translate('discard_unsaved_changes_confirm', 'Discard unsaved changes? Your current design will be replaced.'),
+        approveLabel: translate('discard_changes', 'Discard changes'),
+        cancelLabel: translate('cancel', 'Cancel'),
+        approveDanger: true,
       });
     }
     return true;
   }, [store, translate, decision]);
+
+  const [returningToDesigns, setReturningToDesigns] = useState(false);
+  const returningToDesignsRef = useRef(false);
+  const returnToDesigns = useCallback(async () => {
+    if (showStart || setMedia || closeModal || returningToDesignsRef.current) return;
+    returningToDesignsRef.current = true;
+    setReturningToDesigns(true);
+    try {
+      if (designLoadError) store.getState().reset();
+      const shouldShowStart = designLoadError || await saveAndResetForDesignerHome({
+        store,
+        designAutosave,
+        confirmDiscardIfDirty,
+        onSaveFailed: () => toaster.show(translate('save_failed', 'Failed to save'), 'warning'),
+      });
+      if (!shouldShowStart) return;
+      setDesignLoadError(false);
+      window.history.replaceState(null, '', '/media/designer');
+      setShowStart(true);
+    } finally {
+      returningToDesignsRef.current = false;
+      setReturningToDesigns(false);
+    }
+  }, [
+    showStart,
+    setMedia,
+    closeModal,
+    designLoadError,
+    store,
+    designAutosave,
+    confirmDiscardIfDirty,
+    toaster,
+    translate,
+  ]);
+
+  useEffect(() => {
+    if (setMedia || closeModal) return;
+    const onClick = (event: MouseEvent) => {
+      if (!isDesignerHomeClick(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void returnToDesigns();
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, [setMedia, closeModal, returnToDesigns]);
 
   // --- .pdesign import/export (stage 2: bundled interchange file) ---
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -1118,7 +1200,11 @@ const DesignerContent: FC<
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
         }
-        store.getState().loadDesign(data.doc, data.id, data.name, null);
+        store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
+          folder: data.folder,
+          updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
+        });
         syncDesignLocation(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
       } catch (err) {
@@ -1166,9 +1252,9 @@ const DesignerContent: FC<
     }
 
     for (const outline of data.elements) {
-      store.getState().addElement({ id: '', ...outline } as DesignerElement);
+      store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
     }
-    store.getState().removeElements([el.id]);
+    store.getState().removeElements([el.id], { includeLocked: true, notify: false, scope: 'current' });
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
@@ -1224,6 +1310,7 @@ const DesignerContent: FC<
         title: TITLES[kind],
         tabs: TABS[kind],
         requireFile: kind === 'vector',
+        usageAction: 'none',
         onMediaDragStart: (item, event) => {
           event.dataTransfer.effectAllowed = 'copyMove';
           writeDesignerMediaDrag(event.dataTransfer, kind, item);
@@ -1281,6 +1368,8 @@ const DesignerContent: FC<
             <NewDesignDialog store={store} onClose={close} guard={confirmDiscardIfDirty} />
           ),
         }),
+      onBackToDesigns: () => void returnToDesigns(),
+      returningToDesigns,
       onOpenDesigns: () =>
         modals.openModal({
           title: translate('open_design', 'Open design'),
@@ -1293,7 +1382,11 @@ const DesignerContent: FC<
                 const res = await fetch(`/media/designs/${d.id}`);
                 if (!res.ok) return;
                 const full = await res.json();
-                store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+                store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+                  folder: full.folder,
+                  updatedAt: full.updatedAt,
+                  isUserNamed: full.isUserNamed,
+                });
                 close();
               }}
             />
@@ -1423,7 +1516,12 @@ const DesignerContent: FC<
           return;
         }
         const msg = translate('convert_to_image_mode_confirm', 'Convert to image mode? All video tracks and clips will be lost.');
-        if (await decision.open({ description: msg })) st.setMode('image');
+        if (await decision.open({
+          description: msg,
+          approveLabel: translate('designer_action_convert_mode_convert_to_image_mode', 'Convert to Image Mode'),
+          cancelLabel: translate('cancel', 'Cancel'),
+          approveDanger: true,
+        })) st.setMode('image');
       },
       onToggleShare: handleShare,
       onSelectAll: pixelOps.onSelectAll,
@@ -1545,6 +1643,8 @@ const DesignerContent: FC<
       onOpenMedia,
       onInsertMedia,
       confirmDiscardIfDirty,
+      returnToDesigns,
+      returningToDesigns,
       selectedImageId,
       runAi,
       translate,
@@ -1600,54 +1700,41 @@ const DesignerContent: FC<
   return (
     <div className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
       <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
-        <div className="flex items-center gap-2 shrink-0">
-          <Logo size={26} className="" />
+        <div className="flex min-w-[190px] flex-1 items-center gap-2">
+          {setMedia || closeModal ? (
+            <Logo size={26} className="" />
+          ) : (
+            <button
+              type="button"
+              onClick={() => void returnToDesigns()}
+              disabled={returningToDesigns}
+              aria-label={translate('designer_back_to_designs', 'Back to designs')}
+              data-tooltip-id="tooltip"
+              data-tooltip-content={translate('designer_back_to_designs', 'Back to designs')}
+              className="w-[26px] h-[26px] p-0 shrink-0 rounded-md hover:bg-designerAccent/10 disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+            >
+              <Logo size={26} className="" />
+            </button>
+          )}
           {currentBatchId && (
             <a
               href={`/media/designer?batchId=${encodeURIComponent(currentBatchId)}`}
               className="px-2 py-1 rounded-md text-[12px] text-btnPrimaryAccent hover:bg-designerAccent/10 whitespace-nowrap"
             >
-              {translate('designer_back_to_batch', '← Back to batch')}
+              {translate('designer_back_to_batch', 'Back to batch')}
             </a>
           )}
-          <input
-            value={designName}
-            onChange={(e) => store.getState().setDesignName(e.target.value)}
-            aria-label={translate('design_name_label', 'Design name')}
-            className="w-[150px] mobile:w-[110px] min-w-0 bg-transparent border-none text-textColor text-[14px] font-medium outline-hidden focus:border-b focus:border-designerAccent px-1 py-0.5"
-          />
+          <DesignerTitle store={store} applyingFilters={!!pixelOps.baking} onMoveFolder={handleMoveFolder} />
         </div>
 
         <MenuBar actions={actions} />
 
-        <div className="mobile:hidden flex items-center text-[11px] min-w-0 shrink-0">
-          {/* A smart-filter re-bake replays the whole stack and uploads; on a
-              large layer that is seconds of apparently nothing happening. */}
-          {pixelOps.baking && (
-            <span className="text-btnPrimaryAccent">
-              {translate('designer_applying_filters', 'Applying filters…')}
-            </span>
-          )}
-          {!pixelOps.baking && saveFailed && (
-            <span className="px-2 py-0.5 rounded-full bg-red-500/10 text-dangerText">
-              {saveRetryPaused
-                ? translate('designer_save_failed_paused', 'Save failed — will retry on next edit')
-                : translate('designer_save_failed_retrying', 'Save failed — retrying')}
-            </span>
-          )}
-          {!pixelOps.baking && !saveFailed && isSaving && <span className="text-newTextColor/60">{translate('saving_ellipsis', 'Saving…')}</span>}
-          {!pixelOps.baking && !saveFailed && !isSaving && !isDirty && currentDesignId && (
-            <span className="text-green-500">{translate('saved_status', 'Saved')}</span>
-          )}
-          {!pixelOps.baking && !saveFailed && !isSaving && isDirty && <span className="text-amber-600">{translate('unsaved_status', 'Unsaved')}</span>}
-        </div>
-
         <div className="flex-1" />
 
         <div className="flex items-center gap-1 shrink-0 min-w-0">
-          {/* Secondary quick actions collapse on mobile (all reachable via the
+          {/* Secondary quick actions collapse in medium/narrow windows (all reachable via the
               menus / ⌘ shortcuts); only Export + contextual actions stay. */}
-          <div className="contents mobile:hidden">
+          <div className="contents maxMedia:hidden">
           <button
             onClick={() => undo()}
             className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
@@ -1850,35 +1937,39 @@ const DesignerContent: FC<
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto">
           <div className={`relative flex-1 flex min-h-[240px] min-w-0 mobile:min-h-0 ${mobileWorkspaceSheetOpen ? 'mobile:grid mobile:flex-none mobile:grid-rows-[120px_auto] mobile:overflow-hidden' : 'mobile:flex-[1_0_auto]'}`}>
-            <DesignerCanvas
-              store={store}
-              mobileSheetOpen={mobileWorkspaceSheetOpen}
-              showSafeZones={showSafeZones}
-              showRulers={showRulers}
-              safeZonePreset={safeZonePreset}
-              touchpadMode={touchpadMode}
-              onAddImage={onOpenMedia}
-              onInsertMedia={insertMedia}
-              sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
-            />
-            <SelectionToolbar
-              store={store}
-              aiActive={aiActive}
-              onAiRemoveBg={ctx.onAiRemoveBg}
-              onAiUpscale={ctx.onAiUpscale}
-              onAiInpaint={ctx.onAiInpaint}
-            />
-            <CollaborationCursors
-              connectedCount={connectedCount}
-              peers={docMode === 'video' ? peerTimelines : undefined}
-              peerImages={docMode === 'image' ? peerImages : undefined}
-              mode={docMode}
-              durationMs={currentOutputDurationMs}
-              store={store}
-            />
+            <div className="relative flex flex-1 min-w-0 min-h-0" data-designer-canvas-area>
+              <DesignerCanvas
+                store={store}
+                mobileSheetOpen={mobileWorkspaceSheetOpen}
+                dockedWorkspaceOpen={!mobileLayout && !inspectorCollapsed}
+                showSafeZones={showSafeZones}
+                showRulers={showRulers}
+                safeZonePreset={safeZonePreset}
+                touchpadMode={touchpadMode}
+                onAddImage={onOpenMedia}
+                onInsertMedia={insertMedia}
+                sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
+              />
+              <SelectionToolbar
+                store={store}
+                aiActive={aiActive}
+                onAiRemoveBg={ctx.onAiRemoveBg}
+                onAiUpscale={ctx.onAiUpscale}
+                onAiInpaint={ctx.onAiInpaint}
+                panelOpen={!mobileLayout && !inspectorCollapsed}
+              />
+              <CollaborationCursors
+                connectedCount={connectedCount}
+                peers={docMode === 'video' ? peerTimelines : undefined}
+                peerImages={docMode === 'image' ? peerImages : undefined}
+                mode={docMode}
+                durationMs={currentOutputDurationMs}
+                store={store}
+              />
+            </div>
 
-            {/* Desktop docks over the canvas edge; mobile is an inline sheet so
-                its height participates in layout and leaves the canvas visible. */}
+            {/* Desktop participates in layout so the canvas and its actions keep
+                the remaining width; mobile stays an inline sheet. */}
             {!mobileLayout && (
               <DesktopWorkspacePanel
                 store={store}
@@ -1989,7 +2080,10 @@ const DesignerContent: FC<
           onImportSuccess={syncDesignLocation}
           onBulkCreate={openBulkCreate}
           initialBatchId={initialBatchId}
-          onDone={() => setShowStart(false)}
+          onDone={() => {
+            setStartReview(false);
+            setShowStart(false);
+          }}
         />
       )}
       {mediaPicker.element}

@@ -5,7 +5,9 @@ import { createEvent, fireEvent } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import Konva from 'konva';
 import { DesignerCanvas } from './canvas';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { createDesignerStore } from './designer.store';
+import type { DesignerElement } from './designer.store';
 import { STILL_IMAGE_DRAG_MIME, writeStockMediaDrag } from './stock-media-drag';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
 
@@ -46,9 +48,15 @@ vi.mock('./use-paint-tools', async (importOriginal) => {
 
 let root: Root | null = null;
 let frames: Map<number, FrameRequestCallback>;
+let resizeCallbacks: (() => void)[];
+let offsetWidth: number;
+let offsetHeight: number;
 
 beforeEach(() => {
   frames = new Map();
+  resizeCallbacks = [];
+  offsetWidth = 500;
+  offsetHeight = 400;
   let nextFrame = 1;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     const id = nextFrame++;
@@ -59,11 +67,14 @@ beforeEach(() => {
     frames.delete(id);
   });
   vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) {
+      resizeCallbacks.push(callback);
+    }
     observe() {}
     disconnect() {}
   });
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(500);
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => offsetWidth);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => offsetHeight);
   vi.spyOn(Konva.Container.prototype, 'draw').mockImplementation(function (this: Konva.Container) {
     return this;
   });
@@ -124,12 +135,50 @@ const groupedStore = () => {
   return store;
 };
 
-const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia) => {
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  root = createRoot(host);
+const effectTextStore = (over: Partial<DesignerElement> = {}) => {
+  const store = createDesignerStore(500, 400);
+  store.getState().addElement({
+    id: 'effect-text',
+    type: 'text',
+    text: 'Effect bounds',
+    x: 40,
+    y: 50,
+    width: 240,
+    height: 120,
+    fontSize: 36,
+    fontFamily: 'Arial',
+    rotation: 0,
+    opacity: 1,
+    locked: false,
+    hidden: false,
+    ...over,
+  });
+  return store;
+};
+
+const expectTransformerAuthoringBox = (stage: Konva.Stage, element: DesignerElement) => {
+  const transformer = stage.findOne('Transformer') as Konva.Transformer;
+  const node = stage.findOne('#' + element.id)!;
+  transformer.forceUpdate();
+  const position = node.getAbsolutePosition();
+  const scale = stage.getTransform()
+    .copy()
+    .multiply(node.getAbsoluteTransform(stage))
+    .decompose();
+  expect(transformer.x()).toBeCloseTo(position.x, 5);
+  expect(transformer.y()).toBeCloseTo(position.y, 5);
+  expect(transformer.width()).toBeCloseTo(element.width * scale.scaleX, 5);
+  expect(transformer.height()).toBeCloseTo(element.height * scale.scaleY, 5);
+};
+
+const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia, dockedWorkspaceOpen = false) => {
+  if (!root) {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  }
   await act(async () => {
-    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} />);
+    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} dockedWorkspaceOpen={dockedWorkspaceOpen} />);
   });
   return Konva.stages[Konva.stages.length - 1];
 };
@@ -154,6 +203,44 @@ const imageCropStore = () => {
   store.getState().setActiveTool('crop');
   return store;
 };
+
+describe('DesignerCanvas docked workspace', () => {
+  it('uses only the visible canvas width when the workspace is open', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    const canvas = document.querySelector('.designer-canvas-container') as HTMLElement;
+    expect(canvas.style.width).toBe(`calc(100% - ${DOCKED_WORKSPACE_WIDTH}px)`);
+    expect(canvas.className).toContain('flex-none');
+  });
+
+  it('keeps the user zoom and pan when the workspace opens or closes', async () => {
+    const store = shapeStore();
+    offsetWidth = 500 - DOCKED_WORKSPACE_WIDTH;
+    await renderCanvas(store, undefined, true);
+    act(() => store.getState().setZoom(3));
+    const viewportX = store.getState().viewportX;
+    const viewportY = store.getState().viewportY;
+    offsetWidth = 500;
+    await renderCanvas(store, undefined, false);
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+    expect(store.getState().zoom).toBe(3);
+    expect(store.getState().viewportX).toBe(viewportX);
+    expect(store.getState().viewportY).toBe(viewportY);
+  });
+
+  it('refits when the viewport shrinks while the workspace is open', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    offsetWidth = 300;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+    // 0.85 matches FIT_PADDING in canvas.tsx.
+    expect(store.getState().zoom).toBeCloseTo(Math.min(300 / 500, 400 / 400) * 0.85, 5);
+  });
+});
 
 describe('DesignerCanvas crop session', () => {
   it('keeps ratio drafts and Escape cancellation out of the document and history', async () => {
@@ -351,6 +438,121 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(store.getState().selectedIds).toEqual(['moving', 'other']);
     await fire('third');
     expect(store.getState().selectedIds).toEqual(['third']);
+  });
+});
+
+describe('DesignerCanvas effect selection bounds', () => {
+  it('keeps curved text with shadow and outline on its authored box', async () => {
+    const store = effectTextStore({
+      textPath: 'M 0,60 Q 120,0 240,60',
+      textShadow: { color: '#00000080', blur: 12, offsetX: 10, offsetY: 8 },
+      textStroke: { color: '#000000', width: 6 },
+    });
+    const element = store.getState().doc.outputs[0].children[0];
+    const stage = await renderCanvas(store);
+
+    expect(stage.findOne('#effect-text')!.className).toBe('TextPath');
+    expectTransformerAuthoringBox(stage, element);
+  });
+
+  it('keeps every glyph of curved text inside a cached group buffer', async () => {
+    const store = createDesignerStore(600, 500);
+    const text = (id: string, over: Partial<DesignerElement> = {}) => ({
+      id, type: 'text', text: 'Effect bounds curved', x: 80, y: 200, width: 300, height: 60,
+      fontSize: 48, fontFamily: 'Arial', rotation: 0, opacity: 1, locked: false, hidden: false, ...over,
+    }) as DesignerElement;
+    store.getState().addElement(text('curved', { curve: 80 }));
+    store.getState().addElement(text('plain', { y: 330, text: 'Plain' }));
+    const ids = store.getState().doc.outputs[0].children.map((el) => el.id);
+    store.getState().groupSelection(ids);
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { opacity: 0.5 });
+    const stage = await renderCanvas(store);
+
+    const curved = stage.findOne('#' + ids[0]) as Konva.TextPath;
+    const glyphs = Konva.TextPath.prototype.getSelfRect.call(curved);
+    let buffer: { x: number; y: number } | undefined;
+    for (let node = curved.getParent(); node && !buffer; node = node.getParent()) {
+      buffer = (node as any)._cache?.get?.('canvas');
+    }
+    expect(buffer).toBeTruthy();
+    expect(buffer!.y).toBeLessThanOrEqual(curved.y() + glyphs.y);
+    expect(buffer!.x).toBeLessThanOrEqual(curved.x() + glyphs.x);
+
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    transformer.forceUpdate();
+    expect(curved.getSelfRect()).toEqual(glyphs);
+  });
+
+  it('does not let a native text shadow move the selection box', async () => {
+    const store = effectTextStore({
+      textShadow: { color: '#00000080', blur: 18, offsetX: 16, offsetY: 12 },
+    });
+    const element = store.getState().doc.outputs[0].children[0];
+    const stage = await renderCanvas(store);
+
+    expectTransformerAuthoringBox(stage, element);
+  });
+
+  it('keeps styled text on its authored box', async () => {
+    const store = effectTextStore({
+      styles: [
+        { type: 'drop-shadow', color: '#000000', opacity: 0.5, distance: 12, angle: 45, size: 8, spread: 0 },
+        { type: 'extrusion', color: '#123456', opacity: 0.8, depth: 24, angle: 45 },
+      ],
+    });
+    const element = store.getState().doc.outputs[0].children[0];
+    const stage = await renderCanvas(store);
+
+    expectTransformerAuthoringBox(stage, element);
+    await act(async () => {
+      store.getState().setZoom(0.65);
+      store.getState().setViewport(18, 24);
+    });
+    expectTransformerAuthoringBox(stage, element);
+  });
+
+  it('does not let a thick shape stroke expand the selection box', async () => {
+    const store = shapeStore();
+    store.getState().updateElement('moving', { stroke: '#000000', strokeWidth: 24 });
+    const element = store.getState().doc.outputs[0].children[0];
+    const stage = await renderCanvas(store);
+    const shape = stage.findOne('#moving')!;
+
+    expect(shape.getClientRect({ skipTransform: true, skipShadow: true }).x).toBeLessThan(0);
+    expectTransformerAuthoringBox(stage, element);
+  });
+
+  it('preserves rotated curved-text geometry through a transform commit', async () => {
+    const store = effectTextStore({
+      curve: 45,
+      rotation: 25,
+      textShadow: { color: '#00000080', blur: 8, offsetX: 4, offsetY: 4 },
+      textStroke: { color: '#000000', width: 4 },
+    });
+    const element = store.getState().doc.outputs[0].children[0];
+    const stage = await renderCanvas(store);
+    const node = stage.findOne('#effect-text')!;
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+
+    expectTransformerAuthoringBox(stage, element);
+    await act(async () => {
+      transformer.fire('transformstart');
+      node.scale({ x: 1.2, y: 1.2 });
+      transformer.fire('transform');
+      transformer.fire('transformend');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      x: 40,
+      y: 50,
+      width: 288,
+      height: 144,
+      rotation: 25,
+      fontSize: 36,
+    });
   });
 });
 

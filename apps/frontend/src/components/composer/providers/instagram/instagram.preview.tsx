@@ -1,12 +1,11 @@
 'use client';
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { PostPreviewDate } from '@postmill-ai/frontend/components/launches/helpers/post.preview.date';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -14,9 +13,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 export const InstagramPreview: FC<{
   maximumCharacters?: number;
 }> = (props) => {
-  const { value: topValue, integration } = useIntegration();
-  const current = useLaunchStore((state) => state.current);
-  const mediaDir = useMediaDirectory();
+  const { value: topValue, integration, date, postState } = useIntegration();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -55,6 +52,7 @@ export const InstagramPreview: FC<{
 
     return { text: finalValue, images: p.image, id: p.id };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
   return (
     <div className="py-[10px] flex flex-col px-[15px] w-full gap-[10px] bg-bgInstagram rounded-[12px]">
       <div className="flex gap-[10px] items-center">
@@ -68,22 +66,29 @@ export const InstagramPreview: FC<{
         </div>
         <div className="flex flex-col leading-[18px]">
           <div className="text-[15px] font-[600]">{integration?.name}</div>
+          <div className="text-[12px] font-[400] text-textLinkedin">
+            <PostPreviewDate date={date} postState={postState} />
+          </div>
         </div>
       </div>
       {!!renderContent?.[0]?.images?.length ? (
-        <SliderComponent
-          className="h-[585px] rounded-[8px] overflow-hidden"
-          list={renderContent?.[0]?.images.map((image) => (
-            <a
-              key={image.id}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
-          ))}
-        />
+        <div
+          className={designFormat ? 'w-full' : 'contents'}
+          style={designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : undefined}
+        >
+          <SliderComponent
+            className={designFormat ? 'h-full rounded-[8px] overflow-hidden' : 'h-[585px] rounded-[8px] overflow-hidden'}
+            list={renderContent?.[0]?.images.map((image) => (
+              <ComposerMediaPreview
+                key={image.id}
+                media={image}
+                isContain={!!image.designFormat}
+                controlsClassName="bottom-[32px]"
+                className={image.designFormat ? 'h-full w-full' : undefined}
+              />
+            ))}
+          />
+        </div>
       ) : (
         <div
           style={{ background: 'url(/no-video-youtube.png)' }}
@@ -111,7 +116,6 @@ export const InstagramPreview: FC<{
               strokeLinejoin="round"
             />
           </svg>
-          <div>121</div>
         </div>
         <div className="flex gap-[4px] items-center">
           <svg
@@ -129,7 +133,6 @@ export const InstagramPreview: FC<{
               strokeLinejoin="round"
             />
           </svg>
-          <div>32</div>
         </div>
         <div className="flex gap-[4px] items-center flex-1">
           <svg
@@ -212,10 +215,6 @@ export const InstagramPreview: FC<{
                   </div>
                   <div className="flex font-[400] text-[12px] text-textLinkedin items-center">
                     <div className="flex gap-[16px] flex-1">
-                      <div className="font-[700]">30m</div>
-                      <div className="font-[700]">
-                        {t('like_count_8', '8 Likes')}
-                      </div>
                       <div className="font-[700]">{t('reply', 'Reply')}</div>
                     </div>
                   </div>

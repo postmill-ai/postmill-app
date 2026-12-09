@@ -26,7 +26,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
 
   const makeProvider = (identifier: string, overrides: Record<string, any> = {}) => ({
     identifier,
-    name: identifier,
+    name: 'X',
     editor: 'normal',
     stripLinks: undefined,
     customFields: undefined,
@@ -43,7 +43,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
     ({
       resolveProvider: vi.fn().mockReturnValue({
         capability: {
-          rawProvider: makeProvider('x'),
+          rawProvider: makeProvider('x', { name: 'X\n(Twitter)' }),
         },
         module: { manifest: { status: 'active' } },
       }),
@@ -82,13 +82,38 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
   it('computes on first call and caches the result for 60s', async () => {
     const res = await manager.getIntegrationListResponse('org-1');
 
-    expect(res).toEqual({ integrations: [expect.objectContaining({ id: 'int-1' })] });
+    expect(res).toEqual({
+      integrations: [
+        expect.objectContaining({ id: 'int-1', providerName: 'X' }),
+      ],
+    });
     expect(redis.set).toHaveBeenCalledWith(
       'integrations:list:org-1',
       expect.any(String),
       'EX',
       60
     );
+  });
+
+  it('sorts reversed repository rows by id before caching the payload', async () => {
+    const repository = (manager as any)._integrationRepository;
+    const [first] = await repository.getIntegrationsList('org-1');
+    repository.getIntegrationsList.mockResolvedValue([
+      { ...first, id: 'int-2', internalId: 'x-2' },
+      first,
+    ]);
+
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(res.integrations.map((integration) => integration.id)).toEqual([
+      'int-1',
+      'int-2',
+    ]);
+    const cached = JSON.parse(redis.store.get('integrations:list:org-1')!);
+    expect(cached.integrations.map((integration: any) => integration.id)).toEqual([
+      'int-1',
+      'int-2',
+    ]);
   });
 
   it('serves a cached result without recomputing', async () => {
