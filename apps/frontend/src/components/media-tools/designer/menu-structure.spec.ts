@@ -85,6 +85,29 @@ describe('the menu bar', () => {
     expect(onTogglePanel).toHaveBeenCalledWith('icons');
     expect(onToggleShare).toHaveBeenCalledOnce();
   });
+
+  it('registers Back to designs only outside modal/picker mode', () => {
+    const store = createDesignerStore();
+    const onBackToDesigns = vi.fn();
+    const ctx = (inModal: boolean, returningToDesigns = false) => ({
+      inModal,
+      onBackToDesigns,
+      returningToDesigns,
+    } as DesignerActionCtx);
+
+    const standalone = renderHook(() => useDesignerActions(store, ctx(false)));
+    const action = standalone.result.current.find((item) => item.id === 'back-to-designs')!;
+    expect(action).toMatchObject({ menu: 'file', label: 'Back to designs' });
+    expect(action.enabled?.()).toBe(true);
+    action.run();
+    expect(onBackToDesigns).toHaveBeenCalledOnce();
+
+    const returning = renderHook(() => useDesignerActions(store, ctx(false, true)));
+    expect(returning.result.current.find((item) => item.id === 'back-to-designs')?.enabled?.()).toBe(false);
+
+    const modal = renderHook(() => useDesignerActions(store, ctx(true)));
+    expect(modal.result.current.some((item) => item.id === 'back-to-designs')).toBe(false);
+  });
 });
 
 describe('the documentation link', () => {

@@ -7,6 +7,7 @@ import dayjs from 'dayjs';
 import clsx from 'clsx';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { convertTimeFormatBasedOnLocality, hours } from './helpers';
+import { hourDate } from './hour-date';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -79,7 +80,8 @@ export const WeekView = () => {
                 >
                   <div className="relative">
                     <CalendarColumn
-                      getDate={day.date.startOf('day').add(hour, 'hour')}
+                      getDate={hourDate(day.date, hour)}
+                      getEndDate={hourDate(day.date, hour + 1)}
                     />
                   </div>
                 </Fragment>

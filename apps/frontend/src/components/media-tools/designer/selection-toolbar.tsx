@@ -44,7 +44,7 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
   const selectedIds: string[] = store((s: any) => s.selectedIds);
   const currentPage = store((s: any) => s.currentPage);
   const updateElements = store((s: any) => s.updateElements);
-  const removeElement = store((s: any) => s.removeElement);
+  const removeElements = store((s: any) => s.removeElements);
   const duplicateElements = store((s: any) => s.duplicateElements);
   const reorder = store((s: any) => s.reorder);
   const groupSelection = store((s: any) => s.groupSelection);
@@ -65,7 +65,10 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
   const showAi = !!aiActive && singleImage;
 
   return (
-    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-lg bg-newBgColorInner border border-studioBorder shadow-lg mobile:hidden">
+    <div
+      data-selection-toolbar
+      className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100%_-_1rem)] flex-wrap items-center justify-center gap-1 px-2 py-1 rounded-lg bg-newBgColorInner border border-studioBorder shadow-lg mobile:hidden"
+    >
       {canCrop && (
         <>
           <Btn onClick={() => store.getState().setActiveTool('crop')} title={t('tool_crop', 'Crop')}>
@@ -89,7 +92,7 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
       {canGroup && <Btn onClick={() => groupSelection()} title={t('group', 'Group')}>▦</Btn>}
       {canUngroup && <Btn onClick={() => ungroupSelection()} title={t('ungroup', 'Ungroup')}>▢</Btn>}
       <div className="w-px h-5 bg-studioBorder mx-1" />
-      <Btn onClick={() => selectedIds.forEach((id) => removeElement(id))} title={t('delete', 'Delete')}>🗑</Btn>
+      <Btn onClick={() => removeElements(selectedIds)} title={t('delete', 'Delete')}>🗑</Btn>
       {showAi && (
         <>
           <div className="w-px h-5 bg-studioBorder mx-1" />
