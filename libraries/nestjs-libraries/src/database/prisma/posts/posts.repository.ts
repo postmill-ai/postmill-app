@@ -953,6 +953,69 @@ export class PostsRepository {
     });
   }
 
+  getPostRootsByGroup(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        state: true,
+        publishDate: true,
+        integrationId: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+    });
+  }
+
+  async changeGroupDate(
+    orgId: string,
+    posts: { id: string; state: State }[],
+    date: string,
+    action: 'schedule' | 'update'
+  ) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const updated: Post[] = [];
+      for (const post of posts) {
+        updated.push(
+          await tx.post.update({
+            where: {
+              organizationId: orgId,
+              id: post.id,
+              // Keep the atomic not-published predicate for the schedule path so
+              // a root that is claimed by a publish run between the service read
+              // and this write is refused instead of re-queued. One refusal
+              // rolls back the whole group transaction.
+              ...(action === 'schedule'
+                ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+                : {}),
+            },
+            data: {
+              publishDate: dayjs.utc(date).toDate(),
+              pausedAt: null,
+              ...(action === 'schedule'
+                ? {
+                    state: post.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
+                    releaseId: null,
+                    releaseURL: null,
+                  }
+                : {}),
+            },
+          })
+        );
+      }
+      return updated;
+    });
+  }
+
   countPostsFromDay(orgId: string, date: Date) {
     return this._post.model.post.count({
       where: {

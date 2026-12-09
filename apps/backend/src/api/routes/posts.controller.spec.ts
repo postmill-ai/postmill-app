@@ -28,6 +28,7 @@ describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
   let postsService: {
+    changeGroupDate: ReturnType<typeof vi.fn>;
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
@@ -38,6 +39,7 @@ describe('PostsController', () => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
+      changeGroupDate: vi.fn(),
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
@@ -148,6 +150,36 @@ describe('PostsController', () => {
       const result = await controller.shouldShortlink(org, body);
 
       expect(result).toEqual({ ask: false });
+    });
+  });
+
+  describe('changeGroupDate', () => {
+    it('delegates the org, group, date, and explicit action', async () => {
+      const org = { id: 'org-1' } as any;
+      await controller.changeGroupDate(org, 'group-1', {
+        date: '2030-01-01T10:00:00.000Z',
+        action: 'update',
+      });
+
+      expect(postsService.changeGroupDate).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        '2030-01-01T10:00:00.000Z',
+        'update'
+      );
+    });
+
+    it('defaults to the schedule action', async () => {
+      await controller.changeGroupDate({ id: 'org-1' } as any, 'group-1', {
+        date: '2030-01-01T10:00:00.000Z',
+      });
+
+      expect(postsService.changeGroupDate).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        '2030-01-01T10:00:00.000Z',
+        'schedule'
+      );
     });
   });
 

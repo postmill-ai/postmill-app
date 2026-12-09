@@ -4,6 +4,7 @@ import React, { Fragment, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useCalendar } from './context';
 import { CalendarItem } from './card';
+import { CalendarCardModel, groupCalendarPosts } from './model';
 import dayjs from 'dayjs';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
@@ -15,7 +16,14 @@ import { PostsEmptyState } from './posts-empty-state';
 export const ListView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts, timezone } = useCalendar();
+  const {
+    integrations,
+    platformNames,
+    campaigns,
+    loading,
+    posts,
+    timezone,
+  } = useCalendar();
 
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
@@ -31,7 +39,12 @@ export const ListView = () => {
       }
       groups[dateKey].push(post);
     });
-    return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
+    return Object.entries(groups)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([dateKey, datePosts]) =>
+          [dateKey, groupCalendarPosts(datePosts)] as [string, CalendarCardModel[]]
+      );
   }, [posts, timezone]);
 
   // Client-side pagination over the current window: one week (7 days) of dates
@@ -62,32 +75,39 @@ export const ListView = () => {
               <PostsEmptyState />
             </div>
           ) : (
-            pageGroups.map(([dateKey, datePosts]) => (
+            pageGroups.map(([dateKey, dateCards]) => (
               <Fragment key={dateKey}>
                 <div className="text-start px-[10px] text-[14px] min-h-[21px] text-textColor font-[600] mt-[10px] mb-[6px]">
                   {newDayjs(dateKey, timezone).format('dddd')},{' '}
                   {formatDisplayDate(newDayjs(dateKey, timezone))}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-[10px] mb-[20px] px-[10px] items-start">
-                  {datePosts.map((post) => (
+                  {dateCards.map((card) => (
                     <CalendarItem
-                      key={post.id}
+                      key={card.key}
                       display="day"
                       isBeforeNow={false}
-                      date={newDayjs(post.publishDate, timezone)}
-                      state={post.state}
-                      statistics={openStatistics(post.id)}
-                      missingRelease={openMissingRelease(post.id)}
-                      editPost={editPost(post, false)}
-                      duplicatePost={editPost(post, true)}
-                      copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                      openPostDetail={openPostDetail(post)}
-                      changeColor={changeColor(post)}
-                      post={post}
+                      date={newDayjs(card.post.publishDate, timezone)}
+                      state={card.post.state}
+                      statistics={openStatistics(card.post.id)}
+                      missingRelease={openMissingRelease(card.post.id)}
+                      editPost={editPost(card.post, false)}
+                      duplicatePost={editPost(card.post, true)}
+                      copyDebugJson={user?.isSuperAdmin ? copyDebugJson(card.post) : undefined}
+                      openPostDetail={openPostDetail(card.post)}
+                      changeColor={changeColor(card.post)}
+                      post={card.post}
+                      card={card}
+                      campaignName={
+                        campaigns.find(
+                          (campaign) => campaign.id === card.post.campaignId
+                        )?.name
+                      }
+                      platformNames={platformNames}
                       integrations={integrations}
-                      deletePost={deletePost(post)}
-                      retryPost={() => retryPost(post.id)}
-                      reconnectChannel={() => reconnectChannel(post.integration)}
+                      deletePost={deletePost(card.post)}
+                      retryPost={() => retryPost(card.post.id)}
+                      reconnectChannel={() => reconnectChannel(card.post.integration)}
                       showTime={true}
                     />
                   ))}
