@@ -83,6 +83,6 @@ export const adjustSelectedTextFontSize = (
     }
   }
 
-  if (changed) store.getState().pushHistory('Change font size');
+  if (changed) store.getState().pushHistory('change_font_size');
   return changed;
 };

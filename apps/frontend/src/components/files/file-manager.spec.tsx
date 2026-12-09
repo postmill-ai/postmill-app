@@ -5,7 +5,7 @@ import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
-let mockCanCreateMedia = true;
+let mockPermissionAllowed = true;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files' };
 
@@ -21,7 +21,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
     isResolved: true,
-    hasPermission: () => mockCanCreateMedia,
+    hasPermission: () => mockPermissionAllowed,
   }),
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
@@ -43,7 +43,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: () => <div data-testid="uploader" />,
+  FileUploader: ({ label }: { label?: string }) => (
+    <div data-testid={label ? 'empty-uploader' : 'uploader'}>{label}</div>
+  ),
 }));
 
 import { FileManager } from './file-manager';
@@ -99,7 +101,7 @@ beforeEach(() => {
   localStorage.clear();
   mockFetch.mockReset();
   mockReplace.mockReset();
-  mockCanCreateMedia = true;
+  mockPermissionAllowed = true;
   mockPushState.mockClear();
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
@@ -150,6 +152,29 @@ describe('FileManager folders in the browse area', () => {
     renderManager();
 
     await waitFor(() => expect(screen.getByText('This folder is empty')).toBeTruthy());
+    expect(screen.getByTestId('empty-uploader')).toBeTruthy();
+  });
+
+  it('shows Clear filters only for filtered empty results and resets the query', async () => {
+    respondWith({ files: [], folders: [] });
+    renderManager();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Videos' })[0]);
+    await waitFor(() => expect(screen.getByText('No files match these filters')).toBeTruthy());
+    expect(screen.queryByText('This folder is empty')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await waitFor(() => expect(lastFilesQuery()).not.toContain('type=video'));
+    expect(screen.getByText('This folder is empty')).toBeTruthy();
+  });
+
+  it('keeps a picker locked type when clearing filters and hides upload from viewers', async () => {
+    mockPermissionAllowed = false;
+    respondWith({ files: [], folders: [] });
+    renderManager({ standalone: false, lockedType: 'image' });
+
+    await waitFor(() => expect(screen.getByText('This folder is empty')).toBeTruthy());
+    expect(screen.queryByTestId('empty-uploader')).toBeNull();
   });
 
   it('makes the previous folder’s file tiles inert while the next folder loads', async () => {
@@ -226,7 +251,7 @@ describe('FileManager sidebar', () => {
   });
 
   it('hides the uploader from a read-only viewer', async () => {
-    mockCanCreateMedia = false;
+    mockPermissionAllowed = false;
     renderManager();
 
     await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());

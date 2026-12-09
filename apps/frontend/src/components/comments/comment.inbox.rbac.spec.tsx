@@ -7,7 +7,11 @@ let canSync = true;
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
-vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  usePathname: () => '/replies',
+}));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.fn() }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
@@ -18,7 +22,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 const inboxData = { comments: [] };
 const emptyData: any[] = [];
 vi.mock('swr', () => ({
-  default: (key: string) => key.startsWith('/posts/inbox')
+  default: (key: string | null) => key?.startsWith('/posts/inbox')
     ? { data: inboxData, isLoading: false, error: undefined, mutate: vi.fn() }
     : { data: emptyData, isLoading: false, error: undefined, mutate: vi.fn() },
 }));

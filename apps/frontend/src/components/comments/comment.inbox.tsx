@@ -9,8 +9,8 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
-import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
-import { Button } from '@postmill-ai/react/form/button';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { FilterIcon, InboxIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { RepliesFilterBar } from './filters/replies.filter.bar';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -440,21 +440,27 @@ export const CommentInbox: FC = () => {
 
       {visibleComments.length === 0 &&
         (hasActiveFilters ? (
-          <EmptyState
+          <OnboardingEmptyState
+            icon={<FilterIcon />}
             title={t('comment_inbox.no_filtered_results', 'Nothing matches these filters')}
-            action={
-              <Button secondary onClick={clearFilters}>
-                {t('comment_inbox.clear_filters', 'Clear filters')}
-              </Button>
-            }
+            description={t(
+              'empty_state_clear_filters_description',
+              'Clear the filters to see your content again.'
+            )}
+            topic="inbox"
+            filtered
+            onClearFilters={clearFilters}
+            clearFiltersLabel={t('comment_inbox.clear_filters', 'Clear filters')}
           />
         ) : (
-          <EmptyState
+          <OnboardingEmptyState
+            icon={<InboxIcon />}
             title={t('comment_inbox.no_comments', 'No comments yet.')}
             description={t(
               'comment_inbox.no_comments_description',
               'Comments on your published posts will show up here.'
             )}
+            topic="inbox"
           />
         ))}
 

@@ -9,8 +9,16 @@ import { Slider } from '@postmill-ai/react/form/slider';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
-import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import type { BrandColorRole, BrandLogoRole } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
+import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
+import {
+  groupFormatPresets,
+  preferredPresetIds,
+  unknownPreferredFormatIds,
+  type FormatMediaType,
+} from '@postmill-ai/frontend/components/media-tools/designer/format-presets';
+import { FormatPresetIcon } from '@postmill-ai/frontend/components/media-tools/designer/format-preset-icon';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
 import {
   fontServerRenderable,
   useCustomFonts,
@@ -50,6 +58,8 @@ const LOGO_ROLES: Array<{ value: BrandLogoRole; label: string }> = [
   { value: 'icon', label: 'Icon' },
   { value: 'dark', label: 'Dark version' },
 ];
+const BRAND_FORMAT_PRESETS = CHANNEL_PRESETS.filter((preset) => preset.id !== 'custom');
+const FORMAT_GROUPS = groupFormatPresets(BRAND_FORMAT_PRESETS);
 
 const BrandKitSection = ({ id, title, description, children }: {
   id: string;
@@ -92,6 +102,7 @@ export const BrandAssets = ({
   const [logoTargetRole, setLogoTargetRole] = useState<BrandLogoRole | null>(null);
   const [fontFamilies, setFontFamilies] = useState<string[]>(initial?.fontFamilies || []);
   const [preferredFormats, setPreferredFormats] = useState<string[]>(initial?.preferredFormats || []);
+  const [activeFormatMedia, setActiveFormatMedia] = useState<FormatMediaType>('image');
   const [introFileId, setIntroFileId] = useState<string | null>(initial?.introFileId || null);
   const [outroFileId, setOutroFileId] = useState<string | null>(initial?.outroFileId || null);
   const [enforcementEnabled, setEnforcementEnabled] = useState(!!initial?.enforcement?.enabled);
@@ -110,6 +121,14 @@ export const BrandAssets = ({
     { key: 'formats', label: t('brand_kit_section_formats', 'Formats') },
     { key: 'templates', label: t('brand_kit_section_templates', 'Templates') },
   ], [t]);
+  const unknownFormats = useMemo(
+    () => unknownPreferredFormatIds(preferredFormats, BRAND_FORMAT_PRESETS),
+    [preferredFormats],
+  );
+  const selectedFormatCounts = useMemo(() => ({
+    image: preferredPresetIds(preferredFormats, 'image', BRAND_FORMAT_PRESETS).length,
+    video: preferredPresetIds(preferredFormats, 'video', BRAND_FORMAT_PRESETS).length,
+  }), [preferredFormats]);
 
   useEffect(() => {
     const openHash = () => {
@@ -531,15 +550,92 @@ export const BrandAssets = ({
         title={t('preferred_formats', 'Preferred formats')}
         description={t('preferred_formats_hint', 'These formats appear first for this brand. They are defaults, not restrictions.')}
       >
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[8px]">
-          {CHANNEL_PRESETS.filter((preset) => preset.id !== 'custom').map((preset) => (
-            <label key={preset.id} className="flex items-center gap-[8px] text-[12px] text-textColor">
-              <input type="checkbox" checked={preferredFormats.includes(preset.id)} disabled={!canEdit} onChange={() => toggleFormat(preset.id)} />
-              <span>{preset.name}</span>
-              <span className="text-newTableText">{preset.width}×{preset.height}</span>
-            </label>
+        <OverflowTabs
+          items={(['image', 'video'] as const).map((media) => ({
+            key: media,
+            id: `brand-format-${media}-tab`,
+            label: `${t(media, media === 'image' ? 'Image' : 'Video')} (${selectedFormatCounts[media]})`,
+          }))}
+          activeKey={activeFormatMedia}
+          onSelect={(key) => setActiveFormatMedia(key as FormatMediaType)}
+          variant="pill"
+          semantics="tabs"
+          ariaLabel={t('preferred_format_more_media_types', 'More format media types')}
+          listAriaLabel={t('preferred_format_media_types', 'Preferred format media types')}
+        />
+        <div
+          id={`brand-format-${activeFormatMedia}-panel`}
+          role="tabpanel"
+          aria-labelledby={`brand-format-${activeFormatMedia}-tab`}
+          className="flex flex-col gap-[16px]"
+        >
+          {FORMAT_GROUPS[activeFormatMedia].map((group) => (
+            <fieldset key={group.key} className="border-t border-newTableBorder pt-[12px] first:border-t-0 first:pt-0">
+              <legend className="flex items-center gap-[6px] pe-[8px] text-[12px] font-[600] text-textColor">
+                {group.provider && <PlatformIcon identifier={group.provider} name={group.label} size={18} />}
+                <span>{t(`preferred_format_platform_${group.key}`, group.label)}</span>
+              </legend>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[8px] mt-[8px]">
+                {group.presets.map((preset) => (
+                  <label
+                    key={preset.id}
+                    className="flex items-center gap-[10px] rounded-[8px] border border-newTableBorder px-[10px] py-[8px] text-[12px] text-textColor hover:bg-boxHover"
+                  >
+                    <input
+                      type="checkbox"
+                      data-format-id={preset.id}
+                      checked={preferredFormats.includes(preset.id)}
+                      disabled={!canEdit}
+                      onChange={() => toggleFormat(preset.id)}
+                      aria-label={t('preferred_format_option', '{{type}}: {{name}}, {{width}} by {{height}} pixels', {
+                        type: t(activeFormatMedia, activeFormatMedia === 'image' ? 'Image' : 'Video'),
+                        name: preset.name,
+                        width: preset.width,
+                        height: preset.height,
+                      })}
+                      className="h-[16px] w-[16px] shrink-0 accent-btnPrimary"
+                    />
+                    <FormatPresetIcon preset={preset} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-[500] leading-[1.35]">{preset.name}</span>
+                      <span className="block text-[11px] text-newTableText tabular-nums">{preset.width}×{preset.height}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
           ))}
         </div>
+        {unknownFormats.length > 0 && (
+          <fieldset className="border-t border-newTableBorder pt-[16px]">
+            <legend className="pe-[8px] text-[12px] font-[600] text-textColor">
+              {t('preferred_format_other_saved', 'Other saved formats')}
+            </legend>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-[8px] mt-[8px]">
+              {unknownFormats.map((formatId) => (
+                <label
+                  key={formatId}
+                  className="flex items-start gap-[10px] rounded-[8px] border border-newTableBorder px-[10px] py-[8px] text-[12px] text-textColor"
+                >
+                  <input
+                    type="checkbox"
+                    checked
+                    disabled={!canEdit}
+                    onChange={() => toggleFormat(formatId)}
+                    aria-label={t('preferred_format_legacy_option', 'Saved legacy format {{id}}', { id: formatId })}
+                    className="mt-[2px] h-[16px] w-[16px] shrink-0 accent-btnPrimary"
+                  />
+                  <span className="min-w-0">
+                    <span className="block break-all font-[500]">{formatId}</span>
+                    <span className="block text-[11px] text-newTableText">
+                      {t('preferred_format_legacy_hint', 'Saved legacy ID; no current preset matches it.')}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         <div className="border-t border-newTableBorder pt-[16px] text-[13px]">{t('designer_intro_outro', 'Intro / Outro')}</div>
         {([
           { key: 'intro', value: introFileId, setValue: setIntroFileId, picker: introPicker },
