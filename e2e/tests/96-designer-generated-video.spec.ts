@@ -3393,10 +3393,9 @@ async function selectMobileTool(page: Page, name: string) {
   const toolButton = sheet.getByRole('button', { name, exact: true });
   await toolButton.click();
   await expect(toolButton).toHaveAttribute('aria-pressed', 'true');
-  // Close via the sheet's own control rather than Escape: Escape is also the
-  // immersive-surface shortcut and the sheet is not a dialog, so it can exit
-  // fullscreen instead of only closing the tool picker.
-  await sheet.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  // Focus is on the tool button, so nothing modal owns Escape; the Designer's
+  // sheet handler closes the tool picker before the immersive surface exits.
+  await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
 }
 
@@ -3527,8 +3526,8 @@ test.describe('Designer mobile touch editing (mocked local document)', () => {
     await expect(toolsDialog.getByRole('button', { name: 'Rectangle', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await toolsDialog.getByLabel('Radius', { exact: true }).fill('18');
     await expect(toolsDialog.getByLabel('Radius', { exact: true })).toHaveValue('18');
-    // Close the sheet with its own control; Escape is also the immersive-surface
-    // shortcut now that the tool picker is not a dialog.
+    // The Radius input still owns focus, so Escape would leave this sheet open
+    // (typing surfaces own Escape); use the sheet's own close control.
     await toolsDialog.getByRole('button', { name: 'Collapse panel', exact: true }).click();
     await expect(toolsDialog).toBeHidden();
     const point = await canvasDocumentPoint(page, 1080, 1920, 540, 960);
