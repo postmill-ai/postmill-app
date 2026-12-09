@@ -1,4 +1,4 @@
-import { test as setup } from '@playwright/test';
+import { expect, test as setup } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -38,6 +38,24 @@ for (const p of PERSONAS) {
     await page.waitForURL((u) => !u.toString().includes('/auth/login'), { timeout: 90_000 });
     await page.waitForLoadState('networkidle').catch(() => {});
     console.log(`[auth:${p.name}] ${p.email} → ${page.url()}`);
+    if (p.name === 'admin') {
+      const listed = page.waitForResponse((response) => response.url().includes('/integrations/list'));
+      await page.goto('/posts/post');
+      const response = await listed;
+      const { integrations } = await response.json();
+      const channel = integrations.find((integration: any) => integration.identifier === 'x');
+      if (!channel) throw new Error('Seeded X channel not found');
+      if (channel.disabled) {
+        const csrfToken = await page.evaluate(
+          () => document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/)?.[1] || '',
+        );
+        const enabled = await page.request.post(new URL('/integrations/enable', response.url()).toString(), {
+          data: { id: channel.id },
+          headers: { 'x-csrf-token': csrfToken },
+        });
+        expect(enabled.ok(), 'Seeded X channel should be enabled for composer specs').toBe(true);
+      }
+    }
     await page.context().storageState({ path: path.join(AUTH_DIR, `${p.name}.json`) });
   });
 }
