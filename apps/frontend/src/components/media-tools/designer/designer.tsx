@@ -1009,6 +1009,9 @@ const DesignerContent: FC<
       // user sees is exactly what the native confirm() showed (message only).
       return decision.open({
         description: translate('discard_unsaved_changes_confirm', 'Discard unsaved changes? Your current design will be replaced.'),
+        approveLabel: translate('discard_changes', 'Discard changes'),
+        cancelLabel: translate('cancel', 'Cancel'),
+        approveDanger: true,
       });
     }
     return true;
@@ -1457,7 +1460,12 @@ const DesignerContent: FC<
           return;
         }
         const msg = translate('convert_to_image_mode_confirm', 'Convert to image mode? All video tracks and clips will be lost.');
-        if (await decision.open({ description: msg })) st.setMode('image');
+        if (await decision.open({
+          description: msg,
+          approveLabel: translate('designer_action_convert_mode_convert_to_image_mode', 'Convert to Image Mode'),
+          cancelLabel: translate('cancel', 'Cancel'),
+          approveDanger: true,
+        })) st.setMode('image');
       },
       onToggleShare: handleShare,
       onSelectAll: pixelOps.onSelectAll,
