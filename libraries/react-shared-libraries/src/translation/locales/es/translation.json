@@ -6268,6 +6268,7 @@
   "first_comment_overridden_channels": "Mueve los hashtags de los canales con descripciones editadas por separado desde sus propios editores.",
   "hashtag_set_name_exists": "Ya existe un conjunto guardado con este nombre",
   "hashtag_set_limit_reached": "Una marca puede tener como máximo 100 conjuntos guardados",
+  "designer_bg_result_sizing": "Tamaño del resultado",
   "analytics_health_error": "No se pudo cargar el estado de los canales",
   "analytics_health_empty_title": "No hay canales conectados",
   "analytics_health_empty_desc": "Conecta un canal para empezar a recopilar datos analíticos.",

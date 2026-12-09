@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "对于单独编辑过文案的渠道，请在各自的编辑器中移动话题标签。",
   "hashtag_set_name_exists": "同名保存标签集已存在",
   "hashtag_set_limit_reached": "每个品牌最多可有 100 个保存的标签集",
+  "designer_bg_result_sizing": "结果尺寸",
   "analytics_health_error": "无法加载频道健康状态",
   "analytics_health_empty_title": "尚未连接频道",
   "analytics_health_empty_desc": "连接一个频道即可开始收集分析数据。",

@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Verplaats hashtags voor kanalen met afzonderlijk bewerkte bijschriften in hun eigen editors.",
   "hashtag_set_name_exists": "Er bestaat al een opgeslagen set met deze naam",
   "hashtag_set_limit_reached": "Een merk kan maximaal 100 opgeslagen sets hebben",
+  "designer_bg_result_sizing": "Grootte van resultaat",
   "analytics_health_error": "Kanaalstatus kon niet worden geladen",
   "analytics_health_empty_title": "Geen kanalen gekoppeld",
   "analytics_health_empty_desc": "Koppel een kanaal om analytische gegevens te gaan verzamelen.",

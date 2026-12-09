@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Move hashtags for channels with separately edited captions from their own editors.",
   "hashtag_set_name_exists": "A saved set with this name already exists",
   "hashtag_set_limit_reached": "A brand can have at most 100 saved sets",
+  "designer_bg_result_sizing": "Result sizing",
   "analytics_health_error": "Failed to load channel health",
   "analytics_health_empty_title": "No channels connected",
   "analytics_health_empty_desc": "Connect a channel to start collecting analytics.",

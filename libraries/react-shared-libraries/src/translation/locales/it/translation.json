@@ -6268,6 +6268,7 @@
   "first_comment_overridden_channels": "Sposta gli hashtag dei canali con didascalie modificate separatamente dai rispettivi editor.",
   "hashtag_set_name_exists": "Esiste già un set salvato con questo nome",
   "hashtag_set_limit_reached": "Un brand può avere al massimo 100 set salvati",
+  "designer_bg_result_sizing": "Dimensionamento del risultato",
   "analytics_health_error": "Impossibile caricare lo stato dei canali",
   "analytics_health_empty_title": "Nessun canale connesso",
   "analytics_health_empty_desc": "Collega un canale per iniziare a raccogliere dati analitici.",

@@ -6268,6 +6268,7 @@
   "first_comment_overridden_channels": "Mova as hashtags dos canais com legendas editadas separadamente em seus próprios editores.",
   "hashtag_set_name_exists": "Já existe um conjunto salvo com este nome",
   "hashtag_set_limit_reached": "Uma marca pode ter no máximo 100 conjuntos salvos",
+  "designer_bg_result_sizing": "Dimensionamento do resultado",
   "analytics_health_error": "Falha ao carregar a integridade dos canais",
   "analytics_health_empty_title": "Nenhum canal conectado",
   "analytics_health_empty_desc": "Conecte um canal para começar a coletar análises.",
