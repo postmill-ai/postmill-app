@@ -7,6 +7,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useCalendar } from './context';
 import type { Integrations } from './context';
 import dayjs from 'dayjs';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import clsx from 'clsx';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -231,7 +232,7 @@ export const usePostActions = (onMutate?: () => void) => {
   const router = useRouter();
   const permissions = usePermissions();
   const canDeletePosts = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
-  const { integrations, posts, reloadCalendarView } = useCalendar();
+  const { integrations, posts, reloadCalendarView, timezone, activeBrandId } = useCalendar();
   const [statsPostId, setStatsPostId] = useState<string | null>(null);
 
   const mutate = useCallback(() => {
@@ -247,8 +248,10 @@ export const usePostActions = (onMutate?: () => void) => {
       duplicateAt?: string
     ) =>
       async () => {
+      const params = new URLSearchParams({ timezone });
+      if (activeBrandId) params.set('brandId', activeBrandId);
       if (!isDuplicate) {
-        router.push(`/posts/post/${loadPost.group}`);
+        router.push(`/posts/post/${loadPost.group}?${params.toString()}`);
         return;
       }
 
@@ -289,9 +292,13 @@ export const usePostActions = (onMutate?: () => void) => {
                 })
               )}
               allIntegrations={integrations.map((p) => ({ ...p }))}
-              reopenModal={() => router.push(`/posts/post/${post.group}`)}
+              reopenModal={() =>
+                router.push(`/posts/post/${post.group}?${params.toString()}`)
+              }
               mutate={mutate}
               integrations={integrations}
+              timezone={timezone}
+              brandId={activeBrandId}
               date={publishDate}
             />
           </Fragment>
@@ -300,7 +307,7 @@ export const usePostActions = (onMutate?: () => void) => {
         title: ``,
       });
     },
-    [integrations, fetch, modal, mutate, router]
+    [integrations, fetch, modal, mutate, router, timezone, activeBrandId]
   );
 
   const copyDebugJson = useCallback(

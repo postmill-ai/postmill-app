@@ -4,6 +4,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service', () 
   PostsService: class MockPostsService {},
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service', () => ({
+  PostPauseService: class MockPostPauseService {},
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/agent/agent.graph.service', () => ({
   AgentGraphService: class MockAgentGraphService {},
 }));
@@ -23,6 +27,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.servi
 
 import { PostsController } from './posts.controller';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
 import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
@@ -37,6 +42,7 @@ describe('PostsController', () => {
     updatePostMetadata: ReturnType<typeof vi.fn>;
   };
   let postDeletionService: PostDeletionService;
+  let postPauseService: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -47,8 +53,14 @@ describe('PostsController', () => {
       updatePostMetadata: vi.fn(),
     };
     postDeletionService = new (PostDeletionService as any)();
+    postPauseService = {
+      getStatus: vi.fn().mockResolvedValue({ paused: false }),
+      pause: vi.fn().mockResolvedValue({ paused: true }),
+      resume: vi.fn().mockResolvedValue({ paused: false }),
+    };
     controller = new PostsController(
       postsService as unknown as PostsService,
+      postPauseService,
       {} as AgentGraphService,
       shortLinkService,
       postDeletionService,
@@ -182,6 +194,21 @@ describe('PostsController', () => {
         resource: 'posts',
         action: 'delete',
       });
+    });
+  });
+
+  describe('pause routes', () => {
+    it('delegates status, pause, and resume with org and user scope', async () => {
+      const org = { id: 'org-1' } as any;
+      const user = { id: 'user-1' } as any;
+
+      await controller.getPauseStatus(org);
+      await controller.pausePosts(org, user);
+      await controller.resumePosts(org, user);
+
+      expect(postPauseService.getStatus).toHaveBeenCalledWith('org-1');
+      expect(postPauseService.pause).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(postPauseService.resume).toHaveBeenCalledWith('org-1', 'user-1');
     });
   });
 });

@@ -5,7 +5,7 @@ import clsx from 'clsx';
 import { useCalendar } from './context';
 import { CalendarItem } from './card';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { formatDisplayDateTime } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { usePostActions } from './helpers';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -20,7 +20,7 @@ const DAYS_PER_PAGE = 7;
 export const MobileView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts, listState } = useCalendar();
+  const { integrations, loading, posts, listState, timezone } = useCalendar();
   const {
     editPost,
     deletePost,
@@ -51,7 +51,7 @@ export const MobileView = () => {
   const groupedPosts = useMemo(() => {
     const groups: { [key: string]: any[] } = {};
     posts.forEach((post) => {
-      const dateKey = newDayjs(post.publishDate).format('YYYY-MM-DD');
+      const dateKey = newDayjs(post.publishDate, timezone).format('YYYY-MM-DD');
       (groups[dateKey] = groups[dateKey] || []).push(post);
     });
     return Object.entries(groups)
@@ -66,7 +66,7 @@ export const MobileView = () => {
             ),
           ] as [string, any[]]
       );
-  }, [posts]);
+  }, [posts, timezone]);
 
   // Same 7-day pagination as ListView so a busy month window stays bounded (each
   // card mounts a useDrag + an observer target). `current` = index of the card the
@@ -138,10 +138,11 @@ export const MobileView = () => {
   }, [flat]);
 
   const labelPost = flat[Math.min(current, Math.max(0, flat.length - 1))]?.post;
-  const labelText = labelPost
-    ? newDayjs(labelPost.publishDate)
-        .local()
-        .format(isUSCitizen() ? 'ddd, MMM D · hh:mm A' : 'ddd, D MMM · HH:mm')
+  const labelDate = labelPost
+    ? newDayjs(labelPost.publishDate, timezone).local()
+    : null;
+  const labelText = labelDate
+    ? `${labelDate.format('ddd')}, ${formatDisplayDateTime(labelDate)}`
     : '';
 
   return (
@@ -184,7 +185,7 @@ export const MobileView = () => {
                   <CalendarItem
                     display="day"
                     isBeforeNow={false}
-                    date={newDayjs(post.publishDate)}
+                    date={newDayjs(post.publishDate, timezone)}
                     state={post.state}
                     statistics={openStatistics(post.id)}
                     missingRelease={openMissingRelease(post.id)}

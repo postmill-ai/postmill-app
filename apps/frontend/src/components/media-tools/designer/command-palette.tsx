@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { actionLabel, actionLabelKey, menuLabel, menuLabelKey, type DesignerAction } from './actions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
 interface CommandPaletteProps {
   actions: DesignerAction[];
@@ -17,6 +18,7 @@ interface CommandPaletteProps {
 // every command stays defined in exactly one place.
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
   const t = useT();
+  const shortcutPlatform = useShortcutPlatform();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -184,7 +186,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                       {t(actionLabelKey(action), actionLabel(action))}
                     </span>
                     {action.shortcut && (
-                      <span className="text-xs text-textColor/50">{action.shortcut}</span>
+                      <span className="text-xs text-textColor/50">{formatShortcut(action.shortcut, shortcutPlatform)}</span>
                     )}
                     <span className="text-xs text-textColor/50">{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
                   </button>

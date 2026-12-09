@@ -23,6 +23,7 @@ import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 const build = (over: Partial<Record<string, any>> = {}) => {
   const deps: any = {
     _postService: {},
+    _organizationService: {},
     _notificationService: {},
     _integrationManager: {},
     _integrationService: {},
@@ -36,6 +37,7 @@ const build = (over: Partial<Record<string, any>> = {}) => {
   };
   const activity = new PostActivity(
     deps._postService,
+    deps._organizationService,
     deps._notificationService,
     deps._integrationManager,
     deps._integrationService,
@@ -64,6 +66,16 @@ describe('PostActivity.claimForPublish (0.7)', () => {
 
     expect(claimForPublish).toHaveBeenCalledWith('post-1', 'org-1');
     expect(result).toBe(1);
+  });
+});
+
+describe('PostActivity.isOrganizationPaused', () => {
+  it('re-reads the current organization pause state', async () => {
+    const getPauseState = vi.fn().mockResolvedValue({ pausedAt: new Date() });
+    const { activity } = build({ _organizationService: { getPauseState } });
+
+    await expect(activity.isOrganizationPaused('org-1')).resolves.toBe(true);
+    expect(getPauseState).toHaveBeenCalledWith('org-1');
   });
 });
 

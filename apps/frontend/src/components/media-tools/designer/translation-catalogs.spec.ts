@@ -19,6 +19,49 @@ const menuKey = actionLabelKey(action);
 const oldMenuKey = 'designer_action_convert_mode_convert_to_video_mode';
 const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
+const locales = fs.readdirSync(localeRoot);
+
+const REVIEW_KEYS = [
+  'designer_action_select_all_layers_select_all_layers',
+  'designer_action_select_deselect_layers_deselect_layers',
+  'designer_ai_detect_subject_desc',
+  'designer_deselect_layers',
+  'designer_deselect_pixels',
+  'designer_select_all_pixels',
+  'tool_crop',
+];
+const OBSOLETE_REVIEW_KEYS = ['designer_action_deselect_deselect', 'designer_select_all_lower'];
+
+const stickerKeys = [
+  'brand_kit_section_stickers',
+  'brand_sticker',
+  'brand_sticker_caption',
+  'brand_stickers',
+  'brand_stickers_empty',
+  'brand_stickers_hint',
+  'designer_add_sticker_to_canvas',
+  'designer_add_to_design',
+  'designer_couldnt_load_stickers',
+  'designer_preparing_preview',
+  'designer_save_as_sticker',
+  'designer_sticker',
+  'designer_sticker_choose_brand',
+  'designer_sticker_dimensions_failed',
+  'designer_sticker_follow_cutout',
+  'designer_sticker_outline_color',
+  'designer_sticker_preview_unavailable',
+  'designer_sticker_read_only_brand',
+  'designer_sticker_save_failed',
+  'designer_sticker_saved',
+  'designer_sticker_shadow',
+  'designer_sticker_shape',
+  'designer_sticker_thickness',
+  'designer_stickers',
+  'designer_stickers_choose_brand',
+  'designer_stickers_empty',
+  'designer_turn_into_sticker',
+];
+const updatedStickerKeys = ['designer_brand_empty_state'];
 
 describe('Designer title and status translation catalogs', () => {
   const keys = [
@@ -120,6 +163,27 @@ describe('Edit as Video translation catalogs', () => {
       }
       if (locale !== 'en') {
         expect(catalog[menuKey], `${locale} menu label is translated`).not.toBe(english[menuKey]);
+      }
+    }
+  });
+});
+
+describe('Designer review label catalogs (KAN-21 follow-up)', () => {
+  it('carries the new shortcut/action/tool labels in every locale and drops the orphaned keys', () => {
+    expect(REVIEW_KEYS.length).toBe(7);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of REVIEW_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of OBSOLETE_REVIEW_KEYS) {
+        expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
       }
     }
   });
@@ -236,6 +300,49 @@ describe('Designer format-scope plural catalogs', () => {
   });
 });
 
+describe('Background removal translation catalogs', () => {
+  it('has designer_bg_result_sizing in every locale with a translation', () => {
+    const key = 'designer_bg_result_sizing';
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+        .toEqual(placeholders(english[key]));
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
+
+describe('Sticker translation catalogs', () => {
+  it('mentions stickers in the brand empty state', () => {
+    expect(english.designer_brand_empty_state).toMatch(/sticker/i);
+  });
+
+  it('has every new sticker key in every locale with matching placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of stickerKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of updatedStickerKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
 
 describe('Missing i18n keys translation catalogs', () => {
   it('has caption_optional and designer_bg_result_outdated in every locale with matching placeholders and translations', () => {

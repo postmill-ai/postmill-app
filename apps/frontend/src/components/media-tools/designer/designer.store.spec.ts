@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createDesignerStore, migrateDoc, MAX_TRACKS, type DesignerDoc, type DesignerOutput, type DesignerStore } from './designer.store';
 import { subscribeToBaseDocument } from './collaboration-doc';
+import { resolveToolShortcut, railMemoryKey } from './tools';
 import { defaultDesignName } from './design-name';
 
 /**
@@ -196,6 +197,116 @@ describe('createDesignerStore', () => {
 
     expect(result.current.doc.outputs[0].children).toHaveLength(1);
     expect(result.current.doc.outputs[0].children[0].text).toBe('Before');
+  });
+
+  it('replaceElements swaps a target for replacements in one history entry', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'text', type: 'text', text: 'Hi', x: 0, y: 0, width: 80, height: 30,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    const baseHistory = store.getState().history.length;
+
+    store.getState().replaceElements(
+      ['text'],
+      [
+        { id: 'outline-1', type: 'shape', shape: 'rect', x: 0, y: 0, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'outline-2', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Convert to outlines'
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['outline-1', 'outline-2']);
+    expect(store.getState().history).toHaveLength(baseHistory + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['text']);
+  });
+
+  it('replaceElements batches a pure add (empty targets) in one history entry', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'inst', type: 'symbol', symbolId: 'def', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    const baseHistory = store.getState().history.length;
+
+    store.getState().replaceElements(
+      [],
+      [
+        { id: 'child-1', type: 'shape', shape: 'rect', x: 1, y: 1, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'child-2', type: 'shape', shape: 'rect', x: 2, y: 2, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Edit symbol definition'
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['inst', 'child-1', 'child-2']);
+    expect(store.getState().history).toHaveLength(baseHistory + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['inst']);
+  });
+
+  it('replaceElements with scope current leaves linked formats untouched in one history entry', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'text', type: 'text', text: 'Hi', x: 0, y: 0, width: 80, height: 30,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    const linkedBefore = store.getState().doc.outputs[1];
+    const linkedIds = linkedBefore.children.map((el) => el.id);
+    const baseHistory = store.getState().history.length;
+
+    // Convert to outlines / detach from symbol: local to the edited format.
+    store.getState().replaceElements(
+      ['text'],
+      [
+        { id: 'outline-1', type: 'shape', shape: 'rect', x: 0, y: 0, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'outline-2', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Convert to outlines',
+      { scope: 'current' }
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['outline-1', 'outline-2']);
+    expect(store.getState().doc.outputs[1]).toBe(linkedBefore);
+    expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+    expect(store.getState().history).toHaveLength(baseHistory + 1);
+
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id)).toEqual(['text']);
+    expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+  });
+
+  it('replaceElements keeps linked-output seeding for callers that rely on it', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'inst', type: 'symbol', symbolId: 'def', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    } as never);
+    store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+
+    // Edit symbol definition: replacements follow the linked output too.
+    store.getState().replaceElements(
+      [],
+      [
+        { id: 'child-1', type: 'shape', shape: 'rect', x: 1, y: 1, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+        { id: 'child-2', type: 'shape', shape: 'rect', x: 2, y: 2, width: 5, height: 5, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Edit symbol definition'
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['inst', 'child-1', 'child-2']);
+    expect(store.getState().doc.outputs[1].children).toHaveLength(3);
+    expect(store.getState().doc.outputs[1].children.slice(1).map((el) => el.type))
+      .toEqual(['shape', 'shape']);
   });
 
   it('removes a complete group subtree in one undoable edit', () => {
@@ -1577,7 +1688,7 @@ describe('character references', () => {
     store.getState().setCharacterReferences([]);
     expect(store.getState().doc.characterReferences).toBeUndefined();
     expect(store.getState().history).toHaveLength(depth + 3);
-    expect(store.getState().historyLabels.at(-1)).toBe('Edit character references');
+    expect(store.getState().historyLabels.at(-1)).toBe('edit_character_references');
 
     store.getState().undo();
     expect(store.getState().doc.characterReferences).toEqual([references[1], references[0]]);
@@ -3431,13 +3542,13 @@ describe('freeze review regressions', () => {
       tracks: [...output.tracks, { id: 'caption-track', type: 'caption' as const, clips: [] }],
     };
 
-    expect(store.getState().commitVideoOutput(0, updated, 'Add captions')).toBe(false);
+    expect(store.getState().commitVideoOutput(0, updated, 'add_captions')).toBe(false);
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyLength);
 
     store.getState().setOutputFrozen(0, false);
     const unfrozenHistoryLength = store.getState().history.length;
-    expect(store.getState().commitVideoOutput(0, updated, 'Add captions')).toBe(true);
+    expect(store.getState().commitVideoOutput(0, updated, 'add_captions')).toBe(true);
     expect(store.getState().history).toHaveLength(unfrozenHistoryLength + 1);
     store.getState().undo();
     expect((store.getState().doc.outputs[0] as import('./designer.store').VideoOutput).tracks).toHaveLength(1);
@@ -4220,7 +4331,7 @@ describe('format rename and removal history', () => {
     expect(store.getState().doc).not.toBe(before);
     expect(store.getState().doc.outputs[0].name).toBe('Campaign');
     expect(before.outputs[0].name).toBe('Instagram Post');
-    expect(store.getState().historyLabels.at(-1)).toBe('Rename format');
+    expect(store.getState().historyLabels.at(-1)).toBe('rename_format');
 
     store.getState().undo();
     expect(store.getState().doc.outputs[0].name).toBe('Instagram Post');
@@ -4259,7 +4370,7 @@ describe('format rename and removal history', () => {
 
     store.getState().removeOutput(1);
 
-    expect(store.getState().historyLabels.at(-1)).toBe('Remove format');
+    expect(store.getState().historyLabels.at(-1)).toBe('remove_format');
     expect(store.getState().doc.outputs).toHaveLength(1);
     store.getState().undo();
     expect(store.getState().doc).toBe(before);
@@ -4295,12 +4406,36 @@ describe('unique output names', () => {
 });
 
 describe('pending tools', () => {
+  it('tracks visual and legacy groups independently', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('dodge');
+    expect(store.getState().lastToolPerGroup).toMatchObject({ [railMemoryKey('retouch')]: 'dodge', dodge: 'dodge' });
+    store.getState().setActiveTool('blur');
+    expect(store.getState().lastToolPerGroup).toMatchObject({ [railMemoryKey('retouch')]: 'blur', dodge: 'dodge', blur: 'blur' });
+    expect(resolveToolShortcut('o', false, 'blur', store.getState().lastToolPerGroup)).toBe('dodge');
+    store.getState().setActiveTool('crop');
+    store.getState().setActiveTool('crop-perspective');
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+
   it('does not activate Perspective Crop directly or retain it as last used', () => {
     const store = createDesignerStore();
     store.getState().setActiveTool('crop');
     store.getState().setActiveTool('crop-perspective');
     expect(store.getState().activeTool).toBe('crop');
     expect(store.getState().lastToolPerGroup.crop).toBe('crop');
+  });
+
+  it('keeps rail memory separate from shortcut group memory for overlapping ids', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('artboard');
+    store.getState().setActiveTool('direct-select');
+    // Direct Selection is in the path-select legacy group, but the rail 'move'
+    // group also contains Move/Artboard/Path Selection/Direct Selection. The V
+    // shortcut must return the last-used tool of the legacy 'move' group
+    // (Artboard), not the rail 'move' group's last-used tool (Direct Selection).
+    expect(resolveToolShortcut('v', false, 'direct-select', store.getState().lastToolPerGroup)).toBe('artboard');
   });
 });
 
@@ -4415,11 +4550,12 @@ describe('scoped element deletion and restoration', () => {
     expect(store.getState().restoreMissingElements(1)).toBe(1);
     expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(2);
     expect(store.getState().history).toHaveLength(historyLength + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Add missing elements');
+    expect(store.getState().historyLabels.at(-1)).toBe('add_missing_elements');
     store.getState().undo();
     expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(1);
 
     store.getState().setOutputFrozen(1, true);
     expect(store.getState().restoreMissingElements(1)).toBe(0);
+
   });
 });

@@ -30,6 +30,7 @@ vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => undefined,
     deletePost: () => undefined,
+    deletePostFromPlatforms: () => undefined,
     copyDebugJson: () => undefined,
     openStatistics: () => undefined,
     openMissingRelease: () => undefined,

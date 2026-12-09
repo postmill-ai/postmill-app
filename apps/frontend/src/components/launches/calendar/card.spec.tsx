@@ -3,6 +3,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 
+const calendarState = {
+  pauseStatus: null as any,
+  timezone: undefined as string | undefined,
+  userTimezone: undefined as string | undefined,
+};
+vi.mock('./context', () => ({
+  useCalendar: () => calendarState,
+}));
+
 const dragState = vi.hoisted(() => ({ options: undefined as any }));
 
 vi.mock('react-dnd', () => ({
@@ -15,7 +24,10 @@ vi.mock('react-dnd', () => ({
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string, params?: Record<string, string>) =>
-    (fallback || key).replace('{{platform}}', params?.platform || '{{platform}}'),
+    Object.entries(params || {}).reduce(
+      (text, [param, value]) => text.replace(`{{${param}}}`, value),
+      fallback || key
+    ),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -36,10 +48,6 @@ vi.mock('@postmill-ai/helpers/utils/strip.html.validation', () => ({
 
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
   CreationMethodBadge: () => <div data-testid="creation-method-badge" />,
-}));
-
-vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  newDayjs: (...args: any[]) => dayjs(...args),
 }));
 
 // Heavy transitive deps of ./helpers — mocked so the card renders in isolation.
@@ -130,6 +138,9 @@ function baseProps(overrides?: Partial<CalendarItemProps>): CalendarItemProps {
 describe('CalendarItem card layout (C2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    calendarState.pauseStatus = null;
+    calendarState.timezone = undefined;
+    calendarState.userTimezone = undefined;
   });
 
   describe('post with content and stats', () => {
@@ -182,6 +193,21 @@ describe('CalendarItem card layout (C2)', () => {
       expect(container.querySelector('span[title="Likes"]')).toBeTruthy();
       expect(container.querySelector('span[title="Replies"]')).toBeTruthy();
     });
+  });
+
+  it('shows the client time and the exact user time under an override', () => {
+    window.localStorage.setItem('isUS', 'US');
+    calendarState.timezone = 'Australia/Sydney';
+    calendarState.userTimezone = 'Asia/Manila';
+    render(
+      <CalendarItem
+        {...baseProps({ showTime: true })}
+        post={basePost({ publishDate: '2026-12-06T22:00:00.000Z' })}
+      />
+    );
+
+    expect(screen.getByText('09:00 AM')).toBeTruthy();
+    expect(screen.getByText('06:00 AM your time')).toBeTruthy();
   });
 
   describe('mini post identity', () => {
@@ -277,6 +303,27 @@ describe('CalendarItem card layout (C2)', () => {
       );
 
       expect(container.querySelector('img[alt="Media preview"]')).toBeNull();
+    });
+  });
+
+  describe('post actions', () => {
+    it('does not offer the unsupported public preview route', () => {
+      const props = baseProps({
+        state: 'DRAFT',
+        post: basePost({ state: 'DRAFT' }),
+      });
+      render(<CalendarItem {...props} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
+      const edit = screen.getByRole('menuitem', { name: 'Edit Post' });
+      expect(screen.getByRole('menuitem', { name: 'Duplicate Post' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Statistics' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Delete Post' })).toBeTruthy();
+
+      fireEvent.click(edit);
+      expect(props.editPost).toHaveBeenCalledOnce();
     });
   });
 
@@ -466,6 +513,39 @@ describe('CalendarItem card layout (C2)', () => {
       const content = screen.getByText('Hello card content');
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
+    });
+  });
+
+  describe('paused state', () => {
+    it('labels a queued card as paused without changing published cards', () => {
+      calendarState.pauseStatus = { paused: true };
+      const { rerender } = render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+      expect(screen.getByText('Paused')).toBeTruthy();
+
+      rerender(
+        <CalendarItem
+          {...baseProps({ state: 'PUBLISHED' })}
+          post={basePost({ state: 'PUBLISHED' })}
+        />
+      );
+      expect(screen.queryByText('Paused')).toBeNull();
+    });
+
+    it('keeps a missed queued card labelled after the organization resumes', () => {
+      calendarState.pauseStatus = { paused: false };
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE', pausedAt: new Date() })}
+        />
+      );
+
+      expect(screen.getByText('Paused')).toBeTruthy();
     });
   });
 
