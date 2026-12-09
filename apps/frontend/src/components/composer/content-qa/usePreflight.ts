@@ -1,15 +1,28 @@
 'use client';
 
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+
+export interface PreflightFinding {
+  code: string;
+  severity: 'block' | 'check';
+  integrationId: string;
+  providerIdentifier: string;
+  field?: string;
+  params: Record<string, any> & { platform?: string };
+}
 
 export interface PreflightResultItem {
   integrationId: string;
   identifier: string;
   name: string;
+  providerName?: string;
+  platform?: string;
   valid: boolean;
   warnings: string[];
   blocks: string[];
+  findings: PreflightFinding[];
+  characterCount?: number;
   maximumCharacters?: number;
 }
 
@@ -32,34 +45,59 @@ export const usePreflight = () => {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<PreflightResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const requestGeneration = useRef(0);
 
   const runPreflight = useCallback(
-    async (params: PreflightParams) => {
+    async (
+      params: PreflightParams,
+      options: { background?: boolean; signal?: AbortSignal } = {},
+    ) => {
+      const generation = ++requestGeneration.current;
       setLoading(true);
       setError(null);
-      setData(null);
       try {
         const res = await fetch('/posts/preflight', {
           method: 'POST',
           body: JSON.stringify(params),
+          ...(options.background
+            ? { suppressPaymentDialog: true, suppressRateLimitToast: true }
+            : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
         });
         if (!res.ok) {
           throw new Error('Preflight check failed');
         }
         const result: PreflightResponse = await res.json();
+        if (
+          generation !== requestGeneration.current ||
+          options.signal?.aborted
+        ) {
+          return null;
+        }
         setData(result);
         return result;
       } catch (err: any) {
-        setError(err?.message || 'Preflight check failed');
+        if (generation !== requestGeneration.current) {
+          return null;
+        }
+        if (!options.signal?.aborted) {
+          setError(err?.message || 'Preflight check failed');
+          if (options.background) {
+            setData(null);
+          }
+        }
         return null;
       } finally {
-        setLoading(false);
+        if (generation === requestGeneration.current) {
+          setLoading(false);
+        }
       }
     },
-    [fetch]
+    [fetch],
   );
 
   const reset = useCallback(() => {
+    requestGeneration.current += 1;
     setData(null);
     setError(null);
     setLoading(false);

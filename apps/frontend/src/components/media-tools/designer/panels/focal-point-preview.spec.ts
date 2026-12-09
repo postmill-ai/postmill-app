@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { DesignerElement } from '../designer.store';
 import {
   containPreviewRect,
+  effectiveFocalPoint,
+  focalPatchForPosition,
+  focalPatchForSourcePoint,
   focalPointForSourcePoint,
   focalThumbnailImageStyle,
   sourcePointForFocalPoint,
@@ -94,5 +97,65 @@ describe('focal point preview geometry', () => {
       crop: { x: 50, y: 0, width: 100, height: 200 },
       focalPoint: { x: 1, y: 1 },
     }, source)).toEqual({ left: -50, top: 0, width: 400, height: 100 });
+  });
+
+  describe('explicit crop focal editing', () => {
+    const cropped = {
+      ...image,
+      crop: { x: 40, y: 20, width: 80, height: 160 },
+      focalPoint: { x: 1, y: 1 },
+    } as DesignerElement;
+
+    it('derives controls from the crop rather than stale focal metadata', () => {
+      expect(effectiveFocalPoint(cropped, source)).toEqual({ x: 0.125, y: 0.5 });
+    });
+
+    it.each([
+      [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+      [{ x: 0.5, y: 0.5 }, { x: 160, y: 20 }],
+      [{ x: 1, y: 1 }, { x: 320, y: 40 }],
+    ])('moves to a normalized position without changing crop size', (position, origin) => {
+      expect(focalPatchForPosition(position, source, cropped)).toEqual({
+        crop: { ...origin, width: 80, height: 160 },
+        focalPoint: position,
+      });
+    });
+
+    it('centers a pointer selection on the crop and clamps it to the source', () => {
+      expect(focalPatchForSourcePoint({ x: 0.75, y: 0.25 }, source, cropped)).toEqual({
+        crop: { x: 260, y: 0, width: 80, height: 160 },
+        focalPoint: { x: 0.8125, y: 0 },
+      });
+    });
+
+    it('centers inert axes when the crop fills the source', () => {
+      const full = { ...image, crop: { x: 20, y: 20, width: 400, height: 200 } } as DesignerElement;
+      expect(focalPatchForSourcePoint({ x: 0.8, y: 0.2 }, source, full)).toEqual({
+        crop: { x: 0, y: 0, width: 400, height: 200 },
+        focalPoint: { x: 0.5, y: 0.5 },
+      });
+    });
+
+    it('retains the uncropped Cover conversion', () => {
+      expect(focalPatchForPosition({ x: 2, y: -1 }, source, image)).toEqual({
+        focalPoint: { x: 1, y: 0 },
+      });
+      expect(focalPatchForSourcePoint({ x: 0.75, y: 0.25 }, source, image).focalPoint).toEqual({
+        x: 5 / 6,
+        y: 0.5,
+      });
+    });
+
+    it('adopts Cover when adjusting an uncropped image without a fit mode', () => {
+      const legacy = { ...image, fitMode: undefined } as DesignerElement;
+      expect(focalPatchForPosition({ x: 1, y: 0.5 }, source, legacy)).toEqual({
+        fitMode: 'cover',
+        focalPoint: { x: 1, y: 0.5 },
+      });
+      expect(focalPatchForSourcePoint({ x: 0.75, y: 0.25 }, source, legacy)).toEqual({
+        fitMode: 'cover',
+        focalPoint: { x: 5 / 6, y: 0.5 },
+      });
+    });
   });
 });

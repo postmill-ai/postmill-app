@@ -36,12 +36,28 @@ export type SocialFetchPorts = {
 
 let _ports: SocialFetchPorts | null = null;
 
+type ImageDimensions = { width: number; height: number };
+
+const IMAGE_DIMENSIONS_TTL_MS = 5 * 60 * 1000;
+const IMAGE_DIMENSIONS_CACHE_SIZE = 100;
+const imageDimensionsCache = new Map<
+  string,
+  { value: ImageDimensions; expiresAt: number }
+>();
+const imageDimensionsPending = new Map<string, Promise<ImageDimensions>>();
+
+function clearImageDimensionsCache(): void {
+  imageDimensionsCache.clear();
+  imageDimensionsPending.clear();
+}
+
 /**
  * Inject the security/runtime primitives used by SocialAbstract.fetch. Called
  * once at bootstrap from a `@postmill-ai/nestjs-libraries` module so the VPN als and
  * inngest error classes remain single-instance. Idempotent.
  */
 export function setSocialFetchPorts(p: SocialFetchPorts): void {
+  clearImageDimensionsCache();
   _ports = p;
 }
 
@@ -54,6 +70,18 @@ export function setSocialFetchPorts(p: SocialFetchPorts): void {
  */
 export function safeFetch(url: string, init?: any): Promise<Response> {
   return _ports!.safeFetch(url, init);
+}
+
+/**
+ * Port-bound `isSafePublicHttpsUrl`. Providers use it to pre-validate
+ * user-influenced destination URLs (post media, connect flows) before routing
+ * them through `SocialAbstract.fetch`. That transport applies connect-time SSRF
+ * protection and per-channel VPN egress, but unlike `safeFetch` it does not
+ * itself require HTTPS or re-validate redirect hops — so the public-HTTPS
+ * guarantee has to be established here first.
+ */
+export function isSafePublicHttpsUrl(url: string): Promise<boolean> {
+  return _ports!.isSafePublicHttpsUrl(url);
 }
 
 /**
@@ -202,20 +230,51 @@ export abstract class SocialAbstract {
     return true;
   }
 
-  /** Reads the pixel dimensions of an image via sharp (works for http or local paths). */
+  /** Reads pixel dimensions, with bounded caching and in-flight deduplication by resolved path. */
   protected async getImageDimensions(
     path: string
-  ): Promise<{ width: number; height: number }> {
+  ): Promise<ImageDimensions> {
     // Stored media paths are relative (e.g. "uploads/x.png"); resolve them to a
     // fetchable URL the same way posts.service.updateMedia does.
     const url =
       path?.indexOf('http') === -1
         ? `${process.env.FRONTEND_URL}/${path}`
         : path;
-    const { width = 0, height = 0 } = await _ports!.sharp(
-      await _ports!.readOrFetch(url)
-    ).metadata();
-    return { width, height };
+    const cached = imageDimensionsCache.get(url);
+    if (cached && cached.expiresAt > Date.now()) {
+      imageDimensionsCache.delete(url);
+      imageDimensionsCache.set(url, cached);
+      return cached.value;
+    }
+    if (cached) {
+      imageDimensionsCache.delete(url);
+    }
+    const pending = imageDimensionsPending.get(url);
+    if (pending) {
+      return pending;
+    }
+
+    const request = (async () => {
+      const { width = 0, height = 0 } = await _ports!.sharp(
+        await _ports!.readOrFetch(url)
+      ).metadata();
+      const value = { width, height };
+      imageDimensionsCache.set(url, {
+        value,
+        expiresAt: Date.now() + IMAGE_DIMENSIONS_TTL_MS,
+      });
+      if (imageDimensionsCache.size > IMAGE_DIMENSIONS_CACHE_SIZE) {
+        const oldest = imageDimensionsCache.keys().next().value;
+        if (oldest) {
+          imageDimensionsCache.delete(oldest);
+        }
+      }
+      return value;
+    })().finally(() => {
+      imageDimensionsPending.delete(url);
+    });
+    imageDimensionsPending.set(url, request);
+    return request;
   }
 
   public async mention(
@@ -259,20 +318,19 @@ export abstract class SocialAbstract {
     return value;
   }
 
-  async fetch(
+  protected async fetchRaw(
     url: string,
     options: RequestInit = {},
-    identifier = '',
-    totalRetries = 0,
-    ignoreConcurrency = false,
-    message = '',
+    identifier = ''
   ): Promise<Response> {
     // 1H defense-in-depth: every integration call gets connect-time SSRF
     // protection (private-IP blocking, incl. redirect hops) via the undici
     // dispatcher. Callers may override `dispatcher` for trusted first-party
     // hosts. The heavier `safeFetch` (HTTPS + isSafePublicHttpsUrl pre-check +
     // per-hop re-validation) is reserved for the dedicated user-URL paths
-    // (mastodon `uploadFile`, bluesky `downloadVideo`, provider connect flows).
+    // (mastodon `uploadFile`, provider connect flows). Providers that route
+    // user media through this transport (e.g. bluesky image/video downloads)
+    // must call `isSafePublicHttpsUrl` themselves before fetching.
     //
     // When a per-channel VPN dispatcher is active (set by PostActivity for a
     // VPN-enabled channel), it replaces the SSRF Agent for this leg. Proxying
@@ -284,10 +342,16 @@ export abstract class SocialAbstract {
     }
     // D1: bound every outbound provider call by a timeout so one slow platform
     // can't hang the publish concurrency pool. Default OUTBOUND_HTTP_TIMEOUT_MS
-    // (30s), merged with any caller-supplied signal.
-    const timeoutMs = Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS) > 0
-      ? Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS)
-      : 30_000;
+    // (30s), merged with any caller-supplied signal. A per-call `timeoutMs`
+    // (capped at 5 min, matching safeFetch) extends the budget for known-slow
+    // requests such as a video upload.
+    const requestedTimeoutMs = Number((options as any).timeoutMs);
+    const timeoutMs =
+      Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+        ? Math.min(requestedTimeoutMs, 300_000)
+        : Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS) > 0
+          ? Number(process.env.OUTBOUND_HTTP_TIMEOUT_MS)
+          : 30_000;
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const callerSignal = (options as any).signal as AbortSignal | undefined;
     const signal = callerSignal
@@ -295,11 +359,16 @@ export abstract class SocialAbstract {
       : timeoutSignal;
     let request: Response;
     try {
+      // `timeoutMs` is a transport-level option, not a fetch/undici one — strip
+      // it before dispatch so it never reaches the HTTP client.
+      const { timeoutMs: _timeoutMs, ...requestOptions } = options as RequestInit & {
+        timeoutMs?: number;
+      };
       // Multipart normalization — see formDataToMultipart. Converted BEFORE
       // the port call so any FormData implementation reaches the wire as a
       // real multipart body.
-      let body = options.body;
-      let headers = options.headers;
+      let body = requestOptions.body;
+      let headers = requestOptions.headers;
       if (isFormDataLike(body)) {
         const multipart = await formDataToMultipart(body);
         body = multipart.body as any;
@@ -309,7 +378,7 @@ export abstract class SocialAbstract {
         } as any;
       }
       request = (await _ports!.undiciFetch(url, {
-        ...(options as any),
+        ...(requestOptions as any),
         body,
         headers,
         signal,
@@ -323,6 +392,19 @@ export abstract class SocialAbstract {
       throw err;
     }
 
+    return request;
+  }
+
+  async fetch(
+    url: string,
+    options: RequestInit = {},
+    identifier = '',
+    totalRetries = 0,
+    ignoreConcurrency = false,
+    message = '',
+  ): Promise<Response> {
+    const request = await this.fetchRaw(url, options, identifier);
+
     // Any 2xx is success — e.g. Dribbble's shot creation returns 202 Accepted
     // with a Location header; Discord's message delete returns 204 No Content.
     if (request.status >= 200 && request.status < 300) {
@@ -330,7 +412,7 @@ export abstract class SocialAbstract {
     }
 
     if (totalRetries > 2) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', message);
+      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', message, request.status);
     }
 
     let json = '{}';
@@ -388,7 +470,8 @@ export abstract class SocialAbstract {
       identifier,
       json,
       options.body!,
-      handleError?.value || 'Unknown Error'
+      handleError?.value || 'Unknown Error',
+      request.status
     );
   }
 
