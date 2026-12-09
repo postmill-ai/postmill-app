@@ -222,7 +222,8 @@ export const CalendarItem: FC<{
         // overflow-hidden here: the unread/error/creation badges hang over the
         // card edges; the band and body carry the rounding instead.
         'w-full flex flex-col group relative rounded-[10px] text-left border',
-        cardPosts.some((candidate) => candidate.state === 'DRAFT')
+        cardPosts.some((candidate) => candidate.state === 'DRAFT') ||
+          state === 'DRAFT'
           ? 'border-dashed border-priorityMedium'
           : 'border-transparent',
         state === 'ERROR' && 'ring-2 ring-red-500'

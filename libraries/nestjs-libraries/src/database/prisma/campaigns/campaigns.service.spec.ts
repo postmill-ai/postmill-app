@@ -31,6 +31,7 @@ function makeService(overrides: any = {}) {
     countByCampaignGroupedByType: vi
       .fn()
       .mockResolvedValue([{ entityType: 'INTEGRATION' }]),
+    listByCampaign: vi.fn().mockResolvedValue([]),
     copyAllToCampaign: vi.fn().mockResolvedValue(undefined),
     ...overrides.campaignItems,
   };
@@ -68,6 +69,10 @@ function makeService(overrides: any = {}) {
   };
   const socialCommentsService = { countCampaignComments: vi.fn().mockResolvedValue(0) };
   const fileService = { getByIds: vi.fn().mockResolvedValue([]) };
+  const analyticsService = {
+    getFollowerGrowth: vi.fn().mockResolvedValue(0),
+    ...overrides.analyticsService,
+  };
 
   const service = new CampaignsService(
     campaignsRepository as any,
@@ -78,9 +83,10 @@ function makeService(overrides: any = {}) {
     postsService as any,
     usersService as any,
     socialCommentsService as any,
-    fileService as any
+    fileService as any,
+    analyticsService as any
   );
-  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, audit };
+  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, audit, analyticsService };
 }
 
 describe('CampaignsService', () => {
@@ -276,6 +282,79 @@ describe('CampaignsService', () => {
     expect(result[0].postCounts).toEqual({ queue: 1, published: 1, draft: 0, error: 0 });
     expect(result[0].goals).toContainEqual({ metric: 'posts', target: 10, current: 2, pct: 20 });
     expect(result[1].postCounts).toEqual({ queue: 0, published: 0, draft: 0, error: 1 });
+  });
+
+  it('includes follower growth from post and tagged channels in dashboard goals', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          name: 'Launch',
+          startDate: new Date('2026-01-01'),
+          endDate: new Date('2026-01-31'),
+          goals: [{ metric: 'followers', target: 20 }],
+        }),
+      },
+      analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(12) },
+    });
+
+    const dash = await service.getDashboard('c1', 'org1');
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1', 'i2', 'i3'],
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-31T23:59:59.999Z'),
+    );
+    expect(dash.goals).toEqual([
+      { metric: 'followers', target: 20, current: 12, pct: 60 },
+    ]);
+  });
+
+  it('includes follower growth in active campaign summaries', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: null,
+            goals: [{ metric: 'followers', target: 10 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: 'i1',
+            state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue([
+          { entityType: 'INTEGRATION', entityId: 'i2' },
+        ]),
+      },
+      analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(5) },
+    });
+
+    const result = await service.getSummaries('org1', 6);
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1', 'i2'],
+      expect.any(Date),
+      expect.any(Date),
+    );
+    expect(result[0].goals).toEqual([
+      { metric: 'followers', target: 10, current: 5, pct: 50 },
+    ]);
   });
 
   it('copies utmEnabled, client, project and tags', async () => {

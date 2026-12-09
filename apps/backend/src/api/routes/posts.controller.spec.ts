@@ -22,17 +22,32 @@ import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/sh
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
-  let postsService: { changeGroupDate: ReturnType<typeof vi.fn> };
+  let postsService: {
+    changeGroupDate: ReturnType<typeof vi.fn>;
+    getComments: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
-    postsService = { changeGroupDate: vi.fn() };
+    postsService = { changeGroupDate: vi.fn(), getComments: vi.fn() };
     controller = new PostsController(
       postsService as unknown as PostsService,
       {} as AgentGraphService,
       shortLinkService,
     );
+  });
+
+  describe('getComments', () => {
+    it('returns internal comments for a post in the current org', async () => {
+      const comments = [{ id: 'comment-1', content: 'Internal note' }];
+      postsService.getComments.mockResolvedValue(comments);
+
+      const result = await controller.getComments({ id: 'org-1' } as any, 'post-1');
+
+      expect(postsService.getComments).toHaveBeenCalledWith('org-1', 'post-1');
+      expect(result).toEqual({ comments });
+    });
   });
 
   describe('shouldShortlink', () => {

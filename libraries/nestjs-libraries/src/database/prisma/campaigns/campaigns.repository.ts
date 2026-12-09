@@ -243,6 +243,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         name: true,
+        startDate: true,
         endDate: true,
         goals: true,
       },
@@ -260,6 +261,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         campaignId: true,
+        integrationId: true,
         state: true,
         lastViews: true,
         lastLikes: true,

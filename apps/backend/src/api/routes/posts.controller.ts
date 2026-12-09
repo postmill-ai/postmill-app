@@ -129,6 +129,14 @@ export class PostsController {
     }
   }
 
+  @Get('/:id/comments')
+  async getComments(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string
+  ) {
+    return { comments: await this._postsService.getComments(org.id, id) };
+  }
+
   @Post('/:id/comments')
   @RequirePermission('comments', 'create')
   async createComment(

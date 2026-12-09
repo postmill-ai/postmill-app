@@ -1,10 +1,14 @@
-import type { DesignerElement, DesignerOutput } from './designer-doc.schema';
+import type { DesignerDoc, DesignerElement, DesignerOutput } from './designer-doc.schema';
 import {
   smartReflow,
   estimateFocalPoint,
   computeContainerBoxes,
   computeGroupBoxes,
   computeTextStackBoxes,
+  repairSeededLayout,
+  reflowBackground,
+  boxOverlapRatio,
+  CONTAINED_RATIO,
   type GroupBox,
   type TypeBasisCanvas,
 } from './reflow';
@@ -65,20 +69,35 @@ export const seedChildren = (
   originIdFor: (el: DesignerElement) => string | undefined
 ): DesignerElement[] => {
   const groupBoxes = computeGroupBoxes(elements, sourceOutput);
-  const stackBoxes = computeTextStackBoxes(elements, sourceOutput);
+  const stackBoxes = computeTextStackBoxes(elements, sourceOutput, true);
+  const backdropStackBoxes = new Map<number, GroupBox>();
+  elements.forEach((element, index) => {
+    if (element.type !== 'text' || !element.text?.trim() || element.hidden || (element.opacity ?? 1) <= 0) return;
+    const stackBox = stackBoxes.get(element);
+    if (!stackBox) return;
+    for (let candidateIndex = index - 1; candidateIndex >= 0; candidateIndex--) {
+      const candidate = elements[candidateIndex];
+      if (candidate.type !== 'shape' || candidate.hidden || candidate.groupId) continue;
+      if (candidate.width >= sourceOutput.width * 0.95 || candidate.height >= sourceOutput.height * 0.95) continue;
+      if (boxOverlapRatio(element, candidate) < CONTAINED_RATIO) continue;
+      backdropStackBoxes.set(candidateIndex, stackBox);
+      break;
+    }
+  });
   const containerBoxes = computeContainerBoxes(elements);
-  const copies = elements.map((el) =>
+  const copies = elements.map((el, index) =>
     seedCopy(
       el,
       sourceOutput,
       targetOutput,
       originIdFor(el),
-      stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
+      stackBoxes.get(el) ?? backdropStackBoxes.get(index) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
       containerBoxes.get(el)
     )
   );
+  const repaired = repairSeededLayout(elements, copies, sourceOutput, targetOutput);
   const idMap = new Map(elements.map((el, index) => [el.id, copies[index].id]));
-  return copies.map((copy, index) => {
+  return repaired.map((copy, index) => {
     const next = { ...copy };
     const parentId = elements[index].parentId;
     if (parentId) next.parentId = idMap.get(parentId) ?? parentId;
@@ -89,4 +108,99 @@ export const seedChildren = (
     }
     return next;
   });
+};
+
+/** Restore only visible primary origins absent from a linked target's first page. */
+export const restoreMissingPrimaryElements = (
+  primary: DesignerOutput,
+  target: DesignerOutput
+): { output: DesignerOutput; restored: number } => {
+  const targetOrigins = new Set(
+    target.children.flatMap((element) => element.originId ? [element.originId] : [])
+  );
+  const missingIndexes = primary.children.flatMap((element, index) =>
+    element.originId && !element.hidden && (element.opacity ?? 1) > 0 && !targetOrigins.has(element.originId)
+      ? [index]
+      : []
+  );
+  if (!missingIndexes.length) return { output: target, restored: 0 };
+
+  const missing = new Set(missingIndexes);
+  const seeded = seedChildren(primary.children, primary, target, (element) => element.originId);
+  const targetByOrigin = new Map(
+    target.children.flatMap((element) => element.originId ? [[element.originId, element] as const] : [])
+  );
+  const idMap = new Map<string, string>();
+  primary.children.forEach((element, index) => {
+    const existing = element.originId ? targetByOrigin.get(element.originId) : undefined;
+    idMap.set(element.id, existing?.id ?? seeded[index].id);
+  });
+
+  const additions = new Map<number, DesignerElement>();
+  missingIndexes.forEach((index) => {
+    const copy = { ...seeded[index] };
+    if (copy.parentId) copy.parentId = idMap.get(copy.parentId) ?? copy.parentId;
+    if (copy.productSceneProductId) {
+      const productId = idMap.get(copy.productSceneProductId);
+      if (productId) copy.productSceneProductId = productId;
+      else delete copy.productSceneProductId;
+    }
+    additions.set(index, copy);
+  });
+
+  const children = [...target.children];
+  for (let index = primary.children.length - 1; index >= 0; index--) {
+    const addition = additions.get(index);
+    if (!addition) continue;
+    const following = primary.children.slice(index + 1)
+      .map((element) => idMap.get(element.id))
+      .find((id): id is string => !!id && children.some((element) => element.id === id));
+    if (following) {
+      children.splice(children.findIndex((element) => element.id === following), 0, addition);
+      continue;
+    }
+    const preceding = primary.children.slice(0, index).reverse()
+      .map((element) => idMap.get(element.id))
+      .find((id): id is string => !!id && children.some((element) => element.id === id));
+    if (preceding) {
+      children.splice(children.findIndex((element) => element.id === preceding) + 1, 0, addition);
+    } else {
+      children.push(addition);
+    }
+  }
+
+  return { output: { ...target, children }, restored: missing.size };
+};
+
+/** Rebuild a stored static template's variants from its unchanged primary output. */
+export const reseedImageOutputsFromPrimary = (doc: DesignerDoc): DesignerDoc => {
+  const primary = doc.outputs[0];
+  if (!primary || !('children' in primary)) return doc;
+  return {
+    ...doc,
+    outputs: doc.outputs.map((output, index) => {
+      if (index === 0 || !('children' in output)) return output;
+      const target = {
+        ...output,
+        background: primary.background,
+        typeBudget: primary.typeBudget,
+      } as DesignerOutput;
+      const pages = primary.pages?.map((page) => ({
+        ...page,
+        id: genId(),
+        children: seedChildren(
+          page.children,
+          primary,
+          target,
+          () => genId()
+        ),
+      }));
+      return {
+        ...target,
+        bg: reflowBackground(primary.bg, target),
+        children: seedChildren(primary.children, primary, target, (el) => el.originId),
+        ...(pages?.length ? { pages } : { pages: undefined }),
+      };
+    }),
+  } as DesignerDoc;
 };
