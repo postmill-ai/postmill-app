@@ -609,6 +609,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         finding.code === 'invalid_settings' ||
         finding.code === 'first_comment_unsupported'
       ) {
+        setShowSettings(true);
         selected.ref?.current?.fix(finding.field);
         return;
       }
@@ -621,7 +622,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         ? internal.find((item) => item.integration.id === finding.integrationId)
             ?.integrationValue || []
         : global;
+      setShowSettings(false);
       setCurrent(target);
+      setHide(false);
 
       const openMediaSettings = (
         valueIndex: number,
@@ -725,6 +728,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       internal,
       selectedIntegrations,
       setCurrent,
+      setHide,
       setGlobalValueMedia,
       setInternalValueMedia,
       modal,

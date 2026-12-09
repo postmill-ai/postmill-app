@@ -1111,6 +1111,7 @@ describe('ManageModal', () => {
     act(() => vi.runAllTimers());
 
     expect(h.state.setCurrent).toHaveBeenCalledWith('global');
+    expect(h.state.setHide).toHaveBeenCalledWith(false);
     expect(open).toHaveBeenCalledTimes(1);
     root.remove();
     vi.useRealTimers();
