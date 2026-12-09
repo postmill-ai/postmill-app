@@ -217,6 +217,10 @@ facets, and totals are server-driven across the full result set; never sort or f
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
 
+## Designer command primary homes
+
+`designer/actions.ts` is the single menu/command-palette registry. Tools owns generation, Convert Text to Outlines, and Workspace; selected-image operations belong to Inspector AI Tools, focal-point editing, or image replacement rather than duplicate Tools entries. Edit owns layer-wide Select All/Deselect, while Select remains pixel-mask-only. Layer ▸ Arrange owns alignment, distribution, and layer order. File groups document operations separately from its contiguous import/export group; Snap to Guides and Snap to Grid live under View. Layers, Inspector, context menus, and the selection toolbar may provide contextual shortcuts to the same store/provider actions without registering a second menu command. The selection toolbar can activate Crop through `setActiveTool('crop')`; tool-rail/mobile consolidation remains KAN-22 scope, so do not remove the rail entry as part of menu cleanup.
+
 ## Designer identity, folders, and save status
 
 `designer-title.tsx` owns the editable name, folder/move control, and adjacent save status. New drafts use
@@ -389,6 +393,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Brand Studio, Add Formats, and Start a design share `designer/format-presets.ts` for media classification,
+  provider groups, stable ID deduplication, and preferred-format priority. `category === 'video'` selects the
+  Video tab; Start a design hides story-category `ig-reel`/`tiktok` from the photo list because their video twins
+  `reel`/`tiktok-video` are the intended outputs. Saved unknown IDs stay ordered and editable in Brand Studio but
+  are not converted into Designer outputs without known geometry.
   Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
   same-column text packs as whole units with their explicit/implicit backdrops, which share the text
   stack frame during initial reflow as well as later repair. Overcrowded stacks shrink within auto-fit

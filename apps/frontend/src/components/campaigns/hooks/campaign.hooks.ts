@@ -89,6 +89,7 @@ export interface CampaignAnalytics {
   series: Record<string, CampaignAnalyticsSeriesPoint[]>;
   byChannel: CampaignAnalyticsChannel[];
   breakdown?: { byPlatform: { identifier: string; value: number }[] };
+  derived?: { engagementRate: number | null; reachPerFollower: number | null };
   scope?: string;
   window?: { from: string; to: string };
 }

@@ -17,6 +17,7 @@ export type CampaignStatus = 'all' | 'active' | 'archived';
 export interface CampaignFilters {
   search: string;
   status: CampaignStatus;
+  brandId: string; // '' = all brands
   client: string; // '' = all clients
   tags: string[];
   sort: CampaignSort;
@@ -25,6 +26,7 @@ export interface CampaignFilters {
 export const DEFAULT_CAMPAIGN_FILTERS: CampaignFilters = {
   search: '',
   status: 'active',
+  brandId: '',
   client: '',
   tags: [],
   sort: 'created',
@@ -55,6 +57,17 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
   const t = useT();
   const [sheetOpen, setSheetOpen] = useState(false);
 
+  const brands = useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const campaign of campaigns) {
+      if (campaign.brand?.id) {
+        byId.set(campaign.brand.id, campaign.brand.name || campaign.brand.id);
+      }
+    }
+    return [...byId.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [campaigns]);
   const clients = useMemo(() => uniqSorted(campaigns.map((c) => c.client)), [campaigns]);
   const allTags = useMemo(
     () => uniqSorted(campaigns.flatMap((c) => c.tags || [])),
@@ -71,6 +84,7 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
 
   const activeCount =
     (filters.status !== DEFAULT_CAMPAIGN_FILTERS.status ? 1 : 0) +
+    (filters.brandId ? 1 : 0) +
     (filters.client ? 1 : 0) +
     filters.tags.length;
 
@@ -100,7 +114,7 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
           type="text"
           value={filters.search}
           onChange={(e) => set({ search: e.target.value })}
-          placeholder={t('search_campaigns', 'Search name, client, project or tag...')}
+          placeholder={t('search_campaigns', 'Search name, brand, client, project or tag...')}
           className={clsx(inputCls, 'flex-1 min-w-[180px]')}
         />
         <button
@@ -133,6 +147,11 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
               {statusOptions.find((s) => s.value === filters.status)?.label}
             </Chip>
           )}
+          {filters.brandId && (
+            <Chip onRemove={() => set({ brandId: '' })}>
+              {t('brand', 'Brand')}: {brands.find((brand) => brand.id === filters.brandId)?.name || filters.brandId}
+            </Chip>
+          )}
           {filters.client && (
             <Chip onRemove={() => set({ client: '' })}>
               {t('client', 'Client')}: {filters.client}
@@ -145,7 +164,7 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
           ))}
           <button
             type="button"
-            onClick={() => set({ status: DEFAULT_CAMPAIGN_FILTERS.status, client: '', tags: [] })}
+            onClick={() => set({ status: DEFAULT_CAMPAIGN_FILTERS.status, brandId: '', client: '', tags: [] })}
             className="text-[12px] text-newTableText hover:text-textColor underline"
           >
             {t('clear_all', 'Clear all')}
@@ -262,6 +281,33 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
               </div>
             </div>
 
+            {brands.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between min-h-[16px] mb-[6px]">
+                  <div className="flex items-center gap-[6px]">
+                    {filters.brandId && <span className="w-[6px] h-[6px] rounded-full bg-btnPrimary" />}
+                    <div className="text-[12px] font-[600] text-newTableText">{t('brand', 'Brand')}</div>
+                  </div>
+                  {filters.brandId && (
+                    <button type="button" onClick={() => set({ brandId: '' })} className="text-[11px] font-[600] text-btnPrimaryAccent hover:underline">
+                      {t('clear', 'Clear')}
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={filters.brandId}
+                  onChange={(e) => set({ brandId: e.target.value })}
+                  className="w-full h-[42px] px-[12px] rounded-[8px] text-[14px] bg-newBgColorInner border border-newTableBorder outline-hidden"
+                  aria-label={t('brand', 'Brand')}
+                >
+                  <option value="">{t('all_brands', 'All brands')}</option>
+                  {brands.map((brand) => (
+                    <option key={brand.id} value={brand.id}>{brand.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Client */}
             {clients.length > 0 && (
               <div>
@@ -349,7 +395,7 @@ export const CampaignFilterBar: FC<CampaignFilterBarProps> = ({
           <div className="shrink-0 bg-studioBg border-t border-studioBorder p-[14px] pb-[calc(env(safe-area-inset-bottom)+14px)] flex items-center gap-[10px]">
             <button
               type="button"
-              onClick={() => set({ status: DEFAULT_CAMPAIGN_FILTERS.status, client: '', tags: [] })}
+              onClick={() => set({ status: DEFAULT_CAMPAIGN_FILTERS.status, brandId: '', client: '', tags: [] })}
               disabled={activeCount === 0}
               className="flex-1 h-[40px] rounded-[8px] border border-newTableBorder text-[14px] font-[500] text-textColor hover:bg-[#2B5CD3]/10 transition-all disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent"
             >

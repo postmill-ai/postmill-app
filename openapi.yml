@@ -3163,6 +3163,32 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/pause:
+    get:
+      operationId: PostsController_getPauseStatus
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+    post:
+      operationId: PostsController_pausePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
+  /posts/resume:
+    post:
+      operationId: PostsController_resumePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
   /posts/drafts/undated:
     get:
       operationId: PostsController_getUndatedDrafts
@@ -11900,12 +11926,17 @@ components:
         metric:
           type: string
           enum:
-            - comments
-            - likes
-            - followers
-            - posts
-            - clicks
             - impressions
+            - reach
+            - likes
+            - comments
+            - shares
+            - saves
+            - clicks
+            - followers
+            - engagement_rate
+            - video_views
+            - posts
         target:
           type: number
       required:
@@ -11926,6 +11957,8 @@ components:
           type: string
         utmEnabled:
           type: boolean
+        brandId:
+          type: string
         client:
           type: string
         project:
@@ -11963,6 +11996,9 @@ components:
           type: boolean
         utmEnabled:
           type: boolean
+        brandId:
+          type: string
+          nullable: true
         client:
           type: string
         project:

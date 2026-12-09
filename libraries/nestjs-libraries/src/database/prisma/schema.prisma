@@ -19,6 +19,9 @@ model Organization {
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   setupCompletedAt    DateTime?            // null = onboarding wizard not finished; additive, nullable
+  pausedAt            DateTime?
+  pausedById          String?
+  pausedBy            User?                @relation("organizationPausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
   allowTrial          Boolean              @default(false)
   isTrailing          Boolean              @default(false)
   shortlink           ShortLinkPreference  @default(ASK)
@@ -169,6 +172,7 @@ model User {
   aiDesignerSessions    AiDesignerSession[]
   commsUserLinks        CommsUserLink[]
   orgPortabilityJobs    OrgPortabilityJob[]
+  pausedOrganizations   Organization[]     @relation("organizationPausedBy")
 
   @@unique([email, providerName])
   @@index([lastReadNotifications])
@@ -563,6 +567,7 @@ model Post {
   createdAt                  DateTime                  @default(now())
   updatedAt                  DateTime                  @updatedAt
   deletedAt                  DateTime?
+  pausedAt                   DateTime?
   comments                   Comments[]
   errors                     Errors[]
   integration                Integration?              @relation(fields: [integrationId], references: [id], onDelete: Restrict)
@@ -608,6 +613,7 @@ model Post {
   @@index([integrationId])
   @@index([commentCount])
   @@index([organizationId, state, publishDate])
+  @@index([pausedAt])
   @@index([releaseId])
   @@index([approvedById])
   @@index([createdById])
@@ -1673,6 +1679,7 @@ model AIBrandProfile {
 
   organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   posts             Post[]
+  campaigns         Campaign[]
   calendarShares    CalendarShare[]
   knowledgeItems    AIContentIndex[]
   designTemplates   DesignTemplate[]
@@ -1935,6 +1942,7 @@ model Campaign {
   endDate        DateTime?
   archived       Boolean  @default(false)
   createdById    String?              // user who created the campaign
+  brandId        String?
   client         String?              // optional: which client this campaign is for
   project        String?              // optional: which project this campaign belongs to
   tags           Json?                // optional: string[] of free-form tags
@@ -1946,6 +1954,7 @@ model Campaign {
   updatedAt      DateTime @updatedAt
   deletedAt      DateTime?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brand          AIBrandProfile? @relation(fields: [brandId], references: [id], onDelete: SetNull)
   posts          Post[]
   designs        Design[]
   calendarShares CalendarShare[]
@@ -1955,6 +1964,7 @@ model Campaign {
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])
+  @@index([brandId])
 }
 
 // One revocable client calendar link per campaign, brand, or whole organization.

@@ -24,6 +24,8 @@ import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
+import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
@@ -105,14 +107,14 @@ export const Filters = () => {
     const endDate = newDayjs(calendar.endDate);
 
     if (calendar.customRange) {
-      return `${startDate.format('L')} - ${endDate.format('L')}`;
+      return `${formatDisplayDate(startDate)} - ${formatDisplayDate(endDate)}`;
     }
 
     switch (rangeMode) {
       case 'day':
-        return startDate.format('dddd (L)');
+        return `${startDate.format('dddd')} (${formatDisplayDate(startDate)})`;
       case 'week':
-        return `${startDate.format('L')} - ${endDate.format('L')}`;
+        return `${formatDisplayDate(startDate)} - ${formatDisplayDate(endDate)}`;
       case 'month':
         return startDate.format('MMMM YYYY');
       default:
@@ -566,7 +568,7 @@ export const Filters = () => {
     });
   }
 
-  const clearAll = () => appliedChips.forEach((chip) => chip.onClear());
+  const clearAll = calendar.clearAllFilters;
 
   // Collapsible groups — Timeframe open by default (it holds the date nav), the
   // rest collapsed to keep the drawer short.
@@ -803,6 +805,7 @@ export const Filters = () => {
             </button>
           )}
         </div>
+        <PauseHeaderAction />
         <CalendarShareButton />
         {viewToggle}
         <button

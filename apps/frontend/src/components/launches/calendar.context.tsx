@@ -23,6 +23,10 @@ import useCookie from 'react-use-cookie';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { expandPosts } from '@postmill-ai/helpers/utils/posts.list.minify';
+import {
+  usePostPause,
+  PostPauseStatus,
+} from '@postmill-ai/frontend/components/launches/use-post-pause';
 extend(isoWeek);
 extend(weekOfYear);
 
@@ -60,6 +64,10 @@ export const CalendarContext = createContext({
   endDate: newDayjs().endOf('isoWeek').format('YYYY-MM-DD'),
   loading: true,
   error: null as any,
+  pauseStatus: null as PostPauseStatus | null,
+  reloadPauseStatus: () => {
+    /** empty **/
+  },
   sets: [] as { name: string; id: string; content: string[] }[],
   signature: undefined as any,
   comments: [] as Array<{
@@ -86,6 +94,9 @@ export const CalendarContext = createContext({
     /** empty **/
   },
   changeDate: (id: string, date: dayjs.Dayjs) => {
+    /** empty **/
+  },
+  clearDateOverride: (id: string) => {
     /** empty **/
   },
   // List view specific — the list renders the same date-range `posts` the
@@ -163,6 +174,9 @@ export const CalendarContext = createContext({
   },
   // Number of non-default filters currently applied (for the filter-button badge).
   appliedFilterCount: 0,
+  clearAllFilters: () => {
+    /** empty **/
+  },
   // Whether the current window is a user-picked custom date range.
   customRange: false,
   applyCustomRange: (startDate: string, endDate: string) => {
@@ -333,6 +347,8 @@ export const CalendarWeekProvider: FC<{
     refreshWhenHidden: false,
     revalidateOnFocus: false,
   });
+
+  const { data: pauseStatus, mutate: mutatePauseStatus } = usePostPause();
 
   const defaultSign = useCallback(async () => {
     return await (await fetch('/signatures/default')).json();
@@ -657,6 +673,14 @@ export const CalendarWeekProvider: FC<{
     }));
   }, []);
 
+  const clearDateOverride = useCallback((id: string) => {
+    setDateOverrides((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
 
   // Count of non-default filters (date range / window are navigation, not counted;
   // Metrics counts once if any of views/likes/comments has a value).
@@ -698,10 +722,30 @@ export const CalendarWeekProvider: FC<{
     metricFilter,
   ]);
 
+  const clearAllFilters = useCallback(() => {
+    setListState('all');
+    setEngagementFilter('all');
+    setChannelFilter([]);
+    setCampaignFilter([]);
+    setTagFilter([]);
+    setMetricFilter(DEFAULT_METRIC_FILTERS);
+    setContentSearch('');
+    setPlatformFilter([]);
+    setCreationMethodFilter([]);
+    setApprovalFilter([]);
+    setMediaTypeFilter('all');
+    setRecurringOnly(false);
+    setUnreadOnly(false);
+  }, []);
+
   const reloadCalendarView = useCallback(() => {
     mutateCalendar();
     mutateUndatedDrafts();
   }, [mutateCalendar, mutateUndatedDrafts]);
+
+  const reloadPauseStatus = useCallback(() => {
+    mutatePauseStatus();
+  }, [mutatePauseStatus]);
 
   const loading = calendarIsLoading;
 
@@ -710,6 +754,8 @@ export const CalendarWeekProvider: FC<{
       value={{
         trendings,
         reloadCalendarView,
+        pauseStatus: pauseStatus || null,
+        reloadPauseStatus,
         ...filters,
         posts: calendarIsLoading ? [] : filteredPosts,
         undatedPosts: undatedIsLoading ? [] : filteredUndatedPosts,
@@ -720,6 +766,7 @@ export const CalendarWeekProvider: FC<{
         integrations,
         setFilters: setFiltersWrapper,
         changeDate,
+        clearDateOverride,
         comments,
         sets: sets || [],
         signature: sign,
@@ -755,6 +802,7 @@ export const CalendarWeekProvider: FC<{
         unreadOnly,
         setUnreadOnly,
         appliedFilterCount,
+        clearAllFilters,
         customRange,
         applyCustomRange,
       }}

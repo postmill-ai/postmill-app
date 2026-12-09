@@ -7,7 +7,8 @@ import { useIntegrationList } from '@postmill-ai/frontend/components/launches/he
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
-import { EmptyState } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { ChartIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { DashboardSetup } from './dashboard.setup';
 import { SectionCard } from './kit/section-card';
 import { DashboardHeader } from './dashboard.header';
@@ -235,12 +236,15 @@ export const DashboardComponent = () => {
                 <LineChart series={series} height={240} format={mainKPI?.format} />
               </div>
             ) : (
-              <EmptyState
+              <OnboardingEmptyState
+                panel
+                icon={<ChartIcon />}
                 title={t('no_trend_data_title', 'No trend data yet')}
                 description={t(
                   'no_trend_data_description',
                   'Publish posts and connect channels to see engagement over time.'
                 )}
+                topic="analytics"
               />
             )}
           </SectionCard>
