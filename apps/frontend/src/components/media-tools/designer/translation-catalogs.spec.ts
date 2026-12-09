@@ -47,13 +47,6 @@ const TRANSLATION_TWIN_EXCEPTIONS = new Set([
   'nl:tool_opt_radius', 'nl:tool_pen',
   'pl:tool_gradient', 'pl:tool_lasso_free',
   'vi:tool_artboard', 'vi:tool_lasso_free',
-  // Release-added crop-ratio label that is still the English word in every
-  // catalog; tracked separately (KAN-353).
-  'ar:tool_opt_ratio_free', 'de:tool_opt_ratio_free', 'es:tool_opt_ratio_free',
-  'fr:tool_opt_ratio_free', 'id:tool_opt_ratio_free', 'it:tool_opt_ratio_free',
-  'ja:tool_opt_ratio_free', 'ko:tool_opt_ratio_free', 'nl:tool_opt_ratio_free',
-  'pl:tool_opt_ratio_free', 'pt:tool_opt_ratio_free', 'ru:tool_opt_ratio_free',
-  'tr:tool_opt_ratio_free', 'vi:tool_opt_ratio_free', 'zh:tool_opt_ratio_free',
 ]);
 const REVIEW_KEYS = [
   'designer_action_select_all_layers_select_all_layers',
