@@ -92,6 +92,11 @@ export class PostPauseService {
       return this.getStatus(orgId);
     }
 
+    const transitioned = await this._organizationService.resume(orgId);
+    if (!transitioned) {
+      return this.getStatus(orgId);
+    }
+
     const resumedAt = new Date();
     await this._postsRepository.markMissedQueuedPosts(
       orgId,
@@ -144,23 +149,20 @@ export class PostPauseService {
       );
     }
 
-    const transitioned = await this._organizationService.resume(orgId);
-    if (transitioned) {
-      if (isInngestEnabled()) {
-        await inngest.send({
-          name: 'post/resume',
-          data: { organizationId: orgId },
-          id: `post_resume_${orgId}_${uuidv4()}`,
-        });
-      }
-      await this._recordTransition(
-        orgId,
-        userId,
-        'resume',
-        organization.name,
-        futurePosts.length
-      );
+    if (isInngestEnabled()) {
+      await inngest.send({
+        name: 'post/resume',
+        data: { organizationId: orgId },
+        id: `post_resume_${orgId}_${uuidv4()}`,
+      });
     }
+    await this._recordTransition(
+      orgId,
+      userId,
+      'resume',
+      organization.name,
+      futurePosts.length
+    );
 
     return this.getStatus(orgId);
   }

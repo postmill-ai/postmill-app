@@ -51,7 +51,7 @@ const build = (overrides: Record<string, any> = {}) => {
     startRepeatWorkflow: vi.fn().mockResolvedValue(undefined),
   };
   const organizationService = {
-    getPauseState: vi.fn(async () => organization),
+    getPauseState: vi.fn(async () => ({ ...organization })),
     pause: vi.fn().mockResolvedValue(1),
     resume: vi.fn().mockImplementation(async () => {
       organization.pausedAt = null;
@@ -176,6 +176,54 @@ describe('PostPauseService', () => {
         data: { organizationId: 'org-1' },
       })
     );
+  });
+
+  it('clears the organization pause before redispatching workflows', async () => {
+    const calls: string[] = [];
+    const { service, organization, postsService, organizationService } = build({
+      organization: { pausedAt: new Date('2026-06-01T00:00:00.000Z') },
+    });
+    organizationService.resume.mockImplementation(async () => {
+      calls.push('resume');
+      organization.pausedAt = null;
+      organization.pausedById = null;
+      return 1;
+    });
+    postsService.startWorkflow.mockImplementation(async () => {
+      calls.push('dispatch');
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(calls[0]).toBe('resume');
+    expect(organizationService.resume).toHaveBeenCalledBefore(
+      postsService.startWorkflow
+    );
+  });
+
+  it('redispatches and emits resume only for the winning concurrent transition', async () => {
+    const { service, organization, postsService, organizationService, auditService } =
+      build({
+        organization: { pausedAt: new Date('2026-06-01T00:00:00.000Z') },
+      });
+    organizationService.resume.mockImplementation(async () => {
+      if (!organization.pausedAt) {
+        return 0;
+      }
+      organization.pausedAt = null;
+      organization.pausedById = null;
+      return 1;
+    });
+
+    await Promise.all([
+      service.resume('org-1', 'admin'),
+      service.resume('org-1', 'admin'),
+    ]);
+
+    expect(organizationService.resume).toHaveBeenCalledTimes(2);
+    expect(postsService.startWorkflow).toHaveBeenCalledTimes(2);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(auditService.record).toHaveBeenCalledTimes(1);
   });
 
   it('returns immediately without side effects when the organization is not paused', async () => {
