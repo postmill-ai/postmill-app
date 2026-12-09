@@ -301,6 +301,7 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  staleStripeCheckedAt DateTime? // last stale-Stripe sample touch; see findStaleStripeCancellations
   expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
   createdAt         DateTime         @default(now())
@@ -313,6 +314,7 @@ model Subscription {
   @@index([trialEndsAt])
   @@index([currentPeriodEnd])
   @@index([scheduleCheckedAt])
+  @@index([staleStripeCheckedAt])
   @@index([expiryCheckedAt])
 }
 
