@@ -6,7 +6,7 @@ import { AreaChart } from '../charts/area.chart';
 import { useChannelMetric } from '../hooks/useChannelMetric';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { RefreshButton } from '../kit/refresh-button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -15,6 +15,7 @@ interface ChannelDetailPanelProps {
     integrationId: string;
     name: string;
     identifier: string;
+    providerName?: string;
     picture: string;
   };
   data?: ChannelDetailResponse;
@@ -66,18 +67,12 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
     >
         <div className="sticky top-0 bg-newBgColorInner border-b border-newTableBorder px-[20px] py-[14px] flex items-center justify-between z-10">
           <div className="flex items-center gap-[10px]">
-            <ChannelAvatar
-              src={channel.picture}
-              name={channel.name}
+            <ChannelIdentity
               identifier={channel.identifier}
+              providerName={channel.providerName}
+              accountName={channel.name}
               size={28}
             />
-            <div>
-              <h3 className="text-[16px] font-semibold">{channel.name}</h3>
-              <p className="text-[11px] text-newTableText">
-                {channel.identifier}
-              </p>
-            </div>
           </div>
           <div className="flex items-center gap-[4px] shrink-0">
             {channel.integrationId && (
@@ -136,7 +131,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     strokeLinejoin="round"
                   />
                 </svg>
-                {t('back_to_channel', 'Back to {{name}}', { name: channel.name })}
+                {t('back_to_channel', 'Back to {{name}}', { name: channel.name, interpolation: { escapeValue: false } })}
               </button>
 
               <div className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] mb-[16px]">
@@ -159,7 +154,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       );
                     })()}
                   </div>
-                  {metricData.percentageChange !== 0 && (
+                  {metricData.percentageChange != null && metricData.percentageChange !== 0 && (
                     <div
                       className={`flex items-center gap-[4px] text-[12px] font-medium ${
                         metricData.percentageChange >= 0
@@ -233,9 +228,15 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                             <div className="text-[13px] truncate">
                               {post.content}
                             </div>
-                            <div className="text-[11px] text-newTableText mt-[4px]">
-                              {post.integration.name}
-                              {' · '}
+                            <div className="text-[11px] text-newTableText mt-[4px] flex items-center gap-[4px]">
+                              <ChannelIdentity
+                                variant="compact"
+                                identifier={post.integration.identifier}
+                                providerName={post.integration.providerName}
+                                accountName={post.integration.name}
+                                size={14}
+                              />
+                              <span>·</span>
                               {new Intl.NumberFormat().format(
                                 Math.round(
                                   post.metrics[
@@ -295,7 +296,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
 
               const series: SeriesPoint[] =
                 (data.series?.[kpi.metric] as SeriesPoint[]) || [];
-              const isPositive = kpi.percentageChange >= 0;
+              const isPositive = (kpi.percentageChange ?? 0) >= 0;
 
               return (
                 <div
@@ -318,7 +319,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     <span className="text-[13px] font-medium text-newTableText uppercase tracking-wide">
                       {kpi.label}
                     </span>
-                    {kpi.percentageChange !== 0 && (
+                    {kpi.percentageChange != null && kpi.percentageChange !== 0 && (
                       <div
                         className={`flex items-center gap-[4px] text-[12px] font-medium ${
                           isPositive
@@ -389,7 +390,13 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       {post.content}
                     </div>
                     <div className="text-[11px] text-newTableText mt-[4px]">
-                      {post.integration.name}
+                      <ChannelIdentity
+                        variant="compact"
+                        identifier={post.integration.identifier}
+                        providerName={post.integration.providerName}
+                        accountName={post.integration.name}
+                        size={14}
+                      />
                       {data.kpis[0] && (
                         <>
                           {' · '}

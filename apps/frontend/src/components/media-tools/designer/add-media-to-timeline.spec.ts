@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDesignerStore } from './designer.store';
-import { addImageClipToTimeline, addMediaToTimeline, addVoiceoverToTimeline, regenerateVoiceoverClip, pollMediaJobArtifact, timelineMediaTypeForPick } from './add-media-to-timeline';
+import { addImageClipToTimeline, addMediaToTimeline, addVoiceoverToTimeline, regenerateVoiceoverClip, pollMediaJobArtifact, probeAudioMetadata, probeVideoMetadata, timelineMediaTypeForPick } from './add-media-to-timeline';
 import { DEFAULT_CLIP_MS } from './add-text';
 import type { VideoOutput } from './designer.store';
 
@@ -59,6 +59,28 @@ const firstVideoClip = (store: ReturnType<typeof createDesignerStore>) => {
   const track = vo.tracks.find((t) => t.type === 'video');
   return { vo, clip: track?.clips[0] };
 };
+
+describe('media metadata probes', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['video', probeVideoMetadata],
+    ['audio', probeAudioMetadata],
+  ])('%s probe timeout resolves after browser global teardown', async (kind, probeMetadata) => {
+    vi.useFakeTimers();
+    if (kind === 'video') deferredVideoProbe();
+    const result = probeMetadata('/slow-media');
+    vi.stubGlobal('window', undefined);
+
+    await expect(
+      vi.advanceTimersByTimeAsync(5000).then(() => result)
+    ).resolves.toEqual({ durationMs: 10000, probeFailed: true });
+  });
+});
 
 describe('pollMediaJobArtifact — job-status polling resilience', () => {
   afterEach(() => vi.restoreAllMocks());

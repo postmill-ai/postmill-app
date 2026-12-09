@@ -86,7 +86,7 @@ function typeFilterClause(type: string) {
   };
 }
 
-function libraryVisibilityClauses(includeAiDesigner = false) {
+export function libraryVisibilityClauses(includeAiDesigner = false) {
   return [
     ...(!includeAiDesigner
       ? [{ NOT: { metadata: { path: ['aiDesigner'], not: Prisma.AnyNull } } }]
@@ -133,6 +133,11 @@ export class FileRepository {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
     const mimeType = mimeFromName(fileName);
@@ -148,6 +153,13 @@ export class FileRepository {
     if (options?.source) meta.source = options.source;
     if (options?.attribution) meta.attribution = options.attribution;
     if (options?.aiDesigner) meta.aiDesigner = options.aiDesigner;
+    if (options?.designId && options.outputId && options.formatId) {
+      meta.designId = options.designId;
+      meta.outputId = options.outputId;
+      meta.formatId = options.formatId;
+      if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
+    }
+    if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
 
     let resolvedFileSize = fileSize ?? 0;
 
@@ -257,6 +269,29 @@ export class FileRepository {
             name: true,
           },
         },
+      },
+    });
+  }
+
+  findDesignExportFiles(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['designId'], equals: designId } },
+          { metadata: { path: ['outputId'], not: Prisma.AnyNull } },
+          { metadata: { path: ['formatId'], not: Prisma.AnyNull } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        path: true,
+        alt: true,
+        thumbnail: true,
+        thumbnailTimestamp: true,
+        metadata: true,
       },
     });
   }
@@ -465,15 +500,25 @@ export class FileRepository {
       where.tags = { contains: tag, mode: 'insensitive' };
     }
 
-    const orderBy: any = {};
-    if (sort === 'name') {
-      orderBy.name = order === 'asc' ? 'asc' : 'desc';
-    } else if (sort === 'size') {
-      orderBy.fileSize = order === 'asc' ? 'asc' : 'desc';
-    } else if (sort === 'type') {
-      orderBy.type = order === 'asc' ? 'asc' : 'desc';
+    const direction = order === 'asc' ? 'asc' : 'desc';
+    let orderBy: any[];
+    if (sort === 'lastUsedAt') {
+      orderBy = [
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
+    } else if (sort === 'usageCount') {
+      orderBy = [
+        { usageCount: direction },
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
     } else {
-      orderBy.createdAt = order === 'asc' ? 'asc' : 'desc';
+      const field =
+        sort === 'name' ? 'name' : sort === 'size' ? 'fileSize' : sort === 'type' ? 'type' : 'createdAt';
+      orderBy = [{ [field]: direction }, { id: direction }];
     }
 
     const query = { where };

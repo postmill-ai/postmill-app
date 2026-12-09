@@ -1,4 +1,5 @@
 'use client';
+import { storageGet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, {
   FC,
@@ -18,8 +19,13 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel/domains/social-capabilities';
 import EmojiPicker from 'emoji-picker-react';
 import { Theme } from 'emoji-picker-react';
-import { BoldText } from '@postmill-ai/frontend/components/composer/bold.text';
-import { UText } from '@postmill-ai/frontend/components/composer/u.text';
+import { TextStylePicker } from '@postmill-ai/frontend/components/composer/text-style-picker';
+import {
+  ItalicMark,
+  MonospaceMark,
+  SocialTextStyleMark,
+  StrikeMark,
+} from '@postmill-ai/frontend/components/composer/text-style.marks';
 import { SignatureBox } from '@postmill-ai/frontend/components/signature';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -27,12 +33,12 @@ import {
   useLaunchStore,
 } from '@postmill-ai/frontend/components/composer/store';
 import { useShallow } from 'zustand/react/shallow';
-import { AddPostButton } from '@postmill-ai/frontend/components/composer/add.post.button';
 import {
-  ToolbarDropdown,
-  MenuItem,
-  FormatIcon,
-} from '@postmill-ai/frontend/components/composer/toolbar-dropdown';
+  ContentToolsInsertMode,
+  insertContentToolsResult,
+} from '@postmill-ai/frontend/components/composer/content-tools-insert';
+import { AddPostButton } from '@postmill-ai/frontend/components/composer/add.post.button';
+import { MenuItem } from '@postmill-ai/frontend/components/composer/toolbar-dropdown';
 import { MultiFileComponent } from '@postmill-ai/frontend/components/files/file.component';
 import { UpDownArrow } from '@postmill-ai/frontend/components/launches/up.down.arrow';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
@@ -48,7 +54,6 @@ import Link from '@tiptap/extension-link';
 import {
   useEditor,
   EditorContent,
-  Extension,
   mergeAttributes,
 } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -77,9 +82,15 @@ import {
   EmojiIcon,
   DelayIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
+import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { Button } from '@postmill-ai/react/form/button';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
+import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
+const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
 
 // Rich-text formatting (links / bullets / headings) in the markdown/html editor
 // is gated on the shared provider-capabilities matrix (`richText`) rather than an
@@ -87,34 +98,6 @@ const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 // means supported, so an unknown/unlisted provider defaults to supported.
 export const supportsRichTextFormatting = (identifier?: string) =>
   PROVIDER_CAPABILITIES[identifier || '']?.richText ?? true;
-
-const InterceptBoldShortcut = Extension.create({
-  name: 'preventBoldWithUnderline',
-
-  addKeyboardShortcuts() {
-    return {
-      'Mod-b': () => {
-        // For example, toggle bold while removing underline
-        this?.editor?.commands?.unsetUnderline();
-        return this?.editor?.commands?.toggleBold();
-      },
-    };
-  },
-});
-
-const InterceptUnderlineShortcut = Extension.create({
-  name: 'preventUnderlineWithUnderline',
-
-  addKeyboardShortcuts() {
-    return {
-      'Mod-u': () => {
-        // For example, toggle bold while removing underline
-        this?.editor?.commands?.unsetBold();
-        return this?.editor?.commands?.toggleUnderline();
-      },
-    };
-  },
-});
 
 export const EditorWrapper: FC<{
   totalPosts: number;
@@ -196,6 +179,33 @@ export const EditorWrapper: FC<{
     return current === 'global' || !!internal;
   }, [current, internal]);
 
+  const followUpDeleteCopy = useMemo(() => {
+    if (postComment === PostComment.ALL) {
+      return {
+        title: t(
+          'delete_this_comment_or_post_title',
+          'Delete this comment or post?'
+        ),
+        action: t('delete_comment_or_post_action', 'Delete comment or post'),
+      };
+    }
+
+    if (postComment === PostComment.POST) {
+      return {
+        title: t(
+          'delete_this_post_title',
+          'Delete this post from the thread?'
+        ),
+        action: t('delete_post_action', 'Delete post from thread'),
+      };
+    }
+
+    return {
+      title: t('delete_this_comment_title', 'Delete this comment?'),
+      action: t('delete_comment_action', 'Delete comment'),
+    };
+  }, [postComment, t]);
+
   const items = useMemo(() => {
     if (internal) {
       return internal.integrationValue;
@@ -203,6 +213,14 @@ export const EditorWrapper: FC<{
 
     return global;
   }, [internal, global]);
+
+  const unsupportedCommentPlatforms = useMemo(
+    () =>
+      getUnsupportedScheduledCommentPlatforms(
+        selectedIntegration.map((selected) => selected.integration)
+      ),
+    [selectedIntegration]
+  );
 
   const setValue = useCallback(
     (value: string[]) => {
@@ -321,13 +339,41 @@ export const EditorWrapper: FC<{
 
   const deletePost = useCallback(
     (index: number) => async () => {
-      if (
-        !(await deleteDialog(
-          t(
+      const isFollowUp = index > 0;
+      const followUpText = isFollowUp
+        ? stripHtmlValidation('none', items[index]?.content || '').trim()
+        : '';
+      const followUpCharacters = Array.from(followUpText);
+      const quotedFollowUpText =
+        followUpCharacters.length > MAX_FOLLOW_UP_QUOTE_LENGTH
+          ? `${followUpCharacters
+              .slice(0, MAX_FOLLOW_UP_QUOTE_LENGTH)
+              .join('')}…`
+          : followUpText;
+      const message = isFollowUp
+        ? quotedFollowUpText
+          ? t(
+              'delete_follow_up_description',
+              '"{{text}}"\n\nThe main post stays.',
+              {
+                text: quotedFollowUpText,
+                interpolation: { escapeValue: false },
+              }
+            )
+          : t('delete_follow_up_empty_description', 'The main post stays.')
+        : t(
             'are_you_sure_delete_this_post',
             'Are you sure you want to delete this post?'
-          ),
-          t('yes_delete_it', 'Yes, delete it!')
+          );
+
+      if (
+        !(await deleteDialog(
+          message,
+          isFollowUp
+            ? followUpDeleteCopy.action
+            : t('yes_delete_it', 'Yes, delete it!'),
+          isFollowUp ? followUpDeleteCopy.title : undefined,
+          isFollowUp ? t('cancel', 'Cancel') : undefined
         ))
       ) {
         return;
@@ -340,7 +386,15 @@ export const EditorWrapper: FC<{
       }
       setMountKey((k) => k + 1);
     },
-    [current, internal, t, deleteInternalValue, deleteGlobalValue]
+    [
+      current,
+      internal,
+      items,
+      t,
+      followUpDeleteCopy,
+      deleteInternalValue,
+      deleteGlobalValue,
+    ]
   );
 
   if (!loadedState) {
@@ -382,37 +436,6 @@ export const EditorWrapper: FC<{
           <div className="absolute w-full h-full left-0 top-0 bg-newBackdrop opacity-60 z-100 rounded-[12px]" />
         </>
       )}
-      {!canEdit && !isCreateSet && (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              setMountKey((k) => k + 1);
-              addRemoveInternal(current);
-            }}
-            className="text-center absolute w-full h-full p-[20px] left-0 top-0 items-center justify-center flex z-101 flex-col gap-[16px]"
-          >
-            <div>
-              <div className="w-[54px] h-[54px] rounded-full absolute z-101 flex justify-center items-center">
-                <LockIcon />
-              </div>
-              <div className="w-[54px] h-[54px] rounded-full bg-newSettings opacity-80" />
-            </div>
-            <div className="text-[14px] font-[600] text-textColor">
-              {t(
-                'click_to_exit_global_editing',
-                'Click this button to exit global editing and customize the post for this channel'
-              )}
-            </div>
-            <div>
-              <div className="text-textColor rounded-[8px] h-[44px] px-[20px] bg-btnPrimary flex justify-center items-center">
-                {t('edit_content', 'Edit content')}
-              </div>
-            </div>
-          </button>
-          <div className="absolute w-full h-full left-0 top-0 bg-newBackdrop opacity-60 z-100 rounded-[12px]" />
-        </>
-      )}
       {items.map((g, index) => (
         <div
           key={g.id}
@@ -420,14 +443,14 @@ export const EditorWrapper: FC<{
             'relative flex flex-col gap-[20px] flex-1 min-w-0 bg-newSettings',
             index === 0 && 'rounded-t-[12px]',
             (index === items.length - 1 || !comments) && 'rounded-b-[12px]',
-            !canEdit && !isCreateSet && 'blur-s',
-            ((!canEdit && index > 0) || (!comments && index > 0)) && 'hidden'
+            !comments && index > 0 && 'hidden'
           )}
+          inert={!canEdit || undefined}
         >
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
           <div className="flex gap-[5px] flex-1 min-w-0">
-            <div className="flex-1 flex min-w-0">
+            <div className="flex-1 flex min-w-0 flex-col">
               {index > 0 && (
                 <div className="flex justify-center pl-[12px] text-newSep">
                   <ConnectionLineIcon />
@@ -444,7 +467,7 @@ export const EditorWrapper: FC<{
                 value={g.content}
                 pictures={g.media}
                 setImages={changeImages(index)}
-                autoComplete={canEdit}
+                editable={canEdit}
                 validateChars={true}
                 identifier={internalFromAll?.identifier || 'global'}
                 totalChars={totalChars}
@@ -495,6 +518,15 @@ export const EditorWrapper: FC<{
                   </>
                 }
               />
+              {!internal && (
+                <DesignFormatAttachments
+                  valueId={g.id}
+                  media={g.media}
+                  onRemove={(mediaId) => changeImages(index)(
+                    g.media.filter((candidate) => candidate.id !== mediaId)
+                  )}
+                />
+              )}
             </div>
             {comments && (
               <div className="flex flex-col items-center gap-[10px] pe-[12px]">
@@ -507,10 +539,11 @@ export const EditorWrapper: FC<{
                   <TrashIcon
                     onClick={deletePost(index)}
                     data-tooltip-id="tooltip"
-                    data-tooltip-content={t(
-                      'delete_post_tooltip',
-                      'Delete Post'
-                    )}
+                    data-tooltip-content={
+                      index > 0
+                        ? followUpDeleteCopy.action
+                        : t('delete_post_tooltip', 'Delete Post')
+                    }
                     className="cursor-pointer text-[#FF3F3F]"
                   />
                 )}
@@ -520,8 +553,40 @@ export const EditorWrapper: FC<{
               </div>
             )}
           </div>
+          {index > 0 &&
+            current === 'global' &&
+            unsupportedCommentPlatforms.length > 0 && (
+              <p className="-mt-[12px] px-[12px] text-[12px] leading-[18px] text-newTableText">
+                {t(
+                  'comments_not_posted_to_platforms',
+                  'Not posted to {{platforms}}: these platforms do not accept comments from Postmill',
+                  { platforms: unsupportedCommentPlatforms.join(', ') }
+                )}
+              </p>
+            )}
         </div>
       ))}
+      {!canEdit && !isCreateSet && (
+        <div className="flex flex-wrap items-center justify-between gap-[8px] text-[13px] text-newTableText">
+          <span>
+            {t(
+              'using_same_text_as_all_channels',
+              'Using the same text as All channels'
+            )}
+          </span>
+          <Button
+            secondary
+            className="h-[32px] px-[12px] text-[13px]"
+            onClick={() => addRemoveInternal(current)}
+          >
+            {t('customize_for_platform', 'Customize for {{platform}}', {
+              platform: internalFromAll
+                ? getChannelPlatformName(internalFromAll)
+                : '',
+            })}
+          </Button>
+        </div>
+      )}
       </div>
     </Fragment>
   );
@@ -537,7 +602,7 @@ export const Editor: FC<{
   onChange: (value: string) => void;
   setImages?: (value: any[]) => void;
   appendImages?: (value: any[]) => void;
-  autoComplete?: boolean;
+  editable?: boolean;
   validateChars?: boolean;
   comments: boolean | 'no-media';
   identifier?: string;
@@ -546,6 +611,7 @@ export const Editor: FC<{
   dummy: boolean;
   chars: Record<string, number>;
   childButton?: React.ReactNode;
+  ariaLabel?: string;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -708,11 +774,28 @@ export const Editor: FC<{
     return stripHtmlValidation('normal', props.value || '', true);
   }, [props.value]);
 
+  const supportsCarousel = useMemo(
+    () =>
+      identifier && identifier !== 'global'
+        ? PROVIDER_CAPABILITIES[identifier]?.carousel || false
+        : props.selectedIntegration.some(
+            ({ integration }) =>
+              PROVIDER_CAPABILITIES[integration.identifier]?.carousel || false
+          ),
+    [identifier, props.selectedIntegration]
+  );
+
   const addText = useCallback(
     (emoji: string) => {
       editorInstance?.commands?.insertContent(emoji);
       editorInstance?.commands?.focus();
     },
+    [editorInstance]
+  );
+
+  const insertFromContentTools = useCallback(
+    (content: string, mode: ContentToolsInsertMode) =>
+      insertContentToolsResult(editorInstance, content, mode),
     [editorInstance]
   );
 
@@ -740,8 +823,10 @@ export const Editor: FC<{
               <OnlyEditor
                 value={props.value}
                 editorType={editorType}
+                editable={props.editable ?? true}
                 onChange={props.onChange}
                 paste={paste}
+                ariaLabel={props.ariaLabel}
                 ref={editorRef}
               />
             </div>
@@ -785,9 +870,11 @@ export const Editor: FC<{
             <div className="flex bg-newBgColorInner rounded-b-[6px] cursor-default">
               {setImages && (
                 <MultiFileComponent
+                  carousel={supportsCarousel}
                   mediaNotAvailable={num > 0 && comments === 'no-media'}
                   allData={allValues}
                   text={valueWithoutHtml}
+                  onContentToolsInsert={insertFromContentTools}
                   label={t('attachments', 'Attachments')}
                   description=""
                   value={props.pictures}
@@ -809,22 +896,7 @@ export const Editor: FC<{
                         appendImages={appendImages}
                       />
                       {editorType !== 'none' && (
-                        <ToolbarDropdown
-                          label={t('format', 'Format')}
-                          icon={<FormatIcon />}
-                        >
-                          <MenuItem label={t('underline', 'Underline')}>
-                            <UText
-                              editor={editorInstance}
-                              currentValue={props.value!}
-                            />
-                          </MenuItem>
-                          <MenuItem label={t('bold', 'Bold')}>
-                            <BoldText
-                              editor={editorInstance}
-                              currentValue={props.value!}
-                            />
-                          </MenuItem>
+                        <TextStylePicker editor={editorInstance}>
                           {(editorType === 'markdown' ||
                             editorType === 'html') &&
                             supportsRichTextFormatting(identifier) && (
@@ -849,7 +921,7 @@ export const Editor: FC<{
                                 </MenuItem>
                               </>
                             )}
-                        </ToolbarDropdown>
+                        </TextStylePicker>
                       )}
                       <button
                         type="button"
@@ -878,7 +950,7 @@ export const Editor: FC<{
                             <EmojiPicker
                               height={400}
                               theme={
-                                (localStorage.getItem('mode') as Theme) ||
+                                (storageGet('local', 'mode') as Theme) ||
                                 Theme.DARK
                               }
                               onEmojiClick={(e) => {
@@ -914,10 +986,12 @@ export const OnlyEditor = forwardRef<
   {
     editorType: 'none' | 'normal' | 'markdown' | 'html';
     value: string;
+    editable: boolean;
     onChange: (value: string) => void;
     paste?: (event: ClipboardEvent | File[]) => void;
+    ariaLabel?: string;
   }
->(({ editorType, value, onChange, paste }, ref) => {
+>(({ editorType, value, editable, onChange, paste, ariaLabel }, ref) => {
   const t = useT();
   const fetch = useFetch();
 
@@ -964,8 +1038,10 @@ export const OnlyEditor = forwardRef<
       Text,
       Underline,
       Bold,
-      InterceptBoldShortcut,
-      InterceptUnderlineShortcut,
+      ItalicMark,
+      StrikeMark,
+      MonospaceMark,
+      SocialTextStyleMark,
       BulletList,
       ListItem,
       Placeholder.configure({
@@ -1087,11 +1163,12 @@ export const OnlyEditor = forwardRef<
       }),
     ],
     content: value || '',
+    editable,
     shouldRerenderOnTransaction: true,
     immediatelyRender: false,
     editorProps: {
       attributes: {
-        'aria-label': t('post_content', 'Post content'),
+        'aria-label': ariaLabel ?? t('post_content', 'Post content'),
       },
     },
     // @ts-ignore
@@ -1101,6 +1178,10 @@ export const OnlyEditor = forwardRef<
     },
   });
 
+  useEffect(() => {
+    editor?.setEditable(editable);
+  }, [editor, editable]);
+
   // Owns the debounce + request for the ghost text the extension renders.
   useGhostCompletion(editor);
 
@@ -1108,6 +1189,6 @@ export const OnlyEditor = forwardRef<
     editor,
   }));
 
-  return <EditorContent editor={editor} />;
+  return <EditorContent editor={editor} data-composer-content />;
 });
 OnlyEditor.displayName = 'OnlyEditor';

@@ -145,6 +145,36 @@ describe('RetentionRepository — design version purge', () => {
   });
 });
 
+describe('RetentionRepository — file usage event purge', () => {
+  it('hard-deletes usage events older than the window', async () => {
+    const prisma = {
+      fileUsageEvent: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 3 }),
+      },
+    };
+    const repo = new RetentionRepository(prisma as any);
+    const cutoff = new Date('2026-11-08T00:00:00Z');
+
+    const purged = await repo.deleteFileUsageEventsOlderThan(cutoff);
+
+    expect(purged).toBe(3);
+    expect(prisma.fileUsageEvent.deleteMany).toHaveBeenCalledWith({
+      where: { usedAt: { lt: cutoff } },
+    });
+  });
+
+  it('reports zero when nothing is stale', async () => {
+    const prisma = {
+      fileUsageEvent: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(await repo.deleteFileUsageEventsOlderThan(new Date())).toBe(0);
+  });
+});
+
 describe('RetentionRepository — blank design purge', () => {
   const makeBlankPrisma = () => ({
     design: {
