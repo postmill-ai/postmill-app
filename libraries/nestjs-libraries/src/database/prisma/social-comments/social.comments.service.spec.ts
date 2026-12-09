@@ -11,6 +11,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 }));
 
 import { SocialCommentsService } from './social.comments.service';
+import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 
@@ -94,6 +95,24 @@ describe('SocialCommentsService — controller-moved logic', () => {
     it('validates assigneeId as cuid', () => {
       expect(() =>
         service.parseInboxFilters({ assigneeId: 'not-a-cuid' } as any)
+      ).toThrow(BadRequestException);
+    });
+
+    it('accepts a cursor id only with a valid cursor pair', () => {
+      const result = service.parseInboxFilters({
+        cursor: '2024-01-10T00:00:00.000Z',
+        cursorId: '550e8400-e29b-41d4-a716-446655440000',
+      } as any);
+      expect(result.cursorId).toBe('550e8400-e29b-41d4-a716-446655440000');
+
+      expect(() =>
+        service.parseInboxFilters({ cursorId: '550e8400-e29b-41d4-a716-446655440000' } as any)
+      ).toThrow(BadRequestException);
+      expect(() =>
+        service.parseInboxFilters({
+          cursor: '2024-01-10T00:00:00.000Z',
+          cursorId: 'not-a-uuid',
+        } as any)
       ).toThrow(BadRequestException);
     });
 
@@ -290,10 +309,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
     it('skips when no active AI provider / low-reasoning default is resolved', async () => {
       await classifyService.classifyPostComments('org-1', makePost());
 
+      // The category must match the AI model catalog exactly — an invalid
+      // category resolves no provider and silently disables classification.
       expect(defaultsResolution.resolve).toHaveBeenCalledWith(
         'ai',
-        'low_reasoning',
+        'low-reasoning',
         'org-1',
+      );
+      expect(AI_MODEL_CATEGORIES).toContain(
+        defaultsResolution.resolve.mock.calls[0][1],
       );
       expect(classifyRepo.getUnclassifiedComments).not.toHaveBeenCalled();
       expect(aiModelProvider.generateObjectWithModel).not.toHaveBeenCalled();

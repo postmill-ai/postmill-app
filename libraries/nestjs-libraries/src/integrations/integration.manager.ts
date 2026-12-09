@@ -471,7 +471,9 @@ export class IntegrationManager {
       /* cache miss / redis down — fall through to recompute */
     }
 
-    const rows = await this._integrationRepository.getIntegrationsList(orgId);
+    const rows = (await this._integrationRepository.getIntegrationsList(orgId))
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id));
     const result = {
       integrations: (
         await Promise.all(
@@ -495,7 +497,9 @@ export class IntegrationManager {
               stripLinks: !!findIntegration?.stripLinks?.(),
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
-              providerName: this.getSocialProviderName(p.providerIdentifier),
+              providerName:
+                findIntegration.name.split(/\r?\n/)[0].trim() ||
+                p.providerIdentifier,
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
               isCustomFields: !!findIntegration.customFields,

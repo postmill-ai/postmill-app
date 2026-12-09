@@ -1,11 +1,12 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useEffect } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useHealth, HealthItem } from '../hooks/useHealth';
 import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { FetchError } from '../utils';
+import { InsightsContentStatus } from './insights.types';
 
 // Data-health panel (6.6, trust surface). Lists every integration with whether
 // its provider exposes analytics, its last snapshot date, window coverage, and
@@ -73,9 +74,19 @@ const HealthRow: FC<{ item: HealthItem }> = ({ item }) => {
   );
 };
 
-export const HealthSection: FC = () => {
+interface HealthSectionProps {
+  onContentStatus?: (status: InsightsContentStatus) => void;
+}
+
+export const HealthSection: FC<HealthSectionProps> = ({ onContentStatus }) => {
   const t = useT();
   const { data, isLoading, error, mutate } = useHealth();
+  const hasContent = !!data?.length;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   if (isLoading) {
     return <TabSkeleton variant="list" />;

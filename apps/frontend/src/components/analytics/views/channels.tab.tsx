@@ -9,6 +9,7 @@ import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { DerivedMetricInline } from '../kit/derived-metrics';
 import { RefreshButton } from '../kit/refresh-button';
+import { PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel/domains/social-capabilities';
 
 interface ChannelsTabProps {
   data?: OverviewResponse;
@@ -36,19 +37,31 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
   onSelectChannel,
 }) => {
   const t = useT();
+
+  const measurableChannels = useMemo(
+    () =>
+      data?.byChannel?.filter(
+        (channel) => PROVIDER_CAPABILITIES[channel.identifier]?.analytics
+      ),
+    [data]
+  );
+
+  const focusedChannel = useMemo(() => {
+    if (!focusIntegration) return undefined;
+    return channels.find(
+      (channel) =>
+        channel.integrationId === focusIntegration &&
+        PROVIDER_CAPABILITIES[channel.identifier]?.analytics
+    );
+  }, [focusIntegration, channels]);
+
   const { data: channelDetail } = useChannelDetail({
-    integrationId: focusIntegration || '',
+    integrationId: focusedChannel?.integrationId || '',
     from,
     to,
     compare,
   });
 
-  const focusedChannel = useMemo(() => {
-    if (!focusIntegration) return undefined;
-    return channels.find(
-      (c) => c.integrationId === focusIntegration
-    );
-  }, [focusIntegration, channels]);
   if (loading) {
     return <TabSkeleton variant="list" />;
   }
@@ -57,13 +70,13 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
     return <ErrorState title={t('channels_load_failed', 'Failed to load channel data')} />;
   }
 
-  if (!data?.byChannel?.length) {
+  if (!measurableChannels?.length) {
     return <EmptyState title={t('channels_no_data', 'No channel data available')} />;
   }
 
   return (
     <div className="space-y-[8px]">
-      {data.byChannel.map((ch) => {
+      {measurableChannels.map((ch) => {
         const mainKpi = ch.kpis?.[0];
         return (
           <div
@@ -73,7 +86,7 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
             <button
               type="button"
               onClick={() => onSelectChannel(ch.integrationId)}
-              aria-label={t('view_channel', 'View {{name}}', { name: ch.name })}
+              aria-label={t('view_channel', 'View {{name}}', { name: ch.name, interpolation: { escapeValue: false } })}
               className="flex-1 min-w-0 text-left flex items-center gap-[12px] cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[8px]"
             >
               <ChannelIdentity
