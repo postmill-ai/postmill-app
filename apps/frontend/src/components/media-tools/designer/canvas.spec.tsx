@@ -205,12 +205,15 @@ const imageCropStore = () => {
 };
 
 describe('DesignerCanvas docked workspace', () => {
-  it('uses only the visible canvas width when the workspace is open', async () => {
+  it('fills the remaining canvas area beside the docked workspace', async () => {
     const store = shapeStore();
     await renderCanvas(store, undefined, true);
     const canvas = document.querySelector('.designer-canvas-container') as HTMLElement;
-    expect(canvas.style.width).toBe(`calc(100% - ${DOCKED_WORKSPACE_WIDTH}px)`);
-    expect(canvas.className).toContain('flex-none');
+    // The workspace is a flex sibling that owns its 320px; the canvas wrapper
+    // already excludes it, so the canvas must not subtract the width again.
+    expect(canvas.style.width).toBe('');
+    expect(canvas.className).toContain('flex-1');
+    expect(canvas.className).not.toContain('flex-none');
   });
 
   it('keeps the user zoom and pan when the workspace opens or closes', async () => {

@@ -11,7 +11,6 @@ interface ToolbarProps {
   onAiRemoveBg?: () => void;
   onAiUpscale?: (scale: number) => void;
   onAiInpaint?: () => void;
-  panelOpen?: boolean;
 }
 
 const Btn: FC<{ onClick: () => void; title: string; children: React.ReactNode }> = ({
@@ -37,7 +36,6 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
   onAiRemoveBg,
   onAiUpscale,
   onAiInpaint,
-  panelOpen = false,
 }: ToolbarProps) {
   const t = useT();
   const doc = store((s: any) => s.doc);
@@ -63,11 +61,11 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
   const showAi = !!aiActive && singleImage;
 
   return (
-    // With the docked workspace panel open, centre on the canvas it leaves
-    // visible: shift the centre toward the start side by half its 320px width.
+    // The docked workspace is a flex sibling, so its own 320px is already
+    // excluded from this wrapper; centre on the canvas the user can see.
     <div
       data-selection-toolbar
-      className={`absolute top-3 -translate-x-1/2 z-20 flex w-max max-w-[calc(100%_-_1rem)] flex-wrap items-center justify-center gap-1 px-2 py-1 rounded-lg bg-newBgColorInner border border-studioBorder shadow-lg mobile:hidden ${panelOpen ? 'left-[calc(50%-160px)] rtl:left-[calc(50%+160px)]' : 'left-1/2'}`}
+      className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100%_-_1rem)] flex-wrap items-center justify-center gap-1 px-2 py-1 rounded-lg bg-newBgColorInner border border-studioBorder shadow-lg mobile:hidden"
     >
       <Btn onClick={() => reorder(selectedIds, 'front')} title={t('bring_to_front', 'Bring to front')}>⤒</Btn>
       <Btn onClick={() => reorder(selectedIds, 'forward')} title={t('bring_forward', 'Bring forward')}>↑</Btn>

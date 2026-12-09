@@ -75,7 +75,7 @@ import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
 import { EditAsVideoDialog } from './edit-as-video-dialog';
-import { MobileQuickActions, MobileSheetHeader, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
+import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
 import { addMediaToTimeline } from './add-media-to-timeline';
 import { writeDesignerMediaDrag } from './stock-media-drag';
 import { useDesignerMediaInsertion, type DesignerMediaKind } from './use-designer-media-insertion';
@@ -252,7 +252,7 @@ const DesignerContent: FC<
   // single-page designs, shown for multi-page), true/false = the user's
   // explicit choice, persisted per org and adopted in the effect below.
   const [pagesBarOverride, setPagesBarOverride] = useState<boolean | null>(null);
-  // Start mobile with the full canvas visible; the inline Inspector opens at
+  // Start mobile with the full canvas visible; the overlay Inspector opens at
   // half height on demand. Desktop stays expanded and docked.
   const [inspectorCollapsed, setInspectorCollapsed] = useState(isMobileDesignerViewport);
   const [inspectorSnap, setInspectorSnap] = useState<MobileSheetSnap>('half');
@@ -260,14 +260,6 @@ const DesignerContent: FC<
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('inspector');
   const [workspacePreferenceReady, setWorkspacePreferenceReady] = useState(false);
   const mobileLayout = useMediaQuery('(max-width: 1025px)');
-  const mobileInspectorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!mobileLayout || inspectorCollapsed) return;
-    const frame = requestAnimationFrame(() => {
-      mobileInspectorRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [inspectorCollapsed, mobileLayout]);
   // Required startup picker on a fresh editor (no deep-linked asset/design and
   // no caller-supplied size) — forces an explicit format choice instead of the
   // silent 1080² "Instagram Post" default.
@@ -317,20 +309,25 @@ const DesignerContent: FC<
     [mediaToolsStatus]
   );
   const user = useUser();
-  // Mobile keeps the pre-tabs floating Layers surface and its per-org preference.
+  // Layers and Brand retain their per-org open preferences on mobile.
   const layersPanel = useFloatingPanelState('layers', user?.orgId, {
     x: 72,
     y: 16,
     height: 360,
     open: false,
   });
-  // Brand remains an inline sheet on mobile; desktop uses the workspace tabs.
   const brandPanel = useFloatingPanelState('brand', user?.orgId, {
     x: 360,
     y: 16,
     height: 420,
     open: false,
   });
+  const closeMobileSheets = useCallback(() => {
+    setInspectorCollapsed(true);
+    setMobileToolsOpen(false);
+    layersPanel.setOpen(false);
+    brandPanel.setOpen(false);
+  }, [brandPanel, layersPanel]);
   useEffect(() => {
     setWorkspacePreferenceReady(false);
     if (mobileLayout || isMobileDesignerViewport()) return;
@@ -373,17 +370,17 @@ const DesignerContent: FC<
   const openWorkspaceTab = useCallback((tab: WorkspaceTab) => {
     if (mobileLayout) {
       if (tab === 'inspector') {
-        setMobileToolsOpen(false);
-        brandPanel.setOpen(false);
+        closeMobileSheets();
         setInspectorCollapsed(false);
       } else if (tab === 'layers') {
-        setMobileToolsOpen(false);
-        layersPanel.toggle();
+        const open = !layersPanel.state.open;
+        closeMobileSheets();
+        layersPanel.setOpen(open);
       } else if (tab === 'brand') {
-        setMobileToolsOpen(false);
-        setInspectorCollapsed(true);
+        closeMobileSheets();
         brandPanel.setOpen(true);
       } else {
+        closeMobileSheets();
         modals.openModal({
           title: translate('ai', 'AI'),
           children: (close: () => void) => <AiPanel store={store as any} onClose={close} />,
@@ -394,7 +391,7 @@ const DesignerContent: FC<
     setWorkspaceTab(tab);
     setInspectorCollapsed(false);
     setMobileToolsOpen(false);
-  }, [mobileLayout, brandPanel, layersPanel, modals, store, translate]);
+  }, [mobileLayout, brandPanel, closeMobileSheets, layersPanel, modals, store, translate]);
   const brandColors = useBrandColors();
   const brandFonts = useBrandFonts();
   const {
@@ -1691,16 +1688,40 @@ const DesignerContent: FC<
     return () => window.removeEventListener('keydown', handler);
   }, [handleSaveToFiles, modals, store, touchpadMode]);
 
+  const mobileWorkspaceSheetOpen = mobileLayout && (
+    !inspectorCollapsed || mobileToolsOpen || brandPanel.state.open || layersPanel.state.open
+  );
+  const handleMobileSheetEscape = useCallback(() => {
+    if (!mobileWorkspaceSheetOpen) return false;
+    closeMobileSheets();
+    return true;
+  }, [closeMobileSheets, mobileWorkspaceSheetOpen]);
   // Full screen fills the browser window, not the display: the root goes immersive
   // (fixed inset-0) to cover the app chrome. Modals/dialogs mount at the app root
   // (z 200+) and stay above this z-100 layer.
-  const surface = useFullscreenSurface('relative mobile:h-[calc(100dvh-200px)]');
-  const mobileWorkspaceSheetOpen = !inspectorCollapsed || mobileToolsOpen || brandPanel.state.open;
+  const surface = useFullscreenSurface('relative mobile:h-[calc(100dvh-200px)]', {
+    automatic: mobileLayout && !showStart,
+    onEscape: handleMobileSheetEscape,
+  });
+  useEffect(() => {
+    if (!mobileWorkspaceSheetOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('input, textarea, [contenteditable="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMobileSheets();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [closeMobileSheets, mobileWorkspaceSheetOpen]);
 
   return (
-    <div className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
-      <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0">
-        <div className="flex min-w-[190px] flex-1 items-center gap-2">
+    <div data-designer-surface className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
+      <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0 mobile:gap-1 mobile:px-2">
+        <div className="flex min-w-[190px] flex-1 items-center gap-2 mobile:min-w-0">
           {setMedia || closeModal ? (
             <Logo size={26} className="" />
           ) : (
@@ -1727,14 +1748,13 @@ const DesignerContent: FC<
           <DesignerTitle store={store} applyingFilters={!!pixelOps.baking} onMoveFolder={handleMoveFolder} />
         </div>
 
-        <MenuBar actions={actions} />
+        <MenuBar actions={actions} visibleOnMobile={0} />
 
-        <div className="flex-1" />
+        <div className="flex-1 mobile:hidden" />
 
         <div className="flex items-center gap-1 shrink-0 min-w-0">
-          {/* Secondary quick actions collapse in medium/narrow windows (all reachable via the
-              menus / ⌘ shortcuts); only Export + contextual actions stay. */}
-          <div className="contents maxMedia:hidden">
+          {/* Secondary quick actions collapse in medium/narrow windows; Undo/Redo
+              and Export remain in the single narrow top bar. */}
           <button
             onClick={() => undo()}
             className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
@@ -1751,6 +1771,7 @@ const DesignerContent: FC<
           >
             ↪
           </button>
+          <div className="contents maxMedia:hidden">
           <button
             onClick={historyPanel.toggle}
             aria-pressed={historyPanel.state.open}
@@ -1920,27 +1941,13 @@ const DesignerContent: FC<
           </FloatingPanel>
         )}
 
-        {mobileLayout && layersPanel.state.open && (
-          <FloatingPanel
-            title={translate('panel_layers', 'Layers')}
-            onClose={() => layersPanel.setOpen(false)}
-            position={layersPanel.state}
-            onPositionChange={layersPanel.setPosition}
-            footer={<LayersFooter store={store as any} />}
-          >
-            <LayersPanel
-              store={store as any}
-              onClose={() => layersPanel.setOpen(false)}
-            />
-          </FloatingPanel>
-        )}
-
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto">
-          <div className={`relative flex-1 flex min-h-[240px] min-w-0 mobile:min-h-0 ${mobileWorkspaceSheetOpen ? 'mobile:grid mobile:flex-none mobile:grid-rows-[120px_auto] mobile:overflow-hidden' : 'mobile:flex-[1_0_auto]'}`}>
+          <div className="relative flex-1 flex min-h-[240px] min-w-0 mobile:min-h-0 mobile:flex-[1_0_auto]">
             <div className="relative flex flex-1 min-w-0 min-h-0" data-designer-canvas-area>
               <DesignerCanvas
                 store={store}
                 mobileSheetOpen={mobileWorkspaceSheetOpen}
+                onMobileSheetDismiss={closeMobileSheets}
                 dockedWorkspaceOpen={!mobileLayout && !inspectorCollapsed}
                 showSafeZones={showSafeZones}
                 showRulers={showRulers}
@@ -1956,7 +1963,6 @@ const DesignerContent: FC<
                 onAiRemoveBg={ctx.onAiRemoveBg}
                 onAiUpscale={ctx.onAiUpscale}
                 onAiInpaint={ctx.onAiInpaint}
-                panelOpen={!mobileLayout && !inspectorCollapsed}
               />
               <CollaborationCursors
                 connectedCount={connectedCount}
@@ -1968,8 +1974,8 @@ const DesignerContent: FC<
               />
             </div>
 
-            {/* Desktop participates in layout so the canvas and its actions keep
-                the remaining width; mobile stays an inline sheet. */}
+            {/* Desktop docks beside the canvas area; mobile sheets share its
+                overlay bounds without changing the canvas size. */}
             {!mobileLayout && (
               <DesktopWorkspacePanel
                 store={store}
@@ -1984,33 +1990,56 @@ const DesignerContent: FC<
               />
             )}
 
-            {!inspectorCollapsed && mobileLayout && (
-              <div
-                ref={mobileInspectorRef}
-                role="region"
-                aria-label={hasInspectorTarget ? translate('inspector_panel_label', 'Inspector') : translate('canvas_panel_label', 'Canvas')}
-                className={`relative flex w-full shrink-0 flex-col rounded-t-xl border-t border-studioBorder bg-newBgColorInner ${inspectorSnap === 'half' ? 'h-[32dvh]' : 'h-[65dvh]'}`}
-              >
-                <MobileSheetHeader
-                  title={hasInspectorTarget ? translate('inspector_panel_label', 'Inspector') : translate('canvas_panel_label', 'Canvas')}
-                  snap={inspectorSnap}
-                  onSnapChange={setInspectorSnap}
-                  onClose={() => setInspectorCollapsed(true)}
-                />
-                <div className="min-h-0 flex-1 overflow-y-auto p-3" aria-disabled={currentOutputFrozen}>
-                  <fieldset disabled={currentOutputFrozen} className="contents">
-                    {hasInspectorTarget ? (
-                      <InspectorPanel store={store} />
-                    ) : (
-                      <CanvasInspector
-                        key={`canvas-${currentOutput}-${currentOutputSizeKey}`}
-                        store={store}
-                      />
-                    )}
-                  </fieldset>
-                </div>
-              </div>
-            )}
+            <MobileWorkspaceSheet
+              open={!inspectorCollapsed && mobileLayout}
+              title={hasInspectorTarget ? translate('inspector_panel_label', 'Inspector') : translate('canvas_panel_label', 'Canvas')}
+              onClose={() => setInspectorCollapsed(true)}
+              snap={inspectorSnap}
+              onSnapChange={setInspectorSnap}
+            >
+              <fieldset disabled={currentOutputFrozen} className="contents" aria-disabled={currentOutputFrozen}>
+                {hasInspectorTarget ? (
+                  <InspectorPanel store={store} />
+                ) : (
+                  <CanvasInspector
+                    key={`canvas-${currentOutput}-${currentOutputSizeKey}`}
+                    store={store}
+                  />
+                )}
+              </fieldset>
+            </MobileWorkspaceSheet>
+            <MobileToolsDialog
+              open={mobileLayout && mobileToolsOpen}
+              onClose={() => setMobileToolsOpen(false)}
+              activeTool={activeTool}
+              lastToolPerGroup={lastToolPerGroup}
+              aiAvailable={aiActive}
+              onSelect={setActiveTool}
+              activeToolOptions={activeToolOptions}
+              onToolOptionChange={onToolOptionChange}
+              onOpenBrand={() => {
+                closeMobileSheets();
+                brandPanel.setOpen(true);
+              }}
+            />
+            <MobileWorkspaceSheet
+              open={mobileLayout && brandPanel.state.open}
+              title={translate('brand_label', 'Brand')}
+              onClose={() => brandPanel.setOpen(false)}
+            >
+              <BrandPanel store={store as any} />
+            </MobileWorkspaceSheet>
+            <MobileWorkspaceSheet
+              open={mobileLayout && layersPanel.state.open}
+              title={translate('panel_layers', 'Layers')}
+              onClose={() => layersPanel.setOpen(false)}
+              footer={<LayersFooter store={store as any} />}
+            >
+              <LayersPanel
+                store={store as any}
+                onClose={() => layersPanel.setOpen(false)}
+              />
+            </MobileWorkspaceSheet>
 
             {inspectorCollapsed && (
               <button
@@ -2023,40 +2052,17 @@ const DesignerContent: FC<
               </button>
             )}
           </div>
-          <MobileToolsDialog
-            open={mobileToolsOpen}
-            onClose={() => setMobileToolsOpen(false)}
-            activeTool={activeTool}
-            lastToolPerGroup={lastToolPerGroup}
-            aiAvailable={aiActive}
-            onSelect={setActiveTool}
-            activeToolOptions={activeToolOptions}
-            onToolOptionChange={onToolOptionChange}
-            onOpenBrand={() => {
-              setMobileToolsOpen(false);
-              setInspectorCollapsed(true);
-              brandPanel.setOpen(true);
-            }}
-          />
-          <MobileWorkspaceSheet
-            open={mobileLayout && brandPanel.state.open}
-            title={translate('brand_label', 'Brand')}
-            onClose={() => brandPanel.setOpen(false)}
-          >
-            <BrandPanel store={store as any} />
-          </MobileWorkspaceSheet>
           <MobileQuickActions
             store={store}
             onSave={handleSave}
             onOpenTools={() => {
-              setInspectorCollapsed(true);
-              brandPanel.setOpen(false);
+              closeMobileSheets();
               setMobileToolsOpen(true);
             }}
             onToggleInspector={() => {
-              setMobileToolsOpen(false);
-              brandPanel.setOpen(false);
-              setInspectorCollapsed((collapsed) => !collapsed);
+              const openInspector = inspectorCollapsed;
+              closeMobileSheets();
+              if (openInspector) setInspectorCollapsed(false);
             }}
           />
           {docMode === 'video' && <VideoTimeline store={store} sendTimelineAwareness={collabData.sendTimelineAwareness} />}

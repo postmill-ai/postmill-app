@@ -174,6 +174,11 @@ async function installMocks(
       url: `${process.env.E2E_BASE || 'http://localhost:4201'}/`,
     }]);
   }
+  // The release guided tour auto-starts on the Designer start screen and
+  // covers the template grid; these cases exercise the editor, not the tour.
+  await page.addInitScript(() => {
+    localStorage.setItem('guided_tours_v1:e2e-user', JSON.stringify({ disabled: true, seen: [] }));
+  });
   const state = {
     doc: structuredClone(doc),
     videoDoc: null as any,
@@ -1442,7 +1447,7 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await persist();
   let savedTarget = (state.saveDocs.at(-1) as any).outputs[1];
   expect(savedTarget.children).toHaveLength(5);
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(1);
 
@@ -1466,17 +1471,23 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await page.mouse.move(box.x + 45, box.y + 40, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
-  // Chromium dispatches mouse events on integer device pixels, so a fractional
-  // target here can land up to a pixel away from the document point this test
-  // models. Rounding keeps the click and the expected 200,200 center aligned
-  // across layout/font-size changes.
-  await stage.click({
-    button: 'right',
-    position: {
-      x: Math.round(outputX + 15 + 200 * zoom),
-      y: Math.round(outputY + 10 + 200 * zoom),
-    },
+  const clickPosition = {
+    x: Math.round(outputX + 15 + 200 * zoom),
+    y: Math.round(outputY + 10 + 200 * zoom),
+  };
+  await page.evaluate(() => {
+    window.addEventListener('contextmenu', (event) => {
+      (window as any).__designerContextPoint = { x: event.clientX, y: event.clientY };
+    }, { once: true, capture: true });
   });
+  await stage.click({ button: 'right', position: clickPosition });
+  const contextPoint = await page.evaluate(() =>
+    (window as any).__designerContextPoint as { x: number; y: number }
+  );
+  const expectedPointer = {
+    x: (contextPoint.x - box.x - outputX - 15) / zoom,
+    y: (contextPoint.y - box.y - outputY - 10) / zoom,
+  };
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
 
@@ -1499,8 +1510,8 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   const right = Math.max(...leaves.map((child: any) => child.x + child.width));
   const top = Math.min(...leaves.map((child: any) => child.y));
   const bottom = Math.max(...leaves.map((child: any) => child.y + child.height));
-  expect((left + right) / 2).toBeCloseTo(200, 0);
-  expect((top + bottom) / 2).toBeCloseTo(200, 0);
+  expect((left + right) / 2).toBeCloseTo(expectedPointer.x, 6);
+  expect((top + bottom) / 2).toBeCloseTo(expectedPointer.y, 6);
   expect(pasted.find((child: any) => child.type === 'image')).toMatchObject({
     crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
     focalPoint: { x: 0.25, y: 0.75 }, rotation: 8,
@@ -1512,16 +1523,16 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   }]);
   expect((state.saveDocs.at(-1) as any).outputs[0].children).toEqual(doc.outputs[0].children);
 
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(1);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await persist();
 
   // The bare pasteboard opens the canvas menu. Its off-artboard point must clamp
   // the whole batch onto the target rather than using the keyboard fallback.
-  // x=40 clears the 20 px vertical ruler, which sits over the stage's left edge.
-  await stage.click({ button: 'right', position: { x: 40, y: 150 } });
+  // x=25 clears the 20 px vertical ruler and stays left of the fitted artboard.
+  await stage.click({ button: 'right', position: { x: 25, y: 150 } });
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
   savedTarget = (state.saveDocs.at(-1) as any).outputs[1];
@@ -1535,10 +1546,10 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   expect(canvasRight).toBeLessThanOrEqual(400);
   expect(canvasTop).toBeGreaterThanOrEqual(0);
   expect(canvasBottom).toBeLessThanOrEqual(400);
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(5);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await persist();
 
   await page.reload();
@@ -1905,11 +1916,11 @@ test('text effect bounds stay aligned through drag, resize, undo, and reopen', a
   await openDesigner(page);
   await selectBodyCopy(page);
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('tabpanel', { name: 'Effects', exact: true });
   for (const name of ['Arc', 'Drop shadow', 'Outline']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('menuitem', { name: 'View', exact: true }).click();
   await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
 
@@ -1933,9 +1944,10 @@ test('text effect bounds stay aligned through drag, resize, undo, and reopen', a
   expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
   expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
 
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  const canvasRegion = page.getByRole('application', { name: 'Design canvas' });
+  await canvasRegion.press('Control+z');
   await expect.poll(() => state.doc.outputs[0].children[0].width).toBe(300);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
 
   await expect.poll(() => {
@@ -2041,6 +2053,7 @@ async function dropPng(page: Page, x: number, y: number, altKey = false, shiftKe
 }
 
 test('desktop workspace tabs switch the visible panel and keep View display-only', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await installMocks(page);
   await openDesigner(page);
   await expect(page.locator('[data-workspace-panel="inspector"]')).toBeVisible();
@@ -2220,17 +2233,125 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
   const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
   await moreMenus.click();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
-  // The overflow sheet sits over the inline menus, so the pointer crosses one
-  // on its way to an item. That must not switch the open menu and unmount the
-  // sheet before the click lands (KAN-301).
-  await page.getByRole('menuitem', { name: 'Insert', exact: true }).hover();
+  // Hovering a section label inside the single mobile overflow sheet must not
+  // close the sheet before the Layers click lands.
+  await page.getByRole('menu').getByText('Insert', { exact: true }).hover();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Layers', exact: true })).toHaveCount(0);
+});
+
+test('narrow Designer enters immersive mode and sheets overlay an invariant canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 800 });
+  const portraitDoc: any = structuredClone(initialDoc);
+  portraitDoc.outputs[0] = {
+    ...portraitDoc.outputs[0],
+    name: 'IG Portrait',
+    width: 1080,
+    height: 1350,
+  };
+  const state = await installMocks(page, portraitDoc);
+  await openDesigner(page);
+
+  const surface = page.locator('[data-designer-surface]');
+  await expect(surface).toHaveCSS('position', 'fixed');
+  const surfaceBox = await surface.boundingBox();
+  expect(surfaceBox).toMatchObject({ x: 0, y: 0, width: 720, height: 800 });
+  const isCovered = (locator: Locator) => locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return hit !== element && !element.contains(hit);
+  });
+  expect(await isCovered(page.getByRole('heading', { name: 'Media', exact: true }))).toBe(true);
+  expect(await isCovered(page.getByRole('navigation', { name: 'Media tools', exact: true }))).toBe(true);
+  await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeHidden();
+  await expect(page.getByRole('menuitem', { name: 'More menus', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true })).toBeVisible();
+  const nameBox = await page.getByRole('textbox', { name: 'Design name' }).boundingBox();
+  expect(nameBox!.width).toBeGreaterThan(110);
+
+  const zoomLabel = page.getByRole('button', { name: 'Zoom out' }).locator('xpath=following-sibling::span[1]');
+  const readZoom = async () => Number.parseInt((await zoomLabel.textContent()) || '0', 10);
+  await expect.poll(readZoom).toBeGreaterThanOrEqual(40);
+  const initialZoom = await readZoom();
+  const stage = page.locator('.konva-stage').first();
+  const initialStageBox = await stage.boundingBox();
+  expect(initialStageBox).not.toBeNull();
+  expect(initialStageBox!.height / 1350 * 0.85).toBeGreaterThanOrEqual(0.4);
+
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  const tools = page.getByRole('region', { name: 'Tools', exact: true });
+  await expect(tools).toBeVisible();
+  expect((await tools.boundingBox())!.height).toBeLessThanOrEqual(400);
+  expect(await readZoom()).toBe(initialZoom);
+  expect(await stage.boundingBox()).toEqual(initialStageBox);
+
+  await tools.getByRole('button', { name: 'Expand', exact: true }).click();
+  expect((await tools.boundingBox())!.height).toBeGreaterThan(400);
+  await tools.getByRole('button', { name: 'Half', exact: true }).click();
+  expect((await tools.boundingBox())!.height).toBeLessThanOrEqual(400);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await tools.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  const docBeforeDismiss = JSON.stringify(state.doc);
+  await stage.click({ position: { x: initialStageBox!.width / 2, y: 40 } });
+  await expect(tools).toHaveCount(0);
+  expect(JSON.stringify(state.doc)).toBe(docBeforeDismiss);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await page.getByRole('button', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Canvas', exact: true })).toBeVisible();
+  expect(await readZoom()).toBe(initialZoom);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Canvas', exact: true })).toHaveCount(0);
+  await expect(surface).toHaveCSS('position', 'fixed');
+
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await tools.getByRole('button', { name: 'Brand', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Brand', exact: true })).toBeVisible();
+  await expect(tools).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  const layers = page.getByRole('region', { name: 'Layers', exact: true });
+  await expect(layers).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Brand', exact: true })).toHaveCount(0);
+  await layers.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(layers).toHaveClass(/h-\[65dvh\]/);
+  await stage.click({ position: { x: initialStageBox!.width / 2, y: 40 } });
+  await expect(layers).toHaveCount(0);
+  expect(JSON.stringify(state.doc)).toBe(docBeforeDismiss);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeInViewport();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toBeVisible();
+  await page.setViewportSize({ width: 760, height: 850 });
+  await expect.poll(readZoom).not.toBe(initialZoom);
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(surface).not.toHaveCSS('position', 'fixed');
+});
+
+test('wide Designer keeps desktop chrome and manual fullscreen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installMocks(page);
+  await openDesigner(page);
+
+  const surface = page.locator('[data-designer-surface]');
+  await expect(surface).not.toHaveCSS('position', 'fixed');
+  await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'More menus', exact: true })).toBeHidden();
+  await expect(page.locator('[data-workspace-panel="inspector"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).click();
+  await expect(surface).toHaveCSS('position', 'fixed');
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect(surface).not.toHaveCSS('position', 'fixed');
 });
 
 test('font-size shortcuts respect selection, text focus, bounds and help', async ({ page }) => {
@@ -3444,10 +3565,10 @@ async function openDesignerStartSource(page: Page, source: DesignerStartSource) 
 
   if (source === 'Template') {
     await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
-    await dialog.getByRole('button', { name: 'Apply template Gallery template 01', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery template 01');
+    await dialog.getByRole('button', { name: 'Apply template Christmas party invitation', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Christmas party invitation');
     await expect(dialog).toHaveCount(0);
-    return 'Gallery template 01';
+    return 'Christmas party invitation';
   }
 
   await dialog.getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
@@ -3485,12 +3606,12 @@ for (const source of ['New Photo', 'Template', 'Recent Design'] as const) {
   }
 }
 
-test('Designer start navigation returns from Recent Design via mobile Designer nav', async ({ page }) => {
+test('Designer start navigation returns from Recent Design via mobile Back control', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installMocks(page);
   const recentName = await openDesignerStartSource(page, 'Recent Design');
   await expect(page.getByRole('button', { name: 'Back to designs', exact: true })).toBeVisible();
-  await returnToDesignerStart(page, 'Designer nav', recentName);
+  await returnToDesignerStart(page, 'top bar', recentName);
 });
 
 test('Designer start navigation replaces the editor history entry', async ({ page }) => {
@@ -3516,7 +3637,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   let decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
-  await decision.getByRole('button', { name: 'No', exact: true }).click();
+  await decision.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(decision).toHaveCount(0);
   await expect(nameInput).toHaveValue('Unsaved return attempt');
   await expect(page).toHaveURL(new RegExp(`designId=${DESIGN_ID}`));
@@ -3525,7 +3646,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
-  await decision.getByRole('button', { name: 'Yes', exact: true }).click();
+  await decision.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/media\/designer$/);
   expect(state.saveDocs).toHaveLength(0);
@@ -3667,6 +3788,7 @@ test('Template card actions remain visible without hover on touch devices', asyn
 });
 
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
   await openDesigner(page);
 
@@ -3735,6 +3857,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
 
 
 test('Bulk Create from an image template works over an unrelated video canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await installMocks(page, initialVideoDoc, { catalog: 'bulk' });
   await openDesigner(page);
 
@@ -3836,10 +3959,10 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
   await expect(page.locator('.konva-stage').first()).toBeVisible();
   await page.getByRole('menuitem', { name: "Meer menu's", exact: true }).click();
   await page.getByRole('menuitem', { name: 'Lagen', exact: true }).click();
-  const layers = page.getByRole('dialog', { name: 'Lagen', exact: true });
+  const layers = page.getByRole('region', { name: 'Lagen', exact: true });
   await layers.locator('[data-element-id="body-copy"]').click();
   if (await layers.count()) {
-    await layers.getByRole('button', { name: 'Sluiten', exact: true }).click();
+    await layers.getByRole('button', { name: 'Paneel inklappen', exact: true }).click();
   }
   await page.getByRole('button', { name: 'Inspector', exact: true }).click();
   await expectSingleRow({
@@ -3892,7 +4015,7 @@ test('selection toolbar stays inside the available canvas beside the desktop pan
   expect(toolbarBox.x + toolbarBox.width).toBeLessThanOrEqual(panelBox.x);
   expect(Math.abs((toolbarBox.x + toolbarBox.width / 2) - (canvasBox.x + canvasBox.width / 2))).toBeLessThanOrEqual(2);
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await expect(panel).toBeHidden();
   const collapsedToolbar = await toolbar.boundingBox();
   const collapsedCanvas = await canvas.boundingBox();

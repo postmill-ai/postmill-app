@@ -176,6 +176,14 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
+  saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
+  Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only
+  `SocialTextContent`; neither may enter the document or published payload. Move to first comment
+  removes only the trailing hashtag run and writes each target provider's real `settings.firstComment`
+  through its form ref. Global moves are all-or-nothing across selected channels without separate
+  caption overrides, so unsupported channels never lose shared caption text; overridden channels keep
+  their own captions and first comments and are edited from their own editors.
 
 ## AI Designer chat attachments
 
@@ -564,13 +572,15 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   preferences only after the actual viewport is known. The rail Brand action and Tools ▸ Workspace commands
   select those tabs, History/Versions sit beside Undo/Redo, Templates sits beside Save, and View remains
   display-only. History, Versions, and Template Fields keep their persisted floating-panel positions.
-  `mobile-designer-tools.tsx` keeps prominent quick actions and inline, non-modal Tools/Brand sheets;
-  Workspace ▸ Layers toggles its floating panel. The mobile Inspector participates in layout at half or
-  expanded height with collapse, accessible snap buttons, and a pointer/keyboard drag handle. With a sheet
-  open, the canvas keeps a non-shrinking 120 px row and the outer mobile column absorbs overflow, so timeline
-  growth cannot move an active clip drag; without a sheet, the canvas retains its flexible sizing. Long sheet
-  bodies scroll independently and Brand mounts only in its active mobile layout. Mobile keeps design rename
-  and timeline collapse/zoom-to-fit available.
+  `mobile-designer-tools.tsx` keeps prominent quick actions and one shared, non-modal overlay sheet for
+  Inspector, Tools, Brand, and Layers. At 1025px and below an open design automatically uses the CSS
+  fullscreen surface; returning to Start a design exits it. The narrow top bar keeps Back, a flexible
+  design name, all menus behind one menu button, Undo/Redo, fullscreen, and Export. Sheets overlay the
+  bottom of the canvas at 32dvh (Half) or 65dvh (Expand), with collapse, accessible snap buttons, and a
+  pointer/keyboard drag handle; they never resize the canvas. The first canvas gesture dismisses a sheet
+  without committing a tool edit, and Escape closes the sheet before exiting fullscreen. Only one sheet
+  is active at a time, long bodies scroll independently, and Brand mounts only in its active mobile layout.
+  Mobile keeps design rename and timeline collapse/zoom-to-fit available.
   The video timeline also has organization-scoped local preferences for comfortable/compact density,
   per-track/all-track collapse, whole-panel collapse, and height. These are editor-only store fields,
   never document/history data. Compact mode subtracts the reclaimed row height from the panel so the
@@ -580,7 +590,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   The splitter supports pointer drag plus Arrow Up/Down and Home/End; it is hidden on mobile, where the
   wrapping toolbar and selected-clip timing fields remain available beside the Inspector sheet. Desktop
   keeps a 240 px minimum canvas; when that and the minimum timeline cannot both fit, the workspace column
-  scrolls instead of collapsing the canvas. Existing mobile canvas/sheet minimums stay unchanged.
+  scrolls instead of collapsing the canvas. Mobile sheets retain their 32dvh/65dvh snaps and the canvas
+  keeps its flexible sizing underneath them.
 - **Inspector is task-tabbed per element category** (`panels/inspector-tabs.tsx`): image gets
   Layout | Style | AI Tools, text gets Layout | Text | Effects, shape/path/raster/icon/symbol/fill/group/mixed
   get Layout | Style, and adjustment gets Layout | Adjust. `inspector-panel.tsx` owns the sticky
