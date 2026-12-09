@@ -43,7 +43,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
     ({
       resolveProvider: vi.fn().mockReturnValue({
         capability: {
-          rawProvider: makeProvider('x'),
+          rawProvider: makeProvider('x', { name: 'X\n(Twitter)' }),
         },
         module: { manifest: { status: 'active' } },
       }),
@@ -82,7 +82,11 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
   it('computes on first call and caches the result for 60s', async () => {
     const res = await manager.getIntegrationListResponse('org-1');
 
-    expect(res).toEqual({ integrations: [expect.objectContaining({ id: 'int-1' })] });
+    expect(res).toEqual({
+      integrations: [
+        expect.objectContaining({ id: 'int-1', providerName: 'X' }),
+      ],
+    });
     expect(redis.set).toHaveBeenCalledWith(
       'integrations:list:org-1',
       expect.any(String),

@@ -314,14 +314,14 @@ export class IntegrationService {
             orgId
           ).catch(() => undefined)
         : undefined;
-      const { refreshToken, accessToken, expiresIn } =
+      const { refreshToken, accessToken, expiresIn, name } =
         await provider.refreshToken(refresh, clientInformation);
 
       if (!refreshToken || !accessToken || !expiresIn) {
         return false;
       }
 
-      return { refreshToken, accessToken, expiresIn };
+      return { refreshToken, accessToken, expiresIn, name };
     } catch (e) {
       return false;
     }
@@ -393,13 +393,15 @@ export class IntegrationService {
         continue;
       }
 
-      const { refreshToken, accessToken, expiresIn } = data;
+      const { refreshToken, accessToken, expiresIn, name } = data;
 
       await this.createOrUpdateIntegration(
         undefined,
         !!provider.oneTimeToken,
         integration.organizationId,
-        integration.name,
+        integration.providerIdentifier === 'pinterest'
+          ? name || integration.name
+          : integration.name,
         undefined,
         'social',
         integration.internalId,

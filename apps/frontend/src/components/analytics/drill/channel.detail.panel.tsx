@@ -136,7 +136,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     strokeLinejoin="round"
                   />
                 </svg>
-                {t('back_to_channel', 'Back to {{name}}', { name: channel.name })}
+                {t('back_to_channel', 'Back to {{name}}', { name: channel.name, interpolation: { escapeValue: false } })}
               </button>
 
               <div className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] mb-[16px]">

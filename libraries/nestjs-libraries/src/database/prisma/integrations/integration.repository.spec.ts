@@ -242,6 +242,36 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('createOrUpdateIntegration — Pinterest display name', () => {
+    const connect = (provider: string, name: string) =>
+      repository.createOrUpdateIntegration(
+        undefined, false, 'org-1', name, undefined, 'social', 'internal-1', provider,
+        'tok', '', 3600, 'user',
+      );
+
+    beforeEach(() => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('updates a trimmed Pinterest account name on reconnect', async () => {
+      await connect('pinterest', '  Solstice Supply Co.  ');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update.name).toBe('Solstice Supply Co.');
+    });
+
+    it('does not overwrite another provider’s stored name', async () => {
+      await connect('instagram-standalone', 'Provider-renamed account');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update).not.toHaveProperty('name');
+    });
+
+    it('does not replace a Pinterest name with blank input', async () => {
+      await connect('pinterest', '   ');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update).not.toHaveProperty('name');
+    });
+  });
+
   describe('findByMetaUser', () => {
     it('matches live rows of the given providers by root or internal id, across orgs', async () => {
       await repository.findByMetaUser(['facebook', 'instagram'], 'fb-9');

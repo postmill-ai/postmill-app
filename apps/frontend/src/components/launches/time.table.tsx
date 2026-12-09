@@ -16,7 +16,10 @@ import { sortBy } from 'lodash';
 import { usePreventWindowUnload } from '@postmill-ai/react/helpers/use.prevent.window.unload';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import {
+  getTimezone,
+  newDayjs,
+} from '@postmill-ai/frontend/components/layout/set.timezone';
 import clsx from 'clsx';
 import {
   TrashIcon,
@@ -90,14 +93,16 @@ export const TimeTable: FC<{
   );
 
   const addHour = useCallback(() => {
+    // Stored posting times are minutes from UTC midnight (backend contract).
+    // Convert the selected wall time (hour:minute in the user's timezone) to
+    // that UTC-minute value using today's offset. Note: a fixed UTC minute will
+    // drift by one hour across a DST transition in the user's zone; avoiding
+    // that drift requires a schema change to store wall time rather than a
+    // fixed UTC offset.
+    const tz = getTimezone();
+    const now = dayjs().tz(tz);
     const calculateMinutes =
-      newDayjs()
-        .utc()
-        .startOf('day')
-        .add(hour, 'hours')
-        .add(minute, 'minutes')
-        .diff(newDayjs().utc().startOf('day'), 'minutes') -
-      dayjs.tz().utcOffset();
+      hour * 60 + minute - now.utcOffset();
     setCurrentTimes((prev) => [
       ...prev,
       {
@@ -107,6 +112,7 @@ export const TimeTable: FC<{
   }, [hour, minute]);
 
   const times = useMemo(() => {
+    const tz = getTimezone();
     return sortBy(
       currentTimes.map(({ time }) => ({
         value: time,
@@ -114,7 +120,7 @@ export const TimeTable: FC<{
           .utc()
           .startOf('day')
           .add(time, 'minutes')
-          .local()
+          .tz(tz)
           .format('HH:mm'),
       })),
       (p) => p.value

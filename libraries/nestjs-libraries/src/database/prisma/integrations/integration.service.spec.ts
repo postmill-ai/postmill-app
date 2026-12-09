@@ -157,6 +157,7 @@ describe('IntegrationService.refreshTokens', () => {
         refreshToken: 'new-r',
         accessToken: 'new-a',
         expiresIn: 3600,
+        name: 'Provider-renamed X account',
       }),
     };
     const repository = {
@@ -209,6 +210,52 @@ describe('IntegrationService.refreshTokens', () => {
       'new-r',
       3600
     );
+  });
+
+  it('uses the refreshed business name for Pinterest', async () => {
+    const provider = {
+      identifier: 'pinterest',
+      oneTimeToken: false,
+      refreshToken: vi.fn().mockResolvedValue({
+        refreshToken: 'new-r',
+        accessToken: 'new-a',
+        expiresIn: 3600,
+        name: 'Solstice Supply Co.',
+      }),
+    };
+    const repository = {
+      needsToBeRefreshed: vi.fn().mockResolvedValue([
+        {
+          id: 'i-pinterest',
+          organizationId: 'org-1',
+          providerIdentifier: 'pinterest',
+          providerVersion: 'v1',
+          refreshToken: 'old-r',
+          name: '123456789012345',
+          internalId: 'pinterest-1',
+        },
+      ]),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const upsert = vi
+      .spyOn(service, 'createOrUpdateIntegration')
+      .mockResolvedValue({} as any);
+
+    await service.refreshTokens();
+
+    expect(upsert.mock.calls[0][3]).toBe('Solstice Supply Co.');
   });
 });
 
