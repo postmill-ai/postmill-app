@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (92 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed, from the `0_init` baseline |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -106,11 +106,13 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 
 | Domain | Key models |
 |---|---|
+| File library | `File`, `FileFolder`, `FileUsageEvent` |
 | Identity / RBAC / sessions | `User`, `UserProfile`, `Session`, `AppRole`, `Permission`, `AppRolePermission` |
 | Org | `Organization`, `UserOrganization`, `OrgPortabilityJob` |
 | Channels | `Integration`, `OrgProviderConfiguration` |
 | Posts / comments / client sharing | `Post`, `Comments`, `PostCommentRead`, `Media`, `CalendarShare`. `Post.publishDate`/`integrationId` may be null only for `DRAFT`; scheduling and publishing require both. |
 | Designer | `Design`, `DesignBatch`, `DesignVersion`, `DesignShare`, `DesignShareComment`, `DesignTemplate`, `DesignTemplateFolder`, `DesignerRecentOpen`, `AiDesignerSession` |
+| Brands | `AIBrandProfile`, `BrandHashtagSet`, `AIContentIndex` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
 | Billing | `Subscription`, `SubscriptionCancellationFeedback`, `Credits` |
 | Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue` |

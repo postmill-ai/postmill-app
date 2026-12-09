@@ -926,6 +926,11 @@ class DesignerMocks {
         return;
       }
 
+      if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+        await json(route, { success: true, recorded: true });
+        return;
+      }
+
       if (pathname === '/files/folders' && method === 'GET') {
         await json(route, []);
         return;
@@ -1125,7 +1130,7 @@ async function generateFromDefaultProvider(page: Page, prompt: string) {
 
 async function saveDesign(page: Page) {
   await page.getByRole('button', { name: 'Save (Ctrl+S)' }).click();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
 }
 
 async function canvasFingerprint(page: Page): Promise<string> {

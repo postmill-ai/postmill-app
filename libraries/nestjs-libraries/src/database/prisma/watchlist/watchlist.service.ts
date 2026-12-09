@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { WatchlistRepository } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.repository';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import dayjs from 'dayjs';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 
 @Injectable()
 export class WatchlistService {
@@ -9,23 +10,38 @@ export class WatchlistService {
 
   constructor(
     private _watchlistRepository: WatchlistRepository,
+    private _integrationManager: IntegrationManager,
   ) {}
 
-  list(organizationId: string) {
-    return this._watchlistRepository.findByOrg(organizationId);
+  private withProviderName<T extends { provider: string }>(account: T) {
+    return {
+      ...account,
+      providerName: this._integrationManager.getSocialProviderName(
+        account.provider
+      ),
+    };
   }
 
-  add(params: {
+  async list(organizationId: string) {
+    const accounts = await this._watchlistRepository.findByOrg(organizationId);
+    return accounts.map((account) => this.withProviderName(account));
+  }
+
+  async add(params: {
     organizationId: string;
     provider: string;
     handle: string;
     displayName?: string;
   }) {
-    return this._watchlistRepository.create(params);
+    return this.withProviderName(
+      await this._watchlistRepository.create(params)
+    );
   }
 
-  update(id: string, organizationId: string, data: { displayName?: string; enabled?: boolean }) {
-    return this._watchlistRepository.update(id, organizationId, data);
+  async update(id: string, organizationId: string, data: { displayName?: string; enabled?: boolean }) {
+    return this.withProviderName(
+      await this._watchlistRepository.update(id, organizationId, data)
+    );
   }
 
   remove(id: string, organizationId: string) {
@@ -56,6 +72,9 @@ export class WatchlistService {
     return {
       id: account.id,
       provider: account.provider,
+      providerName: this._integrationManager.getSocialProviderName(
+        account.provider
+      ),
       handle: account.handle,
       displayName: account.displayName,
       metric,

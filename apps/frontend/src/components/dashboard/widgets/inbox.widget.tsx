@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import { useInboxPreview } from '../hooks/useInboxPreview';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -17,12 +18,15 @@ const snippet = (content: string, max = 60) => {
   return text.length > max ? text.slice(0, max) + '…' : text;
 };
 
-export const InboxWidget: FC = () => {
+export const InboxWidget: FC<{ unreadCount?: number }> = ({ unreadCount }) => {
   const router = useRouter();
   const t = useT();
   const { data, isLoading } = useInboxPreview(4);
 
   const comments = data?.comments ?? [];
+  // The preview is capped at 4, so its length is not the unread total. The
+  // dashboard already has the true count from /dashboard/summary.
+  const totalUnread = unreadCount ?? comments.length;
 
   if (isLoading) return <TabSkeleton variant="list" />;
   if (!comments.length) {
@@ -46,9 +50,9 @@ export const InboxWidget: FC = () => {
     <div className="flex flex-col gap-[8px]">
       <div className="flex items-center gap-[8px] mb-[4px]">
         <span className="text-[13px] font-medium text-textColor">
-          {t('n_unread', '{{count}} unread', { count: comments.length })}
+          {t('n_unread', '{{count}} unread', { count: totalUnread })}
         </span>
-        {comments.length > 4 && (
+        {data?.nextCursor && (
           <span className="text-[11px] text-newTableText">
             {t('showing_4', 'showing 4')}
           </span>
@@ -84,13 +88,13 @@ export const InboxWidget: FC = () => {
             </p>
             {comment.post?.integration && (
               <div className="mt-[4px] flex items-center gap-[4px] text-[10px] text-newTableText">
-                <ChannelAvatar
-                  src={comment.post.integration.picture ?? undefined}
-                  identifier={comment.post.integration.providerIdentifier ?? undefined}
-                  name={comment.post.integration.name}
+                <ChannelIdentity
+                  variant="compact"
+                  identifier={comment.post.integration.providerIdentifier}
+                  providerName={comment.post.integration.providerName}
+                  accountName={comment.post.integration.name}
                   size={12}
                 />
-                <span className="truncate">{comment.post.integration.name}</span>
               </div>
             )}
           </div>

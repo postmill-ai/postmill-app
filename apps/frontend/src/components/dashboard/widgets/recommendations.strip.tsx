@@ -12,6 +12,7 @@ import {
   formatBestTimeSample,
   formatBestTimeSlot,
   formatBestTimeZone,
+  hasBestTimeSlot,
   hasEnoughBestTimeSample,
 } from '@postmill-ai/frontend/components/analytics/utils';
 
@@ -38,8 +39,9 @@ export const RecommendationsStrip: FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-[12px]">
         {items.map((item, index) => {
           const bestTime = item.bestTime;
-          const enoughData = bestTime
-            ? hasEnoughBestTimeSample(bestTime.sampleSize)
+          const namedSlot = bestTime
+            ? hasBestTimeSlot(bestTime) &&
+              hasEnoughBestTimeSample(bestTime.sampleSize)
             : false;
           return (
             <div
@@ -63,7 +65,7 @@ export const RecommendationsStrip: FC = () => {
               </h3>
               {bestTime && (
                 <p className="text-[12px] font-medium text-textColor">
-                  {enoughData
+                  {namedSlot
                     ? formatBestTimeSlot(t, bestTime)
                     : t('best_time_not_enough', 'Not enough data yet')}
                 </p>

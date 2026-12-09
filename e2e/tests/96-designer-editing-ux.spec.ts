@@ -191,6 +191,7 @@ async function installMocks(
     generationCalls: 0,
     uploads: 0,
     deletedFiles: [] as string[],
+    usageEvents: [] as Array<{ fileId: string; action: string; actionId: string }>,
     uploadPath: PNG_DATA_URL,
     uploadRecords: [] as Array<{ id: string; name: string; internal: string | null; path: string }>,
     libraryFiles: [] as Array<Record<string, unknown>>,
@@ -202,6 +203,10 @@ async function installMocks(
     bulkRequests: [] as any[],
     batchStarted: false,
     designCreates: 0,
+    designName: 'Editing UX',
+    designFolder: null as { id: string; name: string } | null,
+    folderOptions: [] as Array<Record<string, unknown>>,
+    saveDelayMs: 0,
     createdDesigns: [] as any[],
     designSaveFailures: 0,
   };
@@ -228,11 +233,19 @@ async function installMocks(
     if (method === 'GET' && pathname === '/user/organizations') {
       return json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
     }
-    if (method === 'GET' && ['/announcements', '/notifications', '/integrations/list', '/brands', '/media/fonts', '/files/folders'].includes(pathname)) {
+    if (method === 'GET' && pathname === '/files/folders') {
+      return json(route, state.folderOptions);
+    }
+    if (method === 'GET' && ['/announcements', '/notifications', '/integrations/list', '/brands', '/media/fonts'].includes(pathname)) {
       return json(route, []);
     }
     if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/settings/storage', '/files/limits'].includes(pathname)) {
       return json(route, {});
+    }
+    if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+      const body = request.postDataJSON() as { action: string; actionId: string };
+      state.usageEvents.push({ fileId: pathname.split('/')[2], ...body });
+      return json(route, { success: true, recorded: true });
     }
     if (method === 'GET' && pathname === '/media/tools/status') {
       return json(route, { operations: state.mediaOperations, tools: { 'text-to-image': { available: true } } });
@@ -378,7 +391,7 @@ async function installMocks(
             updatedAt: '2026-11-19T00:00:00.000Z', previewUrl: PNG_DATA_URL,
           }))
         : [];
-      const designs = [{ id: DESIGN_ID, name: 'Editing UX', doc: state.doc, mode: 'image', updatedAt: '2026-11-19T00:00:00.000Z', previewUrl: PNG_DATA_URL }, ...variations];
+      const designs = [{ id: DESIGN_ID, name: state.designName, doc: state.doc, mode: 'image', updatedAt: '2026-11-19T00:00:00.000Z', previewUrl: PNG_DATA_URL }, ...variations];
       return json(route, { designs, total: designs.length });
     }
     if (method === 'GET' && pathname === '/media/design-templates') {
@@ -419,19 +432,33 @@ async function installMocks(
       return json(route, { id: 'unexpected-source-copy', ...request.postDataJSON() }, 201);
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}`) {
-      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
+      return json(route, {
+        id: DESIGN_ID, name: state.designName, doc: state.doc,
+        folder: state.designFolder, updatedAt: '2026-11-19T00:00:00.000Z',
+      });
     }
     if (method === 'PUT' && pathname === `/media/designs/${DESIGN_ID}`) {
       if (state.designSaveFailures > 0) {
         state.designSaveFailures--;
         return json(route, { message: 'Injected save failure' }, 500);
       }
-      const body = request.postDataJSON() as { doc?: typeof state.doc };
+      const body = request.postDataJSON() as {
+        name?: string; doc?: typeof state.doc; folderId?: string | null;
+      };
+      if (state.saveDelayMs) await new Promise((resolve) => setTimeout(resolve, state.saveDelayMs));
+      if (body.name !== undefined) state.designName = body.name;
+      if (body.folderId !== undefined) {
+        const folder = state.folderOptions.find((entry) => entry.id === body.folderId);
+        state.designFolder = folder ? { id: String(folder.id), name: String(folder.name) } : null;
+      }
       if (body.doc) {
         state.saveDocs.push(body.doc);
         state.doc = body.doc;
       }
-      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
+      return json(route, {
+        id: DESIGN_ID, name: state.designName, doc: state.doc,
+        folder: state.designFolder, updatedAt: new Date().toISOString(),
+      });
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
       return json(route, []);
@@ -2195,10 +2222,17 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
   await page.getByRole('region', { name: 'Brand', exact: true })
     .getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
-  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
+  await moreMenus.click();
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
+  // Hovering a section label inside the single mobile overflow sheet must not
+  // close the sheet before the Layers click lands.
+  await page.getByRole('menu').getByText('Insert', { exact: true }).hover();
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Layers', exact: true })).toHaveCount(0);
 });
@@ -2393,36 +2427,54 @@ test('direct drops replace, blank drops insert, and Shift forces insertion over 
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
 });
 
+async function openImagePicker(page: Page) {
+  await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
+}
+
+async function dragMediaToImage(page: Page, source: Locator) {
+  const stageBox = await page.locator('.konva-stage').first().boundingBox();
+  const sourceBox = await source.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(sourceBox).not.toBeNull();
+  const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
+  const outputX = (stageBox!.width - 400 * scale) / 2;
+  const outputY = (stageBox!.height - 400 * scale) / 2;
+  const startX = sourceBox!.x + sourceBox!.width / 2;
+  const startY = sourceBox!.y + sourceBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 16, startY, { steps: 4 });
+  await page.mouse.move(
+    stageBox!.x + outputX + 120 * scale,
+    stageBox!.y + outputY + 260 * scale,
+    { steps: 12 }
+  );
+  await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
+  await page.mouse.up();
+}
+
+test('File Library drag records one successful replacement usage', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await openImagePicker(page);
+  const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
+  await expect(libraryFile).toBeVisible();
+  await dragMediaToImage(page, libraryFile);
+
+  await expect.poll(() => state.doc.outputs[0].children[1].fileId).toBe('library-image-file');
+  expect(state.uploads).toBe(0);
+  await expect.poll(() => state.usageEvents).toEqual([
+    { fileId: 'library-image-file', action: 'replace', actionId: expect.any(String) },
+  ]);
+});
+
 test('File Library and Insert Image stock drags replace without uploads or source deletion', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
-
-  const openPicker = async () => {
-    await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
-  };
-  const dragToImage = async (source: Locator) => {
-    const stageBox = await page.locator('.konva-stage').first().boundingBox();
-    const sourceBox = await source.boundingBox();
-    expect(stageBox).not.toBeNull();
-    expect(sourceBox).not.toBeNull();
-    const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
-    const outputX = (stageBox!.width - 400 * scale) / 2;
-    const outputY = (stageBox!.height - 400 * scale) / 2;
-    const startX = sourceBox!.x + sourceBox!.width / 2;
-    const startY = sourceBox!.y + sourceBox!.height / 2;
-    await page.mouse.move(startX, startY);
-    await page.mouse.down();
-    await page.mouse.move(startX + 16, startY, { steps: 4 });
-    await page.mouse.move(
-      stageBox!.x + outputX + 120 * scale,
-      stageBox!.y + outputY + 260 * scale,
-      { steps: 12 }
-    );
-    await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
-    await page.mouse.up();
-  };
+  const openPicker = () => openImagePicker(page);
+  const dragToImage = (source: Locator) => dragMediaToImage(page, source);
 
   await openPicker();
   const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
@@ -2508,6 +2560,7 @@ test('an undecodable Alt-drop keeps the old target and reports decode failure', 
   expect(state.doc.outputs[0].children).toHaveLength(2);
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
   expect(state.deletedFiles).toEqual(['dropped-file-1']);
+  expect(state.usageEvents).toEqual([]);
 });
 
 type SafeZoneSample = { x: number; y: number; expected: 'shaded' | 'clear' };
@@ -2808,6 +2861,66 @@ test('clip context menu duplicates the intended clip without changing another tr
 });
 
 
+test('generates new design names from the selected format and local date', async ({ page }) => {
+  await installMocks(page);
+
+  for (const mode of ['New Photo', 'New Video'] as const) {
+    await page.goto('/media/designer');
+    await page.getByRole('dialog').getByRole('button', { name: new RegExp(mode) }).click();
+    const firstFormat = page.getByRole('dialog').locator('button[aria-pressed]').first();
+    const formatTitle = await firstFormat.getAttribute('title');
+    await firstFormat.click();
+    await page.getByRole('button', { name: 'Create (1)', exact: true }).click();
+    const today = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date());
+    await expect(page.getByRole('textbox', { name: 'Design name' }))
+      .toHaveValue(`${formatTitle!.split(' · ')[0]} · ${today}`);
+  }
+
+  await page.goto('/media/designer');
+  await page.getByRole('dialog').getByRole('button', { name: /New Photo/ }).click();
+  await page.getByRole('button', { name: 'Custom size…', exact: true }).click();
+  await page.getByRole('button', { name: 'Create design', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Design name' }))
+    .toHaveValue(/^Custom size · [A-Z][a-z]{2} \d{1,2}$/);
+});
+
+
+test('shows an editable title with adjacent save status and persists folder moves', async ({ page }) => {
+  const state = await installMocks(page);
+  state.folderOptions = [{
+    id: 'campaigns-folder', name: 'Campaigns', parentId: null, children: [],
+    _count: { files: 0, designs: 0, children: 0 },
+  }];
+  state.saveDelayMs = 250;
+  await openDesigner(page);
+
+  const name = page.getByRole('textbox', { name: 'Design name' });
+  const title = name.locator('xpath=../../..');
+  await expect(name).toHaveAttribute('spellcheck', 'false');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
+  const longName = 'Editing UX — the complete spring campaign design name';
+  await name.fill(longName);
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Unsaved changes');
+  await expect(name).toHaveAttribute('data-tooltip-content', `${longName} — Click to rename`);
+
+  await name.press('Control+s');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Saving…');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Saved · just now');
+
+  await page.getByRole('button', { name: 'Move to folder', exact: true }).click();
+  const moveDialog = page.getByRole('dialog', { name: 'Move to folder' });
+  await moveDialog.getByRole('button', { name: /Campaigns/ }).click();
+  await expect(moveDialog).toBeHidden();
+  await expect(title.getByText('Campaigns', { exact: true })).toBeVisible();
+  expect(state.designFolder).toEqual({ id: 'campaigns-folder', name: 'Campaigns' });
+
+  await page.reload();
+  await expect(name).toHaveValue(longName, { timeout: 60_000 });
+  await expect(title.getByText('Campaigns', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
+});
+
+
 test('records, edits, and reloads a custom motion path with easing and Undo', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page, initialVideoDoc);
@@ -2871,7 +2984,7 @@ test('records, edits, and reloads a custom motion path with easing and Undo', as
   await page.getByRole('switch', { name: 'Rotate with path', exact: true }).click();
   await expect.poll(() => state.doc.outputs[0].tracks[0].clips[0].motionPath?.followRotation).toBe(true);
   await page.getByRole('button', { name: 'Save (Ctrl+S)', exact: true }).click();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
   await page.reload();
   await openDesigner(page);
   const persisted = state.doc.outputs[0].tracks[0].clips[0].motionPath;

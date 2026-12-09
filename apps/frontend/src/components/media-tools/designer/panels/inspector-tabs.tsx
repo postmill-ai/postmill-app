@@ -2,6 +2,7 @@
 
 import React, { FC, createContext, useCallback, useContext, useEffect, useId, useState } from 'react';
 import { Disclosure } from '@postmill-ai/frontend/components/ui/disclosure';
+import { getStorage } from '@postmill-ai/frontend/lib/safe-storage';
 
 /**
  * Task-focused Inspector tabs (KAN-20).
@@ -80,11 +81,11 @@ const storageKey = (orgId?: string | null) =>
   `designer-inspector-tabs${orgId ? `-${orgId}` : ''}`;
 
 export const readInspectorTabPreference = (
-  storage: Pick<Storage, 'getItem'>,
+  storage: Pick<Storage, 'getItem'> | undefined,
   orgId?: string | null
 ): InspectorTabPreference => {
   try {
-    const saved = JSON.parse(storage.getItem(storageKey(orgId)) || 'null');
+    const saved = JSON.parse(storage?.getItem(storageKey(orgId)) || 'null');
     if (!saved || typeof saved !== 'object') return EMPTY_PREFERENCE;
     const tabs: Record<string, InspectorTabKey> = {};
     for (const [category, key] of Object.entries(saved.tabs || {})) {
@@ -108,12 +109,12 @@ export const readInspectorTabPreference = (
 };
 
 export const writeInspectorTabPreference = (
-  storage: PreferenceStorage,
+  storage: PreferenceStorage | undefined,
   orgId: string | null | undefined,
   preference: InspectorTabPreference
 ) => {
   try {
-    storage.setItem(storageKey(orgId), JSON.stringify(preference));
+    storage?.setItem(storageKey(orgId), JSON.stringify(preference));
   } catch {
     // Private mode or a full storage quota only disables persistence.
   }
@@ -133,7 +134,7 @@ export const useInspectorTabState = (category: InspectorCategory, orgId?: string
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      const stored = readInspectorTabPreference(localStorage, orgId);
+      const stored = readInspectorTabPreference(getStorage('local'), orgId);
       // Merge under any edits made before hydration finished — an early tab
       // click must win over the stored value, never be discarded by it.
       setPreference((prev) => ({
@@ -149,7 +150,7 @@ export const useInspectorTabState = (category: InspectorCategory, orgId?: string
 
   useEffect(() => {
     if (!hydrated) return;
-    writeInspectorTabPreference(localStorage, orgId, preference);
+    writeInspectorTabPreference(getStorage('local'), orgId, preference);
   }, [orgId, preference, hydrated]);
 
   const tabs = inspectorTabsFor(category);

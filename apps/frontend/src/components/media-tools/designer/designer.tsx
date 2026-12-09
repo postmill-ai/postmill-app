@@ -21,6 +21,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { getStorage } from '@postmill-ai/frontend/lib/safe-storage';
 import { TemplatesPanel } from './panels/templates-panel';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { LayersPanel } from './panels/layers-panel';
@@ -92,6 +93,7 @@ import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { DesignerTitle } from './designer-title';
 
 // 4.4: hoisted so the memoized onPeerTimeline callback has no changing closure dep.
 const PEER_COLORS = ['#f43f5e', '#8b5cf6', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899'];
@@ -329,14 +331,14 @@ const DesignerContent: FC<
   useEffect(() => {
     setWorkspacePreferenceReady(false);
     if (mobileLayout || isMobileDesignerViewport()) return;
-    const preference = readDesktopWorkspacePreference(localStorage, user?.orgId);
+    const preference = readDesktopWorkspacePreference(getStorage('local'), user?.orgId);
     setWorkspaceTab(preference.activeTab);
     setInspectorCollapsed(preference.collapsed);
     setWorkspacePreferenceReady(true);
   }, [mobileLayout, user?.orgId]);
   useEffect(() => {
     if (!workspacePreferenceReady || mobileLayout) return;
-    writeDesktopWorkspacePreference(localStorage, user?.orgId, {
+    writeDesktopWorkspacePreference(getStorage('local'), user?.orgId, {
       activeTab: workspaceTab,
       collapsed: inspectorCollapsed,
     });
@@ -410,13 +412,10 @@ const DesignerContent: FC<
   // the action layer can't reach, so they are built here and passed in.
   const pixelOps = usePixelOps({ store, fetchFn: fetch });
 
-  const designName = store((s) => s.designName);
   const currentDesignId = store((s) => s.designId);
   const currentBatchId = store((s) => s.batchId);
   const isDirty = store((s) => s.isDirty);
   const isSaving = store((s) => s.isSaving);
-  const saveFailed = store((s) => s.saveFailed);
-  const saveRetryPaused = store((s) => s.saveRetryPaused);
   // Narrow slices instead of the whole doc: a root-level `doc` subscription
   // re-rendered the entire app chrome on every edit. Anything that needs the
   // full doc reads it imperatively (store.getState()) or subscribes outside
@@ -644,7 +643,11 @@ const DesignerContent: FC<
     fetchDesignForEditor(fetch, designId)
       .then((design) => {
         if (!design) throw new Error('Design unavailable');
-        if (!cancelled) store.getState().loadDesign(design.doc, design.id, design.name, null, design.batch);
+        if (!cancelled) store.getState().loadDesign(design.doc, design.id, design.name, null, design.batch, {
+          folder: design.folder,
+          updatedAt: design.updatedAt,
+          isUserNamed: design.isUserNamed,
+        });
       })
       .catch(() => {
         if (!cancelled) setDesignLoadError(true);
@@ -770,6 +773,30 @@ const DesignerContent: FC<
       toaster.show(translate('save_failed', 'Failed to save'), 'warning');
     }
   }, [toaster, store, getBrandViolationsNow, translate, designAutosave]);
+
+  const handleMoveFolder = useCallback(async (folder: { id: string; name: string } | null) => {
+    try {
+      if (!store.getState().designId) {
+        const current = store.getState();
+        if (!current.isDirty) current.setDesignName(current.designName);
+        await runManualSave(store, designAutosave);
+      }
+      const designId = store.getState().designId;
+      if (!designId) throw new Error(translate('save_failed', 'Failed to save'));
+      const response = await fetch(`/media/designs/${designId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ folderId: folder?.id || null }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.message || translate('designer_move_failed', 'Failed to move design'));
+      store.getState().setDesignFolder(folder);
+      toaster.show(translate('designer_moved_to_folder', 'Design moved'), 'success');
+      return true;
+    } catch (error) {
+      toaster.show((error as Error)?.message || translate('designer_move_failed', 'Failed to move design'), 'warning');
+      return false;
+    }
+  }, [designAutosave, fetch, store, toaster, translate]);
 
   const sellDesignDirtyRef = useRef(false);
   const onSellDesignDirtyChange = useCallback((dirty: boolean) => {
@@ -1170,7 +1197,11 @@ const DesignerContent: FC<
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
         }
-        store.getState().loadDesign(data.doc, data.id, data.name, null);
+        store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
+          folder: data.folder,
+          updatedAt: data.updatedAt,
+          isUserNamed: data.isUserNamed,
+        });
         syncDesignLocation(data.id);
         toaster.show(translate('designer_import_success', 'Design imported'), 'success');
       } catch (err) {
@@ -1276,6 +1307,7 @@ const DesignerContent: FC<
         title: TITLES[kind],
         tabs: TABS[kind],
         requireFile: kind === 'vector',
+        usageAction: 'none',
         onMediaDragStart: (item, event) => {
           event.dataTransfer.effectAllowed = 'copyMove';
           writeDesignerMediaDrag(event.dataTransfer, kind, item);
@@ -1347,7 +1379,11 @@ const DesignerContent: FC<
                 const res = await fetch(`/media/designs/${d.id}`);
                 if (!res.ok) return;
                 const full = await res.json();
-                store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch);
+                store.getState().loadDesign(full.doc, full.id, full.name, null, full.batch, {
+                  folder: full.folder,
+                  updatedAt: full.updatedAt,
+                  isUserNamed: full.isUserNamed,
+                });
                 close();
               }}
             />
@@ -1685,7 +1721,7 @@ const DesignerContent: FC<
   return (
     <div data-designer-surface className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
       <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0 mobile:gap-1 mobile:px-2">
-        <div className="flex items-center gap-2 shrink-0 mobile:min-w-0 mobile:flex-1">
+        <div className="flex min-w-[190px] flex-1 items-center gap-2 mobile:min-w-0">
           {setMedia || closeModal ? (
             <Logo size={26} className="" />
           ) : (
@@ -1709,43 +1745,16 @@ const DesignerContent: FC<
               {translate('designer_back_to_batch', 'Back to batch')}
             </a>
           )}
-          <input
-            value={designName}
-            onChange={(e) => store.getState().setDesignName(e.target.value)}
-            aria-label={translate('design_name_label', 'Design name')}
-            className="w-[150px] mobile:w-full min-w-0 bg-transparent border-none text-textColor text-[14px] font-medium outline-hidden focus:border-b focus:border-designerAccent px-1 py-0.5"
-          />
+          <DesignerTitle store={store} applyingFilters={!!pixelOps.baking} onMoveFolder={handleMoveFolder} />
         </div>
 
         <MenuBar actions={actions} visibleOnMobile={0} />
 
-        <div className="mobile:hidden flex items-center text-[11px] min-w-0 shrink-0">
-          {/* A smart-filter re-bake replays the whole stack and uploads; on a
-              large layer that is seconds of apparently nothing happening. */}
-          {pixelOps.baking && (
-            <span className="text-btnPrimaryAccent">
-              {translate('designer_applying_filters', 'Applying filters…')}
-            </span>
-          )}
-          {!pixelOps.baking && saveFailed && (
-            <span className="px-2 py-0.5 rounded-full bg-red-500/10 text-dangerText">
-              {saveRetryPaused
-                ? translate('designer_save_failed_paused', 'Save failed — will retry on next edit')
-                : translate('designer_save_failed_retrying', 'Save failed — retrying')}
-            </span>
-          )}
-          {!pixelOps.baking && !saveFailed && isSaving && <span className="text-newTextColor/60">{translate('saving_ellipsis', 'Saving…')}</span>}
-          {!pixelOps.baking && !saveFailed && !isSaving && !isDirty && currentDesignId && (
-            <span className="text-green-500">{translate('saved_status', 'Saved')}</span>
-          )}
-          {!pixelOps.baking && !saveFailed && !isSaving && isDirty && <span className="text-amber-600">{translate('unsaved_status', 'Unsaved')}</span>}
-        </div>
-
         <div className="flex-1 mobile:hidden" />
 
         <div className="flex items-center gap-1 shrink-0 min-w-0">
-          {/* Secondary quick actions collapse on mobile; Undo/Redo and Export
-              remain in the single narrow top bar. */}
+          {/* Secondary quick actions collapse in medium/narrow windows; Undo/Redo
+              and Export remain in the single narrow top bar. */}
           <button
             onClick={() => undo()}
             className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
@@ -1762,7 +1771,7 @@ const DesignerContent: FC<
           >
             ↪
           </button>
-          <div className="contents mobile:hidden">
+          <div className="contents maxMedia:hidden">
           <button
             onClick={historyPanel.toggle}
             aria-pressed={historyPanel.state.open}
@@ -1965,8 +1974,8 @@ const DesignerContent: FC<
               />
             </div>
 
-            {/* Desktop docks over the canvas edge; mobile sheets share the
-                same overlay bounds without changing the canvas size. */}
+            {/* Desktop docks beside the canvas area; mobile sheets share its
+                overlay bounds without changing the canvas size. */}
             {!mobileLayout && (
               <DesktopWorkspacePanel
                 store={store}

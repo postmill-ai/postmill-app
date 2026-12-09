@@ -4,6 +4,7 @@ import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import { SeriesPoint } from '../utils';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { formatAnalyticsDate } from '../date-range';
 
 /** A campaign shaded band drawn over the overview chart (6.5). */
 export interface CampaignBand {
@@ -22,7 +23,7 @@ interface LineChartProps {
   color?: string;
   comparisonColor?: string;
   height?: number;
-  format?: 'number' | 'percent' | 'currency' | 'time';
+  format?: 'number' | 'count' | 'percent' | 'currency' | 'time';
   onPointClick?: (date: string) => void;
   /**
    * Campaign annotations (6.5). Only bands intersecting the visible date range
@@ -55,6 +56,7 @@ export const LineChart: FC<LineChartProps> = ({
     const c = resolveCSSVar('var(--new-table-border)', '#2b2b2b');
     return hexToRgba(c, 0.4);
   })();
+  const countFormat = format === 'number' || format === 'count';
 
   // Keep the latest click handler in a ref so the chart doesn't have to be
   // destroyed/recreated whenever the parent passes a new inline callback.
@@ -192,15 +194,15 @@ export const LineChart: FC<LineChartProps> = ({
             },
             border: { display: false },
             ticks: {
+              ...(countFormat ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
               maxTicksLimit: 6,
-              precision: format === 'number' ? 0 : undefined,
               callback(value) {
                 const v = Number(value);
                 if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
                 if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
-                return v.toLocaleString();
+                return countFormat ? Math.round(v).toLocaleString() : v.toLocaleString();
               },
             },
           },
@@ -210,8 +212,14 @@ export const LineChart: FC<LineChartProps> = ({
             ticks: {
               color: tableText,
               font: { size: 12 },
-              maxTicksLimit: labels.length > 120 ? 12 : 8,
+              maxTicksLimit: labels.length > 120 ? 12 : 6,
               maxRotation: 0,
+              callback(value) {
+                const label = labels[Number(value)];
+                return label
+                  ? formatAnalyticsDate(label, (ref.current?.clientWidth || 600) < 500)
+                  : value;
+              },
             },
           },
         },
@@ -231,6 +239,10 @@ export const LineChart: FC<LineChartProps> = ({
             titleFont: { size: 12, weight: 'normal' },
             bodyFont: { size: 12, weight: 'bold' },
             callbacks: {
+              title(items) {
+                const label = items[0]?.label;
+                return label ? formatAnalyticsDate(label) : '';
+              },
               label(context) {
                 const label = context.dataset.label || '';
                 const value = context.parsed.y;
@@ -253,7 +265,7 @@ export const LineChart: FC<LineChartProps> = ({
     return () => {
       chartRef.current?.destroy();
     };
-  }, [series, comparisonSeries, color, comparisonColor, height, format, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
+  }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
   return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
 };

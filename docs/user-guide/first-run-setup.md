@@ -11,9 +11,15 @@ When a brand-new organization is created, Postmill shows a one-time onboarding w
 
 The wizard reuses the same [Settings](./settings.md) and Brand Studio panels you will see later, so anything skipped can be configured afterward. **Step n of 4** appears on desktop and mobile, and the AI step has a text **Required** badge.
 
-Setup configures organization-level providers, so only an owner or admin can complete it: finishing calls `POST /settings/setup/complete`, which requires the `settings:update` permission. A member who opens `/setup` is sent to `/dashboard` instead — also when the permission lookup itself fails (for example while the backend restarts), rather than being stranded on the wizard. If the backend restarts during your session, the wizard keeps retrying its permission and account lookups and revalidates when the connection is back, so **Finish setup** recovers on its own.
+Only a workspace owner or admin can finish setup. A member who opens `/setup` is sent to the dashboard instead, with a note that the workspace owner or an admin still needs to finish setup. That note disappears after setup is complete.
 
-Choose **Skip** on either optional early step, or leave any Extras section collapsed. On the last step, **Skip extras** finishes without adding optional providers. The AI step cannot be skipped. The wizard footer links back to this guide (**Need help? Read the setup guide**) and to **Contact support**.
+Choose **Skip** on either optional early step, or leave any Extras section collapsed. On the last step, **Skip extras** finishes without adding optional providers. The AI step cannot be skipped.
+
+## Setup guide
+
+Select **Setup guide** in the top-right header to open help beside the current step without leaving the wizard. The guide explains what the step is for and gives a short numbered checklist. It changes when you move to another step. On a narrow screen, the guide takes the place of the visible step until you close it; your entries remain intact.
+
+The AI guide also explains how to get a developer API key and what affects provider costs. Every guide includes **Contact support** and **Read the full guide** links.
 
 ## Moving from another workspace
 
@@ -21,7 +27,7 @@ Import is not a setup step. Organization owners and admins can select **Moving f
 
 Select the [Organization export](./organization-export.md) ZIP, enter the archive passphrase (at least 12 characters), and choose **Upload and verify archive**. Once the archive is verified, a summary shows the source organization and any files that were already missing at export. Choose **Import organization** to start the background import.
 
-Keep the page open — when the import finishes, setup is marked complete and you are taken to `/dashboard`, so the remaining steps are not needed. If verification is interrupted, **Retry verification** resumes without re-uploading.
+Keep the page open — when the import finishes, setup is marked complete and you are taken to the dashboard, so the remaining steps are not needed. If verification is interrupted, **Retry verification** resumes without re-uploading.
 
 Only an organization owner or admin can import, and only into an empty organization whose setup is not yet complete. See [Organization export](./organization-export.md) for what is and is not restored.
 
@@ -35,8 +41,8 @@ Brand Kits depend on your plan and permissions. If they are unavailable, skip th
 
 Postmill uses AI to help write posts, replies, and media descriptions, so this step needs an API key from an AI provider. The key is stored encrypted, and you can change or remove the provider at any time in **Settings**.
 
-- Providers marked **Easiest to start** are the recommended picks for first-timers; **Free tier available** marks providers (Google, Groq, OpenRouter) that offer a free tier.
-- A provider's form shows a **Where do I get my API key?** link to that provider's API-keys page (OpenAI, Google, Anthropic, Groq, OpenRouter, DeepSeek, Mistral, xAI) and, where available, a **Docs** link.
+- Providers marked **Easiest to start** are the recommended picks for first-timers; **Free tier available** marks providers that offer a free tier. The setup guide suggests Google Gemini if you are not sure where to start.
+- A provider's form shows a **Where do I get my API key?** link to that provider's API-keys page and, where available, a **Docs** link. A chat subscription such as ChatGPT Plus or Claude Pro does not include a developer API key.
 - If a pasted key doesn't match the provider's usual prefix, a non-blocking warning asks you to double-check it.
 - Saving tests the connection first. If the test fails, nothing is saved and the provider's actual error (for example, an invalid API key) is shown; **Save anyway** stores the configuration regardless.
 
@@ -52,16 +58,10 @@ Every section is optional and starts collapsed, so its providers are not loaded 
 
 ## Finishing setup
 
-On Extras, **Finish setup** and **Skip extras** become available only after an AI provider is active. Finishing:
+On Extras, **Finish setup** and **Skip extras** become available only after an AI provider is active. Finishing marks the workspace setup as complete and opens the dashboard.
 
-- calls `POST /settings/setup/complete` (owners/admins — `settings:update`),
-- sets `Organization.setupCompletedAt` to the current time,
-- redirects to `/dashboard`.
-
-Once `setupCompletedAt` is set, the organization never sees the wizard again, even if the AI provider is later removed. Existing organizations are backfilled as already complete when the feature is deployed.
-
-If a channel or provider sends you to an external authorization page, the wizard remembers its stable step ID and returns you to the same step afterward. Older saved numeric positions are migrated to the corresponding new step.
-
-## Post-setup checklist
+The organization does not see the wizard again, even if the AI provider is later removed. Opening `/setup` afterward returns you to the dashboard. If a channel or provider sends you to an external authorization page, the wizard returns you to the same step afterward.
 
 After finishing setup, the dashboard onboarding checklist nudges you to connect any optional providers you skipped. The checklist and the wizard are separate surfaces and coexist.
+
+For the technical gate, API, and data-model reference, see [Setup Gate in the developer documentation](../developer-docs/setup-gate.md).

@@ -160,6 +160,9 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 
 - Social channel icons: `/icons/platforms/<identifier>.png` under `apps/frontend/public/icons/platforms/`
   (convention: `` `/icons/platforms/${identifier}.png` ``; youtube uses `.svg` variants).
+- When a composer label means the platform rather than the connected account, use
+  `getChannelPlatformName(integration)` from `components/shared/channel-platform-label`;
+  `integration.name` is the account name.
 - AI/media/storage provider surfaces use the inline-SVG `ProviderIcon` map in
   `apps/frontend/src/components/shared/provider-icon.tsx` — cross-link `ui-standards.md`.
 
@@ -173,6 +176,14 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
+  saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
+  Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only
+  `SocialTextContent`; neither may enter the document or published payload. Move to first comment
+  removes only the trailing hashtag run and writes each target provider's real `settings.firstComment`
+  through its form ref. Global moves are all-or-nothing across selected channels without separate
+  caption overrides, so unsupported channels never lose shared caption text; overridden channels keep
+  their own captions and first comments and are edited from their own editors.
 
 ## AI Designer chat attachments
 
@@ -187,6 +198,16 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
   timeout when image/document IDs are present (10 seconds otherwise) so pre-session extraction cannot enable
   a duplicate Start click while validation is still running.
 
+## File Library filters and usage
+
+`FileManager` uses `OverflowTabs` for All/Photos/Videos/Documents/Audio filtering, while a host-provided
+`lockedType` hides those tabs and remains pinned. All filters and Newest/Oldest/Name/Size/Type/Recently
+used/Most used sorting are server-driven through `/files` with folder, search, tag, page, and limit;
+never reorder only downloaded results. `FileUsageEvent` deduplicates successful insert/replace/Open in
+Designer actions by organization and action ID. Aggregate `File.usageCount`/`lastUsedAt` fields back the
+new stable sorts; no historical usage is inferred and previews/listing do not count. Internal and AI
+Designer working assets stay excluded from lists, counts, and usage writes.
+
 ## Designer galleries
 
 File → Open design and File → Browse templates share `gallery-toolbar.tsx`, `gallery-card.tsx`, and an
@@ -195,6 +216,19 @@ facets, and totals are server-driven across the full result set; never sort or f
 `useSWRInfinite` pages reconcile by id. `DesignerRecentOpen` tracks design opens and successful template
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
+
+## Designer identity, folders, and save status
+
+`designer-title.tsx` owns the editable name, folder/move control, and adjacent save status. New drafts use
+`defaultDesignName` (`<selected format or Custom size> · <local MMM D>`); loading a design or template never
+regenerates its name. The same store `designName` feeds autosave, Open design, static/`.pdesign` exports, and
+the video-render `designName` payload, which becomes the sanitized design/output artifact base name.
+
+Designs use the org's existing `FileFolder` tree through nullable `Design.folderId`; folder-only PUTs validate
+ownership through `FileService`, do not touch the document or clear share approval, and autosave omits `folderId`.
+Folder deletion counts live designs as contents; forced deletion unfiles them. `designFolder` and `lastSaved` are
+editor metadata, never document/history data. Loaded designs derive `lastSaved` from `updatedAt`, while successful
+writes use `markSaved()`. Blank-design retention relies on the `Design.isUserNamed` flag and `isBlankDoc`, so generated default titles are still swept while user-named or background-only designs are preserved.
 
 ## Designer: four renderers, one document
 
