@@ -11,12 +11,21 @@ import { FC, useEffect } from 'react';
 const RELOAD_FLAG = 'chunk-reload-attempted';
 
 const isChunkError = (value: unknown): boolean => {
+  // A rejected dynamic import arrives as a PromiseRejectionEvent with the
+  // Error in `.reason`; a runtime failure arrives as an ErrorEvent with the
+  // Error in `.error` (or only a message). Playwright/browser shims may pass
+  // the Error itself.
+  const nested =
+    (value as { reason?: unknown })?.reason ??
+    (value as { error?: unknown })?.error;
   const err =
     value instanceof Error
       ? value
-      : (value as { reason?: unknown })?.reason instanceof Error
-        ? ((value as { reason: Error }).reason as Error)
-        : null;
+      : nested instanceof Error
+        ? nested
+        : typeof (value as { message?: unknown })?.message === 'string'
+          ? new Error((value as { message: string }).message)
+          : null;
   if (!err) return false;
   return (
     err.name === 'ChunkLoadError' ||
