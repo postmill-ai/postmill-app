@@ -624,7 +624,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   );
 
   return (
-    <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 border-t border-studioBorder bg-newBgColorInner">
+    <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 mobile:py-1 border-t border-studioBorder bg-newBgColorInner">
       {visibleRemoval && (
         <div
           role="status"
@@ -654,7 +654,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               event.preventDefault();
               openPopover('formatActions', event.currentTarget, { outputIndex: i });
             }}
-            className={`relative group shrink-0 rounded-md border-2 transition-colors ${
+            className={`relative group shrink-0 rounded-md border-2 transition-colors mobile:h-[52px]! ${
               i === currentOutput ? 'border-designerAccent' : 'border-studioBorder'
             }`}
             style={{ minWidth: THUMB_MIN_W, height: THUMB_H }}
@@ -664,7 +664,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               data-format-select={output.id}
               onClick={() => store.getState().setCurrentOutput(i)}
               aria-current={i === currentOutput}
-              className={`absolute inset-0 flex flex-col items-center justify-start text-center px-2 pb-1 pt-8 gap-0 rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+              className={`absolute inset-0 flex flex-col items-center justify-start text-center px-2 pb-1 pt-8 gap-0 rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent mobile:justify-center mobile:px-7 mobile:py-1 ${
                 i === currentOutput ? 'bg-designerAccent/10' : ''
               }`}
             >
@@ -685,14 +685,14 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 output={output}
                 symbols={doc.symbols}
                 maxDim={72}
-                className="h-[20px] max-w-[40px]"
+                className="h-[20px] max-w-[40px] mobile:hidden"
               />
-              <span className="text-[11px] font-medium text-textColor leading-tight truncate max-w-[94px]">
+              <span className="text-[11px] font-medium text-textColor leading-tight truncate max-w-[94px] mobile:max-w-[54px]">
                 {output.name}
               </span>
               {/* Frozen and page-count badges wrap beside the dimensions so neither
                   covers them, and Frozen stays neutral so it never reads as selected. */}
-              <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none">
+              <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none mobile:hidden">
                 <span className="text-[9px] text-textColor/50">
                   {output.width}×{output.height}
                 </span>
@@ -791,7 +791,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 }
               }}
               aria-label={t('designer_more_formats_aria', 'More formats')}
-              className="flex items-center justify-center rounded-md border border-studioBorder text-textColor/60 hover:border-studioBorder hover:text-textColor text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+              className="flex items-center justify-center rounded-md border border-studioBorder text-textColor/60 hover:border-studioBorder hover:text-textColor text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent mobile:h-[52px]!"
               style={{ width: 32, height: THUMB_H }}
             >
               …
@@ -937,7 +937,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           aria-label={t('designer_add_format_aria', 'Add format')}
           data-tooltip-id="tooltip"
           data-tooltip-content={t('designer_add_format_aria', 'Add format')}
-          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder"
+          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
           style={{ minWidth: 96, height: THUMB_H }}
         >
           <span className="text-[22px] leading-none">+</span>
