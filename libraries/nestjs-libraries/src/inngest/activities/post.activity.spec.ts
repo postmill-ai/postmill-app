@@ -23,30 +23,28 @@ import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 const build = (over: Partial<Record<string, any>> = {}) => {
   const deps: any = {
     _postService: {},
+    _organizationService: {},
     _notificationService: {},
     _integrationManager: {},
     _integrationService: {},
     _refreshIntegrationService: {},
     _webhookService: {},
     _subscriptionService: {},
-    _orgProviderConfigService: {},
-    _orgVpnConfigService: {},
-    _vpnDispatcherService: {},
+    _channelEgressService: { resolve: vi.fn().mockResolvedValue(undefined) },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
     ...over,
   };
   const activity = new PostActivity(
     deps._postService,
+    deps._organizationService,
     deps._notificationService,
     deps._integrationManager,
     deps._integrationService,
     deps._refreshIntegrationService,
     deps._webhookService,
     deps._subscriptionService,
-    deps._orgProviderConfigService,
-    deps._orgVpnConfigService,
-    deps._vpnDispatcherService,
+    deps._channelEgressService,
     deps._campaignsRepository,
     deps._postsRepository
   );
@@ -68,6 +66,16 @@ describe('PostActivity.claimForPublish (0.7)', () => {
 
     expect(claimForPublish).toHaveBeenCalledWith('post-1', 'org-1');
     expect(result).toBe(1);
+  });
+});
+
+describe('PostActivity.isOrganizationPaused', () => {
+  it('re-reads the current organization pause state', async () => {
+    const getPauseState = vi.fn().mockResolvedValue({ pausedAt: new Date() });
+    const { activity } = build({ _organizationService: { getPauseState } });
+
+    await expect(activity.isOrganizationPaused('org-1')).resolves.toBe(true);
+    expect(getPauseState).toHaveBeenCalledWith('org-1');
   });
 });
 
@@ -154,6 +162,7 @@ describe('slimPost via getPostsList (2.5)', () => {
         id: 'p1',
         parentPostId: null,
         content: 'hi',
+        createdAt: new Date('2026-07-01T00:00:00.000Z'),
         integration: {
           id: 'int-1',
           organizationId: 'org-1',
@@ -176,6 +185,7 @@ describe('slimPost via getPostsList (2.5)', () => {
     // non-secret fields preserved
     expect(post.integration.id).toBe('int-1');
     expect(post.integration.providerIdentifier).toBe('x');
+    expect(post.createdAt).toEqual(new Date('2026-07-01T00:00:00.000Z'));
   });
 });
 

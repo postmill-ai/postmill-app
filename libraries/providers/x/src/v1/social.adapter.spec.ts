@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Must be hoisted above the XProvider import.
@@ -135,5 +136,73 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(10);
+  });
+});
+
+
+describe('XProvider.deletePost', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('deletes the stored tweet id', async () => {
+    const deleteTweet = vi.fn().mockResolvedValue({ data: { deleted: true } });
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { deleteTweet } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.deletePost(
+      'account',
+      'access:secret',
+      { id: 'post-1', releaseId: 'tweet-1' },
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(deleteTweet).toHaveBeenCalledWith('tweet-1');
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps a missing tweet to already_deleted', async () => {
+    const deleteTweet = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { status: 404 }));
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { deleteTweet } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.deletePost(
+      'account',
+      'access:secret',
+      { id: 'post-1', releaseId: 'tweet-1' },
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('XProvider plug metadata', () => {
+  it('uses corrected repost and auto-plug copy', () => {
+    const plugs = Reflect.getMetadata(
+      'custom:plug',
+      XProvider.prototype
+    ) as any[];
+    const repost = plugs.find((p) => p.methodName === 'autoRepostPost');
+    const plug = plugs.find((p) => p.methodName === 'autoPlugPost');
+
+    expect(repost.description).toBe(
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)'
+    );
+    expect(plug.description).toBe(
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion'
+    );
+    expect(
+      plug.fields.find((field: any) => field.name === 'likesAmount').description
+    ).toBe('The amount of likes to trigger the plug');
   });
 });

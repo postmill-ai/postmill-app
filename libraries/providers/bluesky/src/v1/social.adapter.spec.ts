@@ -1,7 +1,8 @@
+import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Bluesky provider remediation tests:
-// - FETCH-05: image downloads route through safeFetch (SSRF/public-URL validation).
+// - Agent and media HTTP uses the channel-aware SocialAbstract transport.
 // - POLL-07: video blob polling is capped and fails terminally when the cap is hit.
 
 const h = vi.hoisted(() => ({
@@ -11,14 +12,6 @@ const h = vi.hoisted(() => ({
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
 }));
-
-vi.mock('@postmill-ai/provider-kernel', async (orig) => {
-  const actual: any = await orig();
-  return {
-    ...actual,
-    safeFetch: vi.fn(async () => new Response('ok', { status: 200 })),
-  };
-});
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: {
@@ -68,6 +61,12 @@ vi.mock('@atproto/api', () => ({
         data: { displayName: 'User', handle: 'me.bsky.social', avatar: '' },
       };
     }
+    async getPostThread() {
+      return { data: { thread: { post: { likeCount: 0 } } } };
+    }
+    async searchActors() {
+      return { data: { actors: [] as any[] } };
+    }
     async post(record: any) {
       h.postArgs.push(record);
       return { cid: 'cid-1', uri: 'at://did:plc:abc/app.bsky.feed.post/xyz' };
@@ -92,6 +91,7 @@ vi.mock('@atproto/api', () => ({
     service: string;
     constructor(opts: any) {
       this.service = opts.service;
+      h.agentOpts.push(opts);
     }
     app = {
       bsky: {
@@ -136,10 +136,16 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
 
+  installPorts();
+});
+
+function installPorts(
+  isSafePublicHttpsUrl: (url: string) => Promise<boolean> = async () => true
+) {
   setSocialFetchPorts({
     getVpnDispatcher: (): any => undefined,
     ssrfSafeDispatcher: undefined,
-    isSafePublicHttpsUrl: async (): Promise<boolean> => true,
+    isSafePublicHttpsUrl,
     undiciFetch: (async (): Promise<any> => new Response()) as any,
     RefreshTokenError: class extends Error {},
     BadBodyError: TestBadBody,
@@ -154,14 +160,17 @@ beforeEach(() => {
     readOrFetch: (async () => Buffer.from('x')) as any,
     safeFetch: safeFetch as any,
   } as any);
-});
+}
 
 const encodeCallback = (payload: Record<string, unknown>) =>
   Buffer.from(JSON.stringify(payload)).toString('base64');
 
 describe('BlueskyProvider.authenticate (S-19)', () => {
-  it('accepts a valid callback payload', async () => {
+  it('accepts a valid callback payload and injects the channel transport', async () => {
     const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(new Response('{}'));
     const result = await provider.authenticate({
       code: encodeCallback({
         service: 'https://bsky.social',
@@ -174,6 +183,16 @@ describe('BlueskyProvider.authenticate (S-19)', () => {
       throw new Error(`Expected object, got: ${result}`);
     }
     expect(result.username).toBe('me.bsky.social');
+    expect(h.agentOpts[0]).toEqual({
+      service: 'https://bsky.social',
+      fetch: expect.any(Function),
+    });
+    await h.agentOpts[0].fetch('https://bsky.social/xrpc/test');
+    expect(transport).toHaveBeenCalledWith(
+      'https://bsky.social/xrpc/test',
+      undefined,
+      'bluesky'
+    );
   });
 
   it('rejects non-https service', async () => {
@@ -243,20 +262,55 @@ describe('BlueskyProvider remediation', () => {
     expect((err as Error).message).toContain('no stored credentials');
   });
 
-  it('FETCH-05: routes image downloads through safeFetch', async () => {
-    const imageUrl = 'https://cdn.example.com/image.png';
-    (safeFetch as any).mockImplementation(async (url: string) => {
-      if (url === imageUrl) {
-        return {
-          ok: true,
-          status: 200,
-          arrayBuffer: async () => new ArrayBuffer(8),
-        };
-      }
-      return { ok: false, status: 404 };
-    });
-
+  it('injects the channel transport into every account and public agent', async () => {
     const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(new Response('{}'));
+    const integration = { customInstanceDetails: 'encrypted' } as any;
+
+    await provider.post(
+      'me.bsky.social',
+      'unused-access-token',
+      [{ id: 'p1', message: 'hello', media: [], settings: {} } as any],
+      integration
+    );
+    await provider.autoRepostPost(integration, 'at://post/1', {
+      likesAmount: '1',
+    });
+    await provider.autoPlugPost(integration, 'at://post/1', {
+      likesAmount: '1',
+      post: 'follow up',
+    });
+    await provider.mention('token', { query: 'user' }, 'integration', integration);
+    (provider as any).getPublicAgent();
+
+    expect(h.agentOpts).toHaveLength(5);
+    for (const [index, options] of h.agentOpts.entries()) {
+      expect(options.fetch).toBe((provider as any).agentFetch);
+      await options.fetch(`https://bsky.social/xrpc/test-${index}`, {
+        method: 'GET',
+      });
+      expect(transport).toHaveBeenNthCalledWith(
+        index + 1,
+        `https://bsky.social/xrpc/test-${index}`,
+        { method: 'GET' },
+        'bluesky'
+      );
+    }
+  });
+
+  it('routes image downloads through the channel transport', async () => {
+    const imageUrl = 'https://cdn.example.com/image.png';
+    const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: string) => {
+        if (url === imageUrl) {
+          return new Response(new ArrayBuffer(8), { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      });
     await provider.post(
       'me.bsky.social',
       'unused-access-token',
@@ -271,19 +325,75 @@ describe('BlueskyProvider remediation', () => {
       { customInstanceDetails: 'encrypted' } as any
     );
 
-    expect((safeFetch as any).mock.calls.some((c: any[]) => c[0] === imageUrl)).toBe(true);
-    expect(h.agentOpts[0]).toEqual({ service: 'https://bsky.social' });
+    expect(transport).toHaveBeenCalledWith(imageUrl, undefined, 'bluesky');
+    expect(h.agentOpts[0]).toEqual({
+      service: 'https://bsky.social',
+      fetch: expect.any(Function),
+    });
     expect(h.postArgs[0].text).toBe('hello bluesky world');
+  });
+
+  it('rejects a non-HTTPS image URL before calling the transport', async () => {
+    installPorts(async (url) => url.startsWith('https://'));
+    const imageUrl = 'http://cdn.example.com/image.png';
+    const provider = new BlueskyProvider();
+    const transport = vi.spyOn(provider, 'fetch');
+
+    await expect(
+      provider.post(
+        'me.bsky.social',
+        'unused-access-token',
+        [
+          {
+            id: 'p1',
+            message: 'hello bluesky world',
+            media: [{ path: imageUrl }],
+            settings: {},
+          } as any,
+        ],
+        { customInstanceDetails: 'encrypted' } as any
+      )
+    ).rejects.toThrow('Blocked URL');
+
+    expect(transport.mock.calls.some(([url]) => url === imageUrl)).toBe(false);
+  });
+
+  it('rejects a non-HTTPS video URL before calling the transport', async () => {
+    installPorts(async (url) => url.startsWith('https://'));
+    const videoUrl = 'http://cdn.example.com/video.mp4';
+    const provider = new BlueskyProvider();
+    const transport = vi.spyOn(provider, 'fetch');
+
+    await expect(
+      provider.post(
+        'me.bsky.social',
+        'unused-access-token',
+        [
+          {
+            id: 'p1',
+            message: 'video post',
+            media: [{ path: videoUrl }],
+            settings: {},
+          } as any,
+        ],
+        { customInstanceDetails: 'encrypted' } as any
+      )
+    ).rejects.toThrow('Blocked URL');
+
+    expect(transport.mock.calls.some(([url]) => url === videoUrl)).toBe(false);
   });
 
   it('POLL-07: caps video blob polling and fails terminally after max attempts', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
-    (safeFetch as any).mockImplementation(async (url: string) => {
-      if (url.includes('app.bsky.video.uploadVideo')) {
-        return new Response(JSON.stringify({ jobId: 'job-1' }), { status: 200 });
-      }
-      return new Response('media-bytes', { status: 200 });
-    });
+    const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: string) => {
+        if (url.includes('app.bsky.video.uploadVideo')) {
+          return new Response(JSON.stringify({ jobId: 'job-1' }), { status: 200 });
+        }
+        return new Response('media-bytes', { status: 200 });
+      });
 
     h.getJobStatusMock.mockResolvedValue({
       data: {
@@ -291,7 +401,6 @@ describe('BlueskyProvider remediation', () => {
       },
     });
 
-    const provider = new BlueskyProvider();
     const err = await provider
       .post(
         'me.bsky.social',
@@ -311,6 +420,11 @@ describe('BlueskyProvider remediation', () => {
         (e) => e
       );
 
+    expect(transport).toHaveBeenCalledWith(videoUrl, undefined, 'bluesky');
+    expect(h.agentOpts.at(-1)).toEqual({
+      service: 'https://video.bsky.app',
+      fetch: (provider as any).agentFetch,
+    });
     expect(err).toBeInstanceOf(TestBadBody);
     expect((err as TestBadBody).reason).toBe(
       'Could not upload video, blob processing timed out'
@@ -321,29 +435,32 @@ describe('BlueskyProvider remediation', () => {
 
   it('resolves the service-auth audience from the account PDS DID doc', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
-    (safeFetch as any).mockImplementation(async (url: string) => {
-      if (url.startsWith('https://plc.directory/')) {
-        // Accounts on sharded bsky.network PDSes: the entryway host
-        // (bsky.social) is NOT the token audience (observed live:
-        // "invalid token audience ... should be the user's PDS DID").
-        return new Response(
-          JSON.stringify({
-            service: [
-              {
-                id: '#atproto_pds',
-                type: 'AtprotoPersonalDataServer',
-                serviceEndpoint: 'https://discina.us-west.host.bsky.network',
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('app.bsky.video.uploadVideo')) {
-        return new Response(JSON.stringify({ jobId: 'job-1' }), { status: 200 });
-      }
-      return new Response('media-bytes', { status: 200 });
-    });
+    const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: string) => {
+        if (url.startsWith('https://plc.directory/')) {
+          // Accounts on sharded bsky.network PDSes: the entryway host
+          // (bsky.social) is NOT the token audience (observed live:
+          // "invalid token audience ... should be the user's PDS DID").
+          return new Response(
+            JSON.stringify({
+              service: [
+                {
+                  id: '#atproto_pds',
+                  type: 'AtprotoPersonalDataServer',
+                  serviceEndpoint: 'https://discina.us-west.host.bsky.network',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('app.bsky.video.uploadVideo')) {
+          return new Response(JSON.stringify({ jobId: 'job-1' }), { status: 200 });
+        }
+        return new Response('media-bytes', { status: 200 });
+      });
 
     h.getJobStatusMock.mockResolvedValue({
       data: {
@@ -351,7 +468,6 @@ describe('BlueskyProvider remediation', () => {
       },
     });
 
-    const provider = new BlueskyProvider();
     const result = await provider.post(
       'me.bsky.social',
       'unused-access-token',
@@ -366,6 +482,16 @@ describe('BlueskyProvider remediation', () => {
       { customInstanceDetails: 'encrypted' } as any
     );
 
+    expect(transport).toHaveBeenCalledWith(
+      'https://plc.directory/did:plc:abc',
+      undefined,
+      'bluesky'
+    );
+    expect(transport).toHaveBeenCalledWith(
+      expect.stringContaining('app.bsky.video.uploadVideo'),
+      expect.objectContaining({ method: 'POST', timeoutMs: 300_000 }),
+      'bluesky'
+    );
     expect(h.serviceAuthArgs[0].aud).toBe(
       'did:web:discina.us-west.host.bsky.network'
     );
@@ -374,7 +500,8 @@ describe('BlueskyProvider remediation', () => {
 
   it('surfaces the real reason when the video service rejects the upload (200 + error payload)', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
-    (safeFetch as any).mockImplementation(async (url: string) => {
+    const provider = new BlueskyProvider();
+    vi.spyOn(provider, 'fetch').mockImplementation(async (url: string) => {
       if (url.includes('app.bsky.video.uploadVideo')) {
         // The video service answers rejections with HTTP 200 and an error
         // payload (observed live: unconfirmed_email surfaced downstream as a
@@ -387,7 +514,6 @@ describe('BlueskyProvider remediation', () => {
       return new Response('media-bytes', { status: 200 });
     });
 
-    const provider = new BlueskyProvider();
     const err = await provider
       .post(
         'me.bsky.social',
@@ -409,5 +535,61 @@ describe('BlueskyProvider remediation', () => {
 
     const text = `${(err as Error)?.message} ${(err as TestBadBody)?.reason}`;
     expect(text).toContain('unconfirmed_email');
+  });
+});
+
+
+describe('BlueskyProvider.deletePost', () => {
+  it('deletes the stored AT URI through the authenticated agent', async () => {
+    const deletePost = vi.fn().mockResolvedValue(undefined);
+    const provider = new BlueskyProvider();
+    (provider as any).getAgent = vi.fn().mockResolvedValue({ deletePost });
+
+    const result = await provider.deletePost(
+      'did:plc:abc',
+      'token',
+      { id: 'post-1', releaseId: 'at://did:plc:abc/app.bsky.feed.post/abc' },
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(deletePost).toHaveBeenCalledWith('at://did:plc:abc/app.bsky.feed.post/abc');
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps a missing record to already_deleted', async () => {
+    const deletePost = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { status: 404 }));
+    const provider = new BlueskyProvider();
+    (provider as any).getAgent = vi.fn().mockResolvedValue({ deletePost });
+
+    const result = await provider.deletePost(
+      'did:plc:abc',
+      'token',
+      { id: 'post-1', releaseId: 'at://did:plc:abc/app.bsky.feed.post/abc' },
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('BlueskyProvider plug metadata', () => {
+  it('uses corrected repost and auto-plug copy', () => {
+    const plugs = Reflect.getMetadata(
+      'custom:plug',
+      BlueskyProvider.prototype
+    ) as any[];
+    const repost = plugs.find((p) => p.methodName === 'autoRepostPost');
+    const plug = plugs.find((p) => p.methodName === 'autoPlugPost');
+
+    expect(repost.description).toBe(
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)'
+    );
+    expect(plug.description).toBe(
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion'
+    );
+    expect(
+      plug.fields.find((field: any) => field.name === 'likesAmount').description
+    ).toBe('The amount of likes to trigger the plug');
   });
 });

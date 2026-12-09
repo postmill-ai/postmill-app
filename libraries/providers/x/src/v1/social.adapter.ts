@@ -5,6 +5,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -26,7 +27,7 @@ import { stripLinks as removeLinks } from '@postmill-ai/helpers/utils/strip.link
 import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
+import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -188,7 +189,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     title: 'Auto Repost Posts',
     disabled: !!process.env.DISABLE_X_ANALYTICS,
     description:
-      'When a post reached a certain number of likes, repost it to increase engagement (1 week old posts)',
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -268,7 +269,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     title: 'Auto plug post',
     disabled: !!process.env.DISABLE_X_ANALYTICS,
     description:
-      'When a post reached a certain number of likes, add another post to it so you followers get a notification about your promotion',
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -276,7 +277,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         name: 'likesAmount',
         type: 'number',
         placeholder: 'Amount of likes',
-        description: 'The amount of likes to trigger the repost',
+        description: 'The amount of likes to trigger the plug',
         validation: /^\d+$/,
       },
       {
@@ -508,6 +509,21 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       return acc;
     }, {} as Record<string, string[]>);
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const client = await this.getClient(
+      accessToken,
+      clientInformation?.client_id || '',
+      clientInformation?.client_secret || ''
+    );
+    return runSocialDelete(() => client.v2.deleteTweet(postDetails.releaseId));
   }
 
   async post(

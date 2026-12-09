@@ -26,7 +26,7 @@ Required members (enforced by the conformance gate, `kernel/src/__tests__/all-pr
 | `refreshToken(refreshToken, clientInformation?)` | `Promise<AuthTokenDetails>` | Return a stub with empty strings when the platform has no refresh flow. |
 | `post(id, accessToken, postDetails, integration, clientInformation?)` | `Promise<PostResponse[]>` | Publish. |
 
-Optional flags on `SocialProvider`: `toolTip`, `refreshWait`, `refreshCron`, `convertToJPEG`, `stripLinks()`, `oneTimeToken`, `isWeb3`, `isChromeExtension`, `externalUrl()`, `mention()`/`mentionFormat()`, `fetchPageInformation()`, `analytics()`/`postAnalytics()`, `changeNickname()`/`changeProfilePicture()`/`missing()`, `reConnect()`, `dto`.
+Optional flags on `SocialProvider`: `toolTip`, `refreshWait`, `refreshCron`, `convertToJPEG`, `stripLinks()`, `oneTimeToken`, `isWeb3`, `isChromeExtension`, `externalUrl()`, `mention()`/`mentionFormat()`, `fetchPageInformation()`, `analytics()`/`postAnalytics()`, `deletePost()`, `changeNickname()`/`changeProfilePicture()`/`missing()`, `reConnect()`, `dto`.
 
 Optional `setupDescriptor?: ChannelSetupDescriptor` (declared on `SocialAbstract` and `SocialProvider`, kernel `social-provider.ts`; bridged via `social-bridge.ts`): beginner-friendly metadata for the per-tenant "Add channel" config form — `authType` (`'oauth1' | 'oauth2' | 'token' | 'direct'`; every social adapter declares one — completeness and authType/flow consistency are grep-guarded in `kernel/src/__tests__/channel-setup-descriptors.spec.ts`), provider-terminology `credentialFields` (mapped onto the unchanged `clientId`/`clientSecret` DTO; an extra key marked `optional: true` — e.g. Meta FBfB `configId` — is folded into the DTO's `additionalConfig` JSON and persisted on the org config's encrypted `additionalConfig` column, then surfaced on `ClientInformation` by `OrgProviderConfigManager.#buildClientInfo` (currently `botToken`→`token`, `configId`→`configId`); empty values are never persisted), `portalUrl`/`portalLabel`, `callbackInstructions` (oauth types only), and 3–5 `setupSteps`. Semantics: oauth1/oauth2 = BYO developer app + callback registration; `token` = user/portal-issued credential(s) on the org config with no callback (telegram, wrapcast); `direct` = no developer app — connect happens in the composer flow (customFields, `externalUrl` dynamic registration, extension cookies, or agent claim) and the form shows guidance only. `IntegrationManager.getSocialProviderCatalog()` exposes it as `setup` plus a computed default `callbackUrl` (`${FRONTEND_URL}/integrations/social/<identifier>`, trailing slash stripped) — descriptors must NOT hardcode the callback URL, and an org-level `redirectUri` override still wins at connect time. Reference implementations: `libraries/providers/x` (OAuth 1.0a), `threads` (oauth2), `telegram` (token), `bluesky`/`mastodon` (direct).
 
@@ -112,7 +112,7 @@ Register the package in `apps/backend/src/providers.generated.ts` (committed, al
 
 ## 4. Capabilities matrix
 
-Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/domains/social-capabilities.ts` (`ProviderCapability`, line 1). This feeds the module manifest `capabilities` and the composer UI.
+Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/domains/social-capabilities.ts` (`ProviderCapability`, line 1). This feeds the module manifest `capabilities` and the composer UI. If the adapter implements `SocialMediaIntegration.comment` for scheduled thread comments, also add its identifier to `SCHEDULED_COMMENT_PROVIDERS` in that file; the `comments` flag covers the separate comment-reading/reply surface and must not be used for scheduled-comment support.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -127,7 +127,14 @@ Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/dom
 | `linkPreview` | `boolean` | Platform renders link previews from URLs in the message. |
 | `refreshToken` | `boolean` | Tokens expire and `refreshToken()` must work; `false` for static API keys (pixelfed) or non-expiring OAuth (mastodon). |
 | `watchlist` | `boolean` | Eligible for the watchlist/ingestion surface. |
+| `deletePost?` | `boolean` | Optional; absent = unavailable. Set `true` only with a working `deletePost()` adapter for root posts and replies. Drives the platform-deletion API and UI. |
 | `richText?` | `boolean` | Optional; absent = supported. Set `false` only when the editor lacks link/bullet/heading constructs (telegram). |
+
+## 4.5 Optional: published-post deletion
+
+Implement `deletePost(id, accessToken, details, integration, clientInformation?)` only when the platform API can delete published content. `details` contains the local `id`, `releaseId`, optional `parentReleaseId`, parsed `settings`, and `releaseURL`; use the parent and settings for reply-specific endpoints. Handle compound release IDs and return `{ status: 'deleted' }` or `{ status: 'already_deleted' }` after an authoritative not-found response. Other failures must throw without exposing tokens or raw provider payloads. `runSocialDelete()` maps normal 404 responses and `splitReleaseIds()` handles comma-separated releases. Set `deletePost: true` in the same provider's capability entry; conformance rejects a flag/method mismatch.
+
+Postmill's `PostDeletionService` resolves the integration's pinned provider version and calls every stored release before soft-deleting the local group. Partial failures remain local for retry, so adapter idempotency is required. Do not claim deletion for redaction, deletion requests, unsend-resistant campaigns, or unavailable APIs.
 
 ## 5. Settings DTO
 
@@ -244,7 +251,7 @@ Per `agents/providers/overview.md`, the full add-a-provider sequence is: create 
 1. [ ] Create `libraries/providers/<id>` workspace package (`@postmill-ai/provider-<id>`, depends only on `@postmill-ai/provider-kernel`) with `src/index.ts`, `src/v1/{index.ts,metadata.ts,social.adapter.ts}`.
 2. [ ] Implement the adapter: `extends SocialAbstract implements SocialProvider` (or a family base for Mastodon/Instagram/LinkedIn APIs) with all required members; `makeOauthState()` for OAuth state; `this.fetch()`/`safeFetch` only for HTTP; `handleErrors` override for platform error mapping.
 3. [ ] Export `<id>SocialModule` via `ProviderModule` + `SocialProviderKernelAdapter`, and default-export `[<id>SocialModule]` from `src/index.ts`.
-4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`.
+4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`; if `comment` is implemented, also add the identifier to `SCHEDULED_COMMENT_PROVIDERS`.
 5. [ ] If the provider has per-post settings: add the DTO in `kernel/src/domains/social-dtos/<id>.dto.ts`, the re-export shim in `nestjs-libraries/src/dtos/posts/providers-settings/<id>.dto.ts`, set `dto` on the adapter, and register in **both** the `AllProvidersSettings` union and `allProviders()` array; otherwise use `None` + `setEmpty` entries.
 6. [ ] Optionally add the `CHANNEL_ENV_MAPPINGS` row in `channel-env-credentials.ts` for env-based click-connect.
 7. [ ] Optionally implement `ISocialMediaComments` + `commentsCapabilities` for the comments surface.

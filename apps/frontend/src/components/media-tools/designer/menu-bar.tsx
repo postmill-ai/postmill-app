@@ -15,6 +15,7 @@ import {
 } from './actions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { getSubmenuPlacement, type MenuPlacement } from './context-menu-position';
+import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
 interface MenuBarProps {
   actions: DesignerAction[];
@@ -73,6 +74,7 @@ const ItemButton: FC<{ action: DesignerAction; onRun: () => void; indent?: boole
   indent,
 }) => {
   const t = useT();
+  const shortcutPlatform = useShortcutPlatform();
   const disabled = action.enabled ? !action.enabled() : false;
   const checked = action.checked ? action.checked() : undefined;
   return (
@@ -109,7 +111,7 @@ const ItemButton: FC<{ action: DesignerAction; onRun: () => void; indent?: boole
             disabled ? 'text-textColor/30' : 'text-textColor/40'
           )}
         >
-          {action.shortcut}
+          {formatShortcut(action.shortcut, shortcutPlatform)}
         </span>
       )}
     </button>
@@ -365,7 +367,14 @@ export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 
           aria-haspopup="menu"
           aria-expanded={open === menu}
           onClick={() => setOpen((cur) => (cur === menu ? null : menu))}
-          onMouseEnter={() => setOpen((cur) => (cur !== null ? menu : cur))}
+          // Hover-switching is a desktop affordance: it lets the pointer travel
+          // along the bar between menus. On mobile the overflow sheet (☰) is
+          // right-aligned over the inline menus, so the pointer moving from the
+          // sheet down to an item crosses a top-level trigger and would switch
+          // the open menu, unmounting the sheet mid-click. Leave 'more' alone.
+          onMouseEnter={() =>
+            setOpen((cur) => (cur !== null && cur !== 'more' ? menu : cur))
+          }
           className={clsx(
             'px-2.5 py-1 rounded-sm text-[13px] transition-colors',
             open === menu

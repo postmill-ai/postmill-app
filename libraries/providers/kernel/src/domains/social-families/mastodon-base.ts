@@ -2,6 +2,7 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -17,6 +18,7 @@ import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '../social-base';
+import { runSocialDelete } from '../social-delete';
 
 export class MastodonProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(MastodonProvider.name);
@@ -291,6 +293,26 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
         status: 'completed',
       },
     ];
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    return runSocialDelete(() =>
+      this.fetch(
+        `${instanceUrl}/api/v1/statuses/${encodeURIComponent(postDetails.releaseId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+        this.identifier
+      )
+    );
   }
 
   async dynamicComment(

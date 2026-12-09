@@ -28,6 +28,11 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 import { usePathname, useRouter } from 'next/navigation';
 import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { FilterIcon, MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 
 type ViewMode = 'grid' | 'list';
 
@@ -45,6 +50,16 @@ const SORT_OPTIONS: { field: string; order: string; key: string; label: string }
   { field: 'size', order: 'desc', key: 'largest_first', label: 'Largest first' },
   { field: 'size', order: 'asc', key: 'smallest_first', label: 'Smallest first' },
   { field: 'type', order: 'asc', key: 'type', label: 'Type' },
+  { field: 'lastUsedAt', order: 'desc', key: 'recently_used', label: 'Recently used' },
+  { field: 'usageCount', order: 'desc', key: 'most_used', label: 'Most used' },
+];
+
+const TYPE_TABS = [
+  { value: '', key: 'all', label: 'All' },
+  { value: 'image', key: 'photos', label: 'Photos' },
+  { value: 'video', key: 'videos', label: 'Videos' },
+  { value: 'document', key: 'documents', label: 'Documents' },
+  { value: 'audio', key: 'audio', label: 'Audio' },
 ];
 
 const GridIcon: FC<{ className?: string }> = ({ className }) => (
@@ -87,9 +102,12 @@ export type FileItem = {
   /**
    * Server-maintained extras; `dimensions` (intrinsic pixels, images only,
    * local storage only) lets pickers place an image without probing it.
+   * Legacy/provider rows may carry top-level `width` and `height` instead.
    */
   metadata?: {
     dimensions?: { width?: number; height?: number };
+    width?: number;
+    height?: number;
     mimeType?: string;
     mime?: string;
     source?: string;
@@ -159,6 +177,8 @@ export const FileManager: FC<{
   const fetch = useFetch();
   const t = useT();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canCreateMedia = !permissions.isResolved || permissions.hasPermission('media', 'create');
   const modals = useModals();
   const router = useRouter();
   const pathname = usePathname();
@@ -387,6 +407,17 @@ export const FileManager: FC<{
   const visibleFolders = foldersFiltered
     ? []
     : childrenOf(foldersData || [], selectedFolderId);
+  const hasActiveFilters = Boolean(
+    debouncedSearch.trim() ||
+    (filterType && filterType !== lockedType) ||
+    filterTag
+  );
+  const clearFilters = useCallback(() => {
+    setSearchAndReset('');
+    setFilterTypeAndReset(lockedType || '');
+    setFilterTag('');
+    setPage(0);
+  }, [lockedType, setFilterTypeAndReset, setSearchAndReset]);
 
   // ── Context menus (right-click on desktop, long-press on touch) ──────────
   const fileMenu = useContextMenu<FileItem>();
@@ -659,22 +690,6 @@ export const FileManager: FC<{
               </svg>
             </div>
 
-            {/* Hidden when the host locked the type — there is nothing to choose. */}
-            {!lockedType && (
-              <select
-                value={filterType}
-                aria-label={t('filter_by_file_type', 'Filter by file type')}
-                onChange={e => setFilterTypeAndReset(e.target.value)}
-                className="h-[44px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newColColor text-[13px] text-textColor outline-hidden focus:border-[#2B5CD3] shrink-0"
-              >
-                <option value="">{t('all_types', 'All types')}</option>
-                <option value="image">{t('images', 'Images')}</option>
-                <option value="video">{t('videos', 'Videos')}</option>
-                <option value="audio">{t('audio', 'Audio')}</option>
-                <option value="document">{t('documents', 'Documents')}</option>
-              </select>
-            )}
-
             <select
               value={`${sortField}-${sortOrder}`}
               aria-label={t('sort_files', 'Sort files')}
@@ -767,6 +782,22 @@ export const FileManager: FC<{
           </div>
         </div>
 
+        {!lockedType && (
+          <OverflowTabs
+            items={TYPE_TABS.map((tab) => ({
+              key: tab.value,
+              label: t(tab.key, tab.label),
+            }))}
+            activeKey={filterType}
+            onSelect={setFilterTypeAndReset}
+            variant="pill"
+            semantics="toolbar"
+            ariaLabel={t('more_file_types', 'More file types')}
+            listAriaLabel={t('filter_by_file_type', 'Filter by file type')}
+            className="mb-[12px]"
+          />
+        )}
+
         <FolderBreadcrumb
           folders={foldersData || []}
           selectedFolderId={selectedFolderId}
@@ -784,18 +815,27 @@ export const FileManager: FC<{
           {isLoading && !data ? (
             <LoadingComponent />
           ) : !data?.results?.length && !visibleFolders.length ? (
-            <div className="flex flex-col items-center justify-center h-full gap-[15px] text-textColor/60">
-              <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                <rect x="8" y="12" width="48" height="40" rx="6" stroke="currentColor" strokeWidth="2" strokeOpacity="0.3" />
-                <circle cx="24" cy="28" r="4" stroke="currentColor" strokeWidth="2" strokeOpacity="0.3" />
-                <path d="M8 44L22 32L34 44L44 34L56 44" stroke="currentColor" strokeWidth="2" strokeOpacity="0.3" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <div className="text-[16px] font-[500]">
-                {debouncedSearch
-                  ? t('no_media_matches_your_search', 'No media matches your search')
-                  : t('this_folder_is_empty', 'This folder is empty')}
-              </div>
-            </div>
+            <EmptyState
+              icon={hasActiveFilters ? <FilterIcon /> : <MediaIcon />}
+              title={hasActiveFilters
+                ? t('files_no_filtered_results', 'No files match these filters')
+                : t('this_folder_is_empty', 'This folder is empty')}
+              description={hasActiveFilters
+                ? t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')
+                : t('files_empty_description', 'Upload and reuse images, videos, audio and documents in your posts and designs.')}
+              action={hasActiveFilters ? (
+                <EmptyStateAction secondary onClick={clearFilters}>
+                  {t('clear_filters', 'Clear filters')}
+                </EmptyStateAction>
+              ) : standalone && canCreateMedia ? (
+                <FileUploader
+                  folderId={selectedFolderId}
+                  onUploadComplete={refresh}
+                  variant="header"
+                  label={t('upload_your_first_file', 'Upload your first file')}
+                />
+              ) : undefined}
+            />
           ) : viewMode === 'grid' ? (
             // keepPreviousData keeps the previous folder's tiles on screen
             // while the next folder loads — `isLoading` with data on screen
