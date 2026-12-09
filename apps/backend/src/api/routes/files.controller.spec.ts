@@ -277,6 +277,29 @@ describe('FilesController', () => {
       }));
     });
 
+    it('forwards source design provenance for small and large Designer exports', async () => {
+      const controller = makeController();
+      const file = { originalname: 'feed.png', mimetype: 'image/png', size: 100 } as any;
+      const body = { sourceDesignName: 'Summer Launch' } as any;
+
+      await controller.uploadSimple(org, file, body);
+      await controller.uploadServer(org, file, body);
+
+      const options = {
+        internal: undefined,
+        source: 'designer',
+        sourceDesignName: 'Summer Launch',
+      };
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        1, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
+        expect.objectContaining(options),
+      );
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        2, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
+        options,
+      );
+    });
+
     it('never enqueues on the preventSave path (no File row exists)', async () => {
       const controller = makeController();
 

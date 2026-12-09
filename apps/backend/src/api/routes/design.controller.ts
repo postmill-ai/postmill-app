@@ -108,6 +108,14 @@ const galleryLimit = (value?: string, fallback = 24) => {
 const galleryQuery = (value?: string) => value?.trim().slice(0, 200) || undefined;
 const gallerySort = (value?: string): DesignerGallerySort | undefined =>
   value === 'newest' || value === 'name' || value === 'recent' ? value : undefined;
+const previewOutputIndex = (value?: string) => {
+  if (value === undefined) return 0;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new BadRequestException('Invalid template output index');
+  }
+  return parsed;
+};
 
 @ApiTags('Design')
 @Controller('/media/designs')
@@ -800,6 +808,27 @@ export class DesignTemplateController {
       scope,
       options,
     );
+  }
+
+  @Get('/:id/preview')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  @ApiQuery({ name: 'outputIndex', required: false, schema: { type: 'integer', minimum: 0, default: 0 } })
+  @ApiOkResponse({ content: { 'image/png': { schema: { type: 'string', format: 'binary' } } } })
+  async preview(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Res() res: Response,
+    @Query('outputIndex') outputIndex?: string,
+  ): Promise<void> {
+    const png = await this._designService.renderTemplatePreview(
+      org.id,
+      id,
+      previewOutputIndex(outputIndex),
+    );
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.end(png);
   }
 
   @Get('/:id')

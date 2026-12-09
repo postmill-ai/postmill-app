@@ -137,6 +137,7 @@ export class FileRepository {
       outputId?: string;
       formatId?: string;
       pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
     const mimeType = mimeFromName(fileName);
@@ -158,6 +159,7 @@ export class FileRepository {
       meta.formatId = options.formatId;
       if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
     }
+    if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
 
     let resolvedFileSize = fileSize ?? 0;
 

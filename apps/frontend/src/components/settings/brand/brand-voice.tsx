@@ -7,6 +7,8 @@ import { Slider } from '@postmill-ai/react/form/slider';
 import { Select } from '@postmill-ai/react/form/select';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 
 interface LanguageProfile {
   instructions?: string;
@@ -90,15 +92,20 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
   );
 
   // The org's connected (active) channels populate the override dropdown.
-  const { data: channelData } = useSWR(
+  const { data: channelData, error: channelsError, mutate: refetchChannels } = useSWR(
     'brand-voice-channels',
     async () => {
       const res = await fetch('/integrations/list');
-      if (!res.ok) return [];
+      if (!res.ok) throw createFetchError('failed_to_load_channels', 'Failed to load channels');
       return (await res.json()).integrations || [];
     },
     { revalidateOnFocus: false, revalidateOnReconnect: false }
   );
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const channelFetchError = channelsError as FetchError | undefined;
+  const channelLoadError = channelFetchError?.messageKey
+    ? t(channelFetchError.messageKey, channelFetchError.message)
+    : channelFetchError?.message;
   const channels: { id: string; name: string; disabled?: boolean }[] = (
     channelData || []
   ).filter((c: any) => !c.disabled);
@@ -245,24 +252,37 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
           {t('channel_overrides_description_v2', "Most people can skip this. If you want a different style on one channel — say, more formal on LinkedIn or more playful on TikTok — pick the channel and add special instructions just for it.")}
         </div>
 
-        <div className="w-[250px]">
-          <Select
-            name="channelSelector"
-            label=""
-            aria-label={t('select_channel', 'Select Channel')}
-            disableForm={true}
-            hideErrors={true}
-            value={selectedChannel}
-            onChange={(e) => setSelectedChannel(e.target.value)}
-          >
-            <option value="">{t('select_channel', 'Select Channel')}</option>
-            {channels.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </Select>
-        </div>
+        {channelLoadError ? (
+          <div className="flex items-center gap-[8px] text-[12px] text-(--negative,#f97066)">
+            <span>{channelLoadError}</span>
+            <button
+              type="button"
+              onClick={() => refetchChannels()}
+              className="text-btnPrimaryAccent hover:underline"
+            >
+              {t('try_again', 'Try again')}
+            </button>
+          </div>
+        ) : (
+          <div className="w-[250px]">
+            <Select
+              name="channelSelector"
+              label=""
+              aria-label={t('select_channel', 'Select Channel')}
+              disableForm={true}
+              hideErrors={true}
+              value={selectedChannel}
+              onChange={(e) => setSelectedChannel(e.target.value)}
+            >
+              <option value="">{t('select_channel', 'Select Channel')}</option>
+              {channels.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
 
         {selectedChannel && (
           <div className="flex flex-col gap-[4px]">

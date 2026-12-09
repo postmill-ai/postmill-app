@@ -37,4 +37,9 @@ export class UploadServerBodyDto {
   @IsInt()
   @Min(0)
   pageNumber?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  sourceDesignName?: string;
 }

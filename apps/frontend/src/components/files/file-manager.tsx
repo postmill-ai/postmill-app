@@ -87,9 +87,12 @@ export type FileItem = {
   /**
    * Server-maintained extras; `dimensions` (intrinsic pixels, images only,
    * local storage only) lets pickers place an image without probing it.
+   * Legacy/provider rows may carry top-level `width` and `height` instead.
    */
   metadata?: {
     dimensions?: { width?: number; height?: number };
+    width?: number;
+    height?: number;
     mimeType?: string;
     mime?: string;
     source?: string;

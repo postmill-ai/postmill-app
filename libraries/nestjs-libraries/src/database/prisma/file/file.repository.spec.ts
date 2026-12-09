@@ -126,6 +126,22 @@ describe('FileRepository — metadata storage', () => {
     }));
   });
 
+  it('stores the source design name on Designer exports', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'design-export' });
+
+    await repo.saveFile(
+      'org-1', 'Summer Launch - Feed.png', 'https://cdn.example.com/uploads/feed.png',
+      'Summer Launch - Feed.png', undefined, 1000,
+      { source: 'designer', sourceDesignName: 'Summer Launch' },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      source: 'designer',
+      sourceDesignName: 'Summer Launch',
+    }));
+  });
+
   it('stores generated-media metadata as a JSON object', async () => {
     const { repo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'file-2' });
