@@ -1288,7 +1288,7 @@ export class PostsService {
     if (
       body.type === 'schedule' &&
       body.date &&
-      dayjs(body.date).isBefore(dayjs())
+      dayjs.utc(body.date).isBefore(dayjs.utc())
     ) {
       throw new BadRequestException('Cannot schedule a post in the past');
     }
@@ -1482,7 +1482,14 @@ export class PostsService {
         state,
         getPostById.integration.providerVersion ?? undefined
       );
-    } catch (err) {}
+    } catch (err) {
+      Logger.warn(
+        `Failed to re-emit post/publish after status change for post ${id}: ${
+          (err as Error)?.message
+        }`,
+        PostsService.name
+      );
+    }
 
     return { id, state };
   }
@@ -1692,11 +1699,26 @@ export class PostsService {
         'Published posts cannot be rescheduled; duplicate the post instead'
       );
     }
+    // A PUBLISHING row is already claimed by an in-flight publish run. Re-queuing
+    // it would let a second run claim and publish it again, and the first run's
+    // terminal write would clobber the new state.
+    if (action === 'schedule' && getPostById.state === 'PUBLISHING') {
+      throw new BadRequestException(
+        'This post is currently being published; try again in a moment'
+      );
+    }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
     const newDate = await this._postRepository
-      .changeDate(orgId, id, date, getPostById.state === 'DRAFT', action)
+      .changeDate(
+        orgId,
+        id,
+        date,
+        getPostById.state === 'DRAFT',
+        action,
+        getPostById.state === 'PUBLISHED'
+      )
       .catch((err: unknown) => {
         if (
           action === 'schedule' &&
@@ -1704,7 +1726,7 @@ export class PostsService {
           err.code === 'P2025'
         ) {
           throw new BadRequestException(
-            'Published posts cannot be rescheduled; duplicate the post instead'
+            'This post is already published or being published; it cannot be rescheduled'
           );
         }
         throw err;
@@ -1719,7 +1741,14 @@ export class PostsService {
           getPostById.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
           getPostById.integration.providerVersion ?? undefined
         );
-      } catch (err) {}
+      } catch (err) {
+        Logger.warn(
+          `Failed to re-emit post/publish for rescheduled post ${id}: ${
+            (err as Error)?.message
+          }`,
+          PostsService.name
+        );
+      }
     }
 
     return newDate;

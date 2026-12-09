@@ -20,6 +20,13 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { usePostActions } from './helpers';
 import { CalendarItem } from './card';
 import { Button } from '@postmill-ai/react/form/button';
+import { isInHourRange } from './hour-date';
+
+const startOfHourInstant = (date: dayjs.Dayjs) =>
+  date.valueOf() -
+  date.minute() * 60_000 -
+  date.second() * 1_000 -
+  date.millisecond();
 
 export const SetSelectionModal: FC<{
   sets: any[];
@@ -66,11 +73,12 @@ export const SetSelectionModal: FC<{
 
 const CalendarColumn: FC<{
   getDate: dayjs.Dayjs;
+  getEndDate?: dayjs.Dayjs;
   randomHour?: boolean;
 }> = memo((props) => {
   const t = useT();
 
-  const { getDate, randomHour } = props;
+  const { getDate, getEndDate, randomHour } = props;
   const [now, setNow] = useState(() => newDayjs());
   const user = useUser();
   const {
@@ -96,12 +104,14 @@ const CalendarColumn: FC<{
           ? pList.format('YYYY-MM-DD HH:mm') ===
             getDate.format('YYYY-MM-DD HH:mm')
           : display === 'week'
-          ? pList.isSameOrAfter(getDate.startOf('hour')) &&
-            pList.isBefore(getDate.endOf('hour'))
+          ? isInHourRange(post.publishDate, {
+              start: getDate,
+              end: getEndDate ?? getDate.endOf('hour'),
+            })
           : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
       return check;
     });
-  }, [posts, display, getDate]);
+  }, [posts, display, getDate, getEndDate]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
     setShowAll(true);
@@ -116,10 +126,13 @@ const CalendarColumn: FC<{
     return postList.slice(0, 3);
   }, [postList, showAll]);
 
-  const isBeforeNow = useMemo(() => {
-    const originalUtc = getDate.startOf('hour');
-    return originalUtc.startOf('hour').isBefore(now.startOf('hour').utc());
-  }, [getDate, now]);
+  const isBeforeNow = useMemo(
+    // dayjs's zoned startOf/isBefore re-read the runtime zone's fields, so on a
+    // DST transition day they land an hour off when the runtime zone differs
+    // from the calendar zone. Truncate each instant to its own hour numerically.
+    () => startOfHourInstant(getDate) < startOfHourInstant(now),
+    [getDate, now]
+  );
 
   const { start, stop } = useInterval(
     useCallback(() => {
