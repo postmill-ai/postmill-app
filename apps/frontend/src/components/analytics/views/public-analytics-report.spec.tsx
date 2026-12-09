@@ -56,8 +56,7 @@ describe('PublicAnalyticsReportView', () => {
   it('renders the title and the report date range', () => {
     render(<PublicAnalyticsReportView report={baseReport()} />);
     expect(screen.getByText('Analytics report')).toBeTruthy();
-    expect(screen.getByText(/2026-06-01/)).toBeTruthy();
-    expect(screen.getByText(/2026-06-30/)).toBeTruthy();
+    expect(screen.getByText('Jun 1 – Jun 30, 2026')).toBeTruthy();
   });
 
   it('renders one StatTile per KPI', () => {

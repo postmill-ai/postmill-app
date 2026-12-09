@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
 
@@ -10,8 +10,6 @@ vi.mock('../hooks/useCountUp', () => ({
 
 const mockUseMetricDrill = vi.fn().mockReturnValue({ data: undefined });
 const mockUseDayDrill = vi.fn().mockReturnValue({ data: undefined });
-const mockPieChart = vi.fn();
-const mockBarChart = vi.fn();
 
 vi.mock('../hooks/useMetricDrill', () => ({
   useMetricDrill: (...args: any[]) => mockUseMetricDrill(...args),
@@ -19,20 +17,6 @@ vi.mock('../hooks/useMetricDrill', () => ({
 
 vi.mock('../hooks/useDayDrill', () => ({
   useDayDrill: (...args: any[]) => mockUseDayDrill(...args),
-}));
-
-vi.mock('../charts/pie.chart', () => ({
-  PieChart: (props: any) => {
-    mockPieChart(props);
-    return <div data-testid="pie-chart" />;
-  },
-}));
-
-vi.mock('../charts/bar.chart', () => ({
-  BarChart: (props: any) => {
-    mockBarChart(props);
-    return <div data-testid="bar-chart" />;
-  },
 }));
 
 // OverviewTab renders the AnomalyOverviewStrip, which reads useAnomalies — stub
@@ -95,9 +79,8 @@ const sampleData: OverviewResponse = {
   byChannel: [
     {
       integrationId: 'i1',
-      name: 'Postmill AI',
-      identifier: 'x',
-      providerName: 'X',
+      name: 'Twitter',
+      identifier: '@twitter',
       picture: '/tw.png',
       kpis: [
         {
@@ -112,15 +95,71 @@ const sampleData: OverviewResponse = {
     },
   ],
   breakdown: {
-    byPlatform: [{ identifier: 'x', providerName: 'X', value: 50 }],
+    byPlatform: [{ identifier: 'twitter', value: 50 }],
   },
 };
 
+const makeGroup = (
+  id: string,
+  label: string,
+  primary: boolean,
+  extraUnreported = false
+): import('../utils').OverviewMetricGroup => ({
+  metric: `group:${id}`,
+  label,
+  definition: `${label} definition`,
+  format: 'count',
+  primary,
+  sources: id === 'comments' ? ['comments', 'replies'] : [id],
+  total: 10,
+  previousTotal: 5,
+  percentageChange: 100,
+  series: [
+    { date: '2024-01-01', value: 4, previousValue: 2 },
+    { date: '2024-01-02', value: 6, previousValue: 3 },
+  ],
+  byChannel: [
+    {
+      integrationId: 'i1',
+      name: 'Instagram',
+      identifier: 'instagram',
+      picture: null,
+      value: 10,
+      previousValue: 5,
+      percentageChange: 100,
+      reported: true,
+      series: [],
+    },
+    ...(extraUnreported
+      ? [{
+          integrationId: 'i2',
+          name: 'X',
+          identifier: 'x',
+          picture: null,
+          value: 0,
+          previousValue: null,
+          percentageChange: null,
+          reported: false,
+          series: [],
+        }]
+      : []),
+  ],
+});
+
+const groupedData: OverviewResponse = {
+  ...sampleData,
+  groups: [
+    makeGroup('followers_gained', 'Followers gained', true),
+    makeGroup('views', 'Views', true, true),
+    makeGroup('reach', 'Reach', true),
+    makeGroup('engagement', 'Engagement', true),
+    makeGroup('link_clicks', 'Link clicks', true),
+    makeGroup('posts_published', 'Posts published', true),
+    makeGroup('comments', 'Comments', false),
+  ],
+};
+
 describe('OverviewTab', () => {
-  beforeEach(() => {
-    mockPieChart.mockClear();
-    mockBarChart.mockClear();
-  });
   it('renders loading skeletons', () => {
     const { container } = render(
       <OverviewTab {...baseProps} loading={true} />
@@ -165,8 +204,8 @@ describe('OverviewTab', () => {
 
   it('renders KPI cards from data', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
-    expect(screen.getByText('Impressions')).toBeTruthy();
-    expect(screen.getByText('Engagement')).toBeTruthy();
+    expect(screen.getAllByText('Impressions').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Engagement').length).toBeGreaterThan(0);
     // StatTile compacts so values fit narrow tiles; the exact figure is on hover.
     expect(screen.getByText('50.0K')).toBeTruthy();
     expect(screen.getByText('2.5K')).toBeTruthy();
@@ -236,9 +275,9 @@ describe('OverviewTab', () => {
     expect(canvases.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders pie and bar chart sections', () => {
+  it('renders horizontal platform and channel bar chart sections', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
-    expect(screen.getByText('By Platform')).toBeTruthy();
+    expect(screen.getByText('Impressions by platform')).toBeTruthy();
     expect(screen.getByText('Channel Comparison')).toBeTruthy();
   });
 
@@ -252,7 +291,7 @@ describe('OverviewTab', () => {
         onSelectMetric={onSelectMetric}
       />
     );
-    screen.getByText('Impressions').click();
+    screen.getByRole('button', { name: 'View Impressions details' }).click();
     expect(onSelectMetric).toHaveBeenCalledWith('impressions');
   });
 
@@ -331,68 +370,50 @@ describe('OverviewTab', () => {
     expect(dialogs[0].getAttribute('aria-label')).toBe('impressions');
   });
 
-  it('uses platform names for different-platform comparison bars', () => {
-    const channels = [
-      { ...sampleData.byChannel[0], name: 'Postmill AI' },
-      {
-        ...sampleData.byChannel[0],
-        integrationId: 'i2',
-        name: 'Postmill AI',
-        identifier: 'instagram',
-        providerName: 'Instagram',
-      },
-    ];
-    render(
-      <OverviewTab
-        {...baseProps}
-        loading={false}
-        data={{ ...sampleData, byChannel: channels }}
-      />
-    );
-
-    expect(mockBarChart.mock.calls.at(-1)?.[0].labels).toEqual([
-      'X',
-      'Instagram',
-    ]);
+  it('renders six primary groups and expands generalized secondary metrics', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={groupedData} />);
+    for (const label of [
+      'Followers gained',
+      'Views',
+      'Reach',
+      'Engagement',
+      'Link clicks',
+      'Posts published',
+    ]) {
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
+    expect(screen.queryByRole('button', { name: 'View Comments details' })).toBeNull();
+    expect(screen.queryByText('Replies')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More metrics' }));
+    expect(screen.getByRole('button', { name: 'View Comments details' })).toBeTruthy();
+    expect(screen.getByText('Comments and replies across the selected platforms.')).toBeTruthy();
   });
 
-  it('appends account names to comparison bars sharing a platform', () => {
-    const channels = [
-      { ...sampleData.byChannel[0], name: 'Postmill AI' },
-      {
-        ...sampleData.byChannel[0],
-        integrationId: 'i2',
-        name: 'Postmill Dev',
-      },
-    ];
-    render(
-      <OverviewTab
-        {...baseProps}
-        loading={false}
-        data={{ ...sampleData, byChannel: channels }}
-      />
-    );
-
-    expect(mockBarChart.mock.calls.at(-1)?.[0].labels).toEqual([
-      'X · Postmill AI',
-      'X · Postmill Dev',
-    ]);
+  it('shows partial platform coverage and switches the selected chart metric', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={groupedData} />);
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+    expect(screen.getByText('Followers gained over time')).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Chart metric' }), {
+      target: { value: 'group:reach' },
+    });
+    expect(screen.getByText('Reach over time')).toBeTruthy();
+    expect(screen.getByText('Reach by platform')).toBeTruthy();
   });
 
-  it('keeps provider identifiers as pie keys while displaying platform names', () => {
-    const onSelectChannel = vi.fn();
-    render(
+  it('drills grouped tiles and chart days with the group metric', () => {
+    const onSelectMetric = vi.fn();
+    const onSelectDate = vi.fn();
+    const { container } = render(
       <OverviewTab
         {...baseProps}
         loading={false}
-        data={sampleData}
-        onSelectChannel={onSelectChannel}
+        data={groupedData}
+        onSelectMetric={onSelectMetric}
+        onSelectDate={onSelectDate}
       />
     );
-
-    const pieProps = mockPieChart.mock.calls.at(-1)?.[0];
-    expect(pieProps.data[0]).toMatchObject({ key: 'x', label: 'X' });
-    pieProps.onSliceClick('x');
-    expect(onSelectChannel).toHaveBeenCalledWith('i1');
+    fireEvent.click(screen.getByRole('button', { name: 'View Views details' }));
+    expect(onSelectMetric).toHaveBeenCalledWith('group:views');
+    expect(container.querySelector('canvas')).toBeTruthy();
   });
 });

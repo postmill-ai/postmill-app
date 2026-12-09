@@ -1014,7 +1014,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       enough for both groups side by side. */}
                   <div className="flex w-full items-center gap-[8px] flex-wrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0">
-                      <div className="flex min-w-0">
+                      <div className="flex min-w-0" data-tour="create-post-channels">
                         {existingData.integration && (
                           <PicksSocialsComponent toolTip={true} />
                         )}
@@ -1027,7 +1027,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         type="button"
                         onClick={() =>
                           modal.openModal({
-                            title: t('library', 'Library'),
+                            title: t('templates_and_drafts', 'Templates & drafts'),
                             children: (
                               <ComposerLibraryModal
                                 onLoadDraft={
@@ -1042,7 +1042,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         }
                         className="border border-newTableBorder bg-btnSimple text-textColor rounded-[8px] px-[12px] lg:px-[16px] h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[500] hover:bg-boxHover"
                       >
-                        {t('start_from', 'Start from…')}
+                        {t('templates_and_drafts', 'Templates & drafts')}
                       </button>
                     )}
                     <button
@@ -1106,7 +1106,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         </>
                       )}
                     </div>
-                    <div className="flex-1 flex min-h-[220px] lg:min-h-0">
+                    <div
+                      data-tour="create-post-editor"
+                      className="flex-1 flex min-h-[220px] lg:min-h-0"
+                    >
                       <EditorWrapper totalPosts={1} value="" />
                     </div>
                     {preflightData && (
@@ -1173,6 +1176,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             </div>
           </div>
           <div
+            data-tour="create-post-preview"
             className={clsx(
               // flex-1 is load-bearing on mobile: the parent switches to
               // flex-col there, so height becomes the main axis and without a
@@ -1226,10 +1230,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             {!dummy && (
               <button
                 type="button"
-                aria-label={t('post_color', 'Post color')}
+                aria-label={t('color_on_the_calendar', 'Color on the calendar')}
                 onClick={() =>
                   modal.openModal({
-                    title: t('post_color', 'Post color'),
+                    title: t('color_on_the_calendar', 'Color on the calendar'),
                     withCloseButton: true,
                     children: (
                       <ColorPick
@@ -1249,7 +1253,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
                   style={{ backgroundColor: groupColor || DEFAULT_POST_COLOR }}
                 />
-                {t('color', 'Color')}
+                {t('color_on_the_calendar', 'Color on the calendar')}
               </button>
             )}
             {!dummy && (
@@ -1268,7 +1272,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               />
             )}
           </div>
-          <div className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto">
+          <div
+            data-tour="create-post-schedule"
+            className="pe-[20px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap w-full lg:w-auto"
+          >
             {(existingData?.group || existingData?.integration) && (
               <button
                 onClick={deletePost}

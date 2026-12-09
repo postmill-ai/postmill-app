@@ -191,6 +191,16 @@ describe('MultiFileComponent carousel media', () => {
     expect(screen.getAllByText('Drop here')).toHaveLength(9);
   });
 
+
+  it('uses the shared remove badge on each media tile', () => {
+    renderComponent();
+    const badges = screen.getAllByRole('button', { name: /Remove photo \d+/ });
+    expect(badges).toHaveLength(9);
+    expect(badges[0].getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(badges[0].getAttribute('data-tooltip-content')).toBe('Remove photo 1');
+    expect(badges[0].hasAttribute('data-composer-media-remove')).toBe(true);
+  });
+
   it('keeps non-carousel attachments free of cover and carousel labels', () => {
     renderComponent(false);
     expect(screen.queryByText('Cover')).toBeNull();
