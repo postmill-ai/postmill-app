@@ -87,6 +87,8 @@ export interface DesignerActionCtx {
   // callbacks
   onNew: (mode: 'image' | 'video') => void;
   onNewCustom: () => void;
+  onBackToDesigns?: () => void;
+  returningToDesigns?: boolean;
   onOpenDesigns: () => void;
   onBrowseTemplates: () => void;
   onSave: () => void;
@@ -198,6 +200,7 @@ const REUSED_ACTION_LABEL_KEYS: Record<string, string> = {
   Text: 'provider_chip_text',
   Save: 'save',
   'Save as Template': 'save_as_template',
+  'Back to designs': 'designer_back_to_designs',
   Close: 'close',
   Copy: 'copy',
   Delete: 'delete',
@@ -374,6 +377,7 @@ export const useDesignerActions = (
       { id: 'new-custom', label: 'Custom Size…', menu: 'file', submenu: 'New', keywords: ['new', 'custom', 'size'], run: ctx.onNewCustom },
       { id: 'open-design', label: 'Open Design…', menu: 'file', group: 'open', keywords: ['open', 'my designs'], run: ctx.onOpenDesigns },
       { id: 'browse-templates', label: 'Browse Templates…', menu: 'file', group: 'open', keywords: ['template', 'browse'], run: ctx.onBrowseTemplates },
+      ...(!ctx.inModal && ctx.onBackToDesigns ? [{ id: 'back-to-designs', label: 'Back to designs', menu: 'file' as const, group: 'open', keywords: ['back', 'home', 'start', 'recent designs'], enabled: () => !ctx.returningToDesigns, run: ctx.onBackToDesigns }] : []),
       { id: 'save', label: 'Save', menu: 'file', group: 'save', shortcut: '⌘S', keywords: ['save'], run: ctx.onSave },
       { id: 'save-version', label: 'Save Version…', menu: 'file', group: 'save', keywords: ['version', 'snapshot', 'history'], enabled: () => !!store.getState().designId, run: ctx.onSaveVersion },
       { id: 'save-as-template', label: 'Save as Template', menu: 'file', group: 'save', keywords: ['template', 'save as'], run: ctx.onSaveAsTemplate },
@@ -394,11 +398,7 @@ export const useDesignerActions = (
       { id: 'copy', label: 'Copy', menu: 'edit', group: 'clip', shortcut: '⌘C', keywords: ['copy'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => store.getState().copySelection() },
       { id: 'paste', label: 'Paste', menu: 'edit', group: 'clip', shortcut: '⌘V', keywords: ['paste'], enabled: () => !isVideoDoc() && store.getState().clipboard.length > 0, run: () => store.getState().paste() },
       { id: 'duplicate', label: 'Duplicate', menu: 'edit', group: 'clip', shortcut: '⌘J', keywords: ['duplicate'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.duplicateElements(st.selectedIds); } },
-      { id: 'delete', label: 'Delete', menu: 'edit', group: 'clip', keywords: ['delete', 'remove'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); [...st.selectedIds].forEach((id) => st.removeElement(id)); } },
-      { id: 'select-all-layers', label: 'Select All Layers', menu: 'edit', group: 'layers', shortcut: '⌥⌘A', keywords: ['select all', 'select all layers'], enabled: () => !isVideoDoc(), run: () => selectAllLayers(store) },
-      { id: 'select-deselect-layers', label: 'Deselect Layers', menu: 'edit', group: 'layers', keywords: ['deselect', 'deselect layers'], enabled: () => live().hasSelection, run: () => deselectAllLayers(store) },
-      { id: 'opt-format-only', label: 'Edit Format Only', menu: 'edit', group: 'options', keywords: ['format only', 'all formats'], checked: () => store.getState().editFormatOnly, run: () => { const st = store.getState(); st.setEditFormatOnly(!st.editFormatOnly); } },
-      { id: 'opt-brand', label: 'Brand Enforcement', menu: 'edit', group: 'options', keywords: ['brand'], checked: () => store.getState().brandEnforcement, run: () => { const st = store.getState(); st.setBrandEnforcement(!st.brandEnforcement); } },
+      { id: 'delete', label: 'Delete', menu: 'edit', group: 'clip', keywords: ['delete', 'remove'], enabled: () => !isVideoDoc() && live().hasSelection, run: () => { const st = store.getState(); st.removeElements([...st.selectedIds]); } },
       { id: 'fill', label: 'Fill…', menu: 'edit', group: 'pixels', shortcut: '⇧F5', keywords: ['fill', 'color', 'pattern'], enabled: () => ctx.canEditPixels(), run: () => ctx.onFill() },
       { id: 'stroke', label: 'Stroke…', menu: 'edit', group: 'pixels', keywords: ['stroke', 'outline', 'border'], enabled: () => ctx.canEditPixels(), run: () => ctx.onStroke() },
 

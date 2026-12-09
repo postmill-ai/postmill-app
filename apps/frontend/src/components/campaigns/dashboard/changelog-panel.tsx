@@ -82,6 +82,24 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
             { user: userName }
           );
           break;
+        case 'campaign.draft.client_approve': {
+          const clientName = details.clientName || t('client', 'Client');
+          text = t(
+            'changelog_draft_client_approve',
+            'Client ({{name}}) approved a draft via share link',
+            { name: clientName, interpolation: { escapeValue: false } }
+          );
+          break;
+        }
+        case 'campaign.draft.client_request_changes': {
+          const clientName = details.clientName || t('client', 'Client');
+          text = t(
+            'changelog_draft_client_request_changes',
+            'Client ({{name}}) requested changes via share link',
+            { name: clientName, interpolation: { escapeValue: false } }
+          );
+          break;
+        }
         default:
           text = t(
             'changelog_fallback',

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useRef } from 'react';
 import type { DesignerElement, DesignerOutput, TextRun, VideoOutput } from './designer.store';
 import type { SymbolDefinition } from '@postmill-ai/nestjs-libraries/media/designer-doc/symbols';
 import {
@@ -15,6 +15,14 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { resolveTextEditTarget } from './symbol-edit';
 import { fittedFontSize } from './measure-text';
 import { boundedFontSize, fontSizeShortcutDelta } from './text-shortcuts';
+import {
+  blockNeedsLeadingNewline,
+  isBlockTag,
+  serializedNodeText,
+  serializedOffsetBefore,
+  serializedTextLength,
+} from './text-serialization';
+import { alignEditorTexts, storeToDomOffset } from './text-run-map';
 
 interface TextEditingProps {
   element: DesignerElement;
@@ -158,8 +166,11 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
     .map((run) => {
       const text = escapeHtml(run.text || '').replace(/\n/g, '<br>');
       const css = runStyleToCss(run, el);
+      // A raw style attribute needs kebab-case CSS properties — camelCase
+      // React keys such as `fontWeight` are dropped by the CSS parser, which
+      // both hid run styling inside the editor and lost it on serialize.
       const style = Object.entries(css)
-        .map(([k, v]) => `${k}:${v}`)
+        .map(([k, v]) => `${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}:${v}`)
         .join(';');
       return style ? `<span style="${style}">${text}</span>` : text;
     })
@@ -202,24 +213,227 @@ const serializeNode = (
     if (color && color.length <= MAX_COLOR_LEN) nextInherited.fill = color;
   }
 
-  const runs: TextRun[] = [];
-  el.childNodes.forEach((child) => {
-    runs.push(...serializeNode(child, nextInherited));
-  });
-
-  if ((tag === 'div' || tag === 'p') && runs.length && !runs[runs.length - 1].text.endsWith('\n')) {
-    runs.push({ text: '\n', ...inherited } as TextRun);
-  }
-
-  return runs;
+  return serializeChildren(el, nextInherited, isBlockTag(tag));
 };
+
+/**
+ * Runs for `parent`'s children, with a `'\n'` run separating a `div`/`p`
+ * block from content that precedes it on the same line. A block always ends
+ * its line, so a sibling that follows one starts a new line even when the
+ * block was empty. Chrome keeps an empty line open with a placeholder `<br>`
+ * as the block's last child; that `<br>` is not an extra line.
+ */
+function serializeChildren(
+  parent: Node,
+  inherited: Partial<TextRun>,
+  inBlock = false
+): TextRun[] {
+  const runs: TextRun[] = [];
+  let afterBlock = false;
+  parent.childNodes.forEach((child) => {
+    const tag =
+      child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+    // A trailing <br> is Chrome's placeholder for an empty line in a block.
+    if (inBlock && tag === 'br' && child === parent.lastChild) return;
+    const last = runs[runs.length - 1];
+    if (afterBlock || blockNeedsLeadingNewline(tag, last?.text ?? '')) {
+      runs.push({ text: '\n', ...inherited } as TextRun);
+    }
+    runs.push(...serializeNode(child, inherited));
+    afterBlock = isBlockTag(tag);
+  });
+  return runs;
+}
 
 const serializeHtml = (html: string, el: DesignerElement): TextRun[] => {
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
-  const runs: TextRun[] = [];
-  tmp.childNodes.forEach((child) => runs.push(...serializeNode(child, {})));
-  return mergeRuns(runs, el);
+  return mergeRuns(serializeChildren(tmp, {}), el);
+};
+
+/**
+ * Serialized-text offsets of the current non-collapsed selection inside the
+ * editor. Measured with the same counting rule as the Text panel (see
+ * `text-serialization.ts`): text node characters, one per `<br>`, plus the
+ * `'\n'` that separates a `div`/`p` block from the content before it — the
+ * text space the commit serializer and the run slices use. An Inspector edit
+ * and this overlay must address the same characters.
+ */
+const editorSelectionOffsets = (
+  editor: HTMLElement
+): { start: number; end: number } | null => {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return null;
+  const start = serializedOffsetBefore(editor, range.startContainer, range.startOffset);
+  const end = serializedOffsetBefore(editor, range.endContainer, range.endOffset);
+  if (start === end) return null;
+  return { start, end };
+};
+
+/** Range for serialized-text offsets inside the editor, or null when they
+ * don't fit. A block's leading separator has no DOM node of its own, so a
+ * position on it attaches to the block's start. */
+const offsetsToRange = (
+  editor: HTMLElement,
+  start: number,
+  end: number
+): Range | null => {
+  const positionAt = (
+    node: Node,
+    target: number,
+    inBlock = false
+  ): { node: Node; offset: number } | null => {
+    if (target < 0) return null;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const length = (node.textContent || '').length;
+      return target <= length ? { node, offset: target } : null;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    const children = Array.from((node as Element).childNodes);
+    let before = 0;
+    let precedingText = '';
+    let afterBlock = false;
+    for (let index = 0; index < children.length; index++) {
+      const child = children[index];
+      const tag =
+        child.nodeType === Node.ELEMENT_NODE ? (child as Element).tagName.toLowerCase() : '';
+      // Chrome's placeholder <br> is the empty line it keeps open, not width.
+      if (inBlock && tag === 'br' && child === (node as Element).lastChild) continue;
+      const separator =
+        afterBlock || blockNeedsLeadingNewline(tag, precedingText) ? '\n' : '';
+      if (separator) {
+        // A separator has no DOM node of its own; attach it to the block start.
+        if (target <= before + separator.length) return { node, offset: index };
+        before += separator.length;
+        precedingText += separator;
+      }
+      const length = serializedTextLength(child);
+      if (target <= before + length) {
+        const within = target - before;
+        if (child.nodeType === Node.TEXT_NODE) return { node: child, offset: within };
+        if (child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName === 'BR') {
+          return { node, offset: within >= 1 ? index + 1 : index };
+        }
+        const inner = positionAt(child, within, isBlockTag(tag));
+        if (inner) return inner;
+        return { node, offset: index + 1 };
+      }
+      before += length;
+      precedingText += serializedNodeText(child);
+      afterBlock = isBlockTag(tag);
+    }
+    return { node, offset: children.length };
+  };
+
+  const startPosition = positionAt(editor, start);
+  const endPosition = positionAt(editor, end);
+  if (!startPosition || !endPosition) return null;
+  const range = document.createRange();
+  range.setStart(startPosition.node, startPosition.offset);
+  range.setEnd(endPosition.node, endPosition.offset);
+  return range;
+};
+
+/** Run style keys the Text panel writes, and the overlay must rebase. */
+const RUN_STYLE_DELTA_KEYS = [
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'fontStyle',
+  'fill',
+  'underline',
+  'lineThrough',
+] as const;
+
+/** Style keys that differ between the runs at one offset in two run lists. */
+const runStyleDelta = (
+  prev: TextRun | null,
+  next: TextRun | null
+): Partial<TextRun> => {
+  const delta: Partial<TextRun> = {};
+  for (const key of RUN_STYLE_DELTA_KEYS) {
+    if (prev?.[key] !== next?.[key]) (delta as Record<string, unknown>)[key] = next?.[key];
+  }
+  return delta;
+};
+
+const runAtOffset = (runs: TextRun[], offset: number): TextRun | null => {
+  let pos = 0;
+  for (const run of runs) {
+    if (offset < pos + run.text.length) return run;
+    pos += run.text.length;
+  }
+  return null;
+};
+
+/**
+ * Maximal ranges over the text whose run styling differs between two run
+ * lists of the same text — the delta an Inspector edit applied to the store
+ * runs. Removed keys are carried as `undefined` so the rebased DOM drops the
+ * old style instead of keeping it.
+ */
+const diffRunStyles = (
+  prev: TextRun[],
+  next: TextRun[]
+): Array<{ start: number; end: number; style: Partial<TextRun> }> => {
+  const length = next.reduce((sum, run) => sum + run.text.length, 0);
+  const out: Array<{ start: number; end: number; style: Partial<TextRun> }> = [];
+  let rangeStart = -1;
+  let rangeStyle: Partial<TextRun> = {};
+  for (let i = 0; i <= length; i++) {
+    const delta = runStyleDelta(runAtOffset(prev, i), runAtOffset(next, i));
+    const changed = Object.keys(delta).length > 0;
+    if (changed && rangeStart === -1) {
+      rangeStart = i;
+      rangeStyle = delta;
+    } else if (changed && JSON.stringify(delta) !== JSON.stringify(rangeStyle)) {
+      out.push({ start: rangeStart, end: i, style: rangeStyle });
+      rangeStart = i;
+      rangeStyle = delta;
+    } else if (!changed && rangeStart !== -1) {
+      out.push({ start: rangeStart, end: i, style: rangeStyle });
+      rangeStart = -1;
+      rangeStyle = {};
+    }
+  }
+  return out;
+};
+
+/** Slice style application over a run list — mirrors the Text panel's
+ * applyStyleToRuns so the overlay rebases the store delta the same way the
+ * panel computed it. */
+const applyStyleToRunsRange = (
+  runs: TextRun[],
+  start: number,
+  end: number,
+  style: Partial<TextRun>
+): TextRun[] => {
+  const clampedStart = Math.max(0, start);
+  const clampedEnd = Math.min(
+    runs.reduce((sum, r) => sum + r.text.length, 0),
+    end
+  );
+  if (clampedStart >= clampedEnd) return runs;
+  let pos = 0;
+  const out: TextRun[] = [];
+  for (const run of runs) {
+    const len = run.text.length;
+    const rStart = pos;
+    const rEnd = pos + len;
+    if (rEnd <= clampedStart || rStart >= clampedEnd) {
+      out.push(run);
+    } else {
+      const s = Math.max(clampedStart, rStart);
+      const e = Math.min(clampedEnd, rEnd);
+      if (s > rStart) out.push({ ...run, text: run.text.slice(0, s - rStart) });
+      out.push({ ...run, text: run.text.slice(s - rStart, e - rStart), ...style });
+      if (e < rEnd) out.push({ ...run, text: run.text.slice(e - rStart) });
+    }
+    pos += len;
+  }
+  return out;
 };
 
 const mergeRuns = (runs: TextRun[], el: DesignerElement): TextRun[] => {
@@ -332,18 +546,30 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  // Last non-empty selection offsets inside the editor (null once collapsed),
+  // so an Inspector-driven DOM rewrite can put the highlight back where the
+  // user had it. Measured in serialized text space, the same space the Text
+  // panel uses, so both address the same characters.
+  const savedOffsetsRef = useRef<{ start: number; end: number } | null>(null);
+  // Store runs the editor DOM currently reflects. The DOM is built once at
+  // edit start; an Inspector edit changes the store runs mid-edit, and the
+  // difference is what triggers the rewrite below. Null until initialized.
+  const syncedRunsRef = useRef<TextRun[] | null>(null);
   // Our own handle on the editor node: React detaches `editorRef` BEFORE the
   // passive unmount cleanup runs, but the DOM object outlives removal, so the
   // unmount commit can still read the final innerHTML from this one.
   const editorNodeRef = useRef<HTMLDivElement | null>(null);
   const initialElementRef = useRef(element);
   const fontSizeDeltaRef = useRef(0);
-  const [html] = useState(() => {
-    if (element.richText?.length) {
-      return runsToHtml(element.richText, element);
-    }
-    return escapeHtml(element.text || '').replace(/\n/g, '<br>');
-  });
+  // The editor's starting markup, computed once — React must never own it:
+  // with dangerouslySetInnerHTML every rerender re-applies the initial HTML
+  // and discards anything typed since editing started (see the mount effect).
+  const initialHtmlRef = useRef<string | null>(null);
+  if (initialHtmlRef.current === null) {
+    initialHtmlRef.current = element.richText?.length
+      ? runsToHtml(element.richText, element)
+      : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+  }
   const scale = stageRect.scale || 1;
   const toaster = useToaster();
   const t = useT();
@@ -352,6 +578,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     const el = editorRef.current;
     if (!el) return;
     editorNodeRef.current = el;
+    el.innerHTML = initialHtmlRef.current ?? '';
     el.focus();
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -359,6 +586,85 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     sel?.removeAllRanges();
     sel?.addRange(range);
   }, []);
+
+  useEffect(() => {
+    const capture = () => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      savedOffsetsRef.current = editorSelectionOffsets(editor);
+    };
+    document.addEventListener('selectionchange', capture);
+    return () => document.removeEventListener('selectionchange', capture);
+  }, []);
+
+  /**
+   * An Inspector edit (Text panel) writes run changes through the store while
+   * this overlay owns the editor DOM, which was built once at edit start.
+   * Sync the store's runs into the DOM so a later commit — including one after
+   * the user keeps typing — serializes them instead of the stale flat DOM.
+   *
+   * When uncommitted typing has diverged the DOM text from the store text, the
+   * DOM stays the source of truth for the characters and the editing overlay
+   * does NOT overwrite them. Instead only the style delta between the previous
+   * and new store runs is applied, mapped across the divergence, so typed
+   * characters survive and pick up the style only when the selection visually
+   * covered them.
+   */
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const nextRuns = element.richText ?? [];
+    if (syncedRunsRef.current === null) {
+      // The DOM was built from the initial runs, or from the flat text as a
+      // single run — that flat run is the baseline for the first sync.
+      syncedRunsRef.current = nextRuns.length
+        ? nextRuns
+        : [{ text: element.text ?? '' } as TextRun];
+      return;
+    }
+    const prevRuns = syncedRunsRef.current;
+    if (JSON.stringify(prevRuns) === JSON.stringify(nextRuns)) return;
+    const prevText = prevRuns.map((run) => run.text).join('');
+    const nextText = nextRuns.map((run) => run.text).join('');
+    // Only styling changed in the store — the panel never edits text. A text
+    // change here means a store-side replace this overlay should not fight.
+    if (prevText !== nextText) {
+      syncedRunsRef.current = nextRuns;
+      return;
+    }
+    syncedRunsRef.current = nextRuns;
+    const domRuns = serializeHtml(editor.innerHTML, element);
+    const domText = domRuns.map((run) => run.text).join('');
+    if (domText === nextText) {
+      const nextHtml = nextRuns.length
+        ? runsToHtml(nextRuns, element)
+        : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+      if (nextHtml !== editor.innerHTML) editor.innerHTML = nextHtml;
+    } else if (nextRuns.length) {
+      const align = alignEditorTexts(domText, nextText);
+      let rebased = domRuns;
+      for (const range of diffRunStyles(prevRuns, nextRuns)) {
+        rebased = applyStyleToRunsRange(
+          rebased,
+          storeToDomOffset(align, range.start, true),
+          storeToDomOffset(align, range.end, false),
+          range.style
+        );
+      }
+      const rebasedHtml = runsToHtml(mergeRuns(rebased, element), element);
+      if (rebasedHtml !== editor.innerHTML) editor.innerHTML = rebasedHtml;
+    }
+    // When runs were cleared while the text diverged, the DOM keeps whatever
+    // the user typed; the commit serializes it as flat text.
+    const offsets = savedOffsetsRef.current;
+    if (!offsets) return;
+    const range = offsetsToRange(editor, offsets.start, offsets.end);
+    const selection = window.getSelection();
+    if (range && selection) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  });
 
   /**
    * An overlay settles exactly once. `settled` guards the three exits (blur
@@ -375,15 +681,20 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
       editorRef.current?.innerHTML ?? editorNodeRef.current?.innerHTML ?? '';
     const initial = initialElementRef.current;
     const serializedRuns = serializeHtml(currentHtml, initial);
-    const adjustedRuns = initial.richText?.length && fontSizeDeltaRef.current
-      ? serializedRuns.map((run) => ({
+    const serializedText = serializedRuns.map((run) => run.text).join('');
+    const inspectorRunsChanged =
+      JSON.stringify(element.richText ?? []) !== JSON.stringify(initial.richText ?? []);
+    const useInspectorRuns = inspectorRunsChanged && serializedText === (initial.text ?? '');
+    const baseRuns = useInspectorRuns ? element.richText ?? serializedRuns : serializedRuns;
+    const adjustedRuns = !useInspectorRuns && initial.richText?.length && fontSizeDeltaRef.current
+      ? baseRuns.map((run) => ({
           ...run,
           fontSize: boundedFontSize(
             run.fontSize ?? initial.fontSize ?? 16,
             fontSizeDeltaRef.current
           ),
         }))
-      : serializedRuns;
+      : baseRuns;
     const { runs, truncated, coalesced } = capTextRuns(adjustedRuns);
     if (truncated) {
       toaster.show(
@@ -532,7 +843,6 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
         suppressContentEditableWarning
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
-        dangerouslySetInnerHTML={{ __html: html }}
         style={{
           position: 'absolute',
           left: `${left}px`,

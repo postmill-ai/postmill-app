@@ -595,6 +595,8 @@ export class OrganizationRepository {
                   select: {
                     name: true,
                     pictureId: true,
+                    preferredLanguage: true,
+                    timezone: true,
                   },
                 },
               },

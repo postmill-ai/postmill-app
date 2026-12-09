@@ -2674,7 +2674,26 @@ async function renderedFrameRgba(
   }, { x: Math.round(x * renderScale), y: Math.round(y * renderScale) });
 }
 
+// Loaded by hand instead of a plain `import { DesignRenderService }` for two measured
+// reasons (a probe spec confirms both):
+// 1. The service decorates constructor parameters with legacy Nest decorators
+//    (`@Optional()` on _fileService/_storageService). Playwright's TypeScript transpile
+//    runs in standard-decorator mode, so importing this file normally throws
+//    "Decorators cannot be used to decorate parameters" before any module resolution.
+//    The transpileModule call below compiles with experimentalDecorators +
+//    emitDecoratorMetadata, which NestJS DI metadata requires.
+// 2. Its `@postmill-ai/nestjs-libraries/*` imports only exist through the monorepo
+//    tsconfig paths (the package has no exports map and the e2e job never builds the
+//    backend library), so Node's resolver cannot see them either. The _resolveFilename
+//    patch maps them to src/ for the duration of _compile.
+let designRenderServiceClass:
+  | (new (fontLoader: unknown) => {
+      renderPage(doc: unknown, outputIndex?: number, opts?: unknown): Promise<Buffer>;
+    })
+  | undefined;
+
 function loadDesignRenderService() {
+  if (designRenderServiceClass) return designRenderServiceClass;
   const filename = path.join(__dirname, '../../libraries/nestjs-libraries/src/media/design-render/design-render.service.ts');
   const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: {
@@ -2700,7 +2719,8 @@ function loadDesignRenderService() {
   } finally {
     Module._resolveFilename = originalResolve;
   }
-  return rendererModule.exports.DesignRenderService;
+  designRenderServiceClass = rendererModule.exports.DesignRenderService;
+  return designRenderServiceClass;
 }
 
 async function renderStaticExportMock(body: {
@@ -2941,6 +2961,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
 
     await page.getByRole('button', { name: 'Image to Image', exact: true }).click();
     const prompt = page.getByRole('textbox', { name: 'Image to Image', exact: true });
@@ -2956,7 +2977,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect.poll(() => mocks.doc.outputs[0].children?.[0]?.src).toBe(REPLACEMENT_IMAGE_URL);
 
     await page.getByRole('button', { name: 'Upscale', exact: true }).click();
-    await page.getByLabel('Upscale', { exact: true }).selectOption('4');
+    await page.getByRole('combobox', { name: 'Upscale', exact: true }).selectOption('4');
     await page.getByRole('button', { name: 'Generate', exact: true }).click();
     await expect.poll(() => mocks.directImagePosts.length).toBe(2);
     expect(mocks.directImagePosts[1]).toEqual({
@@ -4115,8 +4136,10 @@ test.describe('Designer non-destructive cutout refinement', () => {
 
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 50)).toEqual([0, 0, 0, 255]);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 125)).toEqual([255, 0, 0, 255]);
+    // The cutout's red row ends at document y≈175; sample far enough below the
+    // antialiased boundary that a sub-pixel layout shift cannot pick up red.
     await expect.poll(async () => {
-      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 175);
+      const rgba = await canvasRgbaAtDocumentPoint(page, 400, 300, 200, 190);
       return rgba[0] === 0 && rgba[1] === 0 && rgba[2] <= 2 && rgba[3] === 255;
     }).toBe(true);
     await expect.poll(() => canvasRgbaAtDocumentPoint(page, 400, 300, 200, 250)).toEqual([0, 0, 0, 255]);
