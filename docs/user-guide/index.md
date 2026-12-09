@@ -6,7 +6,7 @@ organise media assets, and use AI to generate and optimise your content.
 
 ## Supported channels
 
-X (Twitter), LinkedIn (profile and page), Reddit, Instagram (Business and Standalone), Facebook,
+X, LinkedIn (profile and page), Reddit, Instagram (Business and Standalone), Facebook,
 Threads, YouTube, Google My Business, TikTok, Pinterest, Dribbble, Discord, Slack, Kick, Twitch,
 Mastodon, Bluesky, Lemmy, Farcaster, Telegram, Nostr, VK, Medium, Dev.to, Hashnode, WordPress,
 ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, GoToSocial, Akkoma, Friendica,

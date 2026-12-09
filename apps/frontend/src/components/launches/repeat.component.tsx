@@ -89,10 +89,10 @@ export const RepeatComponent: FC<{
         </div>
         <div className="cursor-pointer">
           {repeat
-            ? t('repeat_post_every_label_value', 'Repeat Post Every {{interval}}', {
+            ? t('repeat_post_every_label_value', 'Repeat: {{interval}}', {
                 interval: everyLabel || '',
               })
-            : t('repeat_post_every', 'Repeat Post Every...')}
+            : t('repeat_post_every', 'Repeat: Never')}
         </div>
         <div className="cursor-pointer">
           <DropdownArrowIcon rotated={isOpen} />

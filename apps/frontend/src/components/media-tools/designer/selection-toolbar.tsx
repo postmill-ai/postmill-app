@@ -61,6 +61,8 @@ export const SelectionToolbar = React.memo(function SelectionToolbar({
   const showAi = !!aiActive && singleImage;
 
   return (
+    // The docked workspace is a flex sibling, so its own 320px is already
+    // excluded from this wrapper; centre on the canvas the user can see.
     <div
       data-selection-toolbar
       className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100%_-_1rem)] flex-wrap items-center justify-center gap-1 px-2 py-1 rounded-lg bg-newBgColorInner border border-studioBorder shadow-lg mobile:hidden"

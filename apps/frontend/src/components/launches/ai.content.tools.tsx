@@ -9,7 +9,6 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { AiErrorDisplay } from '@postmill-ai/frontend/components/ai/ai-error-display';
-import { AiHashtags } from './ai.hashtags';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import type { ContentToolsInsertMode } from '@postmill-ai/frontend/components/composer/content-tools-insert';
 
@@ -18,7 +17,7 @@ type InsertContentToolsResult = (
   mode: ContentToolsInsertMode
 ) => boolean;
 
-const tabs = ['Repurpose', 'Translate', 'A/B Variants', 'Hashtags'] as const;
+const tabs = ['Repurpose', 'Translate', 'A/B Variants'] as const;
 type Tab = (typeof tabs)[number];
 
 // The labels were hardcoded English; in an overflow menu that is conspicuous.
@@ -26,11 +25,10 @@ const TAB_LABEL_KEYS: Record<Tab, string> = {
   Repurpose: 'ai_tool_repurpose',
   Translate: 'ai_tool_translate',
   'A/B Variants': 'ai_tool_ab_variants',
-  Hashtags: 'ai_tool_hashtags',
 };
 
 const platforms = [
-  'Twitter/X',
+  'X',
   'LinkedIn',
   'Instagram',
   'Facebook',
@@ -155,7 +153,7 @@ const ContentToolsModal: FC<{
           return;
         }
         const keys = selectedPlatforms.map((p) =>
-          p === 'Twitter/X' ? 'twitter' : p.toLowerCase()
+          p === 'X' ? 'twitter' : p.toLowerCase()
         );
         res = await fetch('/ai/repurpose', {
           method: 'POST',
@@ -305,10 +303,6 @@ const ContentToolsModal: FC<{
             ))}
           </div>
         </div>
-      )}
-
-      {activeTab === 'Hashtags' && (
-        <AiHashtags />
       )}
 
       <div className="flex">

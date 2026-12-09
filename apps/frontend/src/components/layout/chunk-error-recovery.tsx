@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { FC, useEffect } from 'react';
 
@@ -37,8 +38,12 @@ export const ChunkErrorRecovery: FC = () => {
   useEffect(() => {
     const handler = (event: Event): void => {
       if (!isChunkError(event)) return;
-      if (sessionStorage.getItem(RELOAD_FLAG)) return;
-      sessionStorage.setItem(RELOAD_FLAG, '1');
+      if (storageGet('session', RELOAD_FLAG)) return;
+      storageSet('session', RELOAD_FLAG, '1');
+      // If the guard could not be persisted (storage blocked or quota full) a
+      // reload would repeat on every load of the same failing chunk. Leave the
+      // page to its error boundary instead of looping.
+      if (!storageGet('session', RELOAD_FLAG)) return;
       window.location.reload();
     };
     window.addEventListener('error', handler);
