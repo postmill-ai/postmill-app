@@ -16,7 +16,7 @@ import {
 // tab in /analytics, which this card's "View all" opens.
 export const UsageWidget: FC = () => {
   const t = useT();
-  const { data: usage, isLoading: usageLoading } = useUsage();
+  const { data: usage, error: usageError, isLoading: usageLoading } = useUsage();
   const { data: aiUsage, error: aiError, isLoading: aiLoading } = useAiUsage();
 
   if (usageLoading) return <TabSkeleton variant="list" />;
@@ -30,10 +30,17 @@ export const UsageWidget: FC = () => {
     return (
       <EmptyState
         title={t('usage_data_unavailable_title', 'Usage data unavailable')}
-        description={t(
-          'usage_data_unavailable_description',
-          'Plan usage and AI budget will appear here.'
-        )}
+        description={
+          usageError || aiError
+            ? t(
+                'usage_tab_forbidden_description',
+                'Plan usage and AI spend need billing access. Ask an admin for it.'
+              )
+            : t(
+                'usage_data_unavailable_description',
+                'Plan usage and AI budget will appear here.'
+              )
+        }
       />
     );
   }
