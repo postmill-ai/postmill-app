@@ -48,7 +48,7 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
       onSelect: (item) => {
         if (item.type !== 'image') return false;
         store.getState().updateElement(elementId, { src: item.url, fileId: item.fileId });
-        store.getState().pushHistory('Fill slot');
+        store.getState().pushHistory('fill_slot');
       },
     });
 
@@ -75,7 +75,7 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
               onChange={(e) =>
                 store.getState().updateElement(field.elementId, fillSlot('text', e.target.value))
               }
-              onBlur={() => store.getState().pushHistory('Fill slot')}
+              onBlur={() => store.getState().pushHistory('fill_slot')}
               className="h-[30px] px-2 rounded-md bg-newBgColor border border-studioBorder text-[12px] text-textColor outline-hidden focus:border-designerAccent"
             />
           )}
@@ -85,7 +85,7 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
               value={field.value || '#000000'}
               onChange={(hex) => {
                 store.getState().updateElement(field.elementId, fillSlot('color', hex));
-                store.getState().pushHistory('Fill slot');
+                store.getState().pushHistory('fill_slot');
               }}
             />
           )}

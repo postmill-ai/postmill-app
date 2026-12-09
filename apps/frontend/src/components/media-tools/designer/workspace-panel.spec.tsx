@@ -50,7 +50,7 @@ vi.mock('./panels/layers-panel', () => ({
     </div>
   ),
 }));
-vi.mock('./panels/layers-footer', () => ({ LayersFooter: () => <div>Layers footer content</div> }));
+vi.mock('./panels/layers-actions', () => ({ LayersActions: () => <div>Layers actions content</div> }));
 
 const renderPanel = (activeTab: WorkspaceTab, onTabChange = vi.fn(), collapsed = false) => {
   const store = createDesignerStore();
@@ -116,7 +116,7 @@ describe('DesktopWorkspacePanel', () => {
 
     rerender(<DesktopWorkspacePanel {...props} activeTab="layers" />);
     expect(screen.getByText('Layers panel content')).toBeDefined();
-    expect(screen.getByText('Layers footer content')).toBeDefined();
+    expect(screen.getByText('Layers actions content')).toBeDefined();
     expect(screen.queryByText('Brand panel content')).toBeNull();
     expect(screen.queryByText('AI panel content')).toBeNull();
 

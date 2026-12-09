@@ -28,7 +28,7 @@ import { LayersPanel } from './panels/layers-panel';
 import { HistoryPanel } from './panels/history-panel';
 import { VersionsPanel, SaveVersionDialog } from './panels/versions-panel';
 import { TemplateFillPanel } from './panels/template-fill-panel';
-import { LayersFooter } from './panels/layers-footer';
+import { LayersActions } from './panels/layers-actions';
 import { usePixelOps } from './use-pixel-ops';
 import { FloatingPanel } from './floating-panel';
 import { useFloatingPanelState } from './use-floating-panel-state';
@@ -751,26 +751,28 @@ const DesignerContent: FC<
     });
   }, [modals, store, toaster, translate]);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (): Promise<boolean> => {
     const s = store.getState();
     if (s.brandEnforcement && !s.brandAdminOverride && getBrandViolationsNow().length > 0) {
       toaster.show(translate('save_blocked_off_brand', 'Save blocked: off-brand elements detected. Fix them or use admin override.'), 'warning');
-      return;
+      return false;
     }
     try {
       const result = await runManualSave(store, designAutosave);
       const toastKind = manualSaveToastKind(result);
       if (toastKind === 'warning') {
         toaster.show(translate('save_failed', 'Failed to save'), 'warning');
-        return;
+        return false;
       }
       if (toastKind === 'neutral') {
         toaster.show(translate('designer_saving_ellipsis', 'Saving…'), 'warning');
-        return;
+        return false;
       }
       toaster.show(translate('design_saved', 'Design saved'), 'success');
+      return true;
     } catch {
       toaster.show(translate('save_failed', 'Failed to save'), 'warning');
+      return false;
     }
   }, [toaster, store, getBrandViolationsNow, translate, designAutosave]);
 
@@ -999,7 +1001,7 @@ const DesignerContent: FC<
           }
         }
       }
-      store.getState().pushHistory();
+      store.getState().pushHistory('add_captions');
     };
 
     // Build once, from whichever fires first: metadata (real duration), error (10s
@@ -1340,6 +1342,15 @@ const DesignerContent: FC<
     [selectedImageId, toaster]
   );
 
+  const openSaveVersion = useCallback(() => {
+    modals.openModal({
+      title: translate('designer_save_version', 'Save version'),
+      children: (close: () => void) => (
+        <SaveVersionDialog store={store} onClose={close} saveDesign={handleSave} />
+      ),
+    });
+  }, [handleSave, modals, store, translate]);
+
   const ctx: DesignerActionCtx = useMemo(
     () => ({
       showSafeZones,
@@ -1406,13 +1417,7 @@ const DesignerContent: FC<
           ),
         }),
       onSave: handleSave,
-      onSaveVersion: () =>
-        modals.openModal({
-          title: translate('designer_save_version', 'Save Version'),
-          children: (close: () => void) => (
-            <SaveVersionDialog store={store} onClose={close} saveDesign={handleSave} />
-          ),
-        }),
+      onSaveVersion: openSaveVersion,
       onSaveAsTemplate: handleSaveAsTemplate,
       onOpenMedia,
       onInsertMedia,
@@ -1564,42 +1569,6 @@ const DesignerContent: FC<
         openWorkspaceTab('inspector');
         toaster.show(translate('draw_mask_ai_tools_inpaint', 'Draw a mask in the inspector’s AI Tools, then Inpaint'), 'success');
       },
-      onAiOutpaint: () => {
-        const id = selectedImageId();
-        if (!id) return;
-        modals.openModal({
-          title: translate('designer_expand_image_ai', 'Expand Image (AI)'),
-          children: (close: () => void) => (
-            <OutpaintDialog
-              pageWidth={store.getState().doc.outputs[store.getState().currentOutput].width}
-              pageHeight={store.getState().doc.outputs[store.getState().currentOutput].height}
-              onCancel={close}
-              onPrepare={(request) => request.scope === 'page'
-                ? prepareWholePageOutpaint({
-                    fetch,
-                    store,
-                    elementId: id,
-                    targetWidth: request.targetWidth!,
-                    targetHeight: request.targetHeight!,
-                    prompt: request.prompt,
-                  })
-                : prepareAiOutpaint({
-                    fetch,
-                    store,
-                    elementId: id,
-                    mode: request.mode!,
-                    prompt: request.prompt,
-                  })}
-              onApply={async (candidate) => candidate.kind === 'page'
-                ? applyWholePageOutpaint({ store, candidate })
-                : applyAiOutpaint({ store, candidate })}
-              onDiscard={(candidate) => cleanupOutpaintCandidate(fetch, candidate)}
-            />
-          ),
-        });
-      },
-      onAiDetectSubject: () =>
-        runAi((id) => aiDetectSubject({ fetch, store, elementId: id }), translate('subject_detection_failed', 'Subject detection failed')),
       onPathfinderFailure: () =>
         toaster.show(translate('designer_pathfinder_failed', 'Pathfinder could not combine the selected shapes. Try a different selection or operation.'), 'warning'),
     }),
@@ -1628,6 +1597,7 @@ const DesignerContent: FC<
       fetch,
       toaster,
       handleSave,
+      openSaveVersion,
       handleSaveAsTemplate,
       handleExport,
       handleSaveToFiles,
@@ -1775,21 +1745,22 @@ const DesignerContent: FC<
           <button
             onClick={historyPanel.toggle}
             aria-pressed={historyPanel.state.open}
-            className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+            className="h-8 px-2 flex items-center gap-1.5 rounded-sm text-textColor hover:bg-studioBorder/30 text-[11px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             title={translate('designer_history', 'History')}
             aria-label={translate('designer_history', 'History')}
           >
-            <HistoryIcon size={17} />
+            <HistoryIcon size={16} />
+            <span className="hidden min-[1800px]:inline">{translate('designer_history', 'History')}</span>
           </button>
           <button
             onClick={versionsPanel.toggle}
-            disabled={!currentDesignId}
             aria-pressed={versionsPanel.state.open}
-            className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 disabled:opacity-40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+            className="h-8 px-2 flex items-center gap-1.5 rounded-sm text-textColor hover:bg-studioBorder/30 text-[11px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             title={translate('designer_versions', 'Versions')}
             aria-label={translate('designer_versions', 'Versions')}
           >
-            <VersionsIcon size={17} />
+            <VersionsIcon size={16} />
+            <span className="hidden min-[1800px]:inline">{translate('designer_versions', 'Versions')}</span>
           </button>
           {currentDesignId && (
             <button
@@ -1937,7 +1908,7 @@ const DesignerContent: FC<
             onPositionChange={versionsPanel.setPosition}
             width={320}
           >
-            <VersionsPanel store={store as any} />
+            <VersionsPanel store={store as any} onSaveVersion={openSaveVersion} />
           </FloatingPanel>
         )}
 
@@ -1953,6 +1924,10 @@ const DesignerContent: FC<
                 showRulers={showRulers}
                 safeZonePreset={safeZonePreset}
                 touchpadMode={touchpadMode}
+                // `useAiActive` returns undefined while loading; the rail treats
+                // that as unavailable, so the shortcut gate must too — otherwise
+                // W can activate a tool the rail is hiding.
+                aiAvailable={aiActive === true}
                 onAddImage={onOpenMedia}
                 onInsertMedia={insertMedia}
                 sendImageAwareness={collabEnabled ? collabData.sendImageAwareness : undefined}
@@ -2033,7 +2008,7 @@ const DesignerContent: FC<
               open={mobileLayout && layersPanel.state.open}
               title={translate('panel_layers', 'Layers')}
               onClose={() => layersPanel.setOpen(false)}
-              footer={<LayersFooter store={store as any} />}
+              header={<LayersActions store={store as any} />}
             >
               <LayersPanel
                 store={store as any}

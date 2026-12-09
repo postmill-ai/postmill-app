@@ -22,7 +22,7 @@ const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_
 const locales = fs.readdirSync(localeRoot);
 
 const TOOL_LABEL_KEYS = Object.keys(english).filter(
-  (key) => key.startsWith('tool_') && key !== 'tool_pending_hint',
+  (key) => key.startsWith('tool_') && key !== 'tool_pending_hint' && key !== 'tool_crop',
 );
 const DESELECT_KEY = 'designer_action_select_deselect_deselect';
 // Locale/key pairs whose correct translation is spelled identically to English
@@ -45,6 +45,16 @@ const TRANSLATION_TWIN_EXCEPTIONS = new Set([
   'pl:tool_opt_ratio_free', 'pt:tool_opt_ratio_free', 'ru:tool_opt_ratio_free',
   'tr:tool_opt_ratio_free', 'vi:tool_opt_ratio_free', 'zh:tool_opt_ratio_free',
 ]);
+const REVIEW_KEYS = [
+  'designer_action_select_all_layers_select_all_layers',
+  'designer_action_select_deselect_layers_deselect_layers',
+  'designer_ai_detect_subject_desc',
+  'designer_deselect_layers',
+  'designer_deselect_pixels',
+  'designer_select_all_pixels',
+  'tool_crop',
+];
+const OBSOLETE_REVIEW_KEYS = ['designer_action_deselect_deselect', 'designer_select_all_lower'];
 
 describe('Designer title and status translation catalogs', () => {
   const keys = [
@@ -174,6 +184,27 @@ describe('Designer tool label catalogs', () => {
   });
 });
 
+describe('Designer review label catalogs (KAN-21 follow-up)', () => {
+  it('carries the new shortcut/action/tool labels in every locale and drops the orphaned keys', () => {
+    expect(REVIEW_KEYS.length).toBe(7);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of REVIEW_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of OBSOLETE_REVIEW_KEYS) {
+        expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
+      }
+    }
+  });
+});
+
 describe('pending-tool hint translation catalogs', () => {
   it('ships tool_pending_hint in every locale with matching placeholders', () => {
     expect(english.tool_pending_hint).toBeTruthy();
@@ -281,7 +312,6 @@ describe('Designer format-scope plural catalogs', () => {
           }
         }
       }
-
     }
   });
 });
