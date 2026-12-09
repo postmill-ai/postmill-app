@@ -807,6 +807,11 @@ export class OrgImportService {
     if (model === 'Plugs') row.activated = false;
     if (model === 'Post' && row.state !== 'PUBLISHED') row.state = 'DRAFT';
     if (model === 'Campaign') row.shareEnabled = false;
+    if (model === 'CalendarShare') {
+      row.scopeKey = source.scope === 'CAMPAIGN'
+        ? `campaign:${row.campaignId}`
+        : source.scope === 'BRAND' ? `brand:${row.brandId}` : 'all';
+    }
     if (model === 'AnalyticsShare' || model === 'DesignShare') row.enabled = false;
     if (PROVIDER_CONFIGS.has(model)) {
       if ('enabled' in row) row.enabled = false;
