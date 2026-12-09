@@ -11,6 +11,8 @@ vi.mock('./context', () => ({
   useCalendar: () => ({
     display: 'week',
     integrations: [],
+    campaigns: [],
+    platformNames: {},
     posts: state.posts,
     changeDate: vi.fn(),
     reloadCalendarView: vi.fn(),

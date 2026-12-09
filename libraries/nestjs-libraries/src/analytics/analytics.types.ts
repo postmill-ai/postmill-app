@@ -174,10 +174,13 @@ export interface DataHealthItem {
   // provider implements analytics() — false = "not supported by <provider>"
   supportsAnalytics: boolean;
   lastSnapshotDate: string | null;
+  lastSyncedAt: string | null;
   // window coverage fraction (0..1), reusing the 0.6 distinct-(int,date) heuristic
   coverage: number;
   // no snapshot in the last 48h (only meaningful when supportsAnalytics)
   stale: boolean;
+  refreshNeeded: boolean;
+  disabled: boolean;
 }
 
 // 7.4 — one ranked content-attribute finding ("what works").

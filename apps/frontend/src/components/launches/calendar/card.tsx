@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
 import { State } from '@prisma/client';
+import { useCalendar } from './context';
 import type { Integrations } from './context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
@@ -60,6 +61,7 @@ export const CalendarItem: FC<{
   post: CalendarPost;
 }> = memo(function CalendarItem(props) {
   const t = useT();
+  const { pauseStatus } = useCalendar();
   const {
     editPost,
     statistics,
@@ -85,6 +87,8 @@ export const CalendarItem: FC<{
     post;
   const platformName = (identifier: string) =>
     props.platformNames?.[identifier] || identifier;
+  const isPaused =
+    state === 'QUEUE' && (!!pauseStatus?.paused || !!post.pausedAt);
   // Post colour wins, then campaign colour, then the first tag colour.
   const headerColor = post.color || post.campaignColor || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,
@@ -343,6 +347,11 @@ export const CalendarItem: FC<{
           </span>
         </div>
         <div className="flex items-center gap-[3px] shrink-0">
+          {isPaused && (
+            <span className="text-[8px] font-[600] uppercase leading-none">
+              {t('paused', 'Paused')}
+            </span>
+          )}
           {showTime && post.publishDate && (
             <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
               {newDayjs(post.publishDate)
@@ -376,6 +385,7 @@ export const CalendarItem: FC<{
           (isBeforeNow || isMissedDraft) &&
             (state === 'QUEUE' || state === 'DRAFT') &&
             'grayscale!',
+          isPaused && 'grayscale! opacity-70',
           isPublished && 'opacity-75'
         )}
       >

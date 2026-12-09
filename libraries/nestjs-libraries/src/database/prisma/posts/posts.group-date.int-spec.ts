@@ -49,6 +49,7 @@ const seedGroup = async (prisma: ReturnType<typeof getTestPrisma>) => {
           group: 'group-kan88',
           releaseId: 'old-release',
           releaseURL: 'https://example.test/release',
+          pausedAt: originalDate,
         },
       })
     )
@@ -109,6 +110,7 @@ describe('PostsRepository group dates (integration)', () => {
       ].sort());
       expect(persistedRoots.every((post) => post.releaseId === null)).toBe(true);
       expect(persistedRoots.every((post) => post.releaseURL === null)).toBe(true);
+      expect(persistedRoots.every((post) => post.pausedAt === null)).toBe(true);
 
       const persistedChild = await prisma.post.findUniqueOrThrow({
         where: { id: child.id },

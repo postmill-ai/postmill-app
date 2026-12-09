@@ -15,8 +15,12 @@ vi.mock('../charts/line.chart', () => ({
 }));
 
 const mockFetch = vi.fn();
+let permissionAllowed = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
 }));
 
 const mockToasterShow = vi.fn();
@@ -67,6 +71,7 @@ function stubSeries(over: any = {}) {
 describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionAllowed = true;
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
     stubSeries();
   });
@@ -87,6 +92,17 @@ describe('WatchlistTab', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
+  });
+
+  it('focuses the handle input from the empty action and hides it from viewers', () => {
+    stubAccounts({ data: [] });
+    const { rerender } = render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add your first account' }));
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('@username'));
+
+    permissionAllowed = false;
+    rerender(<WatchlistTab />);
+    expect(screen.queryByRole('button', { name: 'Add your first account' })).toBeNull();
   });
 
   it('offers one option per platform the public-profile probe supports', () => {

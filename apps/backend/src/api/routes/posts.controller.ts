@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { Organization, User } from '@prisma/client';
 import { GetPostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.posts.dto';
@@ -55,6 +56,7 @@ import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.g
 export class PostsController {
   constructor(
     private _postsService: PostsService,
+    private _postPauseService: PostPauseService,
     private _agentGraphService: AgentGraphService,
     private _shortLinkService: ShortLinkService
   ) {}
@@ -267,6 +269,30 @@ export class PostsController {
     const parsed = Number.parseInt(page, 10);
     if (Number.isNaN(parsed) || parsed < 1) return { page: 1 };
     return { page: Math.min(parsed, 1000) };
+  }
+
+  @Get('/pause')
+  @RequirePermission('posts', 'read')
+  getPauseStatus(@GetOrgFromRequest() org: Organization) {
+    return this._postPauseService.getStatus(org.id);
+  }
+
+  @Post('/pause')
+  @RequirePermission('posts', 'manage')
+  pausePosts(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User
+  ) {
+    return this._postPauseService.pause(org.id, user.id);
+  }
+
+  @Post('/resume')
+  @RequirePermission('posts', 'manage')
+  resumePosts(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User
+  ) {
+    return this._postPauseService.resume(org.id, user.id);
   }
 
   @Get('/drafts/undated')

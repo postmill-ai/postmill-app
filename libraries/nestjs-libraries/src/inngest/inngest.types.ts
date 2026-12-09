@@ -10,7 +10,13 @@ export type InngestEvents = {
       maxConcurrentJob: number;
       postNow?: boolean;
       repeat?: boolean;
+      scheduledAt?: string;
       occurrenceDate?: string;
+    };
+  };
+  'post/resume': {
+    data: {
+      organizationId: string;
     };
   };
   'post/cancel': {
@@ -160,6 +166,9 @@ export type InngestEvents = {
 // `InngestEvents` first**, then export their `eventType` here.
 export const postPublishEvent = eventType('post/publish', {
   schema: staticSchema<InngestEvents['post/publish']['data']>(),
+});
+export const postResumeEvent = eventType('post/resume', {
+  schema: staticSchema<InngestEvents['post/resume']['data']>(),
 });
 export const emailSendEvent = eventType('email/send', {
   schema: staticSchema<InngestEvents['email/send']['data']>(),

@@ -19,7 +19,9 @@ describe('PostsRepository', () => {
         where: {
           id: 'post-1',
           organizationId: 'org-1',
+          organization: { pausedAt: null },
           state: 'QUEUE',
+          pausedAt: null,
           deletedAt: null,
           publishDate: { not: null },
           integrationId: { not: null },
@@ -47,7 +49,9 @@ describe('PostsRepository', () => {
         where: {
           id: 'post-1',
           organizationId: 'org-a',
+          organization: { pausedAt: null },
           state: 'QUEUE',
+          pausedAt: null,
           deletedAt: null,
           publishDate: { not: null },
           integrationId: { not: null },
@@ -152,6 +156,7 @@ describe('PostsRepository', () => {
         },
         data: {
           publishDate: dayjs.utc('2030-01-01').toDate(),
+          pausedAt: null,
           state: 'QUEUE',
           releaseId: null,
           releaseURL: null,
@@ -168,7 +173,7 @@ describe('PostsRepository', () => {
 
       expect(update).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', id: 'post-1' },
-        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate(), pausedAt: null },
       });
     });
 
@@ -188,7 +193,7 @@ describe('PostsRepository', () => {
 
       expect(update).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', id: 'post-1' },
-        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate(), pausedAt: null },
       });
     });
 
@@ -207,6 +212,7 @@ describe('PostsRepository', () => {
         },
         data: {
           publishDate: dayjs.utc('2030-01-01').toDate(),
+          pausedAt: null,
           state: 'DRAFT',
           releaseId: null,
           releaseURL: null,
@@ -294,6 +300,8 @@ describe('PostsRepository', () => {
       repository.searchForMissingThreeHoursPosts();
 
       const where = findMany.mock.calls[0][0].where;
+      expect(where.pausedAt).toBeNull();
+      expect(where.organization).toEqual({ pausedAt: null });
       expect(where.integrationId).toEqual({ not: null });
       expect(where.state).toBe('QUEUE');
       const upper = dayjs.utc(where.publishDate.lt);
@@ -835,7 +843,34 @@ describe('group date changes', () => {
     expect(update.mock.calls[1][0].data.state).toBe('DRAFT');
     expect(update.mock.calls[0][0].data.releaseId).toBeNull();
     expect(update.mock.calls[0][0].data.releaseURL).toBeNull();
+    expect(update.mock.calls[0][0].data.pausedAt).toBeNull();
     expect(result.map((post) => post.id)).toEqual(['p1', 'p2']);
+  });
+
+  it('parses the client UTC timestamp as UTC regardless of server timezone', async () => {
+    const update = vi.fn().mockResolvedValue({ id: 'p1' });
+    const $transaction = vi.fn(async (callback) => callback({ post: { update } }));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      // The calendar sends `targetDate.utc().format(...)` without a zone
+      // suffix; it must not be reinterpreted as server-local time.
+      await repository.changeGroupDate(
+        'org-1',
+        [{ id: 'p1', state: 'QUEUE' }],
+        '2030-01-01T10:00:00',
+        'schedule'
+      );
+    } finally {
+      process.env.TZ = previousTz;
+    }
+
+    expect(update.mock.calls[0][0].data.publishDate.toISOString()).toBe(
+      '2030-01-01T10:00:00.000Z'
+    );
   });
 
   it('changes only the date for update actions', async () => {
@@ -853,6 +888,7 @@ describe('group date changes', () => {
 
     expect(update.mock.calls[0][0].data).toEqual({
       publishDate: new Date('2030-01-01T10:00:00.000Z'),
+      pausedAt: null,
     });
   });
 });

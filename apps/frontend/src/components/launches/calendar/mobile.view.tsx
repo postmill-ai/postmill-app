@@ -6,7 +6,7 @@ import { useCalendar } from './context';
 import { CalendarItem } from './card';
 import { CalendarCardModel, groupCalendarPosts } from './model';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { formatDisplayDateTime } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { usePostActions } from './helpers';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -146,9 +146,7 @@ export const MobileView = () => {
 
   const labelPost = flat[Math.min(current, Math.max(0, flat.length - 1))]?.post;
   const labelText = labelPost
-    ? newDayjs(labelPost.publishDate)
-        .local()
-        .format(isUSCitizen() ? 'ddd, MMM D · hh:mm A' : 'ddd, D MMM · HH:mm')
+    ? `${newDayjs(labelPost.publishDate).local().format('ddd')}, ${formatDisplayDateTime(newDayjs(labelPost.publishDate).local())}`
     : '';
 
   return (

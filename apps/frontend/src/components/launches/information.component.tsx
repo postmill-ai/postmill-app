@@ -332,18 +332,24 @@ export const InformationComponent: FC<{
           ))}
         </div>
       )}
-      {showDetails && isGlobal && (
+      {showDetails && (
         <button
           ref={detailsTriggerRef}
           type="button"
-          aria-label={t('more_channels', 'More channels')}
+          aria-label={
+            isGlobal
+              ? t('more_channels', 'More channels')
+              : t('details', 'Details')
+          }
           aria-expanded={detailsOpen}
           aria-controls={detailsId}
           onMouseEnter={() => setDetailsDismissed(false)}
           onClick={toggleDetails}
           className="flex shrink-0 cursor-pointer items-center gap-[2px] text-[10px] font-[600]"
         >
-          {hiddenCounterCount > 0 && <span>+{hiddenCounterCount}</span>}
+          {isGlobal && hiddenCounterCount > 0 && (
+            <span>+{hiddenCounterCount}</span>
+          )}
           <svg
             className={clsx(
               'group-hover:rotate-180',
@@ -362,24 +368,6 @@ export const InformationComponent: FC<{
             />
           </svg>
         </button>
-      )}
-      {showDetails && !isGlobal && (
-        <svg
-          className={clsx(
-            'group-hover:rotate-180',
-            hasRedBackground && 'text-white'
-          )}
-          xmlns="http://www.w3.org/2000/svg"
-          width="16"
-          height="16"
-          viewBox="0 0 16 16"
-          fill="none"
-        >
-          <path
-            d="M5.4563 6L10.5437 6C10.9494 6 11.1526 6.56798 10.8657 6.90016L8.32201 9.84556C8.14417 10.0515 7.85583 10.0515 7.67799 9.84556L5.13429 6.90016C4.84741 6.56798 5.05059 6 5.4563 6Z"
-            fill="currentColor"
-          />
-        </svg>
       )}
       {showDetails && (
         <div

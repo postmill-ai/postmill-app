@@ -35,6 +35,7 @@ import { ListView } from './list.view';
 import { RangeView } from './range.view';
 import { MobileView } from './mobile.view';
 import { CalendarLegend } from './legend';
+import { PostsEmptyState } from './posts-empty-state';
 
 extend(isSameOrAfter);
 extend(isSameOrBefore);
@@ -60,7 +61,7 @@ const matchesMobile = () =>
   window.matchMedia(MOBILE_QUERY).matches;
 
 export const Calendar = () => {
-  const { display, customRange, error, reloadCalendarView } = useCalendar();
+  const { display, customRange, error, reloadCalendarView, loading, posts } = useCalendar();
   const t = useT();
 
   // Below the mobile breakpoint there's only room for a single day column, so the
@@ -102,6 +103,14 @@ export const Calendar = () => {
             </button>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (!loading && posts.length === 0) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-[16px]">
+        <PostsEmptyState />
       </div>
     );
   }

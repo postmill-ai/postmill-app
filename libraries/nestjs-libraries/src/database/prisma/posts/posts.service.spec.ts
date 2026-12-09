@@ -1405,6 +1405,42 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('reschedules a held recurring series without re-queuing its published root', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+    const repeatSpy = vi
+      .spyOn(service, 'startRepeatWorkflow')
+      .mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
+
+    expect(postRepository.changeHeldRepeatDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01'
+    );
+    expect(repeatSpy).toHaveBeenCalledWith(
+      'x',
+      'p1',
+      'org-1',
+      publishDate.toISOString(),
+      'v1'
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('allows a draft drop to assign a date without a channel or publish event', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
@@ -1567,6 +1603,21 @@ describe('changeGroupDate', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('rejects the whole group when any root is already publishing', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostRootsByGroup.mockResolvedValue([
+      roots()[0],
+      { ...roots()[1], state: 'PUBLISHING' },
+    ]);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('currently being published');
+    expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('rejects incomplete non-drafts before writing', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostRootsByGroup.mockResolvedValue([
@@ -1609,6 +1660,14 @@ describe('changeGroupDate', () => {
       'p1',
       'org-1',
       'QUEUE',
+      'v1'
+    );
+    expect(startSpy).toHaveBeenNthCalledWith(
+      2,
+      'facebook',
+      'p2',
+      'org-1',
+      'DRAFT',
       'v1'
     );
   });
