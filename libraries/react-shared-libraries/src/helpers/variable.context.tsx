@@ -21,6 +21,7 @@ export const NO_PAYMENTS: PaymentsVariables = {
 interface VariableContextInterface {
   payments: PaymentsVariables;
   billingEnabled: boolean;
+  billingContactEmail: string;
   isGeneral: boolean;
   genericOauth: boolean;
   oauthLogoUrl: string;
@@ -50,6 +51,7 @@ interface VariableContextInterface {
 const VariableContext = createContext({
   payments: NO_PAYMENTS,
   billingEnabled: false,
+  billingContactEmail: '',
   isGeneral: true,
   genericOauth: false,
   oauthLogoUrl: '',

@@ -1,16 +1,17 @@
 'use client';
 
 import { FC, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import {
   useAlertRules,
   AlertRule,
   AlertRuleInput,
-  AlertComparator,
-  AlertDirection,
 } from '../hooks/useAlertRules';
 import { CANONICAL_METRICS } from '../utils';
 import { TabSkeleton, ErrorState } from '../kit/states';
@@ -18,11 +19,42 @@ import { TabSkeleton, ErrorState } from '../kit/states';
 const SELECT_CLS =
   'px-[10px] py-[7px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[13px] outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60';
 
-const COMPARATORS: { value: AlertComparator; labelKey: string; fallback: string }[] = [
+type AlertCondition = 'gte' | 'lte' | 'change_up' | 'change_down';
+
+const CONDITIONS: { value: AlertCondition; labelKey: string; fallback: string }[] = [
   { value: 'gte', labelKey: 'alert_cmp_gte', fallback: 'is at or above' },
   { value: 'lte', labelKey: 'alert_cmp_lte', fallback: 'is at or below' },
-  { value: 'change_pct', labelKey: 'alert_cmp_change', fallback: 'changes % week-over-week' },
+  { value: 'change_up', labelKey: 'alert_cmp_up', fallback: 'goes up by' },
+  { value: 'change_down', labelKey: 'alert_cmp_down', fallback: 'goes down by' },
 ];
+
+const RULE_SENTENCES: Record<AlertCondition, { key: string; fallback: string }> = {
+  gte: {
+    key: 'alert_rule_sentence_gte',
+    fallback: 'Tell me when {{metric}} on {{channel}} is at or above {{threshold}}',
+  },
+  lte: {
+    key: 'alert_rule_sentence_lte',
+    fallback: 'Tell me when {{metric}} on {{channel}} is at or below {{threshold}}',
+  },
+  change_up: {
+    key: 'alert_rule_sentence_change_up',
+    fallback: 'Tell me when {{metric}} on {{channel}} goes up by {{threshold}}%',
+  },
+  change_down: {
+    key: 'alert_rule_sentence_change_down',
+    fallback: 'Tell me when {{metric}} on {{channel}} goes down by {{threshold}}%',
+  },
+};
+
+const conditionFor = (
+  rule: Pick<AlertRuleInput, 'comparator' | 'direction'>
+): AlertCondition => {
+  if (rule.comparator === 'change_pct') {
+    return rule.direction === 'down' ? 'change_down' : 'change_up';
+  }
+  return rule.comparator;
+};
 
 function emptyRule(): AlertRuleInput {
   return {
@@ -56,6 +88,30 @@ export const AlertRulesModal: FC = () => {
   const metricLabel = (metric: string) => {
     const found = CANONICAL_METRICS.find((m) => m.key === metric);
     return found ? t(found.labelKey, found.label) : metric;
+  };
+  const modal = useModals();
+
+  const ruleSentence = (rule: AlertRule) => {
+    const sentence = RULE_SENTENCES[conditionFor(rule)];
+    return t(sentence.key, sentence.fallback, {
+      metric: metricLabel(rule.metric),
+      channel: channelName(rule.integrationId),
+      threshold: rule.threshold.toLocaleString(),
+      // Channel names are user text; i18next would HTML-escape ' and &.
+      interpolation: { escapeValue: false },
+    });
+  };
+  const setCondition = (condition: AlertCondition) => {
+    setForm((current) => {
+      if (condition === 'change_up' || condition === 'change_down') {
+        return {
+          ...current,
+          comparator: 'change_pct',
+          direction: condition === 'change_up' ? 'up' : 'down',
+        };
+      }
+      return { ...current, comparator: condition };
+    });
   };
 
   const startEdit = (rule: AlertRule) => {
@@ -132,21 +188,8 @@ export const AlertRulesModal: FC = () => {
               key={rule.id}
               className="flex items-center justify-between gap-[8px] flex-wrap p-[12px] bg-newBgColorInner border border-newTableBorder rounded-[10px]"
             >
-              <div className="min-w-0 text-[13px]">
-                <div className="font-medium text-textColor truncate">
-                  {channelName(rule.integrationId)} · {metricLabel(rule.metric)}
-                </div>
-                <div className="text-[12px] text-newTableText">
-                  {(() => {
-                    const c = COMPARATORS.find((c) => c.value === rule.comparator);
-                    return c ? t(c.labelKey, c.fallback) : rule.comparator;
-                  })()}{' '}
-                  {rule.threshold}
-                  {rule.comparator === 'change_pct' ? '%' : ''} ·{' '}
-                  {rule.direction === 'up'
-                    ? t('alert_dir_up', 'increase')
-                    : t('alert_dir_down', 'decrease')}
-                </div>
+              <div className="min-w-0 flex-1 text-[13px] font-medium text-textColor">
+                {ruleSentence(rule)}
               </div>
               <div className="flex items-center gap-[6px]">
                 <button
@@ -188,115 +231,98 @@ export const AlertRulesModal: FC = () => {
             ? t('alert_rule_edit_title', 'Edit rule')
             : t('alert_rule_new_title', 'New rule')}
         </h4>
-        <div className="grid grid-cols-2 gap-[10px]">
-          <label className="flex flex-col gap-[4px]">
-            <span className="text-[12px] text-newTableText">
-              {t('alert_channel', 'Channel')}
-            </span>
-            <select
-              value={form.integrationId ?? ''}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, integrationId: e.target.value || null }))
-              }
-              className={SELECT_CLS}
-            >
-              <option value="">{t('alert_any_channel', 'Any channel')}</option>
-              {integrations.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-[4px]">
-            <span className="text-[12px] text-newTableText">{t('metric', 'Metric')}</span>
-            <select
-              value={form.metric}
-              onChange={(e) => setForm((f) => ({ ...f, metric: e.target.value }))}
-              className={SELECT_CLS}
-            >
-              {CANONICAL_METRICS.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {t(m.labelKey, m.label)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-[4px]">
-            <span className="text-[12px] text-newTableText">
-              {t('alert_comparator', 'Condition')}
-            </span>
-            <select
-              value={form.comparator}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, comparator: e.target.value as AlertComparator }))
-              }
-              className={SELECT_CLS}
-            >
-              {COMPARATORS.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {t(c.labelKey, c.fallback)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-[4px]">
-            <span className="text-[12px] text-newTableText">
-              {t('alert_threshold', 'Threshold')}
-            </span>
+        <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-textColor">
+          <span>{t('alert_rule_prefix', 'Tell me when')}</span>
+          <select
+            aria-label={t('metric', 'Metric')}
+            value={form.metric}
+            onChange={(e) => setForm((f) => ({ ...f, metric: e.target.value }))}
+            className={`${SELECT_CLS} max-w-full`}
+          >
+            {CANONICAL_METRICS.map((m) => (
+              <option key={m.key} value={m.key}>
+                {t(m.labelKey, m.label)}
+              </option>
+            ))}
+          </select>
+          <span>{t('alert_rule_on', 'on')}</span>
+          <select
+            aria-label={t('alert_channel', 'Channel')}
+            value={form.integrationId ?? ''}
+            onChange={(e) =>
+              setForm((f) => ({ ...f, integrationId: e.target.value || null }))
+            }
+            className={`${SELECT_CLS} max-w-full`}
+          >
+            <option value="">{t('alert_any_channel', 'Any channel')}</option>
+            {integrations.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.name}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t('alert_rule_behavior', 'Rule behavior')}
+            value={conditionFor(form)}
+            onChange={(e) => setCondition(e.target.value as AlertCondition)}
+            className={SELECT_CLS}
+          >
+            {CONDITIONS.map((condition) => (
+              <option key={condition.value} value={condition.value}>
+                {t(condition.labelKey, condition.fallback)}
+              </option>
+            ))}
+          </select>
+          <span className="flex items-center gap-[6px]">
             <input
+              aria-label={t('alert_threshold', 'Threshold')}
               type="number"
+              min={0}
+              max={1_000_000_000}
+              step="any"
               value={form.threshold}
               onChange={(e) =>
                 setForm((f) => ({ ...f, threshold: Number(e.target.value) }))
               }
-              className={SELECT_CLS}
+              className={`${SELECT_CLS} w-[110px]`}
             />
-          </label>
-          <label className="flex flex-col gap-[4px]">
-            <span className="text-[12px] text-newTableText">
-              {t('alert_direction', 'Direction')}
-            </span>
-            <select
-              value={form.direction}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, direction: e.target.value as AlertDirection }))
-              }
-              className={SELECT_CLS}
-            >
-              <option value="up">{t('alert_dir_up', 'increase')}</option>
-              <option value="down">{t('alert_dir_down', 'decrease')}</option>
-            </select>
-          </label>
-          <label className="flex items-end gap-[8px] pb-[6px]">
-            <input
-              type="checkbox"
-              checked={form.enabled}
-              onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
-              className="w-[16px] h-[16px] accent-btnPrimary"
-            />
-            <span className="text-[13px] text-newTableText">
-              {t('alert_enabled', 'Enabled')}
-            </span>
-          </label>
+            {form.comparator === 'change_pct' && <span aria-hidden="true">%</span>}
+          </span>
         </div>
-        <div className="flex items-center gap-[8px]">
-          <button
-            type="button"
-            onClick={submit}
-            disabled={saving}
-            className="px-[16px] py-[8px] bg-btnPrimary text-white rounded-[8px] text-[13px] font-medium disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
+        <label className="flex items-center gap-[8px] w-fit">
+          <input
+            type="checkbox"
+            checked={form.enabled}
+            onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
+            className="w-[16px] h-[16px] accent-btnPrimary"
+          />
+          <span className="text-[13px] text-newTableText">
+            {t('alert_enabled', 'Enabled')}
+          </span>
+        </label>
+        <p className="text-[12px] leading-[1.6] text-newTableText">
+          {t(
+            'alert_rule_delivery',
+            "Checked once a day. You'll get an in-app notification and an email digest (Analytics category)."
+          )}{' '}
+          {t('alert_rule_change_settings', 'Change this in')}{' '}
+          <Link
+            href="/user/me/notifications"
+            onClick={modal.closeCurrent}
+            className="text-btnPrimaryAccent hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[2px]"
           >
+            {t('notification_settings', 'notification settings')}
+          </Link>
+          .
+        </p>
+        <div className="flex items-center gap-[8px]">
+          <Button onClick={submit} disabled={saving} loading={saving}>
             {editingId ? t('save', 'Save') : t('add', 'Add')}
-          </button>
+          </Button>
           {editingId && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="px-[16px] py-[8px] bg-newTableHeader text-newTableText rounded-[8px] text-[13px] font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
-            >
+            <Button secondary onClick={resetForm}>
               {t('cancel', 'Cancel')}
-            </button>
+            </Button>
           )}
         </div>
       </div>
