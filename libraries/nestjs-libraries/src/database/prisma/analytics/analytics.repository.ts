@@ -29,6 +29,89 @@ export class AnalyticsRepository {
     });
   }
 
+  getSnapshotsByMetric(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    from: Date,
+    to: Date,
+  ) {
+    if (integrationIds.length === 0) return Promise.resolve([]);
+    return this._analyticsSnapshot.model.analyticsSnapshot.findMany({
+      where: {
+        organizationId: orgId,
+        integrationId: { in: integrationIds },
+        metric,
+        date: { gte: from, lte: to },
+      },
+      orderBy: { date: 'asc' },
+    });
+  }
+
+  async getLatestSnapshotsBeforeByMetric(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ integrationId: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ integrationId: string; value: number }>
+    >`
+      SELECT DISTINCT ON ("integrationId")
+        "integrationId", "value"
+      FROM "AnalyticsSnapshot"
+      WHERE
+        "organizationId" = ${orgId}
+        AND "integrationId" IN (${Prisma.join(integrationIds)})
+        AND "metric" = ${metric}
+        AND "date" < ${before}
+      ORDER BY "integrationId", "date" DESC
+    `;
+  }
+
+  async getLatestFollowerBaselines(
+    orgId: string,
+    integrationIds: string[],
+    before: Date,
+  ): Promise<{ integrationId: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<{ integrationId: string; value: number }[]>`
+      SELECT DISTINCT ON ("integrationId") "integrationId", "value"
+      FROM "AnalyticsSnapshot"
+      WHERE "organizationId" = ${orgId}
+        AND "integrationId" IN (${Prisma.join(integrationIds)})
+        AND "metric" = 'followers'
+        AND "date" < ${before}
+      ORDER BY "integrationId", "date" DESC
+    `;
+  }
+
+  getPublishedPostActivity(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+    campaignIds: string[] = [],
+  ) {
+    const campaignScoped = campaignIds.length > 0;
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        publishDate: { gte: from, lte: to },
+        deletedAt: null,
+        state: 'PUBLISHED',
+        ...(campaignScoped
+          ? {
+              campaignId: { in: campaignIds },
+              ...(integrationIds.length > 0 ? { integrationId: { in: integrationIds } } : {}),
+            }
+          : { integrationId: { in: integrationIds } }),
+      },
+      select: { integrationId: true, publishDate: true },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
   getPostSnapshots(
     orgId: string,
     integrationIds: string[],
@@ -108,6 +191,27 @@ export class AnalyticsRepository {
     `;
   }
 
+  private postWindowWhere(
+    from: Date,
+    to: Date,
+    snapshotFrom: Date,
+    snapshotTo: Date,
+  ): Prisma.PostWhereInput {
+    return {
+      releaseId: { not: null },
+      deletedAt: null,
+      OR: [
+        { publishDate: { gte: from, lte: to } },
+        {
+          publishDate: { lt: from },
+          analyticsSnapshots: {
+            some: { date: { gte: snapshotFrom, lte: snapshotTo } },
+          },
+        },
+      ],
+    };
+  }
+
   // Campaign-scoped post list (1.1) — mirrors findPosts but scopes by
   // Post.campaignId instead of channel.
   getPostsByCampaigns(
@@ -117,13 +221,14 @@ export class AnalyticsRepository {
     to: Date,
     skip?: number,
     take?: number,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
       orderBy: { publishDate: 'desc' },
@@ -138,13 +243,14 @@ export class AnalyticsRepository {
     campaignIds: string[],
     from: Date,
     to: Date,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
   ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
   }
@@ -273,13 +379,14 @@ export class AnalyticsRepository {
     to: Date,
     skip?: number,
     take?: number,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
       orderBy: { publishDate: 'desc' },
@@ -288,13 +395,19 @@ export class AnalyticsRepository {
     });
   }
 
-  countPosts(orgId: string, integrationIds: string[], from: Date, to: Date) {
+  countPosts(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
+  ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
   }
@@ -470,12 +583,14 @@ export class AnalyticsRepository {
     orgId: string,
     integrationIds: string[],
     dateThreshold: Date,
+    now: Date = new Date(),
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: dateThreshold },
+        state: 'PUBLISHED',
+        publishDate: { gte: dateThreshold, lte: now },
         deletedAt: null,
       },
       select: {

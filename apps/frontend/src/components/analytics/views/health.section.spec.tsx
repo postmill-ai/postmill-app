@@ -94,8 +94,10 @@ describe('HealthSection', () => {
   it('renders the error state with retry', () => {
     const mutate = vi.fn();
     stub({ error: new Error('boom'), mutate });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/Failed to load channel health/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('error');
     expect(screen.getByText('boom')).toBeTruthy();
     fireEvent.click(screen.getByText(/Try again/i));
     expect(mutate).toHaveBeenCalled();
@@ -103,9 +105,11 @@ describe('HealthSection', () => {
 
   it('renders the empty state when no channels', () => {
     stub({ data: [] });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No channels connected/i)).toBeTruthy();
     expect(screen.getByText(/Connect a channel to start collecting analytics\./i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
   it('renders plain statuses, platform-first identity, and the correct actions', () => {
@@ -160,7 +164,8 @@ describe('HealthSection', () => {
         row({ integrationId: 'disconnected', refreshNeeded: true }),
       ],
     });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
 
     expect(screen.queryByText('Refresh now')).toBeNull();
     expect(screen.getByText('Reconnect disconnected')).toBeTruthy();

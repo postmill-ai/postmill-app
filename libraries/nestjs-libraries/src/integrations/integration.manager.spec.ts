@@ -1282,6 +1282,41 @@ describe('IntegrationManager', () => {
     });
   });
 
+  describe('getSocialProviderName', () => {
+    it('uses a supplied pinned provider without resolving it again', () => {
+      const lookup = vi.spyOn(manager, 'getSocialIntegrationUnchecked');
+
+      expect(
+        manager.getSocialProviderName('instagram-standalone', {
+          provider: { name: 'Instagram\n(Standalone)' },
+          fallback: 'instagram-standalone',
+        })
+      ).toBe('Instagram');
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { provider: null },
+      { provider: { name: '' } },
+      { provider: { name: '   \n(Standalone)' } },
+    ])('uses the caller fallback for a missing or blank provider name', ({ provider }) => {
+      expect(
+        manager.getSocialProviderName('instagram-standalone', {
+          provider,
+          fallback: 'instagram-standalone',
+        })
+      ).toBe('instagram-standalone');
+    });
+
+    it('keeps the catalog fallback for an unknown provider', () => {
+      vi.spyOn(manager, 'getSocialIntegrationUnchecked').mockReturnValue(undefined);
+
+      expect(manager.getSocialProviderName('unknown')).toBe(
+        'Unavailable platform'
+      );
+    });
+  });
+
   describe('getSocialProviderCatalog', () => {
     it('returns catalog entries with normalized flags and capabilities from the kernel', async () => {
       const kernelWithCaps = {

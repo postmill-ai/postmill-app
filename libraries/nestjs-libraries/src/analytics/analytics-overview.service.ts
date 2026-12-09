@@ -1,8 +1,7 @@
 // Overview / channel / posts / post-detail compute extracted from
-// analytics.service.ts (5.3). Behaviour-neutral: identical logic, now injected
-// with the repo + live-fallback + posts + redis it needs. Uses the pure
-// aggregation helpers so there is no DI cycle. The facade delegates its
-// getOverview/getChannel/getPosts/getPostDetail to this service unchanged.
+// analytics.service.ts (5.3). Injected with the repo + live-fallback + posts +
+// redis it needs. Uses the pure aggregation helpers so there is no DI cycle.
+// The facade delegates getOverview/getChannel/getPosts/getPostDetail here.
 
 import {
   BadGatewayException,
@@ -20,6 +19,7 @@ import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
 import { createHash } from 'crypto';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import {
@@ -33,6 +33,7 @@ import {
 import {
   aggregatePostSnapshotTotal,
   aggregateSnapshots,
+  buildFilledDayMap,
   buildPostSnapshotSeries,
   buildPrevMap,
   buildSeries,
@@ -44,8 +45,27 @@ import {
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import {
+  buildMetricGroups,
+  PublishedPostActivity,
+} from './analytics-groups';
 
 dayjs.extend(utc);
+dayjs.extend(timezone);
+
+interface OverviewGroupActivity {
+  followerBaselines: Record<string, number>;
+  previousFollowerBaselines: Record<string, number>;
+  publishedPosts: PublishedPostActivity[];
+  previousPublishedPosts: PublishedPostActivity[];
+}
+
+const EMPTY_GROUP_ACTIVITY: OverviewGroupActivity = {
+  followerBaselines: {},
+  previousFollowerBaselines: {},
+  publishedPosts: [],
+  previousPublishedPosts: [],
+};
 
 // Window (days) for a data-health snapshot-coverage read (6.6).
 const HEALTH_WINDOW_DAYS = 7;
@@ -96,6 +116,7 @@ export class AnalyticsOverviewService {
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsOverviewResponse> {
     const campaignIds = opts.campaignIds ?? [];
+    const orderedIntegrations = [...integrations].sort();
     // G4: hot-path span. `trace.getTracer` returns a no-op tracer when no OTel SDK
     // is started, so the whole wrapper is zero-cost and behaviour-neutral on the
     // production default (spans/attributes are dropped).
@@ -115,7 +136,7 @@ export class AnalyticsOverviewService {
         // `campaignIds` MUST be in the hashed object — campaign-scoped results are
         // a different dataset (post metrics only) and would otherwise collide with
         // the unscoped overview in the 60s cache.
-        const cacheKey = `analytics:overview:${org.id}:${createHash('sha256').update(JSON.stringify({ from, to, integrations, compare, campaignIds })).digest('hex')}`;
+        const cacheKey = `analytics:overview:${org.id}:${createHash('sha256').update(JSON.stringify({ from, to, integrations: orderedIntegrations, compare, campaignIds })).digest('hex')}`;
         try {
           const cached = await this._redisService.get(cacheKey);
           if (cached) {
@@ -132,6 +153,8 @@ export class AnalyticsOverviewService {
         // Redis remains the cross-replica cache layer. `liveFallback` reflects the
         // originating compute only (piggyback callers report false — telemetry-only).
         let liveFallback = false;
+        const fallbackIntegrationIds = new Set<string>();
+        const failedIntegrationIds = new Set<string>();
         const overview = await singleFlight<AnalyticsOverviewResponse>(
           cacheKey,
           async () => {
@@ -143,10 +166,10 @@ export class AnalyticsOverviewService {
               // campaign-wide provider fan-out would be a provider hammer, and
               // post snapshots keep their own per-post fallback in getPostDetail).
               result = await this.computeCampaignOverview(
-                org, from, to, fromDate, toDate, integrations, campaignIds, compare
+                org, from, to, fromDate, toDate, orderedIntegrations, campaignIds, compare
               );
             } else {
-              const dbIntegrations = await this.getIntegrations(org.id, integrations);
+              const dbIntegrations = await this.getIntegrations(org.id, orderedIntegrations);
 
               if (dbIntegrations.length === 0) {
                 return {
@@ -168,11 +191,16 @@ export class AnalyticsOverviewService {
                 toDate
               );
 
-              const snapshotsBefore = snapshots;
-              snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+              const currentFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
                 org, integrationIds, dbIntegrations, fromDate, toDate, snapshots
               );
-              if (snapshots !== snapshotsBefore) liveFallback = true;
+              snapshots = currentFallback.snapshots;
+              for (const id of currentFallback.fallbackIntegrationIds) {
+                fallbackIntegrationIds.add(id);
+              }
+              for (const id of currentFallback.failedIntegrationIds) {
+                failedIntegrationIds.add(id);
+              }
 
               let previousSnapshots: SnapshotLike[] = [];
               if (compare) {
@@ -193,16 +221,71 @@ export class AnalyticsOverviewService {
                   prevToDate
                 );
 
-                const previousBefore = previousSnapshots;
-                previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+                const previousFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
                   org, integrationIds, dbIntegrations, prevFromDate, prevToDate, previousSnapshots
                 );
-                if (previousSnapshots !== previousBefore) liveFallback = true;
+                previousSnapshots = previousFallback.snapshots;
+                for (const id of previousFallback.fallbackIntegrationIds) {
+                  fallbackIntegrationIds.add(id);
+                }
+                for (const id of previousFallback.failedIntegrationIds) {
+                  failedIntegrationIds.add(id);
+                }
               }
 
+              const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+              const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+              const prevFromDate = dayjs(prevToDate)
+                .subtract(windowSize, 'day')
+                .startOf('day')
+                .toDate();
+              const [
+                publishedPosts,
+                followerBaselineRows,
+                previousPublishedPosts,
+                previousFollowerBaselineRows,
+              ] = await Promise.all([
+                this.analyticsRepository.getPublishedPostActivity(
+                  org.id, integrationIds, fromDate, toDate
+                ),
+                this.analyticsRepository.getLatestFollowerBaselines(
+                  org.id, integrationIds, fromDate
+                ),
+                compare
+                  ? this.analyticsRepository.getPublishedPostActivity(
+                      org.id, integrationIds, prevFromDate, prevToDate
+                    )
+                  : Promise.resolve([]),
+                compare
+                  ? this.analyticsRepository.getLatestFollowerBaselines(
+                      org.id, integrationIds, prevFromDate
+                    )
+                  : Promise.resolve([]),
+              ]);
+
               result = this.assembleOverview(
-                from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare
+                from, to, fromDate, toDate, dbIntegrations, snapshots, previousSnapshots, compare,
+                undefined,
+                undefined,
+                undefined,
+                {
+                  followerBaselines: Object.fromEntries(
+                    followerBaselineRows.map((row) => [row.integrationId, row.value])
+                  ),
+                  previousFollowerBaselines: Object.fromEntries(
+                    previousFollowerBaselineRows.map((row) => [row.integrationId, row.value])
+                  ),
+                  publishedPosts,
+                  previousPublishedPosts,
+                }
               );
+              liveFallback = fallbackIntegrationIds.size > 0;
+              if (fallbackIntegrationIds.size > 0 || failedIntegrationIds.size > 0) {
+                result.refresh = {
+                  fallbackUsed: fallbackIntegrationIds.size > 0,
+                  failed: failedIntegrationIds.size > 0,
+                };
+              }
             }
 
             this._redisService.set(cacheKey, JSON.stringify(result), 60).catch(() => {});
@@ -239,7 +322,8 @@ export class AnalyticsOverviewService {
     compare: boolean,
     scope?: 'campaign-posts',
     baselines?: Map<string, Map<string, number>>,
-    prevBaselines?: Map<string, Map<string, number>>
+    prevBaselines?: Map<string, Map<string, number>>,
+    groupActivity: OverviewGroupActivity = EMPTY_GROUP_ACTIVITY
   ): AnalyticsOverviewResponse {
     // R1.4: under campaign scope the rows are PostAnalyticsSnapshot LEVELS, so
     // totals difference against a per-post baseline (level just before the
@@ -483,6 +567,41 @@ export class AnalyticsOverviewService {
       ...(scope ? { scope } : {}),
     };
 
+    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    result.groups = buildMetricGroups({
+      snapshots,
+      previousSnapshots,
+      integrations: dbIntegrations,
+      compare,
+      fromDate,
+      toDate,
+      previousFromDate: prevFromDate,
+      previousToDate: prevToDate,
+      ...groupActivity,
+      totalOf: (rows, metric, previous) =>
+        totalOf(rows, metric, previous ? prevBase : curBaselines),
+      seriesOf: (rows, metric, previous) => {
+        const start = previous ? prevFromDate : fromDate;
+        const end = previous ? prevToDate : toDate;
+        const offset = previous ? windowSize + 1 : 0;
+        if (useLevel) {
+          const base = previous ? prevBase : curBaselines;
+          return Object.entries(
+            buildPostSnapshotSeries(
+              asPost(rows), base.get(metric) ?? EMPTY_BASE, metric, start, end, offset
+            )
+          ).map(([date, value]) => ({ date, value }));
+        }
+        return Object.entries(
+          buildFilledDayMap(rows, metric, start, end, getMetricDef(metric).kind, offset)
+        ).map(([date, value]) => ({ date, value }));
+      },
+    });
+
     return result;
   }
 
@@ -555,6 +674,23 @@ export class AnalyticsOverviewService {
       );
     }
 
+    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    const [publishedPosts, previousPublishedPosts] = await Promise.all([
+      this.analyticsRepository.getPublishedPostActivity(
+        org.id, filterIds || [], fromDate, toDate, campaignIds
+      ),
+      compare
+        ? this.analyticsRepository.getPublishedPostActivity(
+            org.id, filterIds || [], prevFromDate, prevToDate, campaignIds
+          )
+        : Promise.resolve([]),
+    ]);
+
     return this.assembleOverview(
       from,
       to,
@@ -566,7 +702,12 @@ export class AnalyticsOverviewService {
       compare,
       'campaign-posts',
       baselines,
-      prevBaselines
+      prevBaselines,
+      {
+        ...EMPTY_GROUP_ACTIVITY,
+        publishedPosts,
+        previousPublishedPosts,
+      }
     );
   }
 
@@ -630,6 +771,15 @@ export class AnalyticsOverviewService {
     };
   }
 
+  private isValidTimezone(timezone: string): boolean {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async getPosts(
     org: Organization,
     from: string,
@@ -639,12 +789,18 @@ export class AnalyticsOverviewService {
     dir?: string,
     page?: number,
     limit?: number,
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; timezone?: string } = {}
   ) {
     const campaignIds = opts.campaignIds ?? [];
     const scoped = campaignIds.length > 0;
-    const fromDate = dayjs(from).startOf('day').toDate();
-    const toDate = dayjs(to).endOf('day').toDate();
+    const timeZone =
+      opts.timezone && this.isValidTimezone(opts.timezone)
+        ? opts.timezone
+        : 'UTC';
+    const fromDate = dayjs.tz(from, timeZone).startOf('day').toDate();
+    const toDate = dayjs.tz(to, timeZone).endOf('day').toDate();
+    const snapshotFromDate = dayjs.utc(from).startOf('day').toDate();
+    const snapshotToDate = dayjs.utc(to).endOf('day').toDate();
 
     const dbIntegrations = await this.getIntegrations(org.id, integrationIds);
     const ids = dbIntegrations.map((i) => i.id);
@@ -658,11 +814,16 @@ export class AnalyticsOverviewService {
       ? await this.analyticsRepository.getPostSnapshotsByCampaigns(
           org.id,
           campaignIds,
-          fromDate,
-          toDate,
+          snapshotFromDate,
+          snapshotToDate,
           filterIds
         )
-      : await this.getPostSnapshots(org.id, ids, fromDate, toDate);
+      : await this.getPostSnapshots(
+          org.id,
+          ids,
+          snapshotFromDate,
+          snapshotToDate
+        );
 
     // Post-snapshot values are cumulative lifetime LEVELS (R1.2), so a post's
     // per-metric number is its LAST level in the window — never the sum of its
@@ -686,7 +847,9 @@ export class AnalyticsOverviewService {
           fromDate,
           toDate,
           hasValidSort ? undefined : (p - 1) * l,
-          hasValidSort ? undefined : l
+          hasValidSort ? undefined : l,
+          snapshotFromDate,
+          snapshotToDate
         )
       : await this.analyticsRepository.findPosts(
           org.id,
@@ -694,7 +857,9 @@ export class AnalyticsOverviewService {
           fromDate,
           toDate,
           hasValidSort ? undefined : (p - 1) * l,
-          hasValidSort ? undefined : l
+          hasValidSort ? undefined : l,
+          snapshotFromDate,
+          snapshotToDate
         );
 
     const enriched = posts.map((p) => {
@@ -712,6 +877,7 @@ export class AnalyticsOverviewService {
           picture: p.integration.picture,
         },
         publishedAt: p.publishDate.toISOString(),
+        publishedEarlier: p.publishDate < fromDate,
         metrics,
       };
     });
@@ -725,8 +891,22 @@ export class AnalyticsOverviewService {
     }
 
     const total = scoped
-      ? await this.analyticsRepository.countPostsByCampaigns(org.id, campaignIds, fromDate, toDate)
-      : await this.analyticsRepository.countPosts(org.id, ids, fromDate, toDate);
+      ? await this.analyticsRepository.countPostsByCampaigns(
+          org.id,
+          campaignIds,
+          fromDate,
+          toDate,
+          snapshotFromDate,
+          snapshotToDate
+        )
+      : await this.analyticsRepository.countPosts(
+          org.id,
+          ids,
+          fromDate,
+          toDate,
+          snapshotFromDate,
+          snapshotToDate
+        );
 
     const paginated = hasValidSort
       ? enriched.slice((p - 1) * l, p * l)

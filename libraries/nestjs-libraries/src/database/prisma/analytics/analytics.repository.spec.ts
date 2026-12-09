@@ -118,40 +118,126 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
     (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01T08:00:00Z');
+    const to = new Date('2024-02-01T07:59:59.999Z');
+    const snapshotFrom = new Date('2024-01-01T00:00:00Z');
+    const snapshotTo = new Date('2024-01-31T23:59:59.999Z');
 
     await repo.getPostsByCampaigns(
       'org1',
       ['A'],
-      new Date('2024-01-01'),
-      new Date('2024-01-31'),
+      from,
+      to,
       0,
       20,
+      snapshotFrom,
+      snapshotTo,
     );
 
     const args = findMany.mock.calls[0][0];
     expect(args.where.campaignId).toEqual({ in: ['A'] });
     expect(args.where.organizationId).toBe('org1');
+    expect(args.where.releaseId).toEqual({ not: null });
     expect(args.where.deletedAt).toBeNull();
+    expect(args.where.OR).toEqual([
+      { publishDate: { gte: from, lte: to } },
+      {
+        publishDate: { lt: from },
+        analyticsSnapshots: {
+          some: { date: { gte: snapshotFrom, lte: snapshotTo } },
+        },
+      },
+    ]);
     expect(args.include).toEqual({ integration: true });
     expect(args.orderBy).toEqual({ publishDate: 'desc' });
     expect(args.skip).toBe(0);
     expect(args.take).toBe(20);
   });
 
-  it('countPostsByCampaigns scopes by campaignId', async () => {
+  it('countPostsByCampaigns uses the same published-post window', async () => {
     const count = vi.fn().mockResolvedValue(2);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
     (repo as any)._post = { model: { post: { count } } };
+    const from = new Date('2024-01-01T08:00:00Z');
+    const to = new Date('2024-02-01T07:59:59.999Z');
+    const snapshotFrom = new Date('2024-01-01T00:00:00Z');
+    const snapshotTo = new Date('2024-01-31T23:59:59.999Z');
 
     const total = await repo.countPostsByCampaigns(
       'org1',
       ['A'],
-      new Date('2024-01-01'),
-      new Date('2024-01-31'),
+      from,
+      to,
+      snapshotFrom,
+      snapshotTo,
     );
 
     expect(total).toBe(2);
-    expect(count.mock.calls[0][0].where.campaignId).toEqual({ in: ['A'] });
+    expect(count.mock.calls[0][0].where).toEqual({
+      organizationId: 'org1',
+      campaignId: { in: ['A'] },
+      releaseId: { not: null },
+      deletedAt: null,
+      OR: [
+        { publishDate: { gte: from, lte: to } },
+        {
+          publishDate: { lt: from },
+          analyticsSnapshots: {
+            some: { date: { gte: snapshotFrom, lte: snapshotTo } },
+          },
+        },
+      ],
+    });
+  });
+});
+
+describe('AnalyticsRepository — published post window', () => {
+  it('uses identical list and count predicates with an earlier-post snapshot branch', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany, count } } };
+    const from = new Date('2024-01-08T08:00:00Z');
+    const to = new Date('2024-01-09T07:59:59.999Z');
+    const snapshotFrom = new Date('2024-01-08T00:00:00Z');
+    const snapshotTo = new Date('2024-01-08T23:59:59.999Z');
+
+    await repo.findPosts(
+      'org1',
+      ['i1'],
+      from,
+      to,
+      0,
+      20,
+      snapshotFrom,
+      snapshotTo,
+    );
+    await repo.countPosts(
+      'org1',
+      ['i1'],
+      from,
+      to,
+      snapshotFrom,
+      snapshotTo,
+    );
+
+    const expectedWhere = {
+      organizationId: 'org1',
+      integrationId: { in: ['i1'] },
+      releaseId: { not: null },
+      deletedAt: null,
+      OR: [
+        { publishDate: { gte: from, lte: to } },
+        {
+          publishDate: { lt: from },
+          analyticsSnapshots: {
+            some: { date: { gte: snapshotFrom, lte: snapshotTo } },
+          },
+        },
+      ],
+    };
+    expect(findMany.mock.calls[0][0].where).toEqual(expectedWhere);
+    expect(count.mock.calls[0][0].where).toEqual(expectedWhere);
   });
 });
 
@@ -398,5 +484,25 @@ describe('AnalyticsRepository — channel synchronization times', () => {
 
     expect(upsert.mock.calls[0][0].update.value).toBe(42);
     expect(upsert.mock.calls[0][0].update.createdAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('AnalyticsRepository — best-time post eligibility', () => {
+  it('queries only published posts up to now', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01T00:00:00.000Z');
+    const now = new Date('2024-01-31T23:59:59.000Z');
+
+    await repo.getBestTimePosts('org1', ['i1'], from, now);
+
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      organizationId: 'org1',
+      integrationId: { in: ['i1'] },
+      state: 'PUBLISHED',
+      publishDate: { gte: from, lte: now },
+      deletedAt: null,
+    });
   });
 });

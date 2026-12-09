@@ -1,6 +1,6 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useEffect } from 'react';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -11,6 +11,7 @@ import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel
 import { RefreshButton } from '../kit/refresh-button';
 import { ReconnectButton, ReconnectField } from '../kit/reconnect-button';
 import { FetchError } from '../utils';
+import { InsightsContentStatus } from './insights.types';
 
 const HealthRow: FC<{
   item: HealthItem;
@@ -99,13 +100,23 @@ const HealthRow: FC<{
   );
 };
 
-export const HealthSection: FC = () => {
+interface HealthSectionProps {
+  onContentStatus?: (status: InsightsContentStatus) => void;
+}
+
+export const HealthSection: FC<HealthSectionProps> = ({ onContentStatus }) => {
   const t = useT();
   const permissions = usePermissions();
   const { data, isLoading, error, mutate } = useHealth();
   const { data: integrations, isLoading: integrationsLoading } = useIntegrationList();
   const canRefresh =
     !permissions.isResolved || permissions.hasPermission('analytics', 'update');
+  const hasContent = !!data?.length;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   if (isLoading || integrationsLoading) {
     return <TabSkeleton variant="list" />;

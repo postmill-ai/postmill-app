@@ -154,4 +154,64 @@ describe('ChannelsTab', () => {
     screen.getByText('Twitter').click();
     expect(onSelectChannel).toHaveBeenCalledWith('i1');
   });
+
+  it('hides Slack but retains LINE because LINE supports analytics', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+            {
+              integrationId: 'line',
+              name: 'LINE',
+              identifier: 'line',
+              picture: '/line.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getAllByText('LINE').length).toBeGreaterThan(0);
+    expect(screen.queryByText('line')).toBeNull();
+  });
+
+  it('does not open a non-capable channel through a focused deep link', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        focusIntegration="slack"
+        channels={[
+          { integrationId: 'slack', name: 'Slack', identifier: 'slack', picture: '/slack.png' },
+        ]}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              integrationId: 'slack',
+              name: 'Slack',
+              identifier: 'slack',
+              picture: '/slack.png',
+              kpis: [],
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Slack')).toBeNull();
+    expect(screen.getByText('No channel data available')).toBeTruthy();
+  });
 });

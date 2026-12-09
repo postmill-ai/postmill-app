@@ -5,6 +5,23 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 
+const redis = vi.hoisted(() => {
+  const store = new Map<string, string>();
+  return {
+    store,
+    get: vi.fn(async (key: string) => store.get(key) ?? null),
+    set: vi.fn(async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    del: vi.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
+  };
+});
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: redis,
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
   inngest: { send: vi.fn() },
   isInngestEnabled: vi.fn().mockReturnValue(true),
@@ -29,6 +46,30 @@ describe('IntegrationService.getIntegrationsHealth', () => {
 
     await expect(service.getIntegrationsHealth('org-1')).resolves.toBe(rows);
     expect(repository.getIntegrationsHealth).toHaveBeenCalledWith('org-1');
+  });
+});
+
+describe('IntegrationService.findFreeDateTime', () => {
+  it('returns per-channel parsed schedules for the selected channels', async () => {
+    const repository = {
+      getPostingTimes: vi.fn().mockResolvedValue([
+        { id: 'int-1', postingTimes: '[{"time":120},{"time":400}]' },
+      ]),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    expect(await service.findFreeDateTime('org-1', ['int-1'])).toEqual([
+      { id: 'int-1', times: [120, 400] },
+    ]);
+    expect(repository.getPostingTimes).toHaveBeenCalledWith('org-1', ['int-1']);
   });
 });
 
@@ -162,6 +203,7 @@ describe('IntegrationService.refreshTokens', () => {
         refreshToken: 'new-r',
         accessToken: 'new-a',
         expiresIn: 3600,
+        name: 'Provider-renamed X account',
       }),
     };
     const repository = {
@@ -214,6 +256,176 @@ describe('IntegrationService.refreshTokens', () => {
       'new-r',
       3600
     );
+  });
+
+  it('uses the refreshed business name for Pinterest', async () => {
+    const provider = {
+      identifier: 'pinterest',
+      oneTimeToken: false,
+      refreshToken: vi.fn().mockResolvedValue({
+        refreshToken: 'new-r',
+        accessToken: 'new-a',
+        expiresIn: 3600,
+        name: 'Solstice Supply Co.',
+      }),
+    };
+    const repository = {
+      needsToBeRefreshed: vi.fn().mockResolvedValue([
+        {
+          id: 'i-pinterest',
+          organizationId: 'org-1',
+          providerIdentifier: 'pinterest',
+          providerVersion: 'v1',
+          refreshToken: 'old-r',
+          name: '123456789012345',
+          internalId: 'pinterest-1',
+        },
+      ]),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const upsert = vi
+      .spyOn(service, 'createOrUpdateIntegration')
+      .mockResolvedValue({} as any);
+
+    await service.refreshTokens();
+
+    expect(upsert.mock.calls[0][3]).toBe('Solstice Supply Co.');
+  });
+});
+
+describe('IntegrationService.checkAnalytics', () => {
+  beforeEach(() => {
+    redis.store.clear();
+    vi.clearAllMocks();
+  });
+
+  const build = (analytics = vi.fn(), refresh = vi.fn()) => {
+    const repository = {
+      getIntegrationById: vi.fn().mockResolvedValue({
+        id: 'i1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        type: 'social',
+        token: 'token',
+        tokenExpiration: null,
+        internalId: 'internal-1',
+      }),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn(() => ({ analytics })),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any
+    );
+    return { service, analytics, refresh };
+  };
+
+  it('caches a rejected provider fetch separately and allows recovery', async () => {
+    const analytics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce([
+        { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+      ]);
+    const { service } = build(analytics);
+    const org = { id: 'org-1' } as any;
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'provider unavailable'
+    );
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'Analytics refresh failed recently'
+    );
+    expect(analytics).toHaveBeenCalledTimes(1);
+
+    redis.store.delete('integration-failed:org-1:i1:30');
+    await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual([
+      { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+    ]);
+    expect(analytics).toHaveBeenCalledTimes(2);
+    expect(redis.store.get('integration:org-1:i1:30')).toBe(
+      JSON.stringify([
+        { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
+      ])
+    );
+  });
+
+  it('caches a missing token refresh response as a failure', async () => {
+    const refresh = vi.fn().mockResolvedValue(null);
+    const { service, analytics } = build(vi.fn(), refresh);
+
+    await expect(
+      service.checkAnalytics({ id: 'org-1' } as any, 'i1', '30', true)
+    ).rejects.toThrow('Failed to refresh integration token');
+
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(analytics).not.toHaveBeenCalled();
+  });
+
+  it('caches a token refresh without an access token as a failure', async () => {
+    const refresh = vi.fn().mockResolvedValue({});
+    const { service, analytics } = build(vi.fn(), refresh);
+    const disconnect = vi
+      .spyOn(service, 'disconnectChannel')
+      .mockResolvedValue(undefined as any);
+
+    await expect(
+      service.checkAnalytics({ id: 'org-1' } as any, 'i1', '30', true)
+    ).rejects.toThrow('Integration token refresh returned no access token');
+
+    expect(disconnect).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ id: 'i1' })
+    );
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(analytics).not.toHaveBeenCalled();
+  });
+
+  it('clears the failure marker once a forced refresh succeeds', async () => {
+    const rows = [{ label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] }];
+    const analytics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce(rows);
+    const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' });
+    const { service } = build(analytics, refresh);
+    const org = { id: 'org-1' } as any;
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'provider unavailable'
+    );
+    await expect(service.checkAnalytics(org, 'i1', '30', true)).resolves.toEqual(
+      rows
+    );
+    await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
+    expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
   });
 });
 

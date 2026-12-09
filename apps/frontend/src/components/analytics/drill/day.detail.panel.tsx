@@ -5,6 +5,7 @@ import { DayDetailResponse } from '../utils';
 import { Drawer } from '../kit/drawer';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { formatAnalyticsDate } from '../date-range';
 
 interface DayDetailPanelProps {
   data?: DayDetailResponse;
@@ -17,11 +18,11 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
   if (!data) return null;
 
   return (
-    <Drawer open={open} onClose={onClose} ariaLabel={data.metric}>
+    <Drawer open={open} onClose={onClose} ariaLabel={data.label || data.metric}>
         <div className="sticky top-0 bg-newBgColorInner border-b border-newTableBorder px-[20px] py-[14px] flex items-center justify-between z-10">
           <div>
-            <h3 className="text-[16px] font-semibold">{data.metric}</h3>
-            <p className="text-[12px] text-newTableText">{data.date}</p>
+            <h3 className="text-[16px] font-semibold">{data.label || data.metric}</h3>
+            <p className="text-[12px] text-newTableText">{formatAnalyticsDate(data.date)}</p>
           </div>
           <button onClick={onClose} className="p-[6px] hover:bg-boxHover rounded-[6px] transition-colors">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none">

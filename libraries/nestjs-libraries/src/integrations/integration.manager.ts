@@ -249,13 +249,19 @@ export class IntegrationManager {
     return PROVIDER_CAPABILITIES[identifier] || null;
   }
 
-  getSocialProviderName(identifier: string): string {
-    const provider = this.getSocialIntegrationUnchecked(identifier);
-    const providerName = provider?.name
-      ?.split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean);
-    return providerName || 'Unavailable platform';
+  getSocialProviderName(
+    identifier: string,
+    options: {
+      provider?: Pick<SocialProvider, 'name'> | null;
+      fallback?: string;
+    } = {}
+  ): string {
+    const provider =
+      options.provider === undefined
+        ? this.getSocialIntegrationUnchecked(identifier)
+        : options.provider;
+    const providerName = provider?.name?.split(/\r?\n/)[0].trim();
+    return providerName || options.fallback || 'Unavailable platform';
   }
 
   // Catalog used by the per-tenant "Add channel" picker and config list. All
@@ -471,7 +477,9 @@ export class IntegrationManager {
       /* cache miss / redis down — fall through to recompute */
     }
 
-    const rows = await this._integrationRepository.getIntegrationsList(orgId);
+    const rows = (await this._integrationRepository.getIntegrationsList(orgId))
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id));
     const result = {
       integrations: (
         await Promise.all(
