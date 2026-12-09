@@ -102,6 +102,7 @@ export default defineConfig({
       'src/components/new-layout/sentry.feedback.catalog.spec.{ts,tsx}',
       'src/components/new-layout/user-avatar-menu.spec.{ts,tsx}',
       'src/components/new-layout/bottom-tab-bar.spec.{ts,tsx}',
+      'src/components/new-layout/menu-item.spec.{ts,tsx}',
       'src/components/setup/**/*.spec.{ts,tsx}',
       'src/components/media-tools/designer/*.spec.{ts,tsx}',
       'src/components/media-tools/designer/sell-design/*.spec.{ts,tsx}',
