@@ -17,6 +17,41 @@ export interface ProviderCapability {
   richText?: boolean;
 }
 
+// Scheduled thread comments use SocialMediaIntegration.comment. This is separate
+// from the comments surface, which can support reading and replying without it.
+export const SCHEDULED_COMMENT_PROVIDERS = new Set([
+  'x',
+  'linkedin',
+  'linkedin-page',
+  'reddit',
+  'facebook',
+  'instagram',
+  'instagram-standalone',
+  'threads',
+  'discord',
+  'slack',
+  'kick',
+  'twitch',
+  'mastodon',
+  'gotosocial',
+  'akkoma',
+  'friendica',
+  'misskey',
+  'sharkey',
+  'discourse',
+  'bluesky',
+  'lemmy',
+  'wrapcast',
+  'telegram',
+  'nostr',
+  'vk',
+  'moltbook',
+  'skool',
+  'whop',
+  'pixelfed',
+  'peertube',
+]);
+
 export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   'x': {
     analytics: true,
