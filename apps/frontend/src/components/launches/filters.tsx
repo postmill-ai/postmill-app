@@ -24,6 +24,7 @@ import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
@@ -803,6 +804,7 @@ export const Filters = () => {
             </button>
           )}
         </div>
+        <PauseHeaderAction />
         <CalendarShareButton />
         {viewToggle}
         <button

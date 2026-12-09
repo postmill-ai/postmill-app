@@ -16,6 +16,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { PauseBanner } from '@postmill-ai/frontend/components/launches/post-pause';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { POSTS_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 
@@ -263,6 +264,7 @@ export const LaunchesComponent = () => {
             </div>
           ) : (
             <>
+              <PauseBanner />
               <Filters />
               <div className="flex-1 flex" data-tour="posts-calendar">
                 <Calendar />

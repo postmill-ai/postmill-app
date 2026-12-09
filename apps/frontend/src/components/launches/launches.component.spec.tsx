@@ -104,6 +104,7 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal }),
+  useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(true) }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
   PostDetailModal: ({ postId }: { postId: string }) => (

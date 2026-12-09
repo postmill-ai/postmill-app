@@ -23,6 +23,10 @@ import useCookie from 'react-use-cookie';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { expandPosts } from '@postmill-ai/helpers/utils/posts.list.minify';
+import {
+  usePostPause,
+  PostPauseStatus,
+} from '@postmill-ai/frontend/components/launches/use-post-pause';
 extend(isoWeek);
 extend(weekOfYear);
 
@@ -60,6 +64,10 @@ export const CalendarContext = createContext({
   endDate: newDayjs().endOf('isoWeek').format('YYYY-MM-DD'),
   loading: true,
   error: null as any,
+  pauseStatus: null as PostPauseStatus | null,
+  reloadPauseStatus: () => {
+    /** empty **/
+  },
   sets: [] as { name: string; id: string; content: string[] }[],
   signature: undefined as any,
   comments: [] as Array<{
@@ -336,6 +344,8 @@ export const CalendarWeekProvider: FC<{
     refreshWhenHidden: false,
     revalidateOnFocus: false,
   });
+
+  const { data: pauseStatus, mutate: mutatePauseStatus } = usePostPause();
 
   const defaultSign = useCallback(async () => {
     return await (await fetch('/signatures/default')).json();
@@ -714,6 +724,10 @@ export const CalendarWeekProvider: FC<{
     mutateUndatedDrafts();
   }, [mutateCalendar, mutateUndatedDrafts]);
 
+  const reloadPauseStatus = useCallback(() => {
+    mutatePauseStatus();
+  }, [mutatePauseStatus]);
+
   const loading = calendarIsLoading;
 
   return (
@@ -721,6 +735,8 @@ export const CalendarWeekProvider: FC<{
       value={{
         trendings,
         reloadCalendarView,
+        pauseStatus: pauseStatus || null,
+        reloadPauseStatus,
         ...filters,
         posts: calendarIsLoading ? [] : filteredPosts,
         undatedPosts: undatedIsLoading ? [] : filteredUndatedPosts,
