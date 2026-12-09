@@ -55,6 +55,7 @@ export default defineConfig({
       'src/components/launches/general.preview.component.spec.{ts,tsx}',
       'src/components/launches/import-debug-post.modal.spec.{ts,tsx}',
       'src/components/launches/time.table.spec.{ts,tsx}',
+      'src/components/launches/information.component.spec.{ts,tsx}',
       'src/components/launches/helpers/*.spec.{ts,tsx}',
       'src/components/launches/calendar/**/*.spec.{ts,tsx}',
       'src/components/launches/generator/**/*.spec.{ts,tsx}',
