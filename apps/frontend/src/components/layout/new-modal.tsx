@@ -211,12 +211,14 @@ export const Component: FC<{
 
   useHotkeys(
     'Escape',
-    () => {
-      if (isLast) {
+    (event) => {
+      if (event.defaultPrevented) return;
+      if (isLast && modal.closeOnEscape !== false) {
         closeModalFunction();
       }
     },
-    [isLast, closeModalFunction]
+    { enableOnFormTags: true, enableOnContentEditable: true },
+    [isLast, closeModalFunction, modal.closeOnEscape]
   );
 
   if (modal.removeLayout) {
@@ -453,7 +455,7 @@ export const DecisionModal: FC<{
   const { closeCurrent } = useModals();
   return (
     <div className="flex flex-col">
-      <div>{description}</div>
+      <div className="whitespace-pre-line">{description}</div>
       <div className="flex gap-[12px] mt-[16px]">
         <Button
           danger={approveDanger}

@@ -20,6 +20,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { GeneralPreviewComponent } from '@postmill-ai/frontend/components/launches/general.preview.component';
 import { IntegrationContext } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
+import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
@@ -113,6 +114,7 @@ export const withProvider = function <T extends object>(params: {
     const { selectedIntegration } = props;
     const t = useT();
     const fetch = useFetch();
+    const existingData = useExistingData();
     const {
       current,
       setCurrent,
@@ -317,6 +319,7 @@ export const withProvider = function <T extends object>(params: {
       <IntegrationContext.Provider
         value={{
           date,
+          postState: existingData.posts?.[0]?.state,
           integration: selectedIntegration.integration,
           allIntegrations,
           value: value.map((p) => ({

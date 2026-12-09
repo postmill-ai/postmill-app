@@ -35,6 +35,8 @@ const h = vi.hoisted(() => ({
   closeAll: vi.fn(),
   openModal: vi.fn(),
   routerPush: vi.fn(),
+  copilotChatProps: vi.fn(),
+  assistantInput: () => null,
   aiActive: false,
 }));
 
@@ -47,17 +49,19 @@ const res = (ok: boolean, status: number, body: any) => ({
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () =>
-    (key: string, fallback?: string, params?: Record<string, string | number>) =>
-      Object.entries(params || {}).reduce(
-        (text, [name, value]) =>
-          text.replaceAll(`{{${name}}}`, String(value)),
-        key === 'platform_needs_details' && params?.count === 1
-          ? '{{platform}} needs {{count}} detail'
-          : fallback || key
-      ),
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', async () => {
+  const { default: i18next } = await import(
+    '@postmill-ai/react/translation/i18next'
+  );
+  return {
+    useT: () =>
+      (
+        key: string,
+        fallback?: string,
+        params?: Record<string, string | number>
+      ) => i18next.t(key, { defaultValue: fallback, ...params }),
+  };
+});
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => (...args: any[]) => h.fetchImpl(...args),
@@ -211,7 +215,13 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: () => null,
 }));
 vi.mock('@copilotkit/react-ui', () => ({
-  CopilotChat: () => null,
+  CopilotChat: (props: any) => {
+    h.copilotChatProps(props);
+    return null;
+  },
+}));
+vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
+  Input: h.assistantInput,
 }));
 
 // Import AFTER mocks are registered.
@@ -260,6 +270,7 @@ describe('ManageModal', () => {
     h.closeAll = vi.fn();
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
+    h.copilotChatProps = vi.fn();
     h.aiActive = false;
     h.existing = { group: undefined, integration: undefined, posts: [] };
     h.getAllValues = [
@@ -310,6 +321,37 @@ describe('ManageModal', () => {
   const postCalls = () =>
     (h.fetchImpl as any).mock.calls.filter((c: any[]) => c[0] === '/posts')
       .length;
+
+  it('shows a literal apostrophe in an account name on the too-long toast', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            ...VALID_OK[0],
+            name: "Rick's page",
+            tooLong: true,
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        "Rick's page (x-provider) post is too long, please fix it",
+        'warning'
+      )
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('&#39;'),
+      'warning'
+    );
+  });
 
   // P0 — POST /posts 400s: every post's settings must carry the `__type`
   // discriminator (the provider identifier) so the server can route settings
@@ -368,8 +410,64 @@ describe('ManageModal', () => {
     ]);
   });
 
-  it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
+  it('asks for a deliberate date instead of silently saving the fallback time', async () => {
     renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+    });
+
+    expect(h.toasterShow).toHaveBeenCalledWith(
+      'Choose a date before saving this draft',
+      'warning'
+    );
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+  });
+
+  it('accepts the stored date when re-saving an existing draft', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: '2030-01-01T10:00:00.000Z' }],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Choose a date before saving this draft',
+      'warning'
+    );
+  });
+
+  it('snaps an untouched expired date when scheduling an existing draft', async () => {
+    const yesterday = dayjs().subtract(1, 'day');
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: yesterday.toISOString() }],
+    };
+    h.state.date = yesterday;
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(dayjs.utc(postedBody.date).isAfter(dayjs.utc())).toBe(true);
+  });
+
+  it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
+    renderModal({ dateExplicit: true });
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
     });
@@ -380,6 +478,7 @@ describe('ManageModal', () => {
     );
     const postedBody = JSON.parse(postCall[1].body);
     expect(postedBody.posts[0].settings.__type).toBe('x-provider');
+    expect(postedBody.date).toBe(h.state.date.utc().format('YYYY-MM-DDTHH:mm:ss'));
   });
 
   // 0.11 — save discards the POST Response.
@@ -526,15 +625,26 @@ describe('ManageModal', () => {
       'Connect an AI provider in Settings to use the assistant',
       'warning'
     );
+    expect(h.copilotChatProps).not.toHaveBeenCalled();
   });
 
-  it('B4: clicking Assistant with an active AI provider opens the panel', async () => {
+  it('B4: clicking Assistant with an active AI provider opens the panel with the shared input and media instructions', async () => {
     h.aiActive = true;
     renderModal();
     fireEvent.click(screen.getByRole('button', { name: /your assistant/i }));
     expect(h.toasterShow).not.toHaveBeenCalled();
     // The assistant dialog header renders (portal to document.body).
     expect(await screen.findByText('Your Assistant')).toBeTruthy();
+    await waitFor(() => expect(h.copilotChatProps).toHaveBeenCalled());
+
+    const props = h.copilotChatProps.mock.calls.at(-1)?.[0];
+    expect(props.Input).toBe(h.assistantInput);
+    expect(props.instructions).toContain('setPosts');
+    expect(props.instructions).toContain('Attached media metadata for each post');
+    expect(props.instructions).toContain('cannot watch or listen to it');
+    expect(props.instructions).toContain('names the video file');
+    expect(props.instructions).not.toContain('addPostContentFor');
+    expect(props.instructions).not.toContain('addPostFor');
   });
 
   it('keeps the settings outlet in the editor scroll area without the legacy blue panel', () => {
