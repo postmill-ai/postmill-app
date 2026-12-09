@@ -29,21 +29,21 @@ const fullData: MetricDetailResponse = {
     { date: '2024-01-03', value: 3000 },
   ],
   byChannel: [
-    { integrationId: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png', value: 30000, kpis: [] },
-    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', picture: '/li.png', value: 20000, kpis: [] },
+    { integrationId: 'i1', name: 'Twitter', identifier: '@twitter', providerName: 'X', picture: '/tw.png', value: 30000, kpis: [] },
+    { integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', providerName: 'LinkedIn', picture: '/li.png', value: 20000, kpis: [] },
   ],
   topPosts: [
     {
       postId: 'p1',
       content: 'Top post content',
-      integration: { id: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png' },
+      integrationId: 'i1',
       publishedAt: '2024-01-01',
-      metrics: { impressions: 1000 },
+      value: 1000,
     },
   ],
   movers: {
-    up: [{ integrationId: 'i1', name: 'Twitter', change: 15.5 }],
-    down: [{ integrationId: 'i2', name: 'LinkedIn', change: -8.2 }],
+    up: [{ integrationId: 'i1', name: 'Twitter', identifier: '@twitter', providerName: 'X', percentageChange: 15.5 }],
+    down: [{ integrationId: 'i2', name: 'LinkedIn', identifier: 'linkedin', providerName: 'LinkedIn', percentageChange: -8.2 }],
   },
 };
 
@@ -106,7 +106,8 @@ describe('MetricDetailPanel', () => {
     render(<MetricDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Top Posts')).toBeTruthy();
     expect(screen.getByText('Top post content')).toBeTruthy();
-    expect(screen.getByText(/Twitter · 1,000/)).toBeTruthy();
+    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
+    expect(screen.getByText('1,000')).toBeTruthy();
   });
 
   it('hides topPosts section when empty', () => {
@@ -124,14 +125,25 @@ describe('MetricDetailPanel', () => {
     expect(screen.getByText('-8.2%')).toBeTruthy();
   });
 
-  it('hides movers when either up or down is empty', () => {
+  it('renders either mover direction independently', () => {
     const data: MetricDetailResponse = {
       ...fullData,
-      movers: { up: [], down: [{ integrationId: 'i2', name: 'LinkedIn', change: -8.2 }] },
+      movers: { up: [], down: [{ integrationId: 'i2', name: 'LinkedIn', percentageChange: -8.2 }] },
     };
     render(<MetricDetailPanel {...baseProps} data={data} />);
     expect(screen.queryByText('Biggest Movers ↑')).toBeNull();
-    expect(screen.queryByText('Biggest Movers ↓')).toBeNull();
+    expect(screen.getByText('Biggest Movers ↓')).toBeTruthy();
+    expect(screen.getByText('-8.2%')).toBeTruthy();
+  });
+
+  it('hides an unavailable headline comparison instead of showing 0.0%', () => {
+    render(
+      <MetricDetailPanel
+        {...baseProps}
+        data={{ ...fullData, previousTotal: null, percentageChange: null }}
+      />
+    );
+    expect(screen.queryByText('0.0%')).toBeNull();
   });
 
   it('displays negative percentage change', () => {

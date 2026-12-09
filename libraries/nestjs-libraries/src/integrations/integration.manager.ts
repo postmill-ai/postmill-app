@@ -249,6 +249,15 @@ export class IntegrationManager {
     return PROVIDER_CAPABILITIES[identifier] || null;
   }
 
+  getSocialProviderName(identifier: string): string {
+    const provider = this.getSocialIntegrationUnchecked(identifier);
+    const providerName = provider?.name
+      ?.split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    return providerName || 'Unavailable platform';
+  }
+
   // Catalog used by the per-tenant "Add channel" picker and config list. All
   // assembly (capabilities, flag normalization, customFields resolution) lives
   // here so controllers only delegate.
@@ -256,6 +265,7 @@ export class IntegrationManager {
     Array<{
       identifier: string;
       name: string;
+      providerName: string;
       description: string;
       isExternal: boolean;
       isWeb3: boolean;
@@ -277,6 +287,7 @@ export class IntegrationManager {
       providers.map(async (p) => ({
         identifier: p.identifier,
         name: p.name,
+        providerName: this.getSocialProviderName(p.identifier),
         description: p.toolTip || '',
         isExternal: !!p.externalUrl,
         isWeb3: !!p.isWeb3,
@@ -460,7 +471,9 @@ export class IntegrationManager {
       /* cache miss / redis down — fall through to recompute */
     }
 
-    const rows = await this._integrationRepository.getIntegrationsList(orgId);
+    const rows = (await this._integrationRepository.getIntegrationsList(orgId))
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id));
     const result = {
       integrations: (
         await Promise.all(
@@ -484,6 +497,7 @@ export class IntegrationManager {
               stripLinks: !!findIntegration?.stripLinks?.(),
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
+              providerName: this.getSocialProviderName(p.providerIdentifier),
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
               isCustomFields: !!findIntegration.customFields,
