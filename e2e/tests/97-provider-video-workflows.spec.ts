@@ -1040,7 +1040,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
     });
 
     await page.getByRole('button', { name: 'Save (Ctrl+S)', exact: true }).click();
-    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
     await openDesigner(page);
     await openVideoDialog(page);
     await expect(page.getByText('2/3', { exact: true })).toBeVisible();

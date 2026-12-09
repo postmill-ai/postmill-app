@@ -46,15 +46,6 @@ export const ROUTES: RouteDef[] = [
     "memberGated": false
   },
   {
-    "name": "analytics",
-    "path": "/analytics",
-    "area": "analytics",
-    "publicRoute": false,
-    "expectsContent": true,
-    "minActionables": 1,
-    "memberGated": false
-  },
-  {
     "name": "auth",
     "path": "/auth",
     "area": "auth",
@@ -696,16 +687,7 @@ export const ROUTES: RouteDef[] = [
     "note": "param→add"
   },
   {
-    "name": "provider › add",
-    "path": "/provider/add",
-    "area": "provider",
-    "publicRoute": false,
-    "expectsContent": true,
-    "minActionables": 1,
-    "memberGated": false
-  },
-  {
-    "name": "replies",
+    "name": "inbox",
     "path": "/replies",
     "area": "comments",
     "publicRoute": false,

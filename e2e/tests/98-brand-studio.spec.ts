@@ -8,12 +8,14 @@ const brands = [
     id: 'brand-a', name: 'Brand A', enabled: true, isDefault: true,
     palette: ['#111111'], fontFamilies: ['A Sans'], customFonts: [],
     preferredFormats: ['ig-post'], logoFileIds: ['logo-a'], assets: [],
+    templateCount: 0,
     enforcement: { enabled: true },
   },
   {
     id: 'brand-b', name: 'Brand B', enabled: true, isDefault: false,
     palette: ['#222222'], fontFamilies: ['B Sans'], customFonts: [],
     preferredFormats: ['ig-story'], logoFileIds: ['logo-b'], assets: [],
+    templateCount: 1,
     enforcement: { enabled: false },
   },
 ];
@@ -134,13 +136,44 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
       state.brands[index] = { ...state.brands[index], ...normalized };
       return json(route, state.brands[index]);
     }
+    if (method === 'POST' && /^\/brands\/[^/]+\/default$/.test(pathname)) {
+      const id = pathname.split('/')[2];
+      if (!state.brands.some((brand) => brand.id === id)) return json(route, { message: 'Brand not found' }, 404);
+      state.brands.forEach((brand) => { brand.isDefault = brand.id === id; });
+      return json(route, state.brands.find((brand) => brand.id === id));
+    }
+    if (method === 'DELETE' && /^\/brands\/[^/]+$/.test(pathname)) {
+      const id = pathname.split('/')[2];
+      const index = state.brands.findIndex((brand) => brand.id === id);
+      if (index < 0) return json(route, { message: 'Brand not found' }, 404);
+      state.brands.splice(index, 1);
+      return json(route, { success: true });
+    }
     if (method === 'POST' && pathname === '/brands') {
-      const body = request.postDataJSON() as { name: string };
-      const created = {
-        id: `brand-${state.brands.length + 1}`, name: body.name, enabled: true,
-        isDefault: false, palette: [], fontFamilies: [], customFonts: [],
-        preferredFormats: [], logoFileIds: [], assets: [], enforcement: {},
+      const body = request.postDataJSON() as {
+        name: string;
+        instructions?: string;
+        palette?: Array<string | { hex?: string; role?: string }>;
+        logoFileIds?: Array<string | { fileId?: string; role?: string }>;
       };
+      const created: any = {
+        id: `brand-${state.brands.length + 1}`, name: body.name, instructions: body.instructions,
+        enabled: true, isDefault: false, palette: [], colorRoles: [], fontFamilies: [], customFonts: [],
+        preferredFormats: [], logoFileIds: [], logoRoles: [], assets: [], templateCount: 0, enforcement: {},
+      };
+      for (const entry of body.palette || []) {
+        const hex = typeof entry === 'string' ? entry : entry.hex;
+        if (!hex) continue;
+        const index = created.palette.length;
+        created.palette.push(hex);
+        if (typeof entry === 'object' && entry.role) created.colorRoles.push({ index, hex, role: entry.role });
+      }
+      for (const entry of body.logoFileIds || []) {
+        const fileId = typeof entry === 'string' ? entry : entry.fileId;
+        if (!fileId) continue;
+        created.logoFileIds.push(fileId);
+        if (typeof entry === 'object' && entry.role) created.logoRoles.push({ fileId, role: entry.role });
+      }
       state.brands.push(created);
       return json(route, created, 201);
     }
@@ -214,14 +247,15 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
       ];
       return json(route, { results: files.filter((file) => ids.includes(file.id)) });
     }
+    if (method === 'GET' && pathname === '/files/folders') return json(route, []);
     if (method === 'GET' && pathname === '/files') {
       state.fileRequests.push(`${pathname}${url.search}`);
       return json(route, {
         pages: 1,
         results: [
-          { id: 'logo-a', path: PIXEL, name: 'logo-a.png' },
-          { id: 'logo-b', path: PIXEL, name: 'logo-b.png' },
-          { id: 'ref-a', path: PIXEL, name: 'ref-a.png' },
+          { id: 'logo-a', path: PIXEL, name: 'logo-a.png', originalName: 'logo-a.png', type: 'image', fileSize: 1, tags: null, folderId: null, thumbnail: null, createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'logo-b', path: PIXEL, name: 'logo-b.png', originalName: 'logo-b.png', type: 'image', fileSize: 1, tags: null, folderId: null, thumbnail: null, createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'ref-a', path: PIXEL, name: 'ref-a.png', originalName: 'ref-a.png', type: 'image', fileSize: 1, tags: null, folderId: null, thumbnail: null, createdAt: '2026-01-01T00:00:00.000Z' },
         ],
       });
     }
@@ -335,9 +369,10 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await page.goto('/brands/brand-b/knowledge');
   await page.getByRole('button', { name: 'Enable Knowledge', exact: true }).click();
   await expect(page.getByText('Knowledge enabled for this organization')).toBeVisible();
+  await expect(page.getByText('Items the AI learned', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '+ Add Content', exact: true }).click();
-  await page.getByPlaceholder('Paste or type content to index...').fill('Brand B launch fact');
-  await page.getByRole('button', { name: 'Index', exact: true }).click();
+  await page.getByPlaceholder('Paste or type something for the AI to learn...').fill('Brand B launch fact');
+  await page.getByRole('button', { name: 'Add to Knowledge', exact: true }).click();
   await expect(page.getByText('text_1', { exact: true })).toBeVisible();
   expect(state.knowledge.every((item) => item.brandId === 'brand-b')).toBe(true);
 
@@ -363,7 +398,9 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await expect(page.getByText('Off-brand elements detected', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Remove logo', exact: true }).click();
-  expect(state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds).toEqual([]);
+  await expect.poll(
+    () => state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds,
+  ).toEqual([]);
   expect(state.doc.outputs[0].children).toHaveLength(1);
 
   await picker.selectOption('');
@@ -392,7 +429,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByRole('button', { name: 'Remove Inter', exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
-  await page.getByRole('combobox', { name: 'Colour role for #222222', exact: true }).selectOption('background');
+  await page.getByRole('combobox', { name: 'Color role for #222222', exact: true }).selectOption('background');
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
   await page.getByRole('link', { name: 'Logos', exact: true }).first().click();
   await page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true }).selectOption('icon');
@@ -401,7 +438,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('All changes saved');
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Colour role for #222222', exact: true })).toHaveValue('background');
+  await expect(page.getByRole('combobox', { name: 'Color role for #222222', exact: true })).toHaveValue('background');
   await expect(page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true })).toHaveCount(0);
   await expect(page.getByText('Icon', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove Inter', exact: true })).toBeVisible();
@@ -409,12 +446,12 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByText('B Custom', { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.getByRole('combobox', { name: 'Colour role for #111111', exact: true }).selectOption('text');
+  await page.getByRole('combobox', { name: 'Color role for #111111', exact: true }).selectOption('text');
   await page.getByRole('button', { name: 'More Brand Kit sections', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Templates', exact: true }).click();
   await expect(page).toHaveURL(/#templates$/);
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
-  await expect(page.getByRole('combobox', { name: 'Colour role for #111111', exact: true })).toHaveValue('text');
+  await expect(page.getByRole('combobox', { name: 'Color role for #111111', exact: true })).toHaveValue('text');
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
 });
 
@@ -581,13 +618,97 @@ test('editor searches and assigns a paged visual template browser without duplic
   }
 });
 
+test('editor manages card logos, default state, and confirmed deletion', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.goto('/brands');
+
+  await expect(page.locator('[data-brand-id]')).toHaveCount(2);
+  await expect(page.getByRole('heading', { name: 'Brand Studio', exact: true, level: 1 })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Change logo for Brand A', exact: true }).click();
+  const picker = page.getByTestId('media-picker');
+  await expect(picker).toBeVisible();
+  await picker.getByRole('button').filter({ hasText: 'logo-b.png' }).first().click();
+  await expect.poll(() => state.brands.find((brand) => brand.id === 'brand-a')?.logoFileIds).toEqual(['logo-b']);
+  expect(state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds).toEqual(['logo-b']);
+
+  await page.getByRole('button', { name: 'Actions for Brand B', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Set as Default', exact: true }).click();
+  await expect.poll(() => state.brands.find((brand) => brand.id === 'brand-b')?.isDefault).toBe(true);
+  await expect.poll(() => state.brands.find((brand) => brand.id === 'brand-a')?.isDefault).toBe(false);
+
+  await page.getByRole('button', { name: 'Actions for Brand A', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'No, cancel!', exact: true }).click();
+  expect(state.brands).toHaveLength(2);
+
+  await page.getByRole('button', { name: 'Actions for Brand A', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, delete it!', exact: true }).click();
+  await expect(page.locator('[data-brand-id]')).toHaveCount(1);
+  expect(state.brands.map((brand) => brand.id)).toEqual(['brand-b']);
+});
+
+test('New brand dialog supports keyboard dismissal and narrow card layouts', async ({ page }) => {
+  const state = await installMocks(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/brands');
+
+  await expect(page.locator('[data-brand-id]')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: '+ New brand', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  await page.getByRole('button', { name: '+ New brand', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'New brand', exact: true });
+  const name = dialog.getByRole('textbox', { name: 'Brand name (required)', exact: true });
+  await expect(name).toBeFocused();
+  await name.fill('Discarded brand');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(state.brands).toHaveLength(2);
+
+  await page.getByRole('button', { name: 'Create Brand', exact: true }).click();
+  await dialog.getByRole('textbox', { name: 'Brand name (required)', exact: true }).fill('Narrow brand');
+  await dialog.getByRole('button', { name: 'Create brand', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('[data-brand-id]')).toHaveCount(3);
+  await expect(page.locator('[data-brand-id]').filter({ hasText: 'Narrow brand' })).toBeVisible();
+  expect(state.brands.find((brand) => brand.name === 'Narrow brand')).toMatchObject({ name: 'Narrow brand' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  await page.getByRole('button', { name: 'Create Brand', exact: true }).click();
+  await dialog.getByRole('textbox', { name: 'Brand name (required)', exact: true }).fill('Rich visuals');
+  await dialog.getByRole('textbox', { name: /What does this brand do/ }).fill('Rich description');
+  await dialog.getByRole('button', { name: 'Add a logo', exact: true }).click();
+  const createPicker = page.getByTestId('media-picker');
+  await createPicker.getByRole('button').filter({ hasText: 'logo-a.png' }).first().click();
+  await expect(dialog.getByRole('img', { name: 'New brand logo preview' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Add color', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Create brand', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const richCard = page.locator('[data-brand-id]').filter({ hasText: 'Rich visuals' });
+  await expect(richCard.getByRole('img', { name: 'Rich visuals logo' })).toBeVisible();
+  await expect(richCard.getByRole('img', { name: '#2b5cd3', exact: true })).toBeVisible();
+  expect(state.brands.find((brand) => brand.name === 'Rich visuals')).toMatchObject({
+    instructions: 'Rich description',
+    palette: ['#2b5cd3'],
+    logoFileIds: ['logo-a'],
+    logoRoles: [{ fileId: 'logo-a', role: 'main' }],
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('member can read Brand Kits and Knowledge but cannot mutate them', async ({ page }) => {
   const state = await installMocks(page, 'member');
 
   await page.goto('/brands');
-  await expect(page.getByRole('heading', { name: 'Brand Studio', exact: true, level: 3 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Brand Studio', exact: true, level: 1 })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Create Brand', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'View', exact: true }).first().click();
+  await expect(page.getByRole('button', { name: '+ New brand', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Change logo for / })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Actions for Brand A', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await expect(page).toHaveURL(/\/brands\/brand-a\/voice$/);
 
   await page.goto('/brands/brand-a/kit');
   await expect(page.getByText('Brand Kit', { exact: true }).first()).toBeVisible();
@@ -598,7 +719,8 @@ test('member can read Brand Kits and Knowledge but cannot mutate them', async ({
   await expect(page.getByRole('button', { name: /^Unassign / })).toHaveCount(0);
 
   await page.goto('/brands/brand-a/knowledge');
-  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toBeDisabled();
+  await expect(page.getByText('Knowledge is turned off for this organization. Ask an administrator with AI settings permission to enable it.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '+ Add Content', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Learn from my posts', exact: true })).toBeDisabled();
 
@@ -633,8 +755,8 @@ test('an org cannot enable Knowledge while the operator switch is off', async ({
   state.ragGlobalEnabled = false;
 
   await page.goto('/brands/brand-a/knowledge');
-  await expect(page.getByText('Knowledge is disabled by the platform operator.', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toBeDisabled();
+  await expect(page.getByText('Knowledge is turned off for this deployment. Contact the platform operator to turn it on.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toHaveCount(0);
   expect(state.ragEnabled).toBe(false);
   expect(state.platformSettingsRequests).toBe(0);
 });

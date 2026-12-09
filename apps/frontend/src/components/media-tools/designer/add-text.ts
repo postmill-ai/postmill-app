@@ -2,6 +2,10 @@ import type { DesignerElement, VideoClip } from './designer.store';
 import { ensureFontLoaded } from './fonts';
 import { defaultTextBox } from './measure-text';
 import { textStyleScale, type TextStylePreset } from './text-styles';
+import {
+  textForOrientation,
+  type TextOrientation,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 
 /**
  * Creating text, in either kind of document.
@@ -34,6 +38,7 @@ export interface AddTextOptions {
   at?: { x: number; y: number };
   /** Explicit box, e.g. from a Type-tool drag. Otherwise measured from the text. */
   size?: { width: number; height: number };
+  orientation?: TextOrientation;
 }
 
 /**
@@ -67,7 +72,7 @@ export const addText = (
   const box =
     options.size ||
     defaultTextBox({
-      text: style.name,
+      text: textForOrientation(style.name, options.orientation),
       fontSize: style.fontSize,
       fontWeight: style.fontWeight,
       fontFamily: style.fontFamily,
@@ -102,6 +107,7 @@ export const addText = (
       startMs,
       endMs: Math.min(startMs + DEFAULT_CLIP_MS, durationMs),
       text: style.name,
+      textOrientation: options.orientation,
       fontFamily: style.fontFamily,
       fontSize: style.fontSize,
       fontWeight: style.fontWeight,
@@ -144,6 +150,7 @@ export const addText = (
     locked: false,
     hidden: false,
     text: style.name,
+    textOrientation: options.orientation,
     fontSize: style.fontSize,
     fontWeight: style.fontWeight,
     fontFamily: style.fontFamily,

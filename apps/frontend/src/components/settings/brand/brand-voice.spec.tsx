@@ -270,3 +270,98 @@ describe('BrandVoice channel overrides', () => {
     );
   });
 });
+
+describe('BrandVoice channel fetch errors', () => {
+  const renderVoiceWithFetch = (impl: any) => {
+    fetchMock.mockImplementation(impl);
+    return render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <BrandVoice brandId="brand-1" initial={initial} />
+      </SWRConfig>,
+    );
+  };
+
+  it('shows the load error with a retry instead of an empty dropdown when the fetch fails', async () => {
+    renderVoiceWithFetch((url: string) =>
+      url === '/integrations/list'
+        ? Promise.resolve(response(undefined, false))
+        : Promise.resolve(response({})),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('Failed to load channels')).toBeTruthy(),
+    );
+    expect(
+      screen.queryByRole('combobox', { name: 'Select Channel' }),
+    ).toBeNull();
+
+    fetchMock.mockImplementation((url: string) =>
+      url === '/integrations/list'
+        ? Promise.resolve(response({ integrations: channels }))
+        : Promise.resolve(response({})),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Select Channel' }),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText('Failed to load channels')).toBeNull();
+
+    const picker = channelPicker();
+    fireEvent.focus(picker);
+    fireEvent.click(picker);
+    fireEvent.change(picker, { target: { value: 'LinkedIn' } });
+    expect(
+      await screen.findByRole('option', {
+        hidden: true,
+        name: 'LinkedIn · Postmill AI',
+      }),
+    ).toBeTruthy();
+  });
+
+  it('keeps the channel picker for a genuine empty response', async () => {
+    renderVoiceWithFetch((url: string) =>
+      url === '/integrations/list'
+        ? Promise.resolve(response({ integrations: [] }))
+        : Promise.resolve(response({})),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Select Channel' }),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText('Failed to load channels')).toBeNull();
+  });
+
+  it('lists the channels on success', async () => {
+    renderVoiceWithFetch((url: string) =>
+      url === '/integrations/list'
+        ? Promise.resolve(response({ integrations: channels }))
+        : Promise.resolve(response({})),
+    );
+
+    const picker = await screen.findByRole('combobox', {
+      name: 'Select Channel',
+    });
+    fireEvent.focus(picker);
+    fireEvent.click(picker);
+    fireEvent.change(picker, { target: { value: 'LinkedIn' } });
+
+    expect(
+      await screen.findByRole('option', {
+        hidden: true,
+        name: 'LinkedIn · Postmill AI',
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText('Failed to load channels')).toBeNull();
+  });
+});

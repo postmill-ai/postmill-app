@@ -43,7 +43,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
     ({
       resolveProvider: vi.fn().mockReturnValue({
         capability: {
-          rawProvider: makeProvider('x'),
+          rawProvider: makeProvider('x', { name: 'X\n(Twitter)' }),
         },
         module: { manifest: { status: 'active' } },
       }),
@@ -93,6 +93,81 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
       'EX',
       60
     );
+  });
+
+  it('uses one providerName for Instagram Business and Standalone without replacing account names', async () => {
+    const rows = await (manager as any)._integrationRepository.getIntegrationsList(
+      'org-1'
+    );
+    (manager as any)._integrationRepository.getIntegrationsList.mockResolvedValue([
+      {
+        ...rows[0],
+        id: 'business-1',
+        name: 'Business account',
+        providerIdentifier: 'instagram',
+      },
+      {
+        ...rows[0],
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerIdentifier: 'instagram-standalone',
+      },
+    ]);
+    (manager as any)._providerResolutionService.resolveProvider.mockImplementation(
+      (_domain: string, identifier: string) => ({
+        capability: {
+          rawProvider: makeProvider(identifier, {
+            name:
+              identifier === 'instagram'
+                ? 'Instagram\n(Facebook Business)'
+                : 'Instagram\n(Standalone)',
+          }),
+        },
+        module: { manifest: { status: 'active' } },
+      })
+    );
+
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(
+      res.integrations.map(({ id, name, providerName }) => ({
+        id,
+        name,
+        providerName,
+      }))
+    ).toEqual([
+      {
+        id: 'business-1',
+        name: 'Business account',
+        providerName: 'Instagram',
+      },
+      {
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerName: 'Instagram',
+      },
+    ]);
+  });
+
+  it('sorts reversed repository rows by id before caching the payload', async () => {
+    const repository = (manager as any)._integrationRepository;
+    const [first] = await repository.getIntegrationsList('org-1');
+    repository.getIntegrationsList.mockResolvedValue([
+      { ...first, id: 'int-2', internalId: 'x-2' },
+      first,
+    ]);
+
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(res.integrations.map((integration) => integration.id)).toEqual([
+      'int-1',
+      'int-2',
+    ]);
+    const cached = JSON.parse(redis.store.get('integrations:list:org-1')!);
+    expect(cached.integrations.map((integration: any) => integration.id)).toEqual([
+      'int-1',
+      'int-2',
+    ]);
   });
 
   it('serves a cached result without recomputing', async () => {

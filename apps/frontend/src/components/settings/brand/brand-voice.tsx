@@ -13,6 +13,8 @@ import {
   ChannelIdentity,
   formatChannelCompactLabel,
 } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 
 interface LanguageProfile {
   instructions?: string;
@@ -108,15 +110,25 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
   );
 
   // The org's connected (active) channels populate the override dropdown.
-  const { data: channelData, isLoading: channelsLoading } = useSWR<BrandVoiceChannel[]>(
+  const {
+    data: channelData,
+    isLoading: channelsLoading,
+    error: channelsError,
+    mutate: refetchChannels,
+  } = useSWR<BrandVoiceChannel[]>(
     'brand-voice-channels',
     async () => {
       const res = await fetch('/integrations/list');
-      if (!res.ok) return [];
+      if (!res.ok) throw createFetchError('failed_to_load_channels', 'Failed to load channels');
       return (await res.json()).integrations || [];
     },
     { revalidateOnFocus: false, revalidateOnReconnect: false }
   );
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const channelFetchError = channelsError as FetchError | undefined;
+  const channelLoadError = channelFetchError?.messageKey
+    ? t(channelFetchError.messageKey, channelFetchError.message)
+    : channelFetchError?.message;
   const channels = useMemo<BrandVoiceChannel[]>(
     () => (Array.isArray(channelData) ? channelData : []),
     [channelData]
@@ -170,7 +182,6 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
         interpolation: { escapeValue: false },
       })
     : '';
-
   const setInstructions = useCallback((value: string) => {
     setLanguageProfiles((prev) => {
       const cur = prev[language] || { instructions: '', overrides: {} };
@@ -313,67 +324,80 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
           {t('channel_overrides_description_v2', "Most people can skip this. If you want a different style on one channel — say, more formal on LinkedIn or more playful on TikTok — pick the channel and add special instructions just for it.")}
         </div>
 
-        <div className="w-full md:w-[360px]">
-          <MantineProvider>
-            <Autocomplete
-              aria-label={t('select_channel', 'Select Channel')}
-              placeholder={t(
-                'search_channels_by_account_or_platform',
-                'Search by account or platform'
-              )}
-              value={channelQuery}
-              onChange={setChannelQuery}
-              onOptionSubmit={(channelId) => {
-                if (channelId !== NO_CHANNELS_FOUND) setSelectedChannel(channelId);
-              }}
-              data={channelOptions}
-              selectFirstOptionOnChange
-              autoComplete="off"
-              maxDropdownHeight={300}
-              filter={({ options, search }) => {
-                const query = search.trim().toLowerCase();
-                const matches = (options as { value: string; label: string }[]).filter(
-                  (option) => option.label.toLowerCase().includes(query)
-                );
-                return matches.length
-                  ? matches
-                  : [{
-                      value: NO_CHANNELS_FOUND,
-                      label: channelsLoading
-                        ? t('loading_channels', 'Loading channels…')
-                        : t('no_channels_found', 'No channels found'),
-                      disabled: true,
-                    }];
-              }}
-              renderOption={({ option }) => {
-                const value = typeof option === 'string' ? option : option.value;
-                const channel = channelsById.get(value);
-                return channel ? (
-                  <>
-                    <span aria-hidden="true" className="block">
-                      <ChannelIdentity
-                        identifier={channel.identifier}
-                        providerName={platformName(channel)}
-                        accountName={accountName(channel)}
-                      />
-                    </span>
-                    <span className="sr-only">{channelLabel(channel)}</span>
-                  </>
-                ) : (
-                  channelsLoading
-                    ? t('loading_channels', 'Loading channels…')
-                    : t('no_channels_found', 'No channels found')
-                );
-              }}
-              classNames={{
-                input:
-                  'w-full h-[40px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary',
-                dropdown: 'bg-newBgColorInner border-newTableBorder shadow-menu',
-                option: 'text-textColor',
-              }}
-            />
-          </MantineProvider>
-        </div>
+        {channelLoadError ? (
+          <div className="flex items-center gap-[8px] text-[12px] text-(--negative,#f97066)">
+            <span>{channelLoadError}</span>
+            <button
+              type="button"
+              onClick={() => refetchChannels()}
+              className="text-btnPrimaryAccent hover:underline"
+            >
+              {t('try_again', 'Try again')}
+            </button>
+          </div>
+        ) : (
+          <div className="w-full md:w-[360px]">
+            <MantineProvider>
+              <Autocomplete
+                aria-label={t('select_channel', 'Select Channel')}
+                placeholder={t(
+                  'search_channels_by_account_or_platform',
+                  'Search by account or platform'
+                )}
+                value={channelQuery}
+                onChange={setChannelQuery}
+                onOptionSubmit={(channelId) => {
+                  if (channelId !== NO_CHANNELS_FOUND) setSelectedChannel(channelId);
+                }}
+                data={channelOptions}
+                selectFirstOptionOnChange
+                autoComplete="off"
+                maxDropdownHeight={300}
+                filter={({ options, search }) => {
+                  const query = search.trim().toLowerCase();
+                  const matches = (options as { value: string; label: string }[]).filter(
+                    (option) => option.label.toLowerCase().includes(query)
+                  );
+                  return matches.length
+                    ? matches
+                    : [{
+                        value: NO_CHANNELS_FOUND,
+                        label: channelsLoading
+                          ? t('loading_channels', 'Loading channels…')
+                          : t('no_channels_found', 'No channels found'),
+                        disabled: true,
+                      }];
+                }}
+                renderOption={({ option }) => {
+                  const value = typeof option === 'string' ? option : option.value;
+                  const channel = channelsById.get(value);
+                  return channel ? (
+                    <>
+                      <span aria-hidden="true" className="block">
+                        <ChannelIdentity
+                          identifier={channel.identifier}
+                          providerName={platformName(channel)}
+                          accountName={accountName(channel)}
+                        />
+                      </span>
+                      <span className="sr-only">{channelLabel(channel)}</span>
+                    </>
+                  ) : (
+                    channelsLoading
+                      ? t('loading_channels', 'Loading channels…')
+                      : t('no_channels_found', 'No channels found')
+                  );
+                }}
+                classNames={{
+                  input:
+                    'w-full h-[40px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary',
+                  dropdown: 'bg-newBgColorInner border-newTableBorder shadow-menu',
+                  option: 'text-textColor',
+                }}
+              />
+            </MantineProvider>
+          </div>
+        )}
 
         {selectedIntegration && (
           <div className="flex flex-col gap-[4px]">
