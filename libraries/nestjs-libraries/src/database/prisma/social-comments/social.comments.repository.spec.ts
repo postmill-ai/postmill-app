@@ -96,6 +96,27 @@ describe('SocialCommentsRepository', () => {
       });
     });
 
+    it('uses the id tie-breaker for comments tied at the cursor timestamp', async () => {
+      const cursorDate = '2024-01-10T00:00:00.000Z';
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getComments('org1', 'p1', cursorDate, 50, 'cursor-comment-id');
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: {
+          postId: 'p1',
+          deletedAt: null,
+          post: { organizationId: 'org1' },
+          OR: [
+            { platformCreatedAt: { lt: new Date(cursorDate) } },
+            { platformCreatedAt: new Date(cursorDate), id: { lt: 'cursor-comment-id' } },
+          ],
+        },
+        orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
+        take: 51,
+      });
+    });
+
     it('fetches limit + 1 items to detect hasMore', async () => {
       mockSocialComment.findMany.mockResolvedValue([]);
 
@@ -130,6 +151,64 @@ describe('SocialCommentsRepository', () => {
       expect(result.comments).toHaveLength(25);
       // cursor is the 25th (last returned) item, NOT the 26th
       expect(result.nextCursor).toBe(data[24].platformCreatedAt.toISOString());
+      expect(result.nextCursorId).toBe(data[24].id);
+    });
+
+    it('matches the compound cursor predicate to timestamp/id ordering', async () => {
+      const cursor = '2024-01-10T00:00:00.000Z';
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', {
+        cursor,
+        cursorId: 'cursor-comment-id',
+      });
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org1',
+            deletedAt: null,
+            OR: [
+              { platformCreatedAt: { lt: new Date(cursor) } },
+              { platformCreatedAt: new Date(cursor), id: { lt: 'cursor-comment-id' } },
+            ],
+          },
+        })
+      );
+    });
+
+    it('keeps the legacy timestamp-only predicate when cursorId is absent', async () => {
+      const cursor = '2024-01-10T00:00:00.000Z';
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', { cursor });
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org1',
+            deletedAt: null,
+            platformCreatedAt: { lt: new Date(cursor) },
+          },
+        })
+      );
+    });
+
+    it('derives the cursor before priority display sorting', async () => {
+      const data = rows(26).map((comment, index) => ({
+        ...comment,
+        priority: index === 0 ? 'high' : 'low',
+      }));
+      mockSocialComment.findMany.mockResolvedValue(data);
+
+      const result = await repository.getInbox('org1', 'u1', {
+        limit: 25,
+        sortBy: 'priority',
+      });
+
+      expect(result.comments[0].id).toBe('c0');
+      expect(result.nextCursor).toBe(data[24].platformCreatedAt.toISOString());
+      expect(result.nextCursorId).toBe('c24');
     });
 
     it('clamps limit into [1,50]', async () => {
