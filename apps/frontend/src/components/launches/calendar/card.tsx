@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, memo, useCallback, useState } from 'react';
+import React, { FC, memo, useState } from 'react';
 import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
@@ -94,9 +94,6 @@ export const CalendarItem: FC<{
     user?.impersonate &&
     post.creationMethod &&
     post.creationMethod !== 'UNKNOWN';
-  const preview = useCallback(() => {
-    window.open(`/p/` + post.id + '?share=true', '_blank');
-  }, [post]);
   const [recovering, setRecovering] = useState(false);
   const isPublished = state === 'PUBLISHED';
   const isMissedDraft =
@@ -147,7 +144,6 @@ export const CalendarItem: FC<{
         : t('duplicate_post', 'Duplicate Post'),
       onClick: duplicatePost,
     },
-    { label: t('preview_post', 'Preview Post'), onClick: preview },
     ...(hasValidReleaseUrl
       ? [
           {
