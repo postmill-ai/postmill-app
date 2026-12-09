@@ -12,6 +12,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
   dayjs.extend(utc);
   dayjs.extend(timezone);
   return {
+    getTimezone: () => 'America/New_York',
     newDayjs: (value?: string) => {
       const zone = 'America/New_York';
       return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)

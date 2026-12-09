@@ -478,7 +478,10 @@ describe('CalendarItem card layout (C2)', () => {
       const { container } = render(
         <CalendarItem {...baseProps()} post={post} />
       );
-      const status = container.querySelector('[data-tooltip-content="Published"]');
+      // Published posts show a "Published" pill (#585) rather than a status dot.
+      const status = Array.from(container.querySelectorAll('span')).find(
+        (el) => el.textContent === 'Published'
+      );
       return (status!.parentElement!.parentElement as HTMLElement).style
         .backgroundColor;
     };

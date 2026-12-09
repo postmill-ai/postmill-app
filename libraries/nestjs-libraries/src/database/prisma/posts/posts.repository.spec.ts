@@ -151,7 +151,7 @@ describe('PostsRepository', () => {
           state: { notIn: ['PUBLISHED', 'PUBLISHING'] },
         },
         data: {
-          publishDate: dayjs('2030-01-01').toDate(),
+          publishDate: dayjs.utc('2030-01-01').toDate(),
           state: 'QUEUE',
           releaseId: null,
           releaseURL: null,
@@ -168,7 +168,7 @@ describe('PostsRepository', () => {
 
       expect(update).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', id: 'post-1' },
-        data: { publishDate: dayjs('2030-01-01').toDate() },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
       });
     });
 
@@ -188,7 +188,7 @@ describe('PostsRepository', () => {
 
       expect(update).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', id: 'post-1' },
-        data: { publishDate: dayjs('2030-01-01').toDate() },
+        data: { publishDate: dayjs.utc('2030-01-01').toDate() },
       });
     });
 
@@ -206,7 +206,7 @@ describe('PostsRepository', () => {
           state: { notIn: ['PUBLISHED', 'PUBLISHING'] },
         },
         data: {
-          publishDate: dayjs('2030-01-01').toDate(),
+          publishDate: dayjs.utc('2030-01-01').toDate(),
           state: 'DRAFT',
           releaseId: null,
           releaseURL: null,
