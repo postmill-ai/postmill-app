@@ -60,6 +60,13 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ isSuperAdmin: false }),
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => true,
+  }),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
