@@ -137,11 +137,15 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: () => <div data-testid="onboarding-empty-state" />,
+}));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: ({ alt }: any) => <span aria-label={alt} />,
 }));
 vi.mock('@postmill-ai/frontend/components/shared/platform-avatar', () => ({
   PlatformAvatar: () => null,
+
 }));
 
 import { LaunchesComponent } from './launches.component';

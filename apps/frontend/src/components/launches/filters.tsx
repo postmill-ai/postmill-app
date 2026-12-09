@@ -567,7 +567,7 @@ export const Filters = () => {
     });
   }
 
-  const clearAll = () => appliedChips.forEach((chip) => chip.onClear());
+  const clearAll = calendar.clearAllFilters;
 
   // Collapsible groups — Timeframe open by default (it holds the date nav), the
   // rest collapsed to keep the drawer short.

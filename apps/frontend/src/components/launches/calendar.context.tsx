@@ -174,6 +174,9 @@ export const CalendarContext = createContext({
   },
   // Number of non-default filters currently applied (for the filter-button badge).
   appliedFilterCount: 0,
+  clearAllFilters: () => {
+    /** empty **/
+  },
   // Whether the current window is a user-picked custom date range.
   customRange: false,
   applyCustomRange: (startDate: string, endDate: string) => {
@@ -719,6 +722,22 @@ export const CalendarWeekProvider: FC<{
     metricFilter,
   ]);
 
+  const clearAllFilters = useCallback(() => {
+    setListState('all');
+    setEngagementFilter('all');
+    setChannelFilter([]);
+    setCampaignFilter([]);
+    setTagFilter([]);
+    setMetricFilter(DEFAULT_METRIC_FILTERS);
+    setContentSearch('');
+    setPlatformFilter([]);
+    setCreationMethodFilter([]);
+    setApprovalFilter([]);
+    setMediaTypeFilter('all');
+    setRecurringOnly(false);
+    setUnreadOnly(false);
+  }, []);
+
   const reloadCalendarView = useCallback(() => {
     mutateCalendar();
     mutateUndatedDrafts();
@@ -783,6 +802,7 @@ export const CalendarWeekProvider: FC<{
         unreadOnly,
         setUnreadOnly,
         appliedFilterCount,
+        clearAllFilters,
         customRange,
         applyCustomRange,
       }}
