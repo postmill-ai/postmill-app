@@ -809,6 +809,17 @@ export const Editor: FC<{
     return stripHtmlValidation('normal', props.value || '', true);
   }, [props.value]);
 
+  const supportsCarousel = useMemo(
+    () =>
+      identifier && identifier !== 'global'
+        ? PROVIDER_CAPABILITIES[identifier]?.carousel || false
+        : props.selectedIntegration.some(
+            ({ integration }) =>
+              PROVIDER_CAPABILITIES[integration.identifier]?.carousel || false
+          ),
+    [identifier, props.selectedIntegration]
+  );
+
   const addText = useCallback(
     (emoji: string) => {
       editorInstance?.commands?.insertContent(emoji);
@@ -893,6 +904,7 @@ export const Editor: FC<{
             <div className="flex bg-newBgColorInner rounded-b-[6px] cursor-default">
               {setImages && (
                 <MultiFileComponent
+                  carousel={supportsCarousel}
                   mediaNotAvailable={num > 0 && comments === 'no-media'}
                   allData={allValues}
                   text={valueWithoutHtml}
