@@ -6,6 +6,23 @@ const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
 const mockCloseAllFn = vi.fn();
 
+vi.hoisted(() => {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return values.size;
+      },
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
+      removeItem: (key: string) => values.delete(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    } satisfies Storage,
+  });
+});
+
 vi.mock('swr', () => ({
   default: vi.fn(),
   useSWRConfig: vi.fn(() => ({ mutate: mockMutateFn })),
