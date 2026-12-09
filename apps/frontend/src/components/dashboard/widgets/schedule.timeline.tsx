@@ -5,7 +5,7 @@ import dayjs from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
-import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { Button } from '@postmill-ai/react/form/button';
@@ -20,6 +20,7 @@ interface UpcomingPost {
   publishDate: string;
   channelName: string | null;
   providerIdentifier: string | null;
+  providerName?: string | null;
 }
 
 interface ScheduleTimelineProps {
@@ -154,15 +155,18 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
                       key={post.id}
                       type="button"
                       onClick={() => router.push(`/posts?post=${post.id}`)}
-                      className="flex items-center gap-[6px] text-[11px] text-newTableText hover:text-textColor transition-colors text-start w-full min-w-0"
+                      className="flex flex-col items-start gap-[3px] text-[11px] text-newTableText hover:text-textColor transition-colors text-start w-full min-w-0"
                       title={post.content ?? undefined}
                     >
-                      <ChannelAvatar
-                        identifier={post.providerIdentifier ?? undefined}
-                        name={post.channelName ?? undefined}
-                        size={16}
+                      <ChannelIdentity
+                        variant="compact"
+                        identifier={post.providerIdentifier || ''}
+                        providerName={post.providerName}
+                        accountName={post.channelName}
+                        size={14}
+                        className="w-full text-[10px]"
                       />
-                      <span className="truncate">{post.content || t('untitled', 'Untitled')}</span>
+                      <span className="truncate w-full">{post.content || t('untitled', 'Untitled')}</span>
                     </button>
                   ))}
                 </div>

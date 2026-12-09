@@ -1,15 +1,32 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import i18next from '@postmill-ai/react/translation/i18next';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useBrands, type Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
-import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { KebabMenu, type KebabMenuItem } from '@postmill-ai/frontend/components/ui/kebab-menu';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { withBrandLogoRoles } from './brand-visual-fields';
+import { NewBrandDialog } from './new-brand-dialog';
+import { useBrandCardLogos } from './use-brand-card-logos';
+import {
+  getBrandCardLogoId,
+  getBrandFontCount,
+  getBrandInitials,
+  getBrandPrimaryFont,
+} from './brand-card';
+
+const CARD_GRID = 'grid grid-cols-1 gap-[16px] sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4';
 
 export const BrandList = () => {
   const t = useT();
@@ -17,206 +34,303 @@ export const BrandList = () => {
   const toaster = useToaster();
   const router = useRouter();
   const permissions = usePermissions();
+  const { openModal } = useModals();
   const canCreate = !permissions.isResolved || permissions.hasPermission('brands', 'create');
-  const canEdit = !permissions.isResolved || permissions.hasPermission('brands', 'update');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('brands', 'update');
   const canDelete = !permissions.isResolved || permissions.hasPermission('brands', 'delete');
   const { data: brands, error, isLoading, mutate: refetchBrands } = useBrands();
+  const { data: logoFiles, mutate: refetchLogos } = useBrandCardLogos(brands);
+  const [logoTarget, setLogoTarget] = useState<Brand | null>(null);
+  const [logoSavingId, setLogoSavingId] = useState<string | null>(null);
   // Pattern C fetch error: translate by messageKey when present, else show the raw message.
   const fetchError = error as FetchError | undefined;
   const loadError = fetchError?.messageKey
     ? t(fetchError.messageKey, fetchError.message)
     : fetchError?.message;
 
-  const [newName, setNewName] = useState('');
-  const [showCreate, setShowCreate] = useState(false);
+  const fileById = useMemo(
+    () => new Map((logoFiles?.results || []).map((file) => [file.id, file])),
+    [logoFiles],
+  );
 
-  const handleCreate = useCallback(async () => {
-    if (!canCreate) return;
-    if (!newName.trim()) {
-      toaster.show(t('brand_name_missing', 'Name is required'), 'warning');
-      return;
-    }
-    const res = await fetch('/brands', {
-      method: 'POST',
-      body: JSON.stringify({ name: newName.trim() }),
+  const openCreate = useCallback(() => {
+    openModal({
+      id: 'new-brand',
+      title: t('new_brand', 'New brand'),
+      size: 560,
+      center: true,
+      children: (close) => (
+        <NewBrandDialog
+          close={close}
+          onCreated={async () => { await refetchBrands(); }}
+        />
+      ),
     });
+  }, [openModal, refetchBrands, t]);
+
+  const handleDelete = useCallback(async (brand: Brand) => {
+    if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name, interpolation: { escapeValue: false } })))) return;
+    const res = await fetch(`/brands/${brand.id}`, { method: 'DELETE' });
     if (!res.ok) {
-      toaster.show(t('brand_create_failed', 'Failed to create brand'), 'warning');
+      toaster.show(t('delete_failed', 'Failed to delete brand'), 'warning');
       return;
     }
-    setNewName('');
-    setShowCreate(false);
-    refetchBrands();
-    toaster.show(t('brand_created', 'Brand created'), 'success');
-  }, [newName, fetch, toaster, t, refetchBrands, canCreate]);
+    await refetchBrands();
+    toaster.show(t('brand_deleted', 'Brand deleted'), 'success');
+  }, [fetch, refetchBrands, t, toaster]);
 
-  const handleDelete = useCallback(
-    async (brand: Brand) => {
-      if (!canDelete) return;
-      if (!(await deleteDialog(t('confirm_delete_brand', 'Delete "{{name}}"?', { name: brand.name, interpolation: { escapeValue: false } }))))
-        return;
-      const res = await fetch(`/brands/${brand.id}`, { method: 'DELETE' });
-      if (!res.ok) {
-        toaster.show(t('delete_failed', 'Failed to delete brand'), 'warning');
-        return;
-      }
-      refetchBrands();
-      toaster.show(t('brand_deleted', 'Brand deleted'), 'success');
-    },
-    [fetch, toaster, t, refetchBrands, canDelete]
-  );
+  const handleSetDefault = useCallback(async (brand: Brand) => {
+    const res = await fetch(`/brands/${brand.id}/default`, { method: 'POST' });
+    if (!res.ok) {
+      toaster.show(t('set_default_failed', 'Failed to set default'), 'warning');
+      return;
+    }
+    await refetchBrands();
+    toaster.show(t('default_set', 'Default brand updated'), 'success');
+  }, [fetch, refetchBrands, t, toaster]);
 
-  const handleSetDefault = useCallback(
-    async (brand: Brand) => {
-      const res = await fetch(`/brands/${brand.id}/default`, { method: 'POST' });
-      if (!res.ok) {
-        toaster.show(t('set_default_failed', 'Failed to set default'), 'warning');
-        return;
-      }
-      refetchBrands();
-      toaster.show(t('default_set', 'Default brand updated'), 'success');
-    },
-    [fetch, toaster, t, refetchBrands]
-  );
+  const handleLogoSelect = useCallback(async (item: { fileId?: string; url: string }) => {
+    const target = logoTarget;
+    if (!target || !item.fileId || logoSavingId) return;
+    const selectedId = item.fileId;
+    const displayedId = getBrandCardLogoId(target);
+    if (selectedId === displayedId) {
+      setLogoTarget(null);
+      return;
+    }
 
-  if (isLoading) {
-    return (
-      <div className="my-[16px] bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px]">
-        <div className="animate-pulse">{t('loading', 'Loading')}</div>
-      </div>
+    const existingIds = target.logoFileIds || [];
+    const withoutSelected = existingIds.filter((id) => id !== selectedId);
+    const nextIds = displayedId
+      ? withoutSelected.map((id) => id === displayedId ? selectedId : id)
+      : [selectedId, ...withoutSelected];
+    const role = target.logoRoles?.find((assignment) => assignment.fileId === displayedId)?.role
+      || target.logoRoles?.find((assignment) => assignment.fileId === selectedId)?.role
+      || (!displayedId ? 'main' : undefined);
+    const nextRoles = (target.logoRoles || []).filter((assignment) =>
+      assignment.fileId !== displayedId && assignment.fileId !== selectedId
     );
-  }
+    if (role) nextRoles.push({ fileId: selectedId, role });
+
+    setLogoSavingId(target.id);
+    try {
+      const res = await fetch(`/brands/${target.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ logoFileIds: withBrandLogoRoles(nextIds, nextRoles) }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { message?: unknown };
+        toaster.show(
+          typeof body.message === 'string' ? body.message : t('brand_logo_update_failed', 'Failed to update brand logo'),
+          'warning',
+        );
+        return;
+      }
+      await refetchBrands();
+      await refetchLogos();
+      toaster.show(t('brand_logo_updated', 'Brand logo updated'), 'success');
+    } finally {
+      setLogoSavingId(null);
+      setLogoTarget(null);
+    }
+  }, [fetch, logoSavingId, logoTarget, refetchBrands, refetchLogos, t, toaster]);
+
+  const logoPicker = useMediaPicker({
+    title: t('brand_logo', 'Brand logo'),
+    kinds: ['image'],
+    requireFile: true,
+    importName: 'brand-logo',
+    onSelect: handleLogoSelect,
+  });
+
+  const openLogoPicker = (brand: Brand) => {
+    if (logoSavingId) return;
+    setLogoTarget(brand);
+    logoPicker.open();
+  };
 
   return (
     <div className="flex flex-col">
-      <div className="flex items-start justify-between gap-[16px] mb-[16px]">
-        <div className="flex flex-col gap-[4px]">
-          <h3 className="text-[18px] font-semibold text-textColor">{t('brand_studio', 'Brand Studio')}</h3>
-          <p className="text-[13px] text-newTableText max-w-[640px]">
-            {t(
-              'brand_studio_description',
-              'Keep each brand’s voice, visuals, formats, templates, and knowledge together — then use the same Brand Kit everywhere you create.'
-            )}
-          </p>
-        </div>
-        <div className="flex items-center gap-[8px] shrink-0">
-          <button
-            onClick={() => router.push('/brands/knowledge')}
-            className="border border-newTableBorder rounded-[8px] px-[12px] py-[8px] text-[13px] hover:bg-boxHover"
-          >
-            {t('unassigned_knowledge', 'Unassigned Knowledge')}
-          </button>
-          {canCreate && (
-            <button
-              onClick={() => setShowCreate(!showCreate)}
-              className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[14px] hover:opacity-90 shrink-0"
-            >
-              {t('create_brand', 'Create Brand')}
-            </button>
+      <div className="mb-[20px] flex flex-col items-start justify-between gap-[16px] sm:flex-row">
+        <p className="max-w-[680px] text-[13px] leading-[1.6] text-newTableText">
+          {t(
+            'brand_studio_description',
+            'Keep each brand’s voice, visuals, formats, templates, and knowledge together — then use the same Brand Kit everywhere you create.',
           )}
+        </p>
+        <div className="flex shrink-0 flex-wrap items-center gap-[8px]">
+          <Button secondary onClick={() => router.push('/brands/knowledge')}>
+            {t('unassigned_knowledge', 'Unassigned Knowledge')}
+          </Button>
+          {canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create Brand')}</Button> : null}
         </div>
       </div>
 
-      {canCreate && showCreate && (
-        <div className="flex gap-[8px] mb-[16px]">
-          <input
-            type="text"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={t('brand_name_placeholder', 'Brand name...')}
-            className="bg-newBgColor border border-newTableBorder rounded-[4px] px-[12px] py-[8px] text-textColor text-[14px] outline-hidden flex-1"
-            onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
-          />
-          <button
-            onClick={handleCreate}
-            className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[14px] hover:opacity-90"
-          >
-            {t('save', 'Save')}
-          </button>
+      {error && brands?.length ? (
+        <div role="alert" className="mb-[16px] flex items-center justify-between gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[12px] text-[13px] text-dangerText">
+          {t('brand_refresh_failed', 'Some brand details could not be refreshed.')}
+          <Button secondary onClick={() => refetchBrands()}>{t('try_again', 'Try again')}</Button>
         </div>
-      )}
+      ) : null}
 
-      <div className="flex flex-col gap-[8px]">
-        {loadError && !brands?.length ? (
-          <ErrorState message={loadError} onRetry={() => refetchBrands()} />
-        ) : (
-          <>
-        {(!brands || brands.length === 0) && (
-          <div className="text-newTableText text-[14px] py-[24px] text-center">
-            {t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
-          </div>
-        )}
-        {brands?.map((brand) => (
-          <div
-            key={brand.id}
-            className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[16px] flex items-center gap-[16px]"
-          >
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-[8px]">
-                <div className="text-[14px] font-[500]">{brand.name}</div>
-                {brand.isDefault && (
-                  <div className="bg-btnPrimary text-white text-[10px] rounded-[4px] px-[6px] py-[2px] uppercase">
-                    {t('default', 'Default')}
-                  </div>
-                )}
-                {!brand.enabled && (
-                  <div className="bg-red-500/20 text-red-700 dark:text-red-400 text-[10px] rounded-[4px] px-[6px] py-[2px]">
-                    {t('disabled', 'Disabled')}
-                  </div>
-                )}
-              </div>
-              {brand.palette?.length || brand.assets?.length ? (
-                <div className="flex items-center gap-[10px] mt-[6px]">
-                  {!!brand.palette?.length && (
-                    <div className="flex items-center space-x-[-4px]">
-                      {brand.palette.slice(0, 6).map((c, i) => (
-                        <div
-                          key={`${c}-${i}`}
-                          className="w-[14px] h-[14px] rounded-full border border-newTableBorder"
-                          style={{ backgroundColor: c }}
-                          title={c}
+      {isLoading ? (
+        <div className={CARD_GRID} role="status" aria-label={t('loading_brands', 'Loading brands')}>
+          {Array.from({ length: 6 }, (_, index) => (
+            <div key={index} className="aspect-square animate-pulse rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px]">
+              <div className="h-[64px] w-[64px] rounded-[10px] bg-newTableHeader" />
+              <div className="mt-[16px] h-[18px] w-2/3 rounded-[4px] bg-newTableHeader" />
+              <div className="mt-[20px] h-[12px] w-full rounded-[4px] bg-newTableHeader" />
+              <div className="mt-[10px] h-[12px] w-1/2 rounded-[4px] bg-newTableHeader" />
+            </div>
+          ))}
+        </div>
+      ) : error && !brands ? (
+        <div role="alert" className="flex flex-col items-start gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[24px]">
+          <span className="text-[14px] text-dangerText">{loadError || t('failed_to_load_brands', 'Failed to load brands')}</span>
+          <Button secondary onClick={() => refetchBrands()}>{t('try_again', 'Try again')}</Button>
+        </div>
+      ) : (
+        <>
+          {brands?.length === 0 ? (
+            <div className="mb-[16px]">
+              <EmptyState
+                title={t('no_brands_yet_title', 'No brands yet')}
+                description={t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
+                action={canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create Brand')}</Button> : undefined}
+              />
+            </div>
+          ) : null}
+          <div className={CARD_GRID} role="list" aria-label={t('brands', 'Brands')}>
+            {brands?.map((brand) => {
+              const logoId = getBrandCardLogoId(brand);
+              const logo = logoId ? fileById.get(logoId) : undefined;
+              const primaryFont = getBrandPrimaryFont(brand);
+              const missing = [
+                ...(!logoId ? [t('logo_lower', 'logo')] : []),
+                ...(!brand.palette?.length ? [t('colors_lower', 'colors')] : []),
+                ...(!primaryFont ? [t('font_lower', 'font')] : []),
+              ];
+              const missingItems = missing.length
+                ? new Intl.ListFormat(i18next.resolvedLanguage || 'en', {
+                  style: 'long',
+                  type: 'conjunction',
+                }).format(missing)
+                : '';
+              const menuItems: KebabMenuItem[] = [
+                {
+                  label: canUpdate ? t('edit', 'Edit') : t('view', 'View'),
+                  onClick: () => router.push(`/brands/${brand.id}/voice`),
+                },
+                ...(canUpdate && !brand.isDefault ? [{
+                  label: t('set_default', 'Set as Default'),
+                  onClick: () => handleSetDefault(brand),
+                }] : []),
+                ...(canDelete ? [{
+                  label: t('delete', 'Delete'),
+                  danger: true,
+                  onClick: () => handleDelete(brand),
+                }] : []),
+              ];
+              const logoContent = logo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={logo.path} alt={t('brand_logo_for', '{{name}} logo', { name: brand.name, interpolation: { escapeValue: false } })} className="h-full w-full object-contain p-[6px]" />
+              ) : (
+                <span className="text-[22px] font-[600] text-btnPrimaryAccent">{getBrandInitials(brand.name)}</span>
+              );
+
+              return (
+                <article
+                  key={brand.id}
+                  role="listitem"
+                  data-brand-id={brand.id}
+                  aria-busy={logoSavingId === brand.id || undefined}
+                  className="aspect-square min-w-0 overflow-hidden rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] text-textColor"
+                >
+                  <div className="flex h-full min-h-0 flex-col gap-[8px]">
+                    <div className="flex items-start justify-between gap-[8px]">
+                      {canUpdate ? (
+                        <Button
+                          secondary
+                          onClick={() => openLogoPicker(brand)}
+                          loading={logoSavingId === brand.id}
+                          aria-label={t('change_brand_logo', 'Change logo for {{name}}', { name: brand.name, interpolation: { escapeValue: false } })}
+                          className="h-[64px]! w-[64px] shrink-0 overflow-hidden p-0!"
+                        >
+                          {logoContent}
+                        </Button>
+                      ) : (
+                        <div className="flex h-[64px] w-[64px] shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-newTableBorder bg-newBgColor">
+                          {logoContent}
+                        </div>
+                      )}
+                      <KebabMenu
+                        items={menuItems}
+                        ariaLabel={t('brand_actions', 'Actions for {{name}}', { name: brand.name, interpolation: { escapeValue: false } })}
+                        size={32}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-[6px]">
+                        <Link href={`/brands/${brand.id}/voice`} className="min-w-0 flex-1 truncate rounded-[2px] text-[18px] font-[600] outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/40">
+                          {brand.name}
+                        </Link>
+                      </div>
+                      <div className="mt-[5px] flex flex-wrap gap-[5px]">
+                        {brand.isDefault ? <span className="rounded-[4px] bg-btnPrimary/10 px-[6px] py-[2px] text-[11px] text-btnPrimaryAccent">{t('default', 'Default')}</span> : null}
+                        {!brand.enabled ? <span className="rounded-[4px] bg-dangerText/10 px-[6px] py-[2px] text-[11px] text-dangerText">{t('disabled', 'Disabled')}</span> : null}
+                      </div>
+                    </div>
+                    <div className="flex min-h-[24px] items-center gap-[6px]">
+                      {brand.palette?.length ? brand.palette.slice(0, 6).map((color, index) => (
+                        <span
+                          key={`${color}-${index}`}
+                          role="img"
+                          aria-label={color}
+                          title={color}
+                          className="h-[22px] w-[22px] shrink-0 rounded-[6px] border border-newTableBorder"
+                          style={{ backgroundColor: color }}
                         />
+                      )) : <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colours yet')}</span>}
+                      {(brand.palette?.length || 0) > 6 ? <span className="text-[11px] text-newTableText">+{brand.palette!.length - 6}</span> : null}
+                    </div>
+                    <div className="truncate text-[12px] text-newTableText" style={primaryFont ? { fontFamily: `"${primaryFont}"` } : undefined}>
+                      {primaryFont || t('no_font_selected', 'No font selected')}
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-[12px] gap-y-[5px] border-t border-newTableBorder pt-[8px] text-[12px]">
+                      {[
+                        [t('assets_lower', 'assets'), brand.assets?.length || 0],
+                        [t('fonts_lower', 'fonts'), getBrandFontCount(brand)],
+                        [t('formats_lower', 'formats'), brand.preferredFormats?.length || 0],
+                        [t('templates_lower', 'templates'), brand.templateCount || 0],
+                      ].map(([label, value]) => (
+                        <div key={label} className="flex items-center justify-between gap-[6px]">
+                          <span className="text-newTableText">{label}</span>
+                          <span className="font-[600]">{value}</span>
+                        </div>
                       ))}
                     </div>
-                  )}
-                  {!!brand.assets?.length && (
-                    <span className="text-[11px] text-newTableText">
-                      {brand.assets.length}{' '}
-                      {brand.assets.length === 1 ? t('asset', 'asset') : t('assets_lower', 'assets')}
-                    </span>
-                  )}
-                </div>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-[8px]">
-              {canEdit && !brand.isDefault && (
-                <button
-                  onClick={() => handleSetDefault(brand)}
-                  className="text-[12px] text-newTableText hover:text-textColor"
-                >
-                  {t('set_default', 'Set as Default')}
-                </button>
-              )}
-              <button
-                onClick={() => router.push(`/brands/${brand.id}/voice`)}
-                className="text-btnPrimaryAccent text-[12px] hover:underline"
+                    {missing.length ? (
+                      <Link href={`/brands/${brand.id}/kit`} className="mt-auto line-clamp-2 rounded-[2px] text-[12px] leading-[1.45] text-btnPrimaryAccent outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/40">
+                        {t('complete_brand_basics', 'Add {{items}} to complete the basics', { items: missingItems, interpolation: { escapeValue: false } })}
+                      </Link>
+                    ) : null}
+                  </div>
+                </article>
+              );
+            })}
+            {canCreate ? (
+              <Button
+                secondary
+                onClick={openCreate}
+                className="aspect-square h-auto! w-full border-dashed text-[16px]"
               >
-                {canEdit ? t('edit', 'Edit') : t('view', 'View')}
-              </button>
-              {canDelete && (
-                <button
-                  onClick={() => handleDelete(brand)}
-                  className="text-red-600 dark:text-red-500 text-[12px] hover:underline"
-                >
-                  {t('delete', 'Delete')}
-                </button>
-              )}
-            </div>
+                {t('new_brand_card', '+ New brand')}
+              </Button>
+            ) : null}
           </div>
-        ))}
-          </>
-        )}
-      </div>
+        </>
+      )}
+      {logoPicker.element}
     </div>
   );
 };

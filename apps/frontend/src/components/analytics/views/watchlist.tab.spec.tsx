@@ -113,7 +113,7 @@ describe('WatchlistTab', () => {
     render(<WatchlistTab />);
     expect(
       screen.getAllByRole('option').map((option) => option.textContent),
-    ).toEqual(['X/Twitter', 'Instagram', 'TikTok', 'YouTube']);
+    ).toEqual(['X', 'Instagram', 'TikTok', 'YouTube']);
   });
 
   it('disables Add until a handle is entered, then keeps enabled after typing', () => {
@@ -131,7 +131,7 @@ describe('WatchlistTab', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
 
-    fireEvent.change(screen.getByDisplayValue('X/Twitter'), {
+    fireEvent.change(screen.getByDisplayValue('X'), {
       target: { value: 'tiktok' },
     });
     fireEvent.change(screen.getByPlaceholderText('@username'), {
