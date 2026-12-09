@@ -21,7 +21,7 @@ import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
 // `<div className="relative">` (all the AI buttons), whose clickable box sits
 // one level deeper.
 export const MenuItem: FC<{
-  label: string;
+  label: ReactNode;
   nested?: boolean;
   children: ReactNode;
 }> = ({ label, nested, children }) => {
@@ -48,7 +48,12 @@ export const ToolbarDropdown: FC<{
   label: string;
   icon: ReactNode;
   children: ReactNode;
-}> = ({ label, icon, children }) => {
+  width?: number;
+  // Release keeps the menu open when a picker needs to apply several marks in
+  // a row (e.g. the text-style picker); every other toolbar menu closes on
+  // select.
+  closeOnSelect?: boolean;
+}> = ({ label, icon, children, width = MENU_WIDTH, closeOnSelect = true }) => {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
   // Portaled to <body>, outside the app's `.dark`/`.light` theme wrapper, so
@@ -64,12 +69,11 @@ export const ToolbarDropdown: FC<{
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const left = Math.max(
-      8,
-      Math.min(r.left, window.innerWidth - MENU_WIDTH - 8)
-    );
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     setPos({ left, bottom: window.innerHeight - r.top + 8 });
-  }, []);
+  }, [width]);
+
+  const close = useCallback(() => setOpen(false), []);
 
   const toggle = useCallback(() => {
     setOpen((o) => {
@@ -91,44 +95,74 @@ export const ToolbarDropdown: FC<{
       setOpen(false);
     };
     const onReflow = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && popoverRef.current?.contains(target)) {
+        return;
+      }
+      place();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        const trigger = triggerRef.current?.querySelector('button');
+        setOpen(false);
+        requestAnimationFrame(() => trigger?.focus());
+      }
+    };
     document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onReflow);
-    window.addEventListener('scroll', onReflow, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onReflow);
-      window.removeEventListener('scroll', onReflow, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open]);
+  }, [open, place]);
 
   return (
     <div ref={triggerRef} className="relative shrink-0">
-      <div
+      <button
+        type="button"
         onClick={toggle}
+        aria-label={label}
+        aria-expanded={open}
+        aria-haspopup="true"
         className={clsx(
           'cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex px-[8px] gap-[6px] select-none',
           open ? 'bg-newBgColor' : 'bg-newColColor'
         )}
       >
-        <div className="flex items-center">{icon}</div>
-        <div className="text-[10px] font-[600] whitespace-nowrap">{label}</div>
+        <span className="flex items-center">{icon}</span>
+        <span className="text-[10px] font-[600] whitespace-nowrap">{label}</span>
         <DropdownArrowIcon rotated={open} />
-      </div>
+      </button>
       {open &&
         pos &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             ref={popoverRef}
+            role="menu"
+            aria-label={label}
+            tabIndex={-1}
+            onClick={closeOnSelect ? close : undefined}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                close();
+              }
+            }}
             style={{
               position: 'fixed',
               left: pos.left,
               bottom: pos.bottom,
-              width: MENU_WIDTH,
+              width,
+              maxHeight: Math.max(0, window.innerHeight - pos.bottom - 8),
             }}
             className={clsx(
               mode,
-              'z-400 bg-newBgColorInner text-textColor menu-shadow rounded-[8px] p-[6px] flex flex-col gap-px'
+              'z-400 bg-newBgColorInner text-textColor menu-shadow rounded-[8px] p-[6px] flex flex-col gap-px overflow-y-auto'
             )}
           >
             {children}
@@ -146,17 +180,5 @@ export const SparkleIcon: FC = () => (
       fill="currentColor"
     />
     <path d="M19 14l.9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14z" fill="currentColor" />
-  </svg>
-);
-
-export const FormatIcon: FC = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-    <path
-      d="M4 20l5-14h1l5 14M6 15h6M15 20h5M17.5 12l2-6h.5l2 6M18 17h4"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
   </svg>
 );

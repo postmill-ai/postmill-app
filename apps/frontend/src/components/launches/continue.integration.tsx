@@ -12,9 +12,11 @@ import { continueProviderList } from '@postmill-ai/frontend/components/composer/
 import { IntegrationContext } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
+import { useSocialProviderCatalog } from '@postmill-ai/frontend/components/shared/use-social-provider-catalog';
 
 interface TwoStepState {
   integrationId: string;
+  providerName?: string;
   onboarding: boolean;
   pages: any[];
   returnURL?: string;
@@ -39,6 +41,7 @@ export const ContinueIntegration: FC<{
   const [twoStepState, setTwoStepState] = useState<TwoStepState | null>(null);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const { data: providerCatalog } = useSocialProviderCatalog(logged);
 
   // OAuth completing inside a connect popup (window.open from the channel
   // config modal). A popup gets postMessage+close on success and must NEVER
@@ -301,6 +304,7 @@ export const ContinueIntegration: FC<{
       const {
         inBetweenSteps,
         id,
+        providerName,
         onboarding: resOnboarding,
         pages,
         returnURL,
@@ -336,6 +340,7 @@ export const ContinueIntegration: FC<{
       if (inBetweenSteps && !searchParams.refresh) {
         setTwoStepState({
           integrationId: id,
+          providerName,
           onboarding,
           pages: pages || [],
           returnURL,
@@ -440,16 +445,11 @@ export const ContinueIntegration: FC<{
     );
   }, [provider]);
 
-  const providerDisplayName = useMemo(() => {
-    const names: Record<string, string> = {
-      facebook: 'Facebook',
-      instagram: 'Instagram',
-      'linkedin-page': 'LinkedIn',
-      youtube: 'YouTube',
-      gmb: 'Google Business',
-    };
-    return names[provider] || provider;
-  }, [provider]);
+  const providerDisplayName =
+    twoStepState?.providerName ||
+    providerCatalog?.find((entry) => entry.identifier === provider)
+      ?.providerName ||
+    t('unavailable_platform', 'Unavailable platform');
 
   // Success state for non-logged users without returnURL
   if (successState) {

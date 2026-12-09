@@ -48,17 +48,23 @@ vi.mock('./views/channels.tab', () => ({
 }));
 
 vi.mock('./views/posts.tab', () => ({
-  PostsTab: ({ loading, error }: any) => (
-    <div data-testid="posts-tab" data-loading={loading} data-error={!!error}>
+  PostsTab: ({ loading, error, overviewHasActivity }: any) => (
+    <div
+      data-testid="posts-tab"
+      data-loading={loading}
+      data-error={!!error}
+      data-overview-activity={overviewHasActivity}
+    >
       {loading ? 'Loading posts...' : error ? 'Posts error' : 'Posts Content'}
     </div>
   ),
 }));
 
 vi.mock('./views/insights.tab', () => ({
-  InsightsTab: ({ section }: any) => (
+  InsightsTab: ({ section, onSectionChange }: any) => (
     <div data-testid="insights-tab" data-section={section || ''}>
       Insights Content
+      <button onClick={() => onSectionChange('health')}>select-insights-health</button>
     </div>
   ),
 }));
@@ -118,6 +124,13 @@ const postsData: PostsResponse = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal('localStorage', {
+    getItem: vi.fn((key: string) =>
+      key === 'timezone' ? 'America/Los_Angeles' : null
+    ),
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  });
   mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07');
 
   mockUseOverview.mockReturnValue({
@@ -184,7 +197,7 @@ describe('AnalyticsDashboard', () => {
     expect(screen.getByTestId('insights-tab')).toBeTruthy();
   });
 
-  it('maps legacy ?tab=best-time to the Insights tab with a section anchor', () => {
+  it('maps legacy ?tab=best-time to the selected Insights section', () => {
     mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07&tab=best-time');
     render(<AnalyticsDashboard />);
     const insights = screen.getByTestId('insights-tab');
@@ -197,6 +210,36 @@ describe('AnalyticsDashboard', () => {
     render(<AnalyticsDashboard />);
     const insights = screen.getByTestId('insights-tab');
     expect(insights.getAttribute('data-section')).toBe('recommendations');
+  });
+
+  it('restores an explicit Insights section from the URL', () => {
+    mockSearchParams = new URLSearchParams('tab=insights&section=health');
+    render(<AnalyticsDashboard />);
+    expect(screen.getByTestId('insights-tab').getAttribute('data-section')).toBe('health');
+  });
+
+  it('maps a section-less anomaly notification deep link to Alerts', () => {
+    mockSearchParams = new URLSearchParams(
+      'tab=insights&integrations=int-1&metric=impressions'
+    );
+    render(<AnalyticsDashboard />);
+    expect(screen.getByTestId('insights-tab').getAttribute('data-section')).toBe('alerts');
+  });
+
+  it('writes Insights section selection while preserving existing query params', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=insights&integrations=int-1'
+    );
+    render(<AnalyticsDashboard />);
+    fireEvent.click(screen.getByRole('button', { name: 'select-insights-health' }));
+
+    const target = new URL(mockReplace.mock.calls[0][0], 'http://localhost');
+    expect(target.pathname).toBe('/analytics');
+    expect(target.searchParams.get('tab')).toBe('insights');
+    expect(target.searchParams.get('section')).toBe('health');
+    expect(target.searchParams.get('integrations')).toBe('int-1');
+    expect(target.searchParams.get('from')).toBe('2024-01-01');
+    expect(target.searchParams.get('to')).toBe('2024-01-07');
   });
 
   it('shows OverviewTab by default', () => {
@@ -223,6 +266,12 @@ describe('AnalyticsDashboard', () => {
     render(<AnalyticsDashboard />);
 
     expect(screen.getByTestId('posts-tab')).toBeTruthy();
+    expect(
+      screen.getByTestId('posts-tab').getAttribute('data-overview-activity')
+    ).toBe('true');
+    expect(mockUsePosts.mock.calls.at(-1)?.[0]).toMatchObject({
+      tz: 'America/Los_Angeles',
+    });
     expect(screen.queryByTestId('overview-tab')).toBeNull();
     expect(screen.queryByTestId('channels-tab')).toBeNull();
   });
@@ -299,7 +348,7 @@ describe('AnalyticsDashboard', () => {
     expect(url).not.toContain('metric');
   });
 
-  it('shows only the dashboard-level empty block for an empty org (F9)', () => {
+  it('shows only the dashboard-level filtered empty block and clears the scope (F9)', () => {
     mockUseOverview.mockReturnValue({
       data: emptyOverviewData,
       isLoading: false,
@@ -310,9 +359,17 @@ describe('AnalyticsDashboard', () => {
 
     render(<AnalyticsDashboard />);
 
-    expect(screen.getByText('No analytics data yet')).toBeTruthy();
+    expect(screen.getByText('Nothing matches these filters')).toBeTruthy();
     // The tab content is suppressed — no second empty state beneath the block.
     expect(screen.queryByTestId('overview-tab')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    const url = mockReplace.mock.calls[mockReplace.mock.calls.length - 1][0] as string;
+    expect(url).not.toContain('from=');
+    expect(url).not.toContain('to=');
+    expect(url).not.toContain('integrations=');
+    expect(url).not.toContain('campaigns=');
+    expect(url).not.toContain('page=');
   });
 
   it('shows the campaign-scope note when the overview reports campaign-posts scope (1.6)', () => {
