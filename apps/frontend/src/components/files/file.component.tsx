@@ -302,6 +302,7 @@ export const MultiFileComponent: FC<{
 
       const fileItems = items.filter((i) => i.source === 'file');
       const stockItems = items.filter((i) => i.source === 'stock');
+      const usedFileIds = fileItems.map((item) => item.fileId).filter((id): id is string => !!id);
 
       // Add file picks immediately.
       if (fileItems.length > 0) {
@@ -315,7 +316,7 @@ export const MultiFileComponent: FC<{
         );
       }
 
-      if (stockItems.length === 0) return;
+      if (stockItems.length === 0) return usedFileIds;
 
       // Resolve the dated folder once for the batch.
       let folderId: string;
@@ -326,7 +327,7 @@ export const MultiFileComponent: FC<{
           (err as Error).message || t('import_folder_failed', 'Failed to prepare import folder'),
           'warning'
         );
-        return;
+        return usedFileIds;
       }
 
       // Add pending placeholders.
@@ -343,7 +344,7 @@ export const MultiFileComponent: FC<{
       ]);
 
       // Import in parallel; per-item failure is isolated.
-      await Promise.all(
+      const importedIds = await Promise.all(
         stockItems.map(async (item, idx) => {
           const key = pendingKeys[idx];
           try {
@@ -357,6 +358,7 @@ export const MultiFileComponent: FC<{
                 ...getValidMediaDimensions(item),
               },
             ]);
+            return imported.id;
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
             toaster.show(
@@ -373,6 +375,7 @@ export const MultiFileComponent: FC<{
           }
         })
       );
+      return [...usedFileIds, ...importedIds.filter((id): id is string => !!id)];
     },
     [changeMedia, findOrCreateImportFolder, importStock, t, toaster]
   );
@@ -589,7 +592,13 @@ export const MultiFileComponent: FC<{
             </Button>
           </div>
         )}
-        <div className="flex flex-wrap gap-[12px] px-[12px] py-[10px]">
+        <div
+          className="flex flex-wrap gap-[12px] px-[12px] py-[10px] rounded-[5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+          role="group"
+          aria-label={t('media', 'Media')}
+          tabIndex={-1}
+          data-composer-media-list
+        >
           {!!value && (
             <ReactSortable
               list={value}
@@ -695,6 +704,7 @@ export const MultiFileComponent: FC<{
                     )}
                     className="absolute bottom-[-5px] end-[-5px] z-30 opacity-0 transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
                     triggerClassName="bg-newBgColorInner text-textColor shadow-menu"
+                    triggerDataAttributes={{ 'data-composer-media-settings': '' }}
                     items={[
                       ...(index > 0
                         ? [{ label: t('move_left', 'Move left'), onClick: () => moveMedia(index, index - 1) }]

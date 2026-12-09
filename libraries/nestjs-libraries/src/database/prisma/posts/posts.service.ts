@@ -79,6 +79,18 @@ type PostWithConditionals = Post & {
   childrenPost: Post[];
 };
 
+export interface FindFreeDateTimeOptions {
+  integrationIds?: string[];
+  timezone?: string;
+}
+
+const LEGACY_POSTING_TIMES = [120, 400, 700];
+const LOCAL_DAYTIME_POSTING_TIMES = [560, 850, 1140];
+
+const isLegacyPostingSchedule = (times: number[]) =>
+  times.length === LEGACY_POSTING_TIMES.length &&
+  LEGACY_POSTING_TIMES.every((time) => times.includes(time));
+
 type PreflightFinding = {
   code: string;
   severity: 'block' | 'check';
@@ -1025,6 +1037,41 @@ export class PostsService {
     }
   }
 
+  async startRepeatWorkflow(
+    providerIdentifier: string,
+    postId: string,
+    orgId: string,
+    scheduledAt: string,
+    providerVersion?: string
+  ) {
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      providerIdentifier,
+      providerVersion ?? undefined
+    );
+    const taskQueue = providerIdentifier.split('-')[0].toLowerCase();
+    const maxConcurrentJob = provider?.maxConcurrentJob ?? 1;
+
+    if (!isInngestEnabled()) {
+      this._warnInngestDisabledOnce();
+      return;
+    }
+
+    await inngest.send({ name: 'post/cancel', data: { postId } });
+    await inngest.send({
+      name: 'post/publish',
+      data: {
+        postId,
+        organizationId: orgId,
+        taskQueue,
+        maxConcurrentJob,
+        postNow: true,
+        repeat: true,
+        scheduledAt,
+      },
+      id: `post_${postId}_resume_${uuidv4()}`,
+    });
+  }
+
   private static _inngestDisabledWarned = false;
 
   /** One-time boot warning so silent no-op scheduling (USE_INNGEST !== 'true') is visible. */
@@ -1452,8 +1499,10 @@ export class PostsService {
           )
         : null;
       const providerAny = provider as any;
-      const platform =
-        providerAny?.name?.split(/\r?\n/)[0] || result.identifier;
+      const providerName = this._integrationManager.getSocialProviderName(
+        result.identifier,
+        { provider, fallback: result.identifier }
+      );
       const post = body.posts?.find((p) => p.integration?.id === result.id);
 
       const addFinding = (
@@ -1469,7 +1518,7 @@ export class PostsService {
           integrationId: result.id,
           providerIdentifier: result.identifier,
           ...(field ? { field } : {}),
-          params: { platform, ...params },
+          params: { platform: providerName, ...params },
         };
         const key = JSON.stringify([
           finding.code,
@@ -1601,7 +1650,8 @@ export class PostsService {
         integrationId: result.id,
         identifier: result.identifier,
         name: result.name,
-        platform,
+        providerName,
+        platform: providerName,
         valid: blocks.length === 0,
         warnings,
         blocks,
@@ -1878,7 +1928,11 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
-    if (action === 'schedule' && getPostById.state === 'PUBLISHED') {
+    if (
+      action === 'schedule' &&
+      getPostById.state === 'PUBLISHED' &&
+      !(getPostById.pausedAt && getPostById.intervalInDays)
+    ) {
       throw new BadRequestException(
         'Published posts cannot be rescheduled; duplicate the post instead'
       );
@@ -1890,6 +1944,27 @@ export class PostsService {
       throw new BadRequestException(
         'This post is currently being published; try again in a moment'
       );
+    }
+
+    if (
+      action === 'schedule' &&
+      getPostById.state === 'PUBLISHED' &&
+      getPostById.pausedAt &&
+      getPostById.intervalInDays
+    ) {
+      const newDate = await this._postRepository.changeHeldRepeatDate(
+        orgId,
+        id,
+        date
+      );
+      await this.startRepeatWorkflow(
+        getPostById.integration.providerIdentifier,
+        id,
+        orgId,
+        newDate.publishDate.toISOString(),
+        getPostById.integration.providerVersion ?? undefined
+      );
+      return newDate;
     }
 
     if (getPostById.state !== 'DRAFT' && !getPostById.integration) {
@@ -2019,15 +2094,39 @@ export class PostsService {
     return this._postRepository.findPopularPosts(category, topic);
   }
 
-  async findFreeDateTime(orgId: string, integrationId?: string) {
-    const findTimes = await this._integrationService.findFreeDateTime(
+  async findFreeDateTime(
+    orgId: string,
+    options: FindFreeDateTimeOptions = {}
+  ) {
+    const postingSchedules = await this._integrationService.findFreeDateTime(
       orgId,
-      integrationId
+      options.integrationIds
     );
-    return this.findFreeDateTimeRecursive(
+
+    if (!options.timezone) {
+      return this.findFreeDateTimeRecursive(
+        orgId,
+        Array.from(
+          new Set(postingSchedules.flatMap((schedule) => schedule.times))
+        ),
+        dayjs.utc().startOf('day'),
+        0,
+        365
+      );
+    }
+
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: options.timezone });
+    } catch {
+      throw new BadRequestException('Invalid time zone');
+    }
+
+    return this.findFreeDateTimeInTimezone(
       orgId,
-      findTimes,
-      dayjs.utc().startOf('day')
+      postingSchedules,
+      options.timezone,
+      dayjs().tz(options.timezone).startOf('day'),
+      options.integrationIds
     );
   }
 
@@ -2083,6 +2182,67 @@ export class PostsService {
     }, null) as number;
 
     return date.clone().add(num, 'minutes').format('YYYY-MM-DDTHH:mm:00');
+  }
+
+  private async findFreeDateTimeInTimezone(
+    orgId: string,
+    postingSchedules: { id: string; times: number[] }[],
+    timezoneName: string,
+    date: dayjs.Dayjs,
+    integrationIds?: string[],
+    depth = 0,
+    maxDepth = 365
+  ): Promise<string> {
+    if (!postingSchedules.some((schedule) => schedule.times.length)) {
+      throw new BadRequestException(
+        'No posting times configured for this organization'
+      );
+    }
+
+    if (depth >= maxDepth) {
+      throw new BadRequestException(
+        'Unable to find a free publishing slot within the configured time window'
+      );
+    }
+
+    const localDay = date.format('YYYY-MM-DD');
+    const utcDay = dayjs.utc(localDay);
+    const candidates = new Map<number, dayjs.Dayjs>();
+
+    for (const schedule of postingSchedules) {
+      const legacy = isLegacyPostingSchedule(schedule.times);
+      const times = legacy ? LOCAL_DAYTIME_POSTING_TIMES : schedule.times;
+      for (const time of times) {
+        const candidate = legacy
+          ? dayjs.tz(localDay, timezoneName).add(time, 'minute')
+          : utcDay.add(time, 'minute');
+        const value = candidate.second(0).millisecond(0);
+        candidates.set(value.valueOf(), value);
+      }
+    }
+
+    const sortedCandidates = Array.from(candidates.values()).sort(
+      (a, b) => a.valueOf() - b.valueOf()
+    );
+    const available = await this._postRepository.getAvailablePostingDates(
+      orgId,
+      sortedCandidates.map((candidate) => candidate.toDate()),
+      integrationIds
+    );
+
+    if (!available.length) {
+      return this.findFreeDateTimeInTimezone(
+        orgId,
+        postingSchedules,
+        timezoneName,
+        date.add(1, 'day'),
+        integrationIds,
+        depth + 1,
+        maxDepth
+      );
+    }
+
+    return dayjs.utc(available[0]).format('YYYY-MM-DDTHH:mm:00');
   }
 
   /**

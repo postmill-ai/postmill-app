@@ -53,15 +53,12 @@ vi.mock('@postmill-ai/react/helpers/image.with.fallback', () => ({
   ),
 }));
 
-const platformName = (index: number) =>
-  index < 2 ? 'X' : index < 4 ? 'LinkedIn Page' : 'Facebook';
-
 const makeIntegrations = (count: number) =>
   Array.from({ length: count }, (_, i) => ({
     id: `int-${i}`,
     name: `Channel ${i + 1}`,
     identifier: i < 2 ? 'twitter' : i < 4 ? 'linkedin' : 'facebook',
-    providerName: platformName(i),
+    providerName: i < 2 ? 'X' : i < 4 ? 'LinkedIn Page' : 'Facebook',
     picture: '/pic.png',
     inBetweenSteps: false,
     disabled: false,
@@ -110,6 +107,25 @@ describe('PicksSocialsComponent', () => {
     ).toBeDefined();
   });
 
+  it('keeps the Designer dropdown searchable and selection immediate with more than 4 channels', () => {
+    render(<PicksSocialsComponent transactional={false} />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+
+    expect(screen.getByPlaceholderText(/search channels/i)).toBeDefined();
+    expect(screen.getAllByRole('option')).toHaveLength(8);
+    for (const name of ['Select all', 'Clear', 'Cancel', 'Done']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].integration.id,
+    ).toBe('int-4');
+  });
+
   it('opens dropdown and filters by search', () => {
     render(<PicksSocialsComponent />);
     fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
@@ -137,7 +153,6 @@ describe('PicksSocialsComponent', () => {
   it('filters by platform name without showing raw group identifiers', () => {
     render(<PicksSocialsComponent />);
     fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
-
     fireEvent.change(screen.getByPlaceholderText(/search channels/i), {
       target: { value: 'LinkedIn Page' },
     });
@@ -152,6 +167,8 @@ describe('PicksSocialsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
     fireEvent.click(screen.getAllByRole('option')[0]);
     expect(decisionOpen).not.toHaveBeenCalled();
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(
       useLaunchStore.getState().selectedIntegrations[0].integration.id,
     ).toBe('int-4');
@@ -181,9 +198,10 @@ describe('PicksSocialsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: /1 channel/i }));
     fireEvent.click(screen.getAllByRole('option')[0]);
 
-    await waitFor(() =>
-      expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0),
-    );
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalled());
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
 
   it('uses the same confirmation in the small-channel icon row', async () => {
@@ -233,6 +251,39 @@ describe('PicksSocialsComponent', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('closes on a click elsewhere inside the dialog that hosts it', () => {
+    render(
+      <div aria-modal="true">
+        <button type="button">Elsewhere in host dialog</button>
+        <PicksSocialsComponent />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    expect(screen.queryByRole('listbox')).toBeDefined();
+    fireEvent.mouseDown(
+      screen.getByRole('button', { name: 'Elsewhere in host dialog' }),
+    );
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('stays open when Escape dismisses a dialog on top of it', () => {
+    render(
+      <>
+        <PicksSocialsComponent />
+        <div aria-modal="true" data-testid="overlaid-dialog" />
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeDefined();
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+  });
+
   it('exposes aria-expanded on the dropdown trigger', () => {
     render(<PicksSocialsComponent />);
     const trigger = screen.getByRole('button', { name: /select channels/i });
@@ -278,5 +329,83 @@ describe('PicksSocialsComponent', () => {
     expect(
       screen.queryByRole('button', { name: /select channels/i }),
     ).toBeNull();
+  });
+
+  it('cancels a draft addition without changing the committed selection', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe(
+      'false',
+    );
+  });
+
+  it('supports Select all, Clear, and Done without confirming uncommitted removals', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    expect(
+      screen.getAllByRole('option').every(
+        (option) => option.getAttribute('aria-selected') === 'true',
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(decisionOpen).not.toHaveBeenCalled();
+    expect(
+      screen.getAllByRole('option').every(
+        (option) => option.getAttribute('aria-selected') === 'false',
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(8);
+  });
+
+  it('confirms Clear once for all committed channels and applies it on Done', async () => {
+    const integrations = makeIntegrations(8);
+    useLaunchStore.setState({
+      selectedIntegrations: [
+        { integration: integrations[0], settings: {} },
+        { integration: integrations[4], settings: {} },
+      ],
+    });
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /2 channels/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalledTimes(1));
+    expect(decisionOpen).toHaveBeenCalledWith({
+      title: 'Clear selected channels?',
+      description:
+        "This post won't go to the 2 selected channels. Your accounts stay connected to Postmill.",
+      approveLabel: 'Clear',
+      cancelLabel: 'Cancel',
+      approveDanger: true,
+    });
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(2);
+    expect(
+      screen
+        .getAllByRole('option')
+        .filter((option) => option.getAttribute('aria-selected') === 'true'),
+    ).toHaveLength(2);
+
+    decisionOpen.mockResolvedValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(decisionOpen).toHaveBeenCalledTimes(2));
+    expect(
+      screen
+        .getAllByRole('option')
+        .every((option) => option.getAttribute('aria-selected') === 'false'),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
 });

@@ -84,6 +84,17 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { SocialTextDecoration } from '@postmill-ai/frontend/components/composer/social-text/social-text-decoration.extension';
+import { AiHashtags } from '@postmill-ai/frontend/components/launches/ai.hashtags';
+import {
+  appendHashtagsToComment,
+  getEditorPlatform,
+  getFirstCommentTargets,
+  insertHashtagsAtEnd,
+  moveTrailingHashtagsToComment,
+} from '@postmill-ai/frontend/components/composer/social-text/hashtag-actions';
+import { Button } from '@postmill-ai/react/form/button';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
 import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
 
@@ -124,6 +135,7 @@ export const EditorWrapper: FC<{
     setInternalValue,
     setInternalDelay,
     setGlobalDelay,
+    internalOverrides,
     internalFromAll,
     totalChars,
     postComment,
@@ -137,6 +149,7 @@ export const EditorWrapper: FC<{
   } = useLaunchStore(
     useShallow((state) => ({
       internal: state.internal.find((p) => p.integration.id === state.current),
+      internalOverrides: state.internal,
       internalFromAll: state.integrations.find((p) => p.id === state.current),
       global: state.global,
       comments: state.comments,
@@ -172,6 +185,39 @@ export const EditorWrapper: FC<{
 
   const existingData = useExistingData();
   const [mountKey, setMountKey] = useState(0);
+  const firstCommentTargets = useMemo(
+    () => getFirstCommentTargets(current, selectedIntegration, internalOverrides),
+    [current, selectedIntegration, internalOverrides]
+  );
+  const moveDisabledReason = useMemo(() => {
+    if (!firstCommentTargets.length) {
+      if (current === 'global' && selectedIntegration.length) {
+        return t(
+          'first_comment_overridden_channels',
+          'Move hashtags for channels with separately edited captions from their own editors.'
+        );
+      }
+      return t(
+        'select_channel_for_first_comment',
+        'Select a channel that supports first comments to use this action.'
+      );
+    }
+    const unsupported = firstCommentTargets.filter(
+      (item) =>
+        !PROVIDER_CAPABILITIES[item.integration.identifier]?.firstComment
+    );
+    if (unsupported.length) {
+      return t(
+        'first_comment_unsupported_channels',
+        'First comments are not supported for: {{channels}}',
+        {
+          channels: unsupported.map((item) => item.integration.name).join(', '),
+          interpolation: { escapeValue: false },
+        }
+      );
+    }
+    return undefined;
+  }, [current, firstCommentTargets, selectedIntegration.length, t]);
 
   const canEdit = useMemo(() => {
     return current === 'global' || !!internal;
@@ -434,37 +480,6 @@ export const EditorWrapper: FC<{
           <div className="absolute w-full h-full left-0 top-0 bg-newBackdrop opacity-60 z-100 rounded-[12px]" />
         </>
       )}
-      {!canEdit && !isCreateSet && (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              setMountKey((k) => k + 1);
-              addRemoveInternal(current);
-            }}
-            className="text-center absolute w-full h-full p-[20px] left-0 top-0 items-center justify-center flex z-101 flex-col gap-[16px]"
-          >
-            <div>
-              <div className="w-[54px] h-[54px] rounded-full absolute z-101 flex justify-center items-center">
-                <LockIcon />
-              </div>
-              <div className="w-[54px] h-[54px] rounded-full bg-newSettings opacity-80" />
-            </div>
-            <div className="text-[14px] font-[600] text-textColor">
-              {t(
-                'click_to_exit_global_editing',
-                'Click this button to exit global editing and customize the post for this channel'
-              )}
-            </div>
-            <div>
-              <div className="text-textColor rounded-[8px] h-[44px] px-[20px] bg-btnPrimary flex justify-center items-center">
-                {t('edit_content', 'Edit content')}
-              </div>
-            </div>
-          </button>
-          <div className="absolute w-full h-full left-0 top-0 bg-newBackdrop opacity-60 z-100 rounded-[12px]" />
-        </>
-      )}
       {items.map((g, index) => (
         <div
           key={g.id}
@@ -472,9 +487,9 @@ export const EditorWrapper: FC<{
             'relative flex flex-col gap-[20px] flex-1 min-w-0 bg-newSettings',
             index === 0 && 'rounded-t-[12px]',
             (index === items.length - 1 || !comments) && 'rounded-b-[12px]',
-            !canEdit && !isCreateSet && 'blur-s',
-            ((!canEdit && index > 0) || (!comments && index > 0)) && 'hidden'
+            !comments && index > 0 && 'hidden'
           )}
+          inert={!canEdit || undefined}
         >
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
@@ -496,14 +511,19 @@ export const EditorWrapper: FC<{
                 value={g.content}
                 pictures={g.media}
                 setImages={changeImages(index)}
-                autoComplete={canEdit}
+                editable={canEdit}
                 validateChars={true}
-                identifier={internalFromAll?.identifier || 'global'}
+                identifier={getEditorPlatform(
+                  internalFromAll?.identifier,
+                  selectedIntegration
+                )}
                 totalChars={totalChars}
                 appendImages={appendImages(index)}
                 dummy={dummy}
                 selectedIntegration={selectedIntegration}
                 chars={chars}
+                firstCommentTargets={firstCommentTargets}
+                moveDisabledReason={moveDisabledReason}
                 childButton={
                   <>
                     {(canEdit && items.length - 1 === index) || !comments ? (
@@ -595,6 +615,27 @@ export const EditorWrapper: FC<{
             )}
         </div>
       ))}
+      {!canEdit && !isCreateSet && (
+        <div className="flex flex-wrap items-center justify-between gap-[8px] text-[13px] text-newTableText">
+          <span>
+            {t(
+              'using_same_text_as_all_channels',
+              'Using the same text as All channels'
+            )}
+          </span>
+          <Button
+            secondary
+            className="h-[32px] px-[12px] text-[13px]"
+            onClick={() => addRemoveInternal(current)}
+          >
+            {t('customize_for_platform', 'Customize for {{platform}}', {
+              platform: internalFromAll
+                ? getChannelPlatformName(internalFromAll)
+                : '',
+            })}
+          </Button>
+        </div>
+      )}
       </div>
     </Fragment>
   );
@@ -610,7 +651,7 @@ export const Editor: FC<{
   onChange: (value: string) => void;
   setImages?: (value: any[]) => void;
   appendImages?: (value: any[]) => void;
-  autoComplete?: boolean;
+  editable?: boolean;
   validateChars?: boolean;
   comments: boolean | 'no-media';
   identifier?: string;
@@ -618,6 +659,8 @@ export const Editor: FC<{
   selectedIntegration: SelectedIntegrations[];
   dummy: boolean;
   chars: Record<string, number>;
+  firstCommentTargets?: SelectedIntegrations[];
+  moveDisabledReason?: string;
   childButton?: React.ReactNode;
   ariaLabel?: string;
 }> = (props) => {
@@ -801,6 +844,41 @@ export const Editor: FC<{
     [editorInstance]
   );
 
+  const moveHashtags = useCallback(() => {
+    const firstCommentTargets = props.firstCommentTargets || [];
+    const targets = firstCommentTargets
+      .map((target) => target.ref?.current)
+      .filter(Boolean);
+    if (
+      !editorInstance ||
+      targets.length !== firstCommentTargets.length ||
+      !targets.length
+    ) {
+      return false;
+    }
+
+    const existingComments = targets.map((target) =>
+      String(target.getFirstComment?.() || '')
+    );
+    const result = moveTrailingHashtagsToComment(editorInstance);
+    if (!result) {
+      toaster.show(
+        t('no_trailing_hashtags', 'There are no trailing hashtags to move.'),
+        'warning'
+      );
+      return false;
+    }
+
+    targets.forEach((target, index) => {
+      target.setFirstComment(
+        appendHashtagsToComment(existingComments[index], result.hashtags)
+      );
+    });
+    toaster.show(t('hashtags_moved', 'Hashtags moved to first comment'), 'success');
+    return {
+      channels: firstCommentTargets.map((target) => target.integration.name),
+    };
+  }, [editorInstance, props.firstCommentTargets, t, toaster]);
   const insertFromContentTools = useCallback(
     (content: string, mode: ContentToolsInsertMode) =>
       insertContentToolsResult(editorInstance, content, mode),
@@ -831,6 +909,7 @@ export const Editor: FC<{
               <OnlyEditor
                 value={props.value}
                 editorType={editorType}
+                editable={props.editable ?? true}
                 onChange={props.onChange}
                 paste={paste}
                 ariaLabel={props.ariaLabel}
@@ -901,6 +980,13 @@ export const Editor: FC<{
                       <SignatureBox
                         editor={editorInstance}
                         appendImages={appendImages}
+                      />
+                      <AiHashtags
+                        content={valueWithoutHtml}
+                        platform={identifier}
+                        onSelect={(tags) => insertHashtagsAtEnd(editorInstance, tags)}
+                        onMoveToFirstComment={props.firstCommentTargets ? moveHashtags : undefined}
+                        moveDisabledReason={props.moveDisabledReason}
                       />
                       {editorType !== 'none' && (
                         <TextStylePicker editor={editorInstance}>
@@ -993,11 +1079,12 @@ export const OnlyEditor = forwardRef<
   {
     editorType: 'none' | 'normal' | 'markdown' | 'html';
     value: string;
+    editable: boolean;
     onChange: (value: string) => void;
     paste?: (event: ClipboardEvent | File[]) => void;
     ariaLabel?: string;
   }
->(({ editorType, value, onChange, paste, ariaLabel }, ref) => {
+>(({ editorType, value, editable, onChange, paste, ariaLabel }, ref) => {
   const t = useT();
   const fetch = useFetch();
 
@@ -1156,6 +1243,7 @@ export const OnlyEditor = forwardRef<
       // extension order, so the @-suggestion popup keeps Escape and the arrow
       // keys while it is open.
       GhostCompletion,
+      SocialTextDecoration,
       ...(editorType === 'html' || editorType === 'markdown'
         ? [
             Heading.configure({
@@ -1169,6 +1257,7 @@ export const OnlyEditor = forwardRef<
       }),
     ],
     content: value || '',
+    editable,
     shouldRerenderOnTransaction: true,
     immediatelyRender: false,
     editorProps: {
@@ -1182,6 +1271,10 @@ export const OnlyEditor = forwardRef<
       onChange?.(innerProps.editor.getHTML());
     },
   });
+
+  useEffect(() => {
+    editor?.setEditable(editable);
+  }, [editor, editable]);
 
   // Owns the debounce + request for the ghost text the extension renders.
   useGhostCompletion(editor);

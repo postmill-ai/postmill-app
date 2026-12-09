@@ -672,6 +672,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
+    getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
     ...overrides.postRepository,
   };
@@ -683,6 +684,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
+    findFreeDateTime: vi.fn().mockResolvedValue([]),
     getIntegrationById: vi.fn(),
     ...overrides.integrationService,
   };
@@ -1401,6 +1403,42 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('reschedules a held recurring series without re-queuing its published root', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+    const repeatSpy = vi
+      .spyOn(service, 'startRepeatWorkflow')
+      .mockResolvedValue(undefined);
+
+    await service.changeDate('org-1', 'p1', '2030-01-01', 'schedule');
+
+    expect(postRepository.changeHeldRepeatDate).toHaveBeenCalledWith(
+      'org-1',
+      'p1',
+      '2030-01-01'
+    );
+    expect(repeatSpy).toHaveBeenCalledWith(
+      'x',
+      'p1',
+      'org-1',
+      publishDate.toISOString(),
+      'v1'
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('allows a draft drop to assign a date without a channel or publish event', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
@@ -1681,6 +1719,130 @@ describe('POLL-11 — cap draft scheduling loops', () => {
   });
 });
 
+describe('findFreeDateTime selected channels', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-01T01:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('uses the next local daytime slot for an exact legacy schedule', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(integrationService.findFreeDateTime).toHaveBeenCalledWith('org-1', [
+      'int-1',
+    ]);
+    expect(result).toBe('2026-06-01T01:20:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('09:20');
+  });
+
+  it('skips an occupied legacy fallback and returns the next free daytime slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [700, 120, 400] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) => candidates.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T06:10:00');
+    expect(postRepository.getAvailablePostingDates).toHaveBeenCalledWith(
+      'org-1',
+      expect.any(Array),
+      ['int-1']
+    );
+  });
+
+  it('does not replace a customized schedule containing a legacy time', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 600] },
+    ]);
+    postRepository.getAvailablePostingDates.mockImplementation(
+      async (_orgId: string, candidates: Date[]) =>
+        candidates.filter((candidate) => candidate > new Date())
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+      timezone: 'Asia/Manila',
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(dayjs(result + 'Z').tz('Asia/Manila').format('HH:mm')).toBe('10:00');
+  });
+
+  it('keeps legacy UTC behavior when no zone is supplied', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120] },
+    ]);
+    postRepository.getPostsCountsByDates.mockResolvedValue([120]);
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T02:00:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120],
+      expect.anything()
+    );
+  });
+
+  it('treats another channel’s post as occupying a legacy UTC slot', async () => {
+    const { service, postRepository, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400] },
+    ]);
+    postRepository.getPostsCountsByDates.mockImplementation(
+      (_orgId: string, times: number[]) => times.slice(1)
+    );
+
+    const result = await service.findFreeDateTime('org-1', {
+      integrationIds: ['int-1'],
+    });
+
+    expect(result).toBe('2026-06-01T06:40:00');
+    expect(postRepository.getPostsCountsByDates).toHaveBeenCalledWith(
+      'org-1',
+      [120, 400],
+      expect.anything()
+    );
+  });
+
+  it('rejects an invalid IANA time zone', async () => {
+    const { service, integrationService } = makePostsService();
+    integrationService.findFreeDateTime.mockResolvedValue([
+      { id: 'int-1', times: [120, 400, 700] },
+    ]);
+
+    await expect(
+      service.findFreeDateTime('org-1', { timezone: 'Not/AZone' })
+    ).rejects.toThrow('Invalid time zone');
+  });
+});
+
 describe('getPostsByGroup', () => {
   it('returns 404 for an unknown, deleted, or inaccessible group', async () => {
     const { service, postRepository } = makePostsService();
@@ -1762,7 +1924,9 @@ describe('PostsService.preflightCheck structured findings', () => {
   const runPreflight = async (
     results: Record<string, any>[],
     posts: Record<string, any>[],
-    provider: Record<string, any> = { name: 'Instagram\n(Facebook Business)' }
+    provider: Record<string, any> | null = {
+      name: 'Instagram\n(Facebook Business)',
+    }
   ) => {
     const integrationService = {
       getIntegrationsByIds: vi.fn().mockResolvedValue(
@@ -1777,6 +1941,12 @@ describe('PostsService.preflightCheck structured findings', () => {
     vi.spyOn(service, 'validatePosts').mockResolvedValue(results as any);
     (service as any)._integrationManager.getSocialIntegrationUnchecked.mockReturnValue(
       provider
+    );
+    (service as any)._integrationManager.getSocialProviderName.mockImplementation(
+      (identifier: string, options?: any) =>
+        options?.provider?.name?.split(/\r?\n/)[0].trim() ||
+        options?.fallback ||
+        'Unavailable platform'
     );
 
     return service.preflightCheck('org-1', { posts } as any);
@@ -1812,7 +1982,64 @@ describe('PostsService.preflightCheck structured findings', () => {
       'Should have at least one media',
     ]);
     expect(response.results[0].name).toBe('Connected account');
+    expect(response.results[0].providerName).toBe('Instagram');
+    expect(response.results[0].platform).toBe('Instagram');
     expect(response.blocking).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      identifier: 'instagram',
+      providerName: 'Instagram\n(Facebook Business)',
+      accountName: 'Business account',
+    },
+    {
+      identifier: 'instagram-standalone',
+      providerName: 'Instagram\n(Standalone)',
+      accountName: 'Standalone account',
+    },
+  ])(
+    'returns the shared providerName for $identifier without using the account name',
+    async ({ identifier, providerName, accountName }) => {
+      const response = await runPreflight(
+        [baseResult({ identifier, name: accountName })],
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'Caption', image: [] }],
+          },
+        ],
+        { name: providerName }
+      );
+
+      expect(response.results[0]).toEqual(
+        expect.objectContaining({
+          identifier,
+          name: accountName,
+          providerName: 'Instagram',
+          platform: 'Instagram',
+        })
+      );
+    }
+  );
+
+  it('falls back to the provider identifier when the adapter is unavailable', async () => {
+    const response = await runPreflight(
+      [baseResult({ identifier: 'instagram-standalone' })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      null
+    );
+
+    expect(response.results[0].providerName).toBe('instagram-standalone');
+    expect(response.results[0].platform).toBe('instagram-standalone');
+    expect(response.results[0].name).toBe('Connected account');
   });
 
   it('does not report a non-media provider error as missing media', async () => {

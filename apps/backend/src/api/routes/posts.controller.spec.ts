@@ -4,6 +4,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service', () 
   PostsService: class MockPostsService {},
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service', () => ({
+  PostPauseService: class MockPostPauseService {},
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/agent/agent.graph.service', () => ({
   AgentGraphService: class MockAgentGraphService {},
 }));
@@ -16,6 +20,7 @@ vi.mock('@postmill-ai/nestjs-libraries/short-linking/short.link.service', () => 
 
 import { PostsController } from './posts.controller';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
 
@@ -23,19 +28,73 @@ describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
   let postsService: {
+    findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
   };
+  let postPauseService: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
-    postsService = { getComments: vi.fn(), updatePostMetadata: vi.fn() };
+    postsService = {
+      findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
+      getComments: vi.fn(),
+      updatePostMetadata: vi.fn(),
+    };
+    postPauseService = {
+      getStatus: vi.fn().mockResolvedValue({ paused: false }),
+      pause: vi.fn().mockResolvedValue({ paused: true }),
+      resume: vi.fn().mockResolvedValue({ paused: false }),
+    };
     controller = new PostsController(
       postsService as unknown as PostsService,
+      postPauseService,
       {} as AgentGraphService,
       shortLinkService,
     );
+  });
+
+  describe('findSlot', () => {
+    it('passes selected channels and the user time zone to the service', async () => {
+      const result = await controller.findSlot({ id: 'org-1' } as any, {
+        integrations: 'int-1, int-2',
+        tz: 'Asia/Manila',
+      });
+
+      expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+        integrationIds: ['int-1', 'int-2'],
+        timezone: 'Asia/Manila',
+      });
+      expect(result).toEqual({ date: '2026-06-01T01:20:00' });
+    });
+
+    it('keeps omitted channel filters distinct from an empty selection', async () => {
+      await controller.findSlot({ id: 'org-1' } as any, {});
+      await controller.findSlot({ id: 'org-1' } as any, { integrations: '' });
+
+      expect(postsService.findFreeDateTime).toHaveBeenNthCalledWith(1, 'org-1', {
+        integrationIds: undefined,
+        timezone: undefined,
+      });
+      expect(postsService.findFreeDateTime).toHaveBeenNthCalledWith(2, 'org-1', {
+        integrationIds: [],
+        timezone: undefined,
+      });
+    });
+
+    it('adds the time zone to the single-channel route', async () => {
+      await controller.findSlotIntegration(
+        { id: 'org-1' } as any,
+        'int-1',
+        'Asia/Manila'
+      );
+
+      expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+        integrationIds: ['int-1'],
+        timezone: 'Asia/Manila',
+      });
+    });
   });
 
   describe('getComments', () => {
@@ -89,6 +148,21 @@ describe('PostsController', () => {
       const result = await controller.shouldShortlink(org, body);
 
       expect(result).toEqual({ ask: false });
+    });
+  });
+
+  describe('pause routes', () => {
+    it('delegates status, pause, and resume with org and user scope', async () => {
+      const org = { id: 'org-1' } as any;
+      const user = { id: 'user-1' } as any;
+
+      await controller.getPauseStatus(org);
+      await controller.pausePosts(org, user);
+      await controller.resumePosts(org, user);
+
+      expect(postPauseService.getStatus).toHaveBeenCalledWith('org-1');
+      expect(postPauseService.pause).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(postPauseService.resume).toHaveBeenCalledWith('org-1', 'user-1');
     });
   });
 });

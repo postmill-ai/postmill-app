@@ -174,6 +174,11 @@ async function installMocks(
       url: `${process.env.E2E_BASE || 'http://localhost:4201'}/`,
     }]);
   }
+  // The release guided tour auto-starts on the Designer start screen and
+  // covers the template grid; these cases exercise the editor, not the tour.
+  await page.addInitScript(() => {
+    localStorage.setItem('guided_tours_v1:e2e-user', JSON.stringify({ disabled: true, seen: [] }));
+  });
   const state = {
     doc: structuredClone(doc),
     videoDoc: null as any,
@@ -186,6 +191,7 @@ async function installMocks(
     generationCalls: 0,
     uploads: 0,
     deletedFiles: [] as string[],
+    usageEvents: [] as Array<{ fileId: string; action: string; actionId: string }>,
     uploadPath: PNG_DATA_URL,
     uploadRecords: [] as Array<{ id: string; name: string; internal: string | null; path: string }>,
     libraryFiles: [] as Array<Record<string, unknown>>,
@@ -197,6 +203,10 @@ async function installMocks(
     bulkRequests: [] as any[],
     batchStarted: false,
     designCreates: 0,
+    designName: 'Editing UX',
+    designFolder: null as { id: string; name: string } | null,
+    folderOptions: [] as Array<Record<string, unknown>>,
+    saveDelayMs: 0,
     createdDesigns: [] as any[],
     designSaveFailures: 0,
   };
@@ -223,11 +233,19 @@ async function installMocks(
     if (method === 'GET' && pathname === '/user/organizations') {
       return json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
     }
-    if (method === 'GET' && ['/announcements', '/notifications', '/integrations/list', '/brands', '/media/fonts', '/files/folders'].includes(pathname)) {
+    if (method === 'GET' && pathname === '/files/folders') {
+      return json(route, state.folderOptions);
+    }
+    if (method === 'GET' && ['/announcements', '/notifications', '/integrations/list', '/brands', '/media/fonts'].includes(pathname)) {
       return json(route, []);
     }
     if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/settings/storage', '/files/limits'].includes(pathname)) {
       return json(route, {});
+    }
+    if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+      const body = request.postDataJSON() as { action: string; actionId: string };
+      state.usageEvents.push({ fileId: pathname.split('/')[2], ...body });
+      return json(route, { success: true, recorded: true });
     }
     if (method === 'GET' && pathname === '/media/tools/status') {
       return json(route, { operations: state.mediaOperations, tools: { 'text-to-image': { available: true } } });
@@ -373,7 +391,7 @@ async function installMocks(
             updatedAt: '2026-11-19T00:00:00.000Z', previewUrl: PNG_DATA_URL,
           }))
         : [];
-      const designs = [{ id: DESIGN_ID, name: 'Editing UX', doc: state.doc, mode: 'image', updatedAt: '2026-11-19T00:00:00.000Z', previewUrl: PNG_DATA_URL }, ...variations];
+      const designs = [{ id: DESIGN_ID, name: state.designName, doc: state.doc, mode: 'image', updatedAt: '2026-11-19T00:00:00.000Z', previewUrl: PNG_DATA_URL }, ...variations];
       return json(route, { designs, total: designs.length });
     }
     if (method === 'GET' && pathname === '/media/design-templates') {
@@ -414,19 +432,33 @@ async function installMocks(
       return json(route, { id: 'unexpected-source-copy', ...request.postDataJSON() }, 201);
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}`) {
-      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
+      return json(route, {
+        id: DESIGN_ID, name: state.designName, doc: state.doc,
+        folder: state.designFolder, updatedAt: '2026-11-19T00:00:00.000Z',
+      });
     }
     if (method === 'PUT' && pathname === `/media/designs/${DESIGN_ID}`) {
       if (state.designSaveFailures > 0) {
         state.designSaveFailures--;
         return json(route, { message: 'Injected save failure' }, 500);
       }
-      const body = request.postDataJSON() as { doc?: typeof state.doc };
+      const body = request.postDataJSON() as {
+        name?: string; doc?: typeof state.doc; folderId?: string | null;
+      };
+      if (state.saveDelayMs) await new Promise((resolve) => setTimeout(resolve, state.saveDelayMs));
+      if (body.name !== undefined) state.designName = body.name;
+      if (body.folderId !== undefined) {
+        const folder = state.folderOptions.find((entry) => entry.id === body.folderId);
+        state.designFolder = folder ? { id: String(folder.id), name: String(folder.name) } : null;
+      }
       if (body.doc) {
         state.saveDocs.push(body.doc);
         state.doc = body.doc;
       }
-      return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
+      return json(route, {
+        id: DESIGN_ID, name: state.designName, doc: state.doc,
+        folder: state.designFolder, updatedAt: new Date().toISOString(),
+      });
     }
     if (method === 'GET' && pathname === `/media/designs/${DESIGN_ID}/versions`) {
       return json(route, []);
@@ -1415,7 +1447,7 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await persist();
   let savedTarget = (state.saveDocs.at(-1) as any).outputs[1];
   expect(savedTarget.children).toHaveLength(5);
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(1);
 
@@ -1439,17 +1471,23 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await page.mouse.move(box.x + 45, box.y + 40, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
-  // Chromium dispatches mouse events on integer device pixels, so a fractional
-  // target here can land up to a pixel away from the document point this test
-  // models. Rounding keeps the click and the expected 200,200 center aligned
-  // across layout/font-size changes.
-  await stage.click({
-    button: 'right',
-    position: {
-      x: Math.round(outputX + 15 + 200 * zoom),
-      y: Math.round(outputY + 10 + 200 * zoom),
-    },
+  const clickPosition = {
+    x: Math.round(outputX + 15 + 200 * zoom),
+    y: Math.round(outputY + 10 + 200 * zoom),
+  };
+  await page.evaluate(() => {
+    window.addEventListener('contextmenu', (event) => {
+      (window as any).__designerContextPoint = { x: event.clientX, y: event.clientY };
+    }, { once: true, capture: true });
   });
+  await stage.click({ button: 'right', position: clickPosition });
+  const contextPoint = await page.evaluate(() =>
+    (window as any).__designerContextPoint as { x: number; y: number }
+  );
+  const expectedPointer = {
+    x: (contextPoint.x - box.x - outputX - 15) / zoom,
+    y: (contextPoint.y - box.y - outputY - 10) / zoom,
+  };
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
 
@@ -1472,8 +1510,8 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   const right = Math.max(...leaves.map((child: any) => child.x + child.width));
   const top = Math.min(...leaves.map((child: any) => child.y));
   const bottom = Math.max(...leaves.map((child: any) => child.y + child.height));
-  expect((left + right) / 2).toBeCloseTo(200, 0);
-  expect((top + bottom) / 2).toBeCloseTo(200, 0);
+  expect((left + right) / 2).toBeCloseTo(expectedPointer.x, 6);
+  expect((top + bottom) / 2).toBeCloseTo(expectedPointer.y, 6);
   expect(pasted.find((child: any) => child.type === 'image')).toMatchObject({
     crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
     focalPoint: { x: 0.25, y: 0.75 }, rotation: 8,
@@ -1485,16 +1523,16 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   }]);
   expect((state.saveDocs.at(-1) as any).outputs[0].children).toEqual(doc.outputs[0].children);
 
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(1);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await persist();
 
   // The bare pasteboard opens the canvas menu. Its off-artboard point must clamp
   // the whole batch onto the target rather than using the keyboard fallback.
-  // x=40 clears the 20 px vertical ruler, which sits over the stage's left edge.
-  await stage.click({ button: 'right', position: { x: 40, y: 150 } });
+  // x=25 clears the 20 px vertical ruler and stays left of the fitted artboard.
+  await stage.click({ button: 'right', position: { x: 25, y: 150 } });
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
   savedTarget = (state.saveDocs.at(-1) as any).outputs[1];
@@ -1508,10 +1546,10 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   expect(canvasRight).toBeLessThanOrEqual(400);
   expect(canvasTop).toBeGreaterThanOrEqual(0);
   expect(canvasBottom).toBeLessThanOrEqual(400);
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await canvasRegion.press('Control+z');
   await persist();
   expect((state.saveDocs.at(-1) as any).outputs[1].children).toHaveLength(5);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await persist();
 
   await page.reload();
@@ -1878,11 +1916,11 @@ test('text effect bounds stay aligned through drag, resize, undo, and reopen', a
   await openDesigner(page);
   await selectBodyCopy(page);
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('tabpanel', { name: 'Effects', exact: true });
   for (const name of ['Arc', 'Drop shadow', 'Outline']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await page.getByRole('menuitem', { name: 'View', exact: true }).click();
   await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
 
@@ -1906,9 +1944,10 @@ test('text effect bounds stay aligned through drag, resize, undo, and reopen', a
   expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
   expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
 
-  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  const canvasRegion = page.getByRole('application', { name: 'Design canvas' });
+  await canvasRegion.press('Control+z');
   await expect.poll(() => state.doc.outputs[0].children[0].width).toBe(300);
-  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await canvasRegion.press('Control+Shift+z');
   await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
 
   await expect.poll(() => {
@@ -2014,6 +2053,7 @@ async function dropPng(page: Page, x: number, y: number, altKey = false, shiftKe
 }
 
 test('desktop workspace tabs switch the visible panel and keep View display-only', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await installMocks(page);
   await openDesigner(page);
   await expect(page.locator('[data-workspace-panel="inspector"]')).toBeVisible();
@@ -2193,17 +2233,125 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
   const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
   await moreMenus.click();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
-  // The overflow sheet sits over the inline menus, so the pointer crosses one
-  // on its way to an item. That must not switch the open menu and unmount the
-  // sheet before the click lands (KAN-301).
-  await page.getByRole('menuitem', { name: 'Insert', exact: true }).hover();
+  // Hovering a section label inside the single mobile overflow sheet must not
+  // close the sheet before the Layers click lands.
+  await page.getByRole('menu').getByText('Insert', { exact: true }).hover();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Layers', exact: true })).toHaveCount(0);
+});
+
+test('narrow Designer enters immersive mode and sheets overlay an invariant canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 800 });
+  const portraitDoc: any = structuredClone(initialDoc);
+  portraitDoc.outputs[0] = {
+    ...portraitDoc.outputs[0],
+    name: 'IG Portrait',
+    width: 1080,
+    height: 1350,
+  };
+  const state = await installMocks(page, portraitDoc);
+  await openDesigner(page);
+
+  const surface = page.locator('[data-designer-surface]');
+  await expect(surface).toHaveCSS('position', 'fixed');
+  const surfaceBox = await surface.boundingBox();
+  expect(surfaceBox).toMatchObject({ x: 0, y: 0, width: 720, height: 800 });
+  const isCovered = (locator: Locator) => locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return hit !== element && !element.contains(hit);
+  });
+  expect(await isCovered(page.getByRole('heading', { name: 'Media', exact: true }))).toBe(true);
+  expect(await isCovered(page.getByRole('navigation', { name: 'Media tools', exact: true }))).toBe(true);
+  await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeHidden();
+  await expect(page.getByRole('menuitem', { name: 'More menus', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true })).toBeVisible();
+  const nameBox = await page.getByRole('textbox', { name: 'Design name' }).boundingBox();
+  expect(nameBox!.width).toBeGreaterThan(110);
+
+  const zoomLabel = page.getByRole('button', { name: 'Zoom out' }).locator('xpath=following-sibling::span[1]');
+  const readZoom = async () => Number.parseInt((await zoomLabel.textContent()) || '0', 10);
+  await expect.poll(readZoom).toBeGreaterThanOrEqual(40);
+  const initialZoom = await readZoom();
+  const stage = page.locator('.konva-stage').first();
+  const initialStageBox = await stage.boundingBox();
+  expect(initialStageBox).not.toBeNull();
+  expect(initialStageBox!.height / 1350 * 0.85).toBeGreaterThanOrEqual(0.4);
+
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  const tools = page.getByRole('region', { name: 'Tools', exact: true });
+  await expect(tools).toBeVisible();
+  expect((await tools.boundingBox())!.height).toBeLessThanOrEqual(400);
+  expect(await readZoom()).toBe(initialZoom);
+  expect(await stage.boundingBox()).toEqual(initialStageBox);
+
+  await tools.getByRole('button', { name: 'Expand', exact: true }).click();
+  expect((await tools.boundingBox())!.height).toBeGreaterThan(400);
+  await tools.getByRole('button', { name: 'Half', exact: true }).click();
+  expect((await tools.boundingBox())!.height).toBeLessThanOrEqual(400);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await tools.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  const docBeforeDismiss = JSON.stringify(state.doc);
+  await stage.click({ position: { x: initialStageBox!.width / 2, y: 40 } });
+  await expect(tools).toHaveCount(0);
+  expect(JSON.stringify(state.doc)).toBe(docBeforeDismiss);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await page.getByRole('button', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Canvas', exact: true })).toBeVisible();
+  expect(await readZoom()).toBe(initialZoom);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Canvas', exact: true })).toHaveCount(0);
+  await expect(surface).toHaveCSS('position', 'fixed');
+
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await tools.getByRole('button', { name: 'Brand', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Brand', exact: true })).toBeVisible();
+  await expect(tools).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  const layers = page.getByRole('region', { name: 'Layers', exact: true });
+  await expect(layers).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Brand', exact: true })).toHaveCount(0);
+  await layers.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(layers).toHaveClass(/h-\[65dvh\]/);
+  await stage.click({ position: { x: initialStageBox!.width / 2, y: 40 } });
+  await expect(layers).toHaveCount(0);
+  expect(JSON.stringify(state.doc)).toBe(docBeforeDismiss);
+  expect(await readZoom()).toBe(initialZoom);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeInViewport();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toBeVisible();
+  await page.setViewportSize({ width: 760, height: 850 });
+  await expect.poll(readZoom).not.toBe(initialZoom);
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(surface).not.toHaveCSS('position', 'fixed');
+});
+
+test('wide Designer keeps desktop chrome and manual fullscreen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installMocks(page);
+  await openDesigner(page);
+
+  const surface = page.locator('[data-designer-surface]');
+  await expect(surface).not.toHaveCSS('position', 'fixed');
+  await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'More menus', exact: true })).toBeHidden();
+  await expect(page.locator('[data-workspace-panel="inspector"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Enter full screen', exact: true }).click();
+  await expect(surface).toHaveCSS('position', 'fixed');
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect(surface).not.toHaveCSS('position', 'fixed');
 });
 
 test('font-size shortcuts respect selection, text focus, bounds and help', async ({ page }) => {
@@ -2287,36 +2435,54 @@ test('direct drops replace, blank drops insert, and Shift forces insertion over 
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
 });
 
+async function openImagePicker(page: Page) {
+  await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
+}
+
+async function dragMediaToImage(page: Page, source: Locator) {
+  const stageBox = await page.locator('.konva-stage').first().boundingBox();
+  const sourceBox = await source.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(sourceBox).not.toBeNull();
+  const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
+  const outputX = (stageBox!.width - 400 * scale) / 2;
+  const outputY = (stageBox!.height - 400 * scale) / 2;
+  const startX = sourceBox!.x + sourceBox!.width / 2;
+  const startY = sourceBox!.y + sourceBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 16, startY, { steps: 4 });
+  await page.mouse.move(
+    stageBox!.x + outputX + 120 * scale,
+    stageBox!.y + outputY + 260 * scale,
+    { steps: 12 }
+  );
+  await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
+  await page.mouse.up();
+}
+
+test('File Library drag records one successful replacement usage', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await openImagePicker(page);
+  const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
+  await expect(libraryFile).toBeVisible();
+  await dragMediaToImage(page, libraryFile);
+
+  await expect.poll(() => state.doc.outputs[0].children[1].fileId).toBe('library-image-file');
+  expect(state.uploads).toBe(0);
+  await expect.poll(() => state.usageEvents).toEqual([
+    { fileId: 'library-image-file', action: 'replace', actionId: expect.any(String) },
+  ]);
+});
+
 test('File Library and Insert Image stock drags replace without uploads or source deletion', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
-
-  const openPicker = async () => {
-    await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
-  };
-  const dragToImage = async (source: Locator) => {
-    const stageBox = await page.locator('.konva-stage').first().boundingBox();
-    const sourceBox = await source.boundingBox();
-    expect(stageBox).not.toBeNull();
-    expect(sourceBox).not.toBeNull();
-    const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
-    const outputX = (stageBox!.width - 400 * scale) / 2;
-    const outputY = (stageBox!.height - 400 * scale) / 2;
-    const startX = sourceBox!.x + sourceBox!.width / 2;
-    const startY = sourceBox!.y + sourceBox!.height / 2;
-    await page.mouse.move(startX, startY);
-    await page.mouse.down();
-    await page.mouse.move(startX + 16, startY, { steps: 4 });
-    await page.mouse.move(
-      stageBox!.x + outputX + 120 * scale,
-      stageBox!.y + outputY + 260 * scale,
-      { steps: 12 }
-    );
-    await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
-    await page.mouse.up();
-  };
+  const openPicker = () => openImagePicker(page);
+  const dragToImage = (source: Locator) => dragMediaToImage(page, source);
 
   await openPicker();
   const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
@@ -2402,6 +2568,7 @@ test('an undecodable Alt-drop keeps the old target and reports decode failure', 
   expect(state.doc.outputs[0].children).toHaveLength(2);
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
   expect(state.deletedFiles).toEqual(['dropped-file-1']);
+  expect(state.usageEvents).toEqual([]);
 });
 
 type SafeZoneSample = { x: number; y: number; expected: 'shaded' | 'clear' };
@@ -2702,6 +2869,66 @@ test('clip context menu duplicates the intended clip without changing another tr
 });
 
 
+test('generates new design names from the selected format and local date', async ({ page }) => {
+  await installMocks(page);
+
+  for (const mode of ['New Photo', 'New Video'] as const) {
+    await page.goto('/media/designer');
+    await page.getByRole('dialog').getByRole('button', { name: new RegExp(mode) }).click();
+    const firstFormat = page.getByRole('dialog').locator('button[aria-pressed]').first();
+    const formatTitle = await firstFormat.getAttribute('title');
+    await firstFormat.click();
+    await page.getByRole('button', { name: 'Create (1)', exact: true }).click();
+    const today = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date());
+    await expect(page.getByRole('textbox', { name: 'Design name' }))
+      .toHaveValue(`${formatTitle!.split(' · ')[0]} · ${today}`);
+  }
+
+  await page.goto('/media/designer');
+  await page.getByRole('dialog').getByRole('button', { name: /New Photo/ }).click();
+  await page.getByRole('button', { name: 'Custom size…', exact: true }).click();
+  await page.getByRole('button', { name: 'Create design', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Design name' }))
+    .toHaveValue(/^Custom size · [A-Z][a-z]{2} \d{1,2}$/);
+});
+
+
+test('shows an editable title with adjacent save status and persists folder moves', async ({ page }) => {
+  const state = await installMocks(page);
+  state.folderOptions = [{
+    id: 'campaigns-folder', name: 'Campaigns', parentId: null, children: [],
+    _count: { files: 0, designs: 0, children: 0 },
+  }];
+  state.saveDelayMs = 250;
+  await openDesigner(page);
+
+  const name = page.getByRole('textbox', { name: 'Design name' });
+  const title = name.locator('xpath=../../..');
+  await expect(name).toHaveAttribute('spellcheck', 'false');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
+  const longName = 'Editing UX — the complete spring campaign design name';
+  await name.fill(longName);
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Unsaved changes');
+  await expect(name).toHaveAttribute('data-tooltip-content', `${longName} — Click to rename`);
+
+  await name.press('Control+s');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Saving…');
+  await expect(page.getByRole('status', { name: 'Design save status' })).toHaveText('Saved · just now');
+
+  await page.getByRole('button', { name: 'Move to folder', exact: true }).click();
+  const moveDialog = page.getByRole('dialog', { name: 'Move to folder' });
+  await moveDialog.getByRole('button', { name: /Campaigns/ }).click();
+  await expect(moveDialog).toBeHidden();
+  await expect(title.getByText('Campaigns', { exact: true })).toBeVisible();
+  expect(state.designFolder).toEqual({ id: 'campaigns-folder', name: 'Campaigns' });
+
+  await page.reload();
+  await expect(name).toHaveValue(longName, { timeout: 60_000 });
+  await expect(title.getByText('Campaigns', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
+});
+
+
 test('records, edits, and reloads a custom motion path with easing and Undo', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page, initialVideoDoc);
@@ -2765,7 +2992,7 @@ test('records, edits, and reloads a custom motion path with easing and Undo', as
   await page.getByRole('switch', { name: 'Rotate with path', exact: true }).click();
   await expect.poll(() => state.doc.outputs[0].tracks[0].clips[0].motionPath?.followRotation).toBe(true);
   await page.getByRole('button', { name: 'Save (Ctrl+S)', exact: true }).click();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
   await page.reload();
   await openDesigner(page);
   const persisted = state.doc.outputs[0].tracks[0].clips[0].motionPath;
@@ -3338,10 +3565,10 @@ async function openDesignerStartSource(page: Page, source: DesignerStartSource) 
 
   if (source === 'Template') {
     await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
-    await dialog.getByRole('button', { name: 'Apply template Gallery template 01', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery template 01');
+    await dialog.getByRole('button', { name: 'Apply template Christmas party invitation', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Christmas party invitation');
     await expect(dialog).toHaveCount(0);
-    return 'Gallery template 01';
+    return 'Christmas party invitation';
   }
 
   await dialog.getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
@@ -3379,12 +3606,12 @@ for (const source of ['New Photo', 'Template', 'Recent Design'] as const) {
   }
 }
 
-test('Designer start navigation returns from Recent Design via mobile Designer nav', async ({ page }) => {
+test('Designer start navigation returns from Recent Design via mobile Back control', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installMocks(page);
   const recentName = await openDesignerStartSource(page, 'Recent Design');
   await expect(page.getByRole('button', { name: 'Back to designs', exact: true })).toBeVisible();
-  await returnToDesignerStart(page, 'Designer nav', recentName);
+  await returnToDesignerStart(page, 'top bar', recentName);
 });
 
 test('Designer start navigation replaces the editor history entry', async ({ page }) => {
@@ -3410,7 +3637,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   let decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
-  await decision.getByRole('button', { name: 'No', exact: true }).click();
+  await decision.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(decision).toHaveCount(0);
   await expect(nameInput).toHaveValue('Unsaved return attempt');
   await expect(page).toHaveURL(new RegExp(`designId=${DESIGN_ID}`));
@@ -3419,7 +3646,7 @@ test('Designer start navigation keeps failed unsaved work until discard is appro
   await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
   decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
   await expect(decision).toBeVisible();
-  await decision.getByRole('button', { name: 'Yes', exact: true }).click();
+  await decision.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/media\/designer$/);
   expect(state.saveDocs).toHaveLength(0);
@@ -3561,6 +3788,7 @@ test('Template card actions remain visible without hover on touch devices', asyn
 });
 
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installMocks(page, initialDoc, { catalog: 'bulk' });
   await openDesigner(page);
 
@@ -3629,6 +3857,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
 
 
 test('Bulk Create from an image template works over an unrelated video canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await installMocks(page, initialVideoDoc, { catalog: 'bulk' });
   await openDesigner(page);
 
@@ -3730,10 +3959,10 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
   await expect(page.locator('.konva-stage').first()).toBeVisible();
   await page.getByRole('menuitem', { name: "Meer menu's", exact: true }).click();
   await page.getByRole('menuitem', { name: 'Lagen', exact: true }).click();
-  const layers = page.getByRole('dialog', { name: 'Lagen', exact: true });
+  const layers = page.getByRole('region', { name: 'Lagen', exact: true });
   await layers.locator('[data-element-id="body-copy"]').click();
   if (await layers.count()) {
-    await layers.getByRole('button', { name: 'Sluiten', exact: true }).click();
+    await layers.getByRole('button', { name: 'Paneel inklappen', exact: true }).click();
   }
   await page.getByRole('button', { name: 'Inspector', exact: true }).click();
   await expectSingleRow({
@@ -3786,7 +4015,7 @@ test('selection toolbar stays inside the available canvas beside the desktop pan
   expect(toolbarBox.x + toolbarBox.width).toBeLessThanOrEqual(panelBox.x);
   expect(Math.abs((toolbarBox.x + toolbarBox.width / 2) - (canvasBox.x + canvasBox.width / 2))).toBeLessThanOrEqual(2);
 
-  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide panel', exact: true }).click();
   await expect(panel).toBeHidden();
   const collapsedToolbar = await toolbar.boundingBox();
   const collapsedCanvas = await canvas.boundingBox();
