@@ -92,7 +92,10 @@ export class CalendarShareRepository {
       organizationId: target.organizationId,
       deletedAt: null,
       parentPostId: null,
-      integration: { deletedAt: null, organizationId: target.organizationId },
+      OR: [
+        { integrationId: null },
+        { integration: { deletedAt: null, organizationId: target.organizationId } },
+      ],
       ...(target.scope === 'CAMPAIGN' ? { campaignId: target.campaignId! } : {}),
       ...(target.scope === 'BRAND' ? { brandId: target.brandId! } : {}),
     };
