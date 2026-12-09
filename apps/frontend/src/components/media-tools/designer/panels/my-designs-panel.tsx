@@ -179,6 +179,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
       ),
       approveLabel: t('delete', 'Delete'),
       cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     const response = await fetch(`/media/designs/${design.id}`, { method: 'DELETE' });

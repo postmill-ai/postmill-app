@@ -56,6 +56,18 @@ export class RetentionRepository {
     return traces.count + scorers.count;
   }
 
+  /**
+   * File usage idempotency events (KAN-31): one row per recorded insert/replace/
+   * open-in-Designer action. The counters live on `File`, so events only matter for
+   * replay detection and can be reclaimed once the window has passed.
+   */
+  async deleteFileUsageEventsOlderThan(cutoff: Date): Promise<number> {
+    const r = await this._prisma.fileUsageEvent.deleteMany({
+      where: { usedAt: { lt: cutoff } },
+    });
+    return r.count;
+  }
+
   async purgeSoftDeletedPosts(cutoff: Date): Promise<number> {
     let total = 0;
     for (let i = 0; i < RetentionRepository.MAX_BATCHES; i++) {

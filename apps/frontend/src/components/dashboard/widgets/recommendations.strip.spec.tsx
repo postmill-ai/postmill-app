@@ -161,6 +161,36 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
   });
 
+  it('does not name a thin-data best-time slot on Home', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Publish more posts.',
+            action: 'View analytics',
+            link: '/analytics/v2?tab=insights',
+            priority: 2,
+            bestTime: {
+              day: null,
+              hour: null,
+              tz: 'Asia/Manila',
+              sampleSize: 22,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+
+    render(<RecommendationsStrip />);
+
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText(/Monday/)).toBeNull();
+    expect(screen.getByText(/Based on 22 posts/)).toBeTruthy();
+  });
+
   it('limits the rendered cards to the first four recommendations without duplicate keys', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockUseRecommendations.mockReturnValue({

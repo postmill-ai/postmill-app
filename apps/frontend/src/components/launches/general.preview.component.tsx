@@ -1,9 +1,9 @@
 'use client';
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import clsx from 'clsx';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
+import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { FC, useCallback } from 'react';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
@@ -145,12 +145,12 @@ export const GeneralPreviewComponent: FC<{
               )}
             </div>
             <div className="flex-1 min-w-0 flex flex-col gap-[4px]">
-              <div className="flex">
-                <div className="h-[22px] text-[15px] font-[700]">
+              <div className="flex flex-wrap items-center gap-x-[4px]">
+                <div className="min-h-[22px] min-w-0 wrap-break-word text-[15px] font-[700]">
                   {previewName}
                 </div>
                 {!isGlobal && (
-                  <div className="text-[15px] text-textColor mt-px ms-[2px]">
+                  <div className="text-[15px] text-textColor mt-px shrink-0">
                     <svg
                       viewBox="0 0 22 22"
                       aria-label={t('verified_account', 'Verified account')}
@@ -164,7 +164,7 @@ export const GeneralPreviewComponent: FC<{
                     </svg>
                   </div>
                 )}
-                <div className="text-[15px] font-[400] text-newTableText ms-[4px]">
+                <div className="text-[15px] font-[400] text-newTableText min-w-0 wrap-break-word">
                   {!isGlobal ? integration?.display : ''}
                 </div>
               </div>
@@ -185,17 +185,7 @@ export const GeneralPreviewComponent: FC<{
                   )}
                 >
                   {value.images.map((image, index) => (
-                    <a
-                      key={`image_${index}`}
-                      className="flex-1"
-                      href={mediaDir.set(image.path)}
-                      target="_blank"
-                    >
-                      <VideoOrImage
-                        autoplay={true}
-                        src={mediaDir.set(image.path)}
-                      />
-                    </a>
+                    <ComposerMediaPreview key={`image_${index}`} media={image} />
                   ))}
                 </div>
               )}

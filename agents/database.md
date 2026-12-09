@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (92 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed, from the `0_init` baseline |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -106,6 +106,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 
 | Domain | Key models |
 |---|---|
+| File library | `File`, `FileFolder`, `FileUsageEvent` |
 | Identity / RBAC / sessions | `User`, `UserProfile`, `Session`, `AppRole`, `Permission`, `AppRolePermission` |
 | Org | `Organization`, `UserOrganization`, `OrgPortabilityJob` |
 | Channels | `Integration`, `OrgProviderConfiguration` |

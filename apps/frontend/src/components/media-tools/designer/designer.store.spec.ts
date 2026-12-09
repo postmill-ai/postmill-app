@@ -198,6 +198,113 @@ describe('createDesignerStore', () => {
     expect(result.current.doc.outputs[0].children[0].text).toBe('Before');
   });
 
+  it('removes a complete group subtree in one undoable edit', () => {
+    const store = createDesignerStore();
+    for (const element of [
+      { id: 'group', type: 'group', x: 0, y: 0, width: 0, height: 0 },
+      { id: 'child', parentId: 'group', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40 },
+      { id: 'nested', parentId: 'group', type: 'group', x: 0, y: 0, width: 0, height: 0 },
+      { id: 'nested-child', parentId: 'nested', type: 'text', text: 'Nested', x: 20, y: 20, width: 80, height: 30 },
+    ]) {
+      store.getState().addElement({
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        hidden: false,
+        ...element,
+      } as never);
+    }
+    const historyLength = store.getState().history.length;
+
+    store.getState().removeElement('group');
+
+    expect(store.getState().doc.outputs[0].children).toEqual([]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['group', 'child', 'nested', 'nested-child']);
+  });
+
+  it('keeps directly and inherited locked layers while deleting unlocked selections', () => {
+    const store = createDesignerStore();
+    for (const element of [
+      { id: 'locked', type: 'shape', shape: 'rect', locked: true, x: 0, y: 0, width: 20, height: 20 },
+      { id: 'locked-group', type: 'group', locked: true, x: 0, y: 0, width: 0, height: 0 },
+      { id: 'inherited', parentId: 'locked-group', type: 'text', text: 'Keep me', x: 20, y: 20, width: 80, height: 30 },
+      { id: 'free', type: 'shape', shape: 'rect', x: 100, y: 100, width: 20, height: 20 },
+    ]) {
+      store.getState().addElement({
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        hidden: false,
+        ...element,
+      } as never);
+    }
+    const historyLength = store.getState().history.length;
+
+    store.getState().removeElements(['locked', 'locked-group', 'inherited', 'free']);
+
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['locked', 'locked-group', 'inherited']);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('preserves an unlocked group when any descendant is locked', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'group', type: 'group', x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().addElement({
+      id: 'locked-child', parentId: 'group', type: 'shape', shape: 'rect',
+      x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    });
+    const historyLength = store.getState().history.length;
+
+    store.getState().removeElement('group');
+
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['group', 'locked-child']);
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
+  it('lets internal replace-in-place calls bypass lock protection', () => {
+    const store = createDesignerStore();
+    for (const element of [
+      { id: 'text', type: 'text', text: 'Locked', locked: true, x: 0, y: 0, width: 80, height: 30 },
+      { id: 'outline', type: 'shape', shape: 'rect', locked: false, x: 10, y: 10, width: 40, height: 40 },
+    ]) {
+      store.getState().addElement({
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        hidden: false,
+        ...element,
+      } as never);
+    }
+
+    // User deletes still respect the lock.
+    store.getState().removeElements(['text']);
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['text', 'outline']);
+
+    // Convert Text to Outlines replaces a locked original in place.
+    store.getState().removeElements(['text'], { includeLocked: true });
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['outline']);
+
+    // Detach from Symbol routes through removeElement with the same bypass.
+    store.getState().addElement({
+      id: 'locked-again', type: 'shape', shape: 'rect', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    } as never);
+    store.getState().removeElement('locked-again', { includeLocked: true });
+    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+      .toEqual(['outline']);
+  });
+
   it('caps history at 50 snapshots by dropping the oldest', () => {
     const store = createDesignerStore();
     const { result } = renderHook(() => store());
@@ -4184,6 +4291,16 @@ describe('unique output names', () => {
     const duplicateLongName = store.getState().doc.outputs.at(-1)?.name;
     expect(duplicateLongName).toHaveLength(200);
     expect(duplicateLongName?.endsWith(' 2')).toBe(true);
+  });
+});
+
+describe('pending tools', () => {
+  it('does not activate Perspective Crop directly or retain it as last used', () => {
+    const store = createDesignerStore();
+    store.getState().setActiveTool('crop');
+    store.getState().setActiveTool('crop-perspective');
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().lastToolPerGroup.crop).toBe('crop');
   });
 });
 

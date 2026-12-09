@@ -186,6 +186,7 @@ async function installMocks(
     generationCalls: 0,
     uploads: 0,
     deletedFiles: [] as string[],
+    usageEvents: [] as Array<{ fileId: string; action: string; actionId: string }>,
     uploadPath: PNG_DATA_URL,
     uploadRecords: [] as Array<{ id: string; name: string; internal: string | null; path: string }>,
     libraryFiles: [] as Array<Record<string, unknown>>,
@@ -235,6 +236,11 @@ async function installMocks(
     }
     if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/settings/storage', '/files/limits'].includes(pathname)) {
       return json(route, {});
+    }
+    if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+      const body = request.postDataJSON() as { action: string; actionId: string };
+      state.usageEvents.push({ fileId: pathname.split('/')[2], ...body });
+      return json(route, { success: true, recorded: true });
     }
     if (method === 'GET' && pathname === '/media/tools/status') {
       return json(route, { operations: state.mediaOperations, tools: { 'text-to-image': { available: true } } });
@@ -1723,7 +1729,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await page.getByRole('textbox', { name: 'Design name' }).click();
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
 
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('region', { name: 'Text Effects', exact: true });
   for (const name of ['Arc', 'Wave', 'Circle', 'Drop shadow']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
@@ -1739,7 +1745,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await expect.poll(() => state.doc.outputs[0].children[0].textShadow).toBeDefined();
   await selectBodyCopy(page);
 
-  const heading = page.getByRole('button', { name: /H Heading 1/ });
+  const heading = page.getByRole('button', { name: 'Heading 1', exact: true });
   await heading.hover();
   await expect(page.getByRole('spinbutton', { name: 'Size', exact: true })).toHaveValue('32');
   await page.waitForTimeout(2300);
@@ -1793,6 +1799,105 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   const download = await downloadEvent;
   expect(download.suggestedFilename()).toMatch(/\.png$/);
   expect(await download.failure()).toBeNull();
+});
+
+test('text formatting tiles preserve highlighted runs and clear multiple effects with one Undo', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  const colorInput = page.getByLabel('Text color', { exact: true });
+  await colorInput.dispatchEvent('mousedown');
+  await colorInput.evaluate((input: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '#00ff00');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return JSON.stringify(text.richText);
+  }).toContain('"text":"world","fill":"rgb(0, 255, 0)"');
+
+  const heading2 = page.getByRole('button', { name: 'Heading 2', exact: true });
+  await heading2.click();
+  await expect(heading2).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontSize).toBe(18);
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  const pairingHeading = page.getByRole('button', { name: 'Apply Editorial heading', exact: true });
+  await expect(pairingHeading.locator('span').nth(1)).toHaveCSS('font-family', '"Playfair Display"');
+  await pairingHeading.click();
+  await expect(pairingHeading).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontFamily).toBe('Playfair Display');
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).fill('12');
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).blur();
+  await expect.poll(() => state.doc.outputs[0].children[0].paragraphSpacing).toBe(12);
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  const circle = page.getByRole('button', { name: 'Circle', exact: true });
+  const gradient = page.getByRole('button', { name: 'Gradient', exact: true });
+  const outline = page.getByRole('button', { name: 'Outline', exact: true });
+  const shadow = page.getByRole('button', { name: 'Drop shadow', exact: true });
+  for (const effect of [wave, gradient, outline, shadow]) await effect.click();
+  for (const effect of [wave, gradient, outline, shadow]) {
+    await expect(effect).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return !!(text.textPath?.includes(' Q ') && text.fillGradient && text.textStroke && text.textShadow);
+  }).toBe(true);
+
+  await circle.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'false');
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].textPath).toContain(' A ');
+
+  const beforeClear = structuredClone(state.doc.outputs[0].children[0]);
+  await page.getByRole('button', { name: 'Clear effects', exact: true }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return text.curve === 0 && text.textPath === undefined && text.fillGradient === undefined &&
+      text.textStroke === undefined && text.textShadow === undefined && text.styles === undefined;
+  }).toBe(true);
+  const cleared = state.doc.outputs[0].children[0];
+  expect(cleared.textPath).toBeUndefined();
+  expect(cleared.curve).toBe(0);
+  expect(cleared.fillGradient).toBeUndefined();
+  expect(cleared.textStroke).toBeUndefined();
+  expect(cleared.textShadow).toBeUndefined();
+  expect(cleared.styles).toBeUndefined();
+  expect(cleared.text).toBe('Hello world');
+  expect(cleared.fill).toBe('#111111');
+  expect(cleared.richText).toEqual(beforeClear.richText);
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children[0]).toEqual(beforeClear);
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await editBodyCopyWithPointer(page);
+  await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
 });
 
 test('text effect bounds stay aligned through drag, resize, undo, and reopen', async ({ page }) => {
@@ -1962,7 +2067,7 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   const dark = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.evaluate(() => {
     document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
-    document.body.classList.add('light');
+    document.documentElement.classList.add('light');
   });
   const light = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(light).not.toBe(dark);
@@ -2112,10 +2217,18 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
   await page.getByRole('region', { name: 'Brand', exact: true })
     .getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
-  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
+  await moreMenus.click();
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
+  // The overflow sheet sits over the inline menus, so the pointer crosses one
+  // on its way to an item. That must not switch the open menu and unmount the
+  // sheet before the click lands (KAN-301).
+  await page.getByRole('menuitem', { name: 'Insert', exact: true }).hover();
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Layers', exact: true })).toHaveCount(0);
 });
@@ -2201,36 +2314,54 @@ test('direct drops replace, blank drops insert, and Shift forces insertion over 
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
 });
 
+async function openImagePicker(page: Page) {
+  await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
+}
+
+async function dragMediaToImage(page: Page, source: Locator) {
+  const stageBox = await page.locator('.konva-stage').first().boundingBox();
+  const sourceBox = await source.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(sourceBox).not.toBeNull();
+  const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
+  const outputX = (stageBox!.width - 400 * scale) / 2;
+  const outputY = (stageBox!.height - 400 * scale) / 2;
+  const startX = sourceBox!.x + sourceBox!.width / 2;
+  const startY = sourceBox!.y + sourceBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 16, startY, { steps: 4 });
+  await page.mouse.move(
+    stageBox!.x + outputX + 120 * scale,
+    stageBox!.y + outputY + 260 * scale,
+    { steps: 12 }
+  );
+  await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
+  await page.mouse.up();
+}
+
+test('File Library drag records one successful replacement usage', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await openImagePicker(page);
+  const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
+  await expect(libraryFile).toBeVisible();
+  await dragMediaToImage(page, libraryFile);
+
+  await expect.poll(() => state.doc.outputs[0].children[1].fileId).toBe('library-image-file');
+  expect(state.uploads).toBe(0);
+  await expect.poll(() => state.usageEvents).toEqual([
+    { fileId: 'library-image-file', action: 'replace', actionId: expect.any(String) },
+  ]);
+});
+
 test('File Library and Insert Image stock drags replace without uploads or source deletion', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
-
-  const openPicker = async () => {
-    await page.getByRole('menuitem', { name: 'Insert', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Image…', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Insert image', exact: true })).toBeVisible();
-  };
-  const dragToImage = async (source: Locator) => {
-    const stageBox = await page.locator('.konva-stage').first().boundingBox();
-    const sourceBox = await source.boundingBox();
-    expect(stageBox).not.toBeNull();
-    expect(sourceBox).not.toBeNull();
-    const scale = Math.min(stageBox!.width / 400, stageBox!.height / 400) * 0.85;
-    const outputX = (stageBox!.width - 400 * scale) / 2;
-    const outputY = (stageBox!.height - 400 * scale) / 2;
-    const startX = sourceBox!.x + sourceBox!.width / 2;
-    const startY = sourceBox!.y + sourceBox!.height / 2;
-    await page.mouse.move(startX, startY);
-    await page.mouse.down();
-    await page.mouse.move(startX + 16, startY, { steps: 4 });
-    await page.mouse.move(
-      stageBox!.x + outputX + 120 * scale,
-      stageBox!.y + outputY + 260 * scale,
-      { steps: 12 }
-    );
-    await expect(page.getByTestId('media-picker').locator('..')).toHaveClass(/pointer-events-none/);
-    await page.mouse.up();
-  };
+  const openPicker = () => openImagePicker(page);
+  const dragToImage = (source: Locator) => dragMediaToImage(page, source);
 
   await openPicker();
   const libraryFile = page.getByRole('button', { name: /library-image\.png/ });
@@ -2316,6 +2447,7 @@ test('an undecodable Alt-drop keeps the old target and reports decode failure', 
   expect(state.doc.outputs[0].children).toHaveLength(2);
   expect(state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
   expect(state.deletedFiles).toEqual(['dropped-file-1']);
+  expect(state.usageEvents).toEqual([]);
 });
 
 type SafeZoneSample = { x: number; y: number; expected: 'shaded' | 'clear' };
@@ -2816,6 +2948,19 @@ test('mobile inspector sheet shares the task tabs and remembers them', async ({ 
 
   await page.getByRole('tab', { name: 'Text', exact: true }).click();
   await expect(page.getByText('Text Styles', { exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'UPPERCASE', exact: true })).toBeVisible();
+  const formatting = page.getByRole('region', { name: 'Text formatting', exact: true });
+  const widths = await formatting.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.client + 1);
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Paragraph space', exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  await wave.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeEnabled();
+  await page.getByRole('tab', { name: 'Text', exact: true }).click();
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
@@ -3703,6 +3848,31 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
     darken: 'Achtergrond verdonkeren',
     color: 'Tekstkleur',
   });
+});
+
+
+test('floating selection Delete remains clickable beside the docked workspace', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="drop-target"]').click();
+  const deleteAction = page.getByRole('button', { name: 'Delete', exact: true }).first();
+  await expect(deleteAction).toBeVisible();
+  const firstPanelTab = page.getByRole('tab').first();
+  await expect(firstPanelTab).toBeVisible();
+
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await page.evaluate(() => { document.dir = 'rtl'; });
+  await expect(deleteAction).toBeVisible();
+  await deleteAction.click({ trial: true });
+  await firstPanelTab.click({ trial: true });
+
+  await deleteAction.click();
+
+  await expect(page.locator('[data-element-id="drop-target"]')).toHaveCount(0);
+  await expect(page.locator('[data-element-id="body-copy"]')).toBeVisible();
 });
 
 test('selection toolbar stays inside the available canvas beside the desktop panel', async ({ page }) => {

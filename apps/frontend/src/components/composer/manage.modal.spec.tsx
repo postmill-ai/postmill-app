@@ -17,6 +17,11 @@ import {
 } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { createRoot } from 'react-dom/client';
+import { EditorContent, useEditor } from '@tiptap/react';
+import Document from '@tiptap/extension-document';
+import Paragraph from '@tiptap/extension-paragraph';
+import Text from '@tiptap/extension-text';
 
 dayjs.extend(utc);
 
@@ -38,6 +43,10 @@ const h = vi.hoisted(() => ({
   copilotChatProps: vi.fn(),
   assistantInput: () => null,
   aiActive: false,
+  defaultPostDate: undefined as any,
+  preflightData: null as any,
+  inlinePreflightCallback: null as any,
+  inlineScheduled: vi.fn(),
 }));
 
 const res = (ok: boolean, status: number, body: any) => ({
@@ -71,31 +80,43 @@ vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () 
   usePreflight: () => ({
     runPreflight: (...args: any[]) => h.runPreflightImpl(...args),
     loading: false,
-    data: null,
+    data: h.preflightData,
     error: null,
     reset: vi.fn(),
   }),
 }));
 
+vi.mock('use-debounce', () => ({
+  useDebouncedCallback: (callback: any) => {
+    h.inlinePreflightCallback = callback;
+    const debounced = () => h.inlineScheduled();
+    debounced.cancel = vi.fn();
+    debounced.flush = () => h.inlinePreflightCallback();
+    return debounced;
+  },
+}));
+
 vi.mock(
   '@postmill-ai/frontend/components/composer/content-qa/preflight.panel',
   () => ({
-    PreflightPanel: ({ onProceed, onClose }: any) => (
-      <div data-testid="preflight-panel">
-        <button data-testid="preflight-proceed" onClick={onProceed}>
-          Proceed
-        </button>
-        <button data-testid="preflight-close" onClick={onClose}>
-          Close
+    PreflightPanel: ({ data, expanded, onFix }: any) => (
+      <div data-testid="preflight-panel" data-expanded={expanded}>
+        <button
+          data-testid="preflight-fix"
+          onClick={() => onFix(data.results[0].findings[0])}
+        >
+          Fix finding
         </button>
       </div>
     ),
   })
 );
 
-vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: any) => selector(h.state),
-}));
+vi.mock('@postmill-ai/frontend/components/composer/store', () => {
+  const useLaunchStore = (selector: any) => selector(h.state);
+  useLaunchStore.getState = () => h.state;
+  return { useLaunchStore };
+});
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.existing.data', () => ({
   useExistingData: () => h.existing,
@@ -170,7 +191,13 @@ vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
   ),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
-  DatePicker: () => null,
+  DatePicker: () => <div data-testid="date-picker" />,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', () => ({
+  BestTimePicker: () => <div data-testid="best-time-picker" />,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
+  useDefaultPostDate: () => ({ data: h.defaultPostDate }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
   RepeatComponent: () => null,
@@ -207,7 +234,9 @@ vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
 }));
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, ...p }: any) => <button {...p}>{children}</button>,
+  Button: ({ children, loading, secondary, innerClassName, ...p }: any) => (
+    <button {...p}>{children}</button>
+  ),
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: () => null,
@@ -224,6 +253,15 @@ vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
 
 // Import AFTER mocks are registered.
 import { ManageModal } from './manage.modal';
+
+const RealTiptapEditor = () => {
+  const editor = useEditor({
+    extensions: [Document, Paragraph, Text],
+    content: '<p>Caption</p>',
+    immediatelyRender: false,
+  });
+  return <EditorContent editor={editor} data-composer-content />;
+};
 
 const PASSING_PREFLIGHT = {
   passed: true,
@@ -259,8 +297,7 @@ const renderModal = (overrides: Partial<any> = {}) =>
     />
   );
 
-const scheduleButton = () =>
-  screen.getByRole('button', { name: /add to calendar/i });
+const scheduleButton = () => screen.getByTestId('composer-primary-action');
 
 describe('ManageModal', () => {
   beforeEach(() => {
@@ -270,6 +307,10 @@ describe('ManageModal', () => {
     h.routerPush = vi.fn();
     h.copilotChatProps = vi.fn();
     h.aiActive = false;
+    h.defaultPostDate = undefined;
+    h.preflightData = null;
+    h.inlinePreflightCallback = null;
+    h.inlineScheduled = vi.fn();
     h.existing = { group: undefined, integration: undefined, posts: [] };
     h.getAllValues = [
       {
@@ -291,12 +332,18 @@ describe('ManageModal', () => {
       date: dayjs(),
       setDate: vi.fn(),
       current: 'global',
+      setCurrent: vi.fn(),
+      settingsRevision: 0,
       repeater: undefined,
       setRepeater: vi.fn(),
       tags: [],
       setTags: vi.fn(),
       selectedIntegrations: [
-        { integration: { id: 'int1' }, settings: {}, ref: { current: {} } },
+        {
+          integration: { id: 'int1', providerName: 'X' },
+          settings: {},
+          ref: { current: {} },
+        },
       ],
       integrations: [
         { id: 'int1', identifier: 'x-provider', name: 'X' },
@@ -304,6 +351,9 @@ describe('ManageModal', () => {
       setSelectedIntegrations: vi.fn(),
       locked: false,
       activateExitButton: false,
+      setActivateExitButton: vi.fn(),
+      setGlobalValueMedia: vi.fn(),
+      setInternalValueMedia: vi.fn(),
       brandId: undefined,
       campaignId: undefined,
       global: [{ id: 'g1', content: '<p>hi</p>', delay: 0, media: [] }],
@@ -341,7 +391,7 @@ describe('ManageModal', () => {
 
     await waitFor(() =>
       expect(h.toasterShow).toHaveBeenCalledWith(
-        "Rick's page (x-provider) post is too long, please fix it",
+        "Rick's page (X) post is too long, please fix it",
         'warning'
       )
     );
@@ -408,13 +458,61 @@ describe('ManageModal', () => {
     ]);
   });
 
+  it('preserves image dimensions in the submitted post body', async () => {
+    h.getAllValues = [
+      {
+        id: 'int1',
+        identifier: 'x',
+        settings: {},
+        values: [
+          {
+            id: 'v1',
+            content: 'hi',
+            delay: 0,
+            media: [
+              {
+                id: 'm1',
+                path: '/media/one.jpg',
+                alt: 'One',
+                thumbnail: '/media/one-thumb.jpg',
+                thumbnailTimestamp: 12,
+                width: 800,
+                height: 600,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].value[0].image[0]).toEqual({
+      id: 'm1',
+      path: '/media/one.jpg',
+      alt: 'One',
+      thumbnail: '/media/one-thumb.jpg',
+      thumbnailTimestamp: 12,
+      width: 800,
+      height: 600,
+    });
+  });
+
   it('saves global content without a channel or fallback date', async () => {
     h.state.selectedIntegrations = [];
     h.getAllValues = [];
     renderModal();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
     });
 
     await waitFor(() => expect(postCalls()).toBe(1));
@@ -439,7 +537,7 @@ describe('ManageModal', () => {
     renderModal();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
     });
 
     await waitFor(() => expect(postCalls()).toBe(1));
@@ -460,7 +558,7 @@ describe('ManageModal', () => {
     renderModal();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Schedule post' }));
     });
 
     await waitFor(() => expect(postCalls()).toBe(1));
@@ -480,7 +578,7 @@ describe('ManageModal', () => {
     renderModal();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /^schedule$/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^schedule post$/i }));
     });
 
     expect(h.toasterShow).toHaveBeenCalledWith(
@@ -493,7 +591,7 @@ describe('ManageModal', () => {
   it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
     renderModal({ dateExplicit: true });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /save as draft/i }));
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
     });
     await waitFor(() => expect(postCalls()).toBe(1));
 
@@ -559,6 +657,82 @@ describe('ManageModal', () => {
     await waitFor(() => expect(postCalls()).toBe(1));
   });
 
+  it('switches from Schedule post to Post now without using AI or the date', async () => {
+    h.aiActive = false;
+    renderModal();
+
+    expect(scheduleButton().textContent).toBe('Schedule post');
+    expect(screen.getByTestId('date-picker')).toBeTruthy();
+    expect(screen.getByTestId('best-time-picker')).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+
+    expect(scheduleButton().textContent).toBe('Post now');
+    expect(screen.queryByTestId('date-picker')).toBeNull();
+    expect(screen.queryByTestId('best-time-picker')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    expect((h.runPreflightImpl as any).mock.calls[0][0].type).toBe('now');
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/posts'
+    );
+    expect(JSON.parse(postCall[1].body).type).toBe('now');
+  });
+
+  it('restores the date controls when switching back to Schedule', () => {
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Schedule', pressed: false })
+    );
+
+    expect(scheduleButton().textContent).toBe('Schedule post');
+    expect(screen.getByTestId('date-picker')).toBeTruthy();
+    expect(screen.getByTestId('best-time-picker')).toBeTruthy();
+  });
+
+  it('labels an existing scheduled post Update in Schedule mode', () => {
+    h.existing = {
+      group: 'group-1',
+      integration: { id: 'int1' },
+      posts: [{ state: 'QUEUE' }],
+    };
+    renderModal();
+
+    expect(scheduleButton().textContent).toBe('Update');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    expect(scheduleButton().textContent).toBe('Post now');
+  });
+
+  it('applies a resolved default only when automatic dating is enabled', async () => {
+    h.defaultPostDate = { date: '2026-06-01T01:20:00' };
+    renderModal({ autoDate: true });
+
+    await waitFor(() => expect(h.state.setDate).toHaveBeenCalled());
+    expect(h.state.setDate.mock.calls[0][0].toISOString()).toBe(
+      '2026-06-01T01:20:00.000Z'
+    );
+  });
+
+  it('does not replace an explicitly supplied date', async () => {
+    h.defaultPostDate = { date: '2026-06-01T01:20:00' };
+    renderModal({ autoDate: false });
+
+    await act(async () => Promise.resolve());
+    expect(h.state.setDate).not.toHaveBeenCalled();
+  });
+
   // 3.9 — unsaved-changes guard must inspect `internal` (edit mode).
   it('3.9: arms the beforeunload guard when editing content lives in internal', async () => {
     h.state.activateExitButton = true;
@@ -602,8 +776,23 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
-  // 3.13 — warnings-only opens the panel; Proceed submits exactly once.
-  it('3.13: warnings-only opens the preflight panel and Proceed submits once', async () => {
+  it('falls through to /posts/valid when the click-time preflight fails', async () => {
+    h.runPreflightImpl = vi.fn(async () => null);
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() => expect(h.runPreflightImpl).toHaveBeenCalledTimes(1));
+    expect(h.fetchImpl).toHaveBeenCalledWith(
+      '/posts/valid',
+      expect.objectContaining({ method: 'POST' })
+    );
+    await waitFor(() => expect(postCalls()).toBe(1));
+  });
+
+  it('checks-only results submit through /posts/valid without a Proceed dialog', async () => {
     h.runPreflightImpl = vi.fn(async () => ({
       passed: false,
       results: [
@@ -614,6 +803,7 @@ describe('ManageModal', () => {
           valid: true,
           warnings: ['Consider a shorter caption'],
           blocks: [],
+          findings: [],
         },
       ],
       blocking: [],
@@ -624,20 +814,511 @@ describe('ManageModal', () => {
       fireEvent.click(scheduleButton());
     });
 
-    // Panel opened even though there are zero blocking issues.
-    const panel = await screen.findByTestId('preflight-panel');
-    expect(panel).toBeTruthy();
-    expect(postCalls()).toBe(0);
+    await waitFor(() => expect(postCalls()).toBe(1));
+    expect(screen.queryByTestId('preflight-panel')).toBeNull();
+    expect(screen.queryByText('Proceed')).toBeNull();
+    expect(h.runPreflightImpl).toHaveBeenCalledTimes(1);
+    expect(h.fetchImpl).toHaveBeenCalledWith(
+      '/posts/valid',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
 
-    // Proceed bypasses the re-check and submits.
+  it('shows inline findings before Schedule and runs the latest debounced check in the background', async () => {
+    const finding = {
+      code: 'invalid_settings',
+      severity: 'block',
+      integrationId: 'int1',
+      providerIdentifier: 'x-provider',
+      field: 'title',
+      params: { platform: 'X' },
+    };
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [finding],
+        },
+      ],
+      blocking: [],
+    };
+    h.preflightData.blocking = [h.preflightData.results[0]];
+
+    const view = renderModal();
+    expect(screen.getByTestId('preflight-panel')).toBeTruthy();
+    expect(h.runPreflightImpl).not.toHaveBeenCalled();
+
+    h.state.global = [
+      { id: 'g1', content: '<p>changed</p>', delay: 0, media: [] },
+    ];
+    view.rerender(<ManageModal {...({ mutate: vi.fn(), dummy: false } as any)} />);
     await act(async () => {
-      fireEvent.click(screen.getByTestId('preflight-proceed'));
+      await h.inlinePreflightCallback();
     });
 
-    await waitFor(() => expect(postCalls()).toBe(1));
-    // Preflight ran once (the initial run), not again on Proceed.
     expect(h.runPreflightImpl).toHaveBeenCalledTimes(1);
+    expect(h.runPreflightImpl).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'schedule' }),
+      { background: true, signal: expect.any(AbortSignal) }
+    );
   });
+
+  it('keeps a blocking Schedule attempt in the expanded inline panel and routes its fix action', async () => {
+    const finding = {
+      code: 'invalid_settings',
+      severity: 'block',
+      integrationId: 'int1',
+      providerIdentifier: 'x-provider',
+      field: 'title',
+      params: { platform: 'X' },
+    };
+    const blocking = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [finding],
+        },
+      ],
+      blocking: [] as any[],
+    };
+    blocking.blocking = [blocking.results[0]];
+    h.preflightData = blocking;
+    h.runPreflightImpl = vi.fn(async () => blocking);
+    const fix = vi.fn();
+    h.state.selectedIntegrations[0].ref.current.fix = fix;
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() => expect(h.runPreflightImpl).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('preflight-panel').getAttribute('data-expanded')).toBe('true');
+    expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter((call: any[]) => call[0] === '/posts/valid')
+    ).toHaveLength(0);
+    expect(h.openModal).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    expect(fix).toHaveBeenCalledWith('title');
+  });
+
+  it('opens the existing media picker from an inline finding', () => {
+    vi.useFakeTimers();
+    const finding = {
+      code: 'media_required',
+      severity: 'block',
+      integrationId: 'int1',
+      providerIdentifier: 'instagram',
+      field: 'media',
+      params: { platform: 'Instagram' },
+    };
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'instagram',
+          name: 'Account name',
+          platform: 'Instagram',
+          valid: false,
+          warnings: [],
+          blocks: ['Should have at least one media'],
+          findings: [finding],
+        },
+      ],
+      blocking: [],
+    };
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const picker = document.createElement('button');
+    picker.setAttribute('data-composer-media-picker', '');
+    const open = vi.fn();
+    picker.onclick = open;
+    root.appendChild(picker);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(h.state.setCurrent).toHaveBeenCalledWith('global');
+    expect(h.state.setHide).toHaveBeenCalledWith(false);
+    expect(open).toHaveBeenCalledTimes(1);
+    root.remove();
+    vi.useRealTimers();
+  });
+
+  it('focuses the real Tiptap contenteditable from Edit caption', async () => {
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Post is too long'],
+          findings: [
+            {
+              code: 'too_long',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'x-provider',
+              field: 'content',
+              params: { platform: 'X' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const host = document.createElement('div');
+    root.appendChild(host);
+    document.body.appendChild(root);
+    const editorRoot = createRoot(host);
+    await act(async () => {
+      editorRoot.render(<RealTiptapEditor />);
+    });
+    const editable = await waitFor(() => {
+      const element = host.querySelector<HTMLElement>(
+        '[data-composer-content] [contenteditable="true"]'
+      );
+      if (!element) throw new Error('Tiptap contenteditable not mounted');
+      return element;
+    });
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+
+    await waitFor(() => expect(document.activeElement).toBe(editable));
+    await act(async () => editorRoot.unmount());
+    root.remove();
+  });
+
+  it('focuses an existing remove control for too many media without opening the picker or deleting', () => {
+    vi.useFakeTimers();
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'instagram',
+          name: 'Account name',
+          platform: 'Instagram',
+          valid: true,
+          warnings: ['Too many'],
+          blocks: [],
+          findings: [
+            {
+              code: 'too_many_media',
+              severity: 'check',
+              integrationId: 'int1',
+              providerIdentifier: 'instagram',
+              field: 'media',
+              params: { platform: 'Instagram', maxMedia: 1 },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const picker = document.createElement('button');
+    picker.setAttribute('data-composer-media-picker', '');
+    const open = vi.fn();
+    picker.onclick = open;
+    const remove = document.createElement('button');
+    remove.setAttribute('data-composer-media-remove', '');
+    const removeMedia = vi.fn();
+    remove.onclick = removeMedia;
+    root.append(picker, remove);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(remove);
+    expect(open).not.toHaveBeenCalled();
+    expect(removeMedia).not.toHaveBeenCalled();
+    root.remove();
+    vi.useRealTimers();
+  });
+
+  it('opens existing media settings for invalid media instead of the add picker', () => {
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'pinterest',
+          name: 'Account name',
+          platform: 'Pinterest',
+          valid: false,
+          warnings: [],
+          blocks: ['Invalid media'],
+          findings: [
+            {
+              code: 'media_invalid',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'pinterest',
+              field: 'media',
+              params: { platform: 'Pinterest', message: 'Invalid media' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    h.state.global[0].media = [{ id: 'media-1', path: 'video.mp4' }];
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const picker = document.createElement('button');
+    picker.setAttribute('data-composer-media-picker', '');
+    const open = vi.fn();
+    picker.onclick = open;
+    root.appendChild(picker);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+
+    expect(h.openModal).toHaveBeenCalledTimes(1);
+    expect(h.openModal.mock.calls[0][0].title).toBe('Media Settings');
+    expect(open).not.toHaveBeenCalled();
+    root.remove();
+  });
+
+  it('focuses the media group without choosing an item when several attachments could be invalid', () => {
+    vi.useFakeTimers();
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'pinterest',
+          name: 'Account name',
+          platform: 'Pinterest',
+          valid: false,
+          warnings: [],
+          blocks: ['Invalid media'],
+          findings: [
+            {
+              code: 'media_invalid',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'pinterest',
+              field: 'media',
+              params: { platform: 'Pinterest', message: 'Invalid media' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const media = [
+      { id: 'media-1', path: 'one.png' },
+      { id: 'media-2', path: 'two.png' },
+    ];
+    h.state.global[0].media = media;
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const list = document.createElement('div');
+    list.tabIndex = -1;
+    list.setAttribute('data-composer-media-list', '');
+    root.appendChild(list);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(list);
+    expect(h.openModal).not.toHaveBeenCalled();
+    expect(h.state.setGlobalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.setInternalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.global[0].media).toBe(media);
+    root.remove();
+    vi.useRealTimers();
+  });
+
+  it('focuses the first thread post with media when an earlier post has none', () => {
+    vi.useFakeTimers();
+    h.preflightData = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'pinterest',
+          name: 'Account name',
+          platform: 'Pinterest',
+          valid: false,
+          warnings: [],
+          blocks: ['Invalid media'],
+          findings: [
+            {
+              code: 'media_invalid',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'pinterest',
+              field: 'media',
+              params: { platform: 'Pinterest', message: 'Invalid media' },
+            },
+          ],
+        },
+      ],
+      blocking: [],
+    };
+    const media = [
+      { id: 'media-1', path: 'one.png' },
+      { id: 'media-2', path: 'two.png' },
+    ];
+    h.state.global = [
+      { id: 'g1', content: '<p>First</p>', delay: 0, media: [] },
+      { id: 'g2', content: '<p>Second</p>', delay: 0, media },
+    ];
+    const root = document.createElement('div');
+    root.id = 'social-content';
+    const lists = [document.createElement('div'), document.createElement('div')];
+    for (const list of lists) {
+      list.tabIndex = -1;
+      list.setAttribute('data-composer-media-list', '');
+    }
+    root.append(...lists);
+    document.body.appendChild(root);
+    renderModal();
+
+    fireEvent.click(screen.getByTestId('preflight-fix'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(lists[1]);
+    expect(h.openModal).not.toHaveBeenCalled();
+    expect(h.state.setGlobalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.setInternalValueMedia).not.toHaveBeenCalled();
+    expect(h.state.global[1].media).toBe(media);
+    root.remove();
+    vi.useRealTimers();
+  });
+
+  it.each([false, true])(
+    'opens and saves alt text for the first missing item (override: %s)',
+    async (hasOverride) => {
+      h.preflightData = {
+        passed: false,
+        results: [
+          {
+            integrationId: 'int1',
+            identifier: 'instagram',
+            name: 'Account name',
+            platform: 'Instagram',
+            valid: true,
+            warnings: ['Missing alt'],
+            blocks: [],
+            findings: [
+              {
+                code: 'missing_alt_text',
+                severity: 'check',
+                integrationId: 'int1',
+                providerIdentifier: 'instagram',
+                field: 'alt',
+                params: { platform: 'Instagram' },
+              },
+            ],
+          },
+        ],
+        blocking: [],
+      };
+      const values = [
+        {
+          id: 'g1',
+          content: '<p>hi</p>',
+          delay: 0,
+          media: [
+            { id: 'media-1', path: 'one.png', alt: 'Existing' },
+            { id: 'media-2', path: 'two.png', alt: '' },
+          ],
+        },
+      ];
+      h.state.global = hasOverride ? [] : values;
+      h.state.internal = hasOverride
+        ? [{ integration: { id: 'int1' }, integrationValue: values }]
+        : [];
+      h.fetchImpl = vi.fn(async (url: string) => {
+        if (url === '/files/information') {
+          return res(true, 200, {
+            id: 'media-2',
+            path: 'two.png',
+            alt: 'Described',
+            thumbnail: '',
+          });
+        }
+        return res(true, 200, {});
+      });
+      renderModal();
+
+      fireEvent.click(screen.getByTestId('preflight-fix'));
+
+      expect(h.openModal).toHaveBeenCalledTimes(1);
+      const modal = h.openModal.mock.calls[0][0];
+      expect(modal.title).toBe('Media Settings');
+      const close = vi.fn();
+      render(<>{modal.children(close)}</>);
+      const input = await screen.findByLabelText('Alt Text (for accessibility)');
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      fireEvent.change(input, { target: { value: 'Described' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+      const expected = [
+        { id: 'media-1', path: 'one.png', alt: 'Existing' },
+        {
+          id: 'media-2',
+          path: 'two.png',
+          alt: 'Described',
+          thumbnail: '',
+        },
+      ];
+      await waitFor(() => {
+        if (hasOverride) {
+          expect(h.state.setInternalValueMedia).toHaveBeenCalledWith(
+            'int1',
+            0,
+            expected
+          );
+          expect(h.state.setGlobalValueMedia).not.toHaveBeenCalled();
+        } else {
+          expect(h.state.setGlobalValueMedia).toHaveBeenCalledWith(0, expected);
+          expect(h.state.setInternalValueMedia).not.toHaveBeenCalled();
+        }
+      });
+      const informationCall = (h.fetchImpl as any).mock.calls.find(
+        (call: any[]) => call[0] === '/files/information'
+      );
+      expect(JSON.parse(informationCall[1].body).id).toBe('media-2');
+      expect(close).toHaveBeenCalled();
+    }
+  );
 
   // B4 — Assistant button must guide instead of silently no-op'ing when the
   // org has no active AI provider.
@@ -681,5 +1362,46 @@ describe('ManageModal', () => {
     fireEvent.click(screen.getByTestId('close-channel-picker'));
 
     expect(content.scrollTop).toBe(40);
+  });
+
+  it('uses consistent Templates & drafts wording for the trigger and modal', () => {
+    renderModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Templates & drafts' }));
+
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Templates & drafts' })
+    );
+  });
+
+  it('labels the post color as its calendar color in the trigger and modal', () => {
+    renderModal();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Color on the calendar' })
+    );
+
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Color on the calendar' })
+    );
+  });
+
+  it('renders Settings as a themed disclosure instead of a primary-blue bar', () => {
+    h.state.current = 'int1';
+    renderModal();
+
+    const disclosure = screen.getByRole('button', { name: /X Settings/ });
+    const settings = document.querySelector('#social-settings')!;
+    const settingsPanel = settings.parentElement!.parentElement!;
+
+    expect(disclosure.className).toContain('bg-newSettings');
+    expect(disclosure.className).not.toContain('bg-[#2B5CD3]');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(settingsPanel.className).toContain('hidden');
+
+    fireEvent.click(disclosure);
+
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(settingsPanel.className).not.toContain('hidden');
   });
 });

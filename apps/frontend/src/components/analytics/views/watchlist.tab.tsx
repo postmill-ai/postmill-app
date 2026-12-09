@@ -9,10 +9,12 @@ import { TabSkeleton, ErrorState, EmptyState } from '../kit/states';
 import { LineChart } from '../charts/line.chart';
 import { useWatchlistSeries } from '../hooks/useWatchlistSeries';
 import { CHART_PALETTE } from '../kit/palette';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 
 interface WatchedAccount {
   id: string;
   provider: string;
+  providerName?: string;
   handle: string;
   displayName: string | null;
   enabled: boolean;
@@ -166,7 +168,7 @@ export const WatchlistTab: FC = () => {
             onChange={(e) => setProvider(e.target.value)}
             className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
           >
-            <option value="x">X/Twitter</option>
+            <option value="x">X</option>
             <option value="instagram">Instagram</option>
             <option value="tiktok">TikTok</option>
             <option value="youtube">YouTube</option>
@@ -224,14 +226,12 @@ export const WatchlistTab: FC = () => {
               className="flex items-center justify-between gap-[8px] flex-wrap p-[12px] bg-newBgColor border border-newTableBorder rounded-[8px]"
             >
               <div className="flex items-center gap-[12px] flex-wrap">
-                <div>
-                  <span className="text-[14px] font-medium">
-                    {account.displayName || account.handle}
-                  </span>
-                  <span className="text-[12px] text-newTableText ml-[8px]">
-                    {account.provider}
-                  </span>
-                </div>
+                <ChannelIdentity
+                  identifier={account.provider}
+                  providerName={account.providerName}
+                  accountName={account.displayName || account.handle}
+                  size={28}
+                />
                 {account.lastError && (
                   <span className="text-[11px] text-amber-600" title={account.lastError}>
                     {t('error', 'Error')}

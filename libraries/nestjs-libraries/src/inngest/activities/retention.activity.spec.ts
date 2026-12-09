@@ -8,6 +8,7 @@ function makeRepository() {
     deleteNotificationsOlderThan: vi.fn().mockResolvedValue(2),
     deleteIncompleteMultipartUploadsOlderThan: vi.fn().mockResolvedValue(2),
     deleteMastraTracesOlderThan: vi.fn().mockResolvedValue(2),
+    deleteFileUsageEventsOlderThan: vi.fn().mockResolvedValue(2),
     purgeSoftDeletedPosts: vi.fn().mockResolvedValue(2),
     purgeSoftDeletedFiles: vi.fn().mockResolvedValue(2),
     purgeSoftDeletedDesignVersions: vi.fn().mockResolvedValue(2),
@@ -34,6 +35,8 @@ describe('RetentionActivity', () => {
     expect(repository.deleteNotificationsOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.deleteIncompleteMultipartUploadsOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.deleteMastraTracesOlderThan).toHaveBeenCalledTimes(1);
+    expect(repository.deleteFileUsageEventsOlderThan).toHaveBeenCalledTimes(1);
+    expect(counts.fileUsageEvents).toBe(2);
     expect(repository.nullUserIpAgentOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.nullSessionIpAgentOlderThan).toHaveBeenCalledTimes(1);
     expect(counts.errors).toBe(2);
