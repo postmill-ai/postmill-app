@@ -213,6 +213,10 @@ class CommentActionDto {
 
   @IsOptional()
   @IsString()
+  commentContent?: string;
+
+  @IsOptional()
+  @IsString()
   action?: 'reply' | 'sentiment' | 'summary';
 }
 
@@ -619,9 +623,10 @@ Provide a concise summary, key points raised, and suggested action items.`;
       }
     }
 
-    const prompt = `The post content is: "${body.postContent}"
+    const prompt = `Original post content:
+"${body.postContent}"
 
-Draft a friendly, professional reply from the social media manager's perspective. Keep the reply concise, engaging, and on-brand.`;
+${body.commentContent ? `Comment to reply to:\n"${body.commentContent}"\n\n` : ''}Draft a friendly, professional reply from the social media manager's perspective. Keep the reply concise, engaging, and on-brand.`;
 
     const reply = await this._aiModelProvider.generateText(
       'agent',

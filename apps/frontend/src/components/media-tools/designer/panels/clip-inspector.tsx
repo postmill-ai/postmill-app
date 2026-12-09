@@ -475,6 +475,10 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const commitClip = useCallback(() => {
     store.getState().pushHistory();
   }, [store]);
+  const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
+    if (commit) updateClip(updates);
+    else updateClipSilent(updates);
+  }, [updateClip, updateClipSilent]);
 
   const replacePicker = useMediaPicker({
     title: translate('replace_image', 'Replace image'),
@@ -1449,7 +1453,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           <div className="text-[11px] text-textColor/50">{translate('fill_button', 'Fill')}</div>
           <FillSection
             element={clip}
-            set={(patch) => updateClip(patch)}
+            set={updateClipGradient}
+            onCommit={commitClip}
             label={translate('fill_button', 'Fill')}
             brandEnforcement={brandEnforcement}
           />
@@ -1699,7 +1704,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           </div>
           <FillSection
             element={clip}
-            set={updateClip}
+            set={updateClipGradient}
+            onCommit={commitClip}
             label={translate('color', 'Color')}
             defaultColor={clipTrackType === 'caption' ? '#FFFFFF' : '#000000'}
             brandEnforcement={brandEnforcement}
@@ -1762,7 +1768,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           />
           <FillSection
             element={clip}
-            set={updateClip}
+            set={updateClipGradient}
+            onCommit={commitClip}
             label={translate('color', 'Color')}
             defaultColor={clipTrackType === 'caption' ? '#FFFFFF' : '#000000'}
             brandEnforcement={brandEnforcement}

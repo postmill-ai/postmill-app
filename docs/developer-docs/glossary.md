@@ -179,7 +179,7 @@ A billing backend in the `payments` kernel domain (`payments/stripe@v1`, PayPal,
 First-party SSO federation ("Sign in with Postmill"): first-party apps authenticate a Postmill instance's users via public-client PKCE and receive scope-gated identity claims. Grants are stored as `FederationGrant` rows. See [Postmill ID](./postmill-id.md).
 
 **Organization portability**
-Owner-only move of an organization between instances. An owner exports a passphrase-protected `postmill.org-export` archive from `/settings/data` (`POST /org-portability/exports`); on the destination, a new owner imports it from the `/setup` **Import** step before setup is completed. Jobs are `OrgPortabilityJob` rows processed by the `org-portability-export` / `org-portability-import` Inngest functions; archives expire and are purged hourly by `org-portability-expiry`. See [Organization export](../user-guide/organization-export.md).
+Owner/admin move of an organization between instances. An owner exports a passphrase-protected `postmill.org-export` archive from `/settings/data` (`POST /org-portability/exports`); on the destination, an owner or admin imports it from the `/setup` **Import** step before setup is completed. Jobs are `OrgPortabilityJob` rows processed by the `org-portability-export` / `org-portability-import` Inngest functions; archives expire and are purged hourly by `org-portability-expiry`. See [Organization export](../user-guide/organization-export.md).
 
 **Content Pack**
 A premium, BYOK stock-media provider (Adobe Stock, Envato Elements, Magnific, Vecteezy) configured per organization. Resolved per capability; falls back to the free stock provider for any capability the active pack does not cover.

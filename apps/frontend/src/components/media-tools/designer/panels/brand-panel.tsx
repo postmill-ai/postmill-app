@@ -130,17 +130,22 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
 
   const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
 
-  // Org files for the logo picker.
+  const referencedFileIds = useMemo(() => [...new Set([
+    ...logoFileIds,
+    activeBrand?.introFileId,
+    activeBrand?.outroFileId,
+  ].filter((id): id is string => !!id))].sort(), [logoFileIds, activeBrand?.introFileId, activeBrand?.outroFileId]);
   const {
     data: files,
     error: filesError,
     mutate: mutateFiles,
   } = useSWR(
-    `brand-logo-files-${user.orgId}`,
+    `brand-files-${user.orgId}-${activeBrand?.id || 'general'}-${referencedFileIds.join(',')}`,
     async () => {
-      const res = await fetch('/files?page=1&limit=20');
+      if (!referencedFileIds.length) return { results: [] };
+      const res = await fetch(`/files/by-ids?ids=${encodeURIComponent(referencedFileIds.join(','))}`);
       if (!res.ok) throw new Error('Failed to load files');
-      return res.json() as Promise<{ pages: number; results: FileItem[] }>;
+      return res.json() as Promise<{ results: FileItem[] }>;
     },
     { keepPreviousData: true }
   );
