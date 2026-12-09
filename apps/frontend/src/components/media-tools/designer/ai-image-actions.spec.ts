@@ -200,7 +200,7 @@ describe('AI background removal review', () => {
       styles: [{ type: 'stroke', color: '#FFFFFF', size: 12, position: 'outside' }],
     });
     expect(store.getState().history).toHaveLength(historyLength + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Turn into sticker');
+    expect(store.getState().historyLabels.at(-1)).toBe('turn_into_sticker');
 
     store.getState().undo();
     expect(element(store)).toEqual(candidate.before);

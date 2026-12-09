@@ -11,6 +11,7 @@ import {
   AlignRightIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
 import type { VideoClip } from '../designer.store';
+import { clipPatchHistoryLabel } from '../history-labels';
 import { TEXT_ANIMATION_PRESETS, ANIMATION_TRACK_TYPES, buildTextAnimationUpdate, canRepeatTextAnimationCategory, clearTextAnimationCategory, matchTextAnimationPresets, setTextAnimationLoop } from '../text-animation-presets';
 import { GraphEditor, GRAPH_PROPS } from '../graph-editor';
 import { keyframeIdentityMatches, PROP_DOT_COLORS, type ClipKeyframe } from '../keyframe-props';
@@ -444,6 +445,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const filters = useMemo(() => clip?.filters || [], [clip?.filters]);
   const activeLook = useMemo(() => activeLookForFilters(clip?.filters), [clip?.filters]);
   const totalMs = clip ? (clip.endMs + (clip.freezeAtMs || 0)) - clip.startMs : 1;
+  const pendingClipHistoryLabel = useRef<string | null>(null);
 
   const updateClip = useCallback(
     (updates: Partial<VideoClip>) => {
@@ -457,7 +459,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         );
         return;
       }
-      st.pushHistory();
+      st.pushHistory(clipPatchHistoryLabel(updates));
     },
     [store, outputIndex, trackId, clipId, toaster, translate],
   );
@@ -467,13 +469,16 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   // `updateElementsSilent` gives the element inspector.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
-      store.getState().updateClipSilent(outputIndex, trackId, clipId, updates);
+      if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
+        pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
+      }
     },
     [store, outputIndex, trackId, clipId],
   );
 
   const commitClip = useCallback(() => {
-    store.getState().pushHistory();
+    store.getState().pushHistory(pendingClipHistoryLabel.current || 'edit_clip');
+    pendingClipHistoryLabel.current = null;
   }, [store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
     if (commit) updateClip(updates);

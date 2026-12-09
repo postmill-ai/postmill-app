@@ -163,7 +163,7 @@ export const applyAiRemoveBackground = async ({
   store.getState().updateElement(candidate.before.id, sticker
     ? { ...removalPatch, ...stickerPatch(sticker, getElement(store, candidate.before.id)?.styles) }
     : removalPatch);
-  store.getState().pushHistory(sticker ? 'Turn into sticker' : 'Remove background');
+  store.getState().pushHistory(sticker ? 'turn_into_sticker' : 'remove_background');
   return true;
 };
 
