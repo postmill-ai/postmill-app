@@ -5,7 +5,7 @@ import { Post, CANONICAL_METRICS } from '../utils';
 import { usePostDetail } from '../hooks/usePostDetail';
 import { PostDetailBody } from '../post-analytics.drawer';
 import { Drawer } from '../kit/drawer';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { DataTable, StatusPill } from '@postmill-ai/frontend/components/ui/data-table';
 import type { Column } from '@postmill-ai/frontend/components/ui/data-table';
 import { TabSkeleton } from '../kit/states';
@@ -93,16 +93,14 @@ export const PostsTab: FC<PostsTabProps> = ({
         key: 'channel',
         header: t('label_channel', 'Channel'),
         render: (post: Post) => (
-          <div className="flex items-center gap-[6px]">
-            <ChannelAvatar
-              src={post.integration.picture}
-              name={post.integration.name}
-              identifier={post.integration.identifier}
-              size={16}
-              className="rounded-[4px] object-cover"
-            />
-            <span className="text-[12px]">{post.integration.name}</span>
-          </div>
+          <ChannelIdentity
+            variant="compact"
+            identifier={post.integration.identifier}
+            providerName={post.integration.providerName}
+            accountName={post.integration.name}
+            size={16}
+            className="text-[12px]"
+          />
         ),
       },
       {

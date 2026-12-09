@@ -134,7 +134,7 @@ describe('FileManager folders in the browse area', () => {
     renderManager();
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
 
-    fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'video' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Videos' })[0]);
 
     await waitFor(() => expect(screen.queryByLabelText('Open folder Brand assets')).toBeNull());
   });
@@ -159,7 +159,7 @@ describe('FileManager folders in the browse area', () => {
     respondWith({ files: [], folders: [] });
     renderManager();
 
-    fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'video' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Videos' })[0]);
     await waitFor(() => expect(screen.getByText('No files match these filters')).toBeTruthy());
     expect(screen.queryByText('This folder is empty')).toBeNull();
 
@@ -271,6 +271,32 @@ const lastFilesQuery = () => {
   return call ? (call[0] as string) : '';
 };
 
+describe('FileManager type tabs', () => {
+  it('offers All, Photos, Videos, Documents, and Audio through the existing query contract', async () => {
+    renderManager();
+    const group = await screen.findByRole('group', { name: 'Filter by file type' });
+    expect(within(group).getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(group).getByRole('button', { name: 'Photos' })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: 'Videos' })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: 'Documents' })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: 'Audio' })).toBeTruthy();
+
+    fireEvent.click(within(group).getByRole('button', { name: 'Photos' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=image'));
+    fireEvent.click(within(group).getByRole('button', { name: 'Documents' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=document'));
+    fireEvent.click(within(group).getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(lastFilesQuery()).not.toContain('type='));
+  });
+
+  it('hides the tabs but preserves a picker lockedType', async () => {
+    renderManager({ standalone: false, sidebarMode: 'drawer', lockedType: 'video' });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=video'));
+    expect(screen.queryByRole('group', { name: 'Filter by file type' })).toBeNull();
+  });
+});
+
 describe('FileManager sort selector', () => {
   it('defaults to newest first and reorders through the query string', async () => {
     renderManager();
@@ -291,7 +317,6 @@ describe('FileManager sort selector', () => {
   });
 
   it('returns to the first page when the order changes', async () => {
-    respondWith({ files: FILES, folders: FOLDERS });
     mockFetch.mockImplementation((url: string) => {
       if (url.startsWith('/files/folders')) {
         return Promise.resolve({ ok: true, json: async () => FOLDERS });
@@ -306,6 +331,20 @@ describe('FileManager sort selector', () => {
 
     fireEvent.change(screen.getByLabelText('Sort files'), { target: { value: 'size-desc' } });
     await waitFor(() => expect(lastFilesQuery()).toContain('page=1'));
+  });
+
+  it.each([
+    ['lastUsedAt-desc', 'lastUsedAt'],
+    ['usageCount-desc', 'usageCount'],
+  ])('requests %s without disturbing the page size', async (value, field) => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Sort files')).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText('Sort files'), { target: { value } });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain(`sort=${field}`));
+    expect(lastFilesQuery()).toContain('order=desc');
+    expect(lastFilesQuery()).toContain('limit=24');
   });
 });
 

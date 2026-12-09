@@ -10,13 +10,15 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFireEvents } from '@postmill-ai/helpers/utils/use.fire.events';
-import { Calendar } from './calendar';
+import { Calendar, UndatedDraftsTray } from './calendar';
 import { DNDProvider } from '@postmill-ai/frontend/components/launches/helpers/dnd.provider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { POSTS_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 
 // Kept as a shared export — imported by agents/agent.tsx.
 export const SVGLine = () => {
@@ -151,6 +153,10 @@ export const LaunchesComponent = () => {
       ['desc', 'asc', 'asc']
     );
   }, [integrations]);
+  useGuidedTourRegistration({
+    definition: POSTS_TOUR,
+    enabled: !isLoading && !error && sortedIntegrations.length > 0,
+  });
 
   const isSameOrigin = useCallback((opener: Window | null) => {
     // Reading `.location.origin` on a cross-origin window throws a SecurityError
@@ -213,6 +219,7 @@ export const LaunchesComponent = () => {
         <LaunchesAgentContext />
         <PostDeepLink />
         <div className="bg-newBgColorInner flex-1 flex-col flex p-[20px] mobile:p-[12px] gap-[12px]">
+          <UndatedDraftsTray />
           {error ? (
             <div className="flex-1 flex items-center justify-center">
               <div className="flex flex-col gap-[12px] text-center p-[16px]">
@@ -250,7 +257,7 @@ export const LaunchesComponent = () => {
           ) : (
             <>
               <Filters />
-              <div className="flex-1 flex">
+              <div className="flex-1 flex" data-tour="posts-calendar">
                 <Calendar />
               </div>
             </>

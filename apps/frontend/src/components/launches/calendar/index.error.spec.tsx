@@ -85,3 +85,33 @@ describe('Calendar error state (3.7)', () => {
     expect(screen.queryByTestId('week-view')).toBeNull();
   });
 });
+
+
+describe('Calendar responsive rendering', () => {
+  it('keeps MobileView at the existing 1025px breakpoint', () => {
+    const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        matches: true,
+        media: '(max-width: 1025px)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+
+    try {
+      useCalendarMock.mockReturnValue(ctx({ display: 'week' }));
+      const view = render(<Calendar />);
+      expect(screen.getByTestId('mobile-view')).toBeTruthy();
+      expect(screen.queryByTestId('week-view')).toBeNull();
+      view.unmount();
+    } finally {
+      if (original) {
+        Object.defineProperty(window, 'matchMedia', original);
+      } else {
+        delete (window as any).matchMedia;
+      }
+    }
+  });
+});

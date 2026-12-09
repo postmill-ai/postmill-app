@@ -14,7 +14,12 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT:
+    () =>
+    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+      vars
+        ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key]))
+        : fallback,
 }));
 
 const mockUseRecommendations = vi.fn();
@@ -125,6 +130,66 @@ describe('RecommendationsStrip', () => {
 
     fireEvent.click(screen.getByText('Add channel'));
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=channels');
+  });
+
+  it('renders the shared structured best-time answer', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Server copy',
+            action: 'Schedule a post',
+            link: '/posts',
+            priority: 2,
+            bestTime: {
+              day: 1,
+              hour: 4,
+              tz: 'Asia/Shanghai',
+              sampleSize: 4,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+
+    render(<RecommendationsStrip />);
+
+    expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
+    expect(screen.getByText(/Asia\/Shanghai time/)).toBeTruthy();
+    expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
+  });
+
+  it('does not name a thin-data best-time slot on Home', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Publish more posts.',
+            action: 'View analytics',
+            link: '/analytics/v2?tab=insights',
+            priority: 2,
+            bestTime: {
+              day: null,
+              hour: null,
+              tz: 'Asia/Manila',
+              sampleSize: 22,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+
+    render(<RecommendationsStrip />);
+
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText(/Monday/)).toBeNull();
+    expect(screen.getByText(/Based on 22 posts/)).toBeTruthy();
   });
 
   it('limits the rendered cards to the first four recommendations without duplicate keys', () => {

@@ -113,6 +113,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-06T09:00:00Z',
             channelName: 'Channel A',
             providerIdentifier: 'twitter',
+            providerName: 'X',
           },
           {
             id: 'post-2',
@@ -127,6 +128,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-07T10:00:00Z',
             channelName: 'Channel B',
             providerIdentifier: 'linkedin',
+            providerName: 'LinkedIn',
           },
         ]}
       />
@@ -151,12 +153,9 @@ describe('ScheduleTimeline', () => {
     expect(screen.getByText('Untitled')).toBeTruthy();
     expect(screen.getByText('Solo post')).toBeTruthy();
 
-    // Avatars receive the right props
-    const avatars = screen.getAllByTestId('channel-avatar');
-    expect(avatars.length).toBe(3);
-    expect(avatars[0].getAttribute('data-identifier')).toBe('twitter');
-    expect(avatars[0].getAttribute('data-name')).toBe('Channel A');
-    expect(avatars[2].getAttribute('data-identifier')).toBe('linkedin');
+    expect(screen.getByText('X · Channel A')).toBeTruthy();
+    expect(screen.getByText('Unavailable platform · Unnamed channel')).toBeTruthy();
+    expect(screen.getByText('LinkedIn · Channel B')).toBeTruthy();
   });
 
   it('opens the post a chip stands for', () => {
@@ -176,6 +175,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-06T09:00:00Z',
             channelName: 'Channel A',
             providerIdentifier: 'twitter',
+            providerName: 'X',
           },
         ]}
       />

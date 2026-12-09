@@ -42,8 +42,8 @@ const swrKeys: string[] = [];
 const emptyResult = { data: [], isLoading: false, error: undefined, mutate: vi.fn() };
 
 vi.mock('swr', () => ({
-  default: (key: string, fetcher: (key: string) => Promise<unknown>) => {
-    if (!key.startsWith('/posts/inbox')) return emptyResult;
+  default: (key: string | null, fetcher: (key: string) => Promise<unknown>) => {
+    if (!key || !key.startsWith('/posts/inbox')) return emptyResult;
     swrKeys.push(key);
     if (inboxResult.error) void fetcher(key).catch(() => {});
     return inboxResult;

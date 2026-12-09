@@ -285,6 +285,49 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('getPostingTimes', () => {
+    it('scopes selected channels by organization and active state', async () => {
+      await repository.getPostingTimes('org-1', ['int-1', 'int-2']);
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['int-1', 'int-2'] },
+          organizationId: 'org-1',
+          disabled: false,
+          deletedAt: null,
+        },
+        select: { id: true, postingTimes: true },
+      });
+    });
+
+    it('keeps the unfiltered organization-wide lookup for legacy callers', async () => {
+      await repository.getPostingTimes('org-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          disabled: false,
+          deletedAt: null,
+        },
+        select: { id: true, postingTimes: true },
+      });
+    });
+  });
+
+  describe('getIntegrationsList', () => {
+    it('returns channels in deterministic id order', async () => {
+      await repository.getIntegrationsList('org-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+        orderBy: { id: 'asc' },
+      });
+    });
+  });
+
   describe('disableIntegrations', () => {
     it('includes organizationId in the bulk disable update', async () => {
       mockIntegration.findMany.mockResolvedValue([{ id: 'int-1' }, { id: 'int-2' }]);

@@ -149,7 +149,11 @@ describe('MediaQueueWidget', () => {
     expect(screen.queryByText('0 failed')).toBeNull();
   });
 
-  it('renders an artifact thumbnail when the URL is an image or video', () => {
+  it.each([
+    ['a data-video URL', 'data:video/mp4;base64,AAAA', null],
+    ['an MP4 URL with a query string', 'https://example.com/result.mp4?download=1', null],
+    ['a video file type', 'https://example.com/download', 'video'],
+  ])('shows a typed video placeholder for %s', (_label, artifactUrl, fileType) => {
     mockMediaJobs = {
       data: {
         jobs: [
@@ -158,7 +162,8 @@ describe('MediaQueueWidget', () => {
             provider: 'd-id',
             operation: 'video',
             status: 'completed',
-            artifactUrl: 'data:video/mp4;base64,AAAA',
+            artifactUrl,
+            fileType,
             error: null,
             createdAt: new Date().toISOString(),
           },
@@ -169,8 +174,32 @@ describe('MediaQueueWidget', () => {
     };
     const { container } = render(<MediaQueueWidget />);
 
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img!.getAttribute('src')).toBe('data:video/mp4;base64,AAAA');
+    expect(screen.getByRole('img', { name: 'Video artifact' })).toBeTruthy();
+    expect(container.querySelector(`img[src="${artifactUrl}"]`)).toBeNull();
+  });
+
+  it('replaces a failed image with a typed placeholder', () => {
+    mockMediaJobs = {
+      data: makeJobs([{ fileType: 'image' }]),
+      isLoading: false,
+    };
+    const { container } = render(<MediaQueueWidget />);
+
+    const image = container.querySelector('img[src="https://example.com/result.png"]')!;
+    fireEvent.error(image);
+
+    expect(screen.getByRole('img', { name: 'Image artifact' })).toBeTruthy();
+    expect(container.querySelector('img[src="https://example.com/result.png"]')).toBeNull();
+  });
+
+  it('does not render an artifact thumbnail for an unsupported type', () => {
+    mockMediaJobs = {
+      data: makeJobs([{ artifactUrl: 'https://example.com/result.pdf', fileType: 'document' }]),
+      isLoading: false,
+    };
+    render(<MediaQueueWidget />);
+
+    expect(screen.queryByRole('img', { name: 'Image artifact' })).toBeNull();
+    expect(screen.queryByRole('img', { name: 'Video artifact' })).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, memo, useCallback } from 'react';
+import React, { FC, memo, useCallback, useState } from 'react';
 import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
@@ -28,6 +28,8 @@ import {
   KebabMenuItem,
 } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import dayjs from 'dayjs';
+import { Button } from '@postmill-ai/react/form/button';
+import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
 
 export const CalendarItem: FC<{
   date: dayjs.Dayjs;
@@ -36,16 +38,18 @@ export const CalendarItem: FC<{
   duplicatePost: () => void;
   copyDebugJson?: () => void;
   deletePost: () => void;
+  retryPost?: () => Promise<void>;
+  reconnectChannel?: () => Promise<void>;
   statistics: () => void;
   missingRelease?: () => void;
   openPostDetail: (e: React.MouseEvent) => void;
   changeColor: () => void;
-  integrations: Integrations[];
+  integrations: (Integrations & { refreshNeeded?: boolean })[];
   state: State;
   display: 'day' | 'week' | 'month';
   showTime?: boolean;
   post: Post & {
-    integration: Integration;
+    integration: Integration | null;
     color?: string | null;
     campaignColor?: string | null;
     tags: {
@@ -71,6 +75,8 @@ export const CalendarItem: FC<{
     state,
     display,
     deletePost,
+    retryPost,
+    reconnectChannel,
     showTime,
     missingRelease,
     openPostDetail,
@@ -91,9 +97,33 @@ export const CalendarItem: FC<{
   const preview = useCallback(() => {
     window.open(`/p/` + post.id + '?share=true', '_blank');
   }, [post]);
+  const [recovering, setRecovering] = useState(false);
+  const isPublished = state === 'PUBLISHED';
+  const isMissedDraft =
+    state === 'DRAFT' && newDayjs(post.publishDate).isBefore(newDayjs());
+  const platform = getPostPlatformName(post.integration?.providerIdentifier);
+  const hasValidReleaseUrl =
+    !!post.releaseURL &&
+    post.releaseURL !== 'missing' &&
+    /^https?:\/\//i.test(post.releaseURL);
+  const channel = props.integrations.find((item) => item.id === post.integration?.id);
+  const needsReconnect = !!(
+    channel?.refreshNeeded || post.integration?.refreshNeeded
+  );
+  const runRecovery = async (action?: () => Promise<void>) => {
+    if (!action || recovering) return;
+    setRecovering(true);
+    try {
+      await action();
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
+      canDrag: () => !isPublished,
       item: {
         id: post.id,
         interval: !!post.intervalInDays,
@@ -103,16 +133,33 @@ export const CalendarItem: FC<{
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    [post.id, post.intervalInDays, date]
+    [post.id, post.intervalInDays, date, isPublished]
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
   const actionItems: KebabMenuItem[] = [
-    { label: t('edit_post', 'Edit Post'), onClick: editPost },
-    { label: t('duplicate_post', 'Duplicate Post'), onClick: duplicatePost },
+    ...(!isPublished
+      ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
+      : []),
+    {
+      label: isPublished
+        ? t('duplicate_as_new_post', 'Duplicate as new post')
+        : t('duplicate_post', 'Duplicate Post'),
+      onClick: duplicatePost,
+    },
     { label: t('preview_post', 'Preview Post'), onClick: preview },
+    ...(hasValidReleaseUrl
+      ? [
+          {
+            label: t('view_on_platform', 'View on {{platform}}', { platform }),
+            onClick: () =>
+              window.open(post.releaseURL!, '_blank', 'noopener,noreferrer'),
+          },
+        ]
+      : []),
   ];
   const analyticsHidden =
+    !post.integration ||
     (post.integration.providerIdentifier === 'x' && disableXAnalytics) ||
     !post.releaseId;
   if (!analyticsHidden) {
@@ -137,7 +184,9 @@ export const CalendarItem: FC<{
   });
   actionItems.push({ divider: true });
   actionItems.push({
-    label: t('delete_post', 'Delete Post'),
+    label: isPublished
+      ? t('remove_from_postmill_only', 'Remove from Postmill only')
+      : t('delete_post', 'Delete Post'),
     onClick: deletePost,
     danger: true,
   });
@@ -259,14 +308,20 @@ export const CalendarItem: FC<{
           </span>
         </div>
         <div className="flex items-center gap-[3px] shrink-0">
-          {statusDot && (
-            <span
-              className={clsx('w-[6px] h-[6px] rounded-full', statusDot.cls)}
-              data-tooltip-id="tooltip"
-              data-tooltip-content={statusDot.tip}
-            />
+          {isPublished ? (
+            <span className="text-[8px] leading-[12px] px-[4px] rounded-full bg-green-500 text-white font-semibold">
+              {t('published', 'Published')}
+            </span>
+          ) : (
+            statusDot && (
+              <span
+                className={clsx('w-[6px] h-[6px] rounded-full', statusDot.cls)}
+                data-tooltip-id="tooltip"
+                data-tooltip-content={statusDot.tip}
+              />
+            )
           )}
-          {showTime && (
+          {showTime && post.publishDate && (
             <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
               {newDayjs(post.publishDate)
                 .local()
@@ -296,7 +351,10 @@ export const CalendarItem: FC<{
           'w-full flex flex-col gap-[3px] p-[5px] rounded-br-[10px] rounded-bl-[10px] bg-newColColor cursor-pointer',
           // Muted style only for missed QUEUE/DRAFT slots — published and
           // failed posts keep full colour.
-          isBeforeNow && (state === 'QUEUE' || state === 'DRAFT') && 'grayscale!'
+          (isBeforeNow || isMissedDraft) &&
+            (state === 'QUEUE' || state === 'DRAFT') &&
+            'grayscale!',
+          isPublished && 'opacity-75'
         )}
       >
         <div className="flex items-center gap-[4px] min-w-0">
@@ -305,18 +363,20 @@ export const CalendarItem: FC<{
             <img
               alt=""
               className="w-[18px] h-[18px] rounded-full"
-              src={post.integration.picture! || '/no-picture.jpg'}
+              src={post.integration?.picture || '/no-picture.jpg'}
             />
-            <Image
-              alt=""
-              className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
-              src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
-              width={9}
-              height={9}
-            />
+            {post.integration?.providerIdentifier && (
+              <Image
+                alt=""
+                className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
+                src={`/icons/platforms/${post.integration.providerIdentifier}.png`}
+                width={9}
+                height={9}
+              />
+            )}
           </div>
           <div className="shrink-0 max-w-[55%] truncate text-[10px] font-semibold leading-[12px]">
-            {post.integration.name}
+            {post.integration?.name || t('no_channel', 'No channel')}
           </div>
           {handle && (
             <div className="flex-1 min-w-0 truncate text-[9px] leading-[12px] text-textColor/60">
@@ -328,6 +388,49 @@ export const CalendarItem: FC<{
           {stripHtmlValidation('none', post.content, false, true, false) ||
             t('no_content', 'no content')}
         </div>
+        {state === 'ERROR' && (
+          <div className="flex flex-col gap-[5px] rounded-[6px] border border-dangerText/30 bg-dangerText/10 p-[5px] text-[9px] leading-[12px] text-dangerText">
+            <span className="wrap-break-word">
+              {post.error ||
+                t(
+                  'post_error_occurred',
+                  'An error occurred while publishing this post'
+                )}
+            </span>
+            <div className="flex flex-wrap gap-[4px]">
+              <Button
+                secondary
+                disabled={recovering}
+                onClick={() => runRecovery(retryPost)}
+                className="px-[6px] py-[2px] text-[9px]"
+              >
+                {t('retry', 'Retry')}
+              </Button>
+              {needsReconnect && (
+                <Button
+                  secondary
+                  disabled={recovering}
+                  onClick={() => runRecovery(reconnectChannel)}
+                  className="px-[6px] py-[2px] text-[9px]"
+                >
+                  {t('reconnect', 'Reconnect')}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+        {isMissedDraft && (
+          <div className="flex flex-col gap-[4px] rounded-[6px] border border-newTableBorder bg-newTableHeader p-[5px] text-[9px] leading-[12px] text-newTableText">
+            <span>{t('never_posted_pick_date', 'Never posted · pick a new date')}</span>
+            <Button
+              secondary
+              onClick={editPost}
+              className="self-start px-[6px] py-[2px] text-[9px]"
+            >
+              {t('pick_new_date', 'Pick a new date')}
+            </Button>
+          </div>
+        )}
         {post.thumb && (
           <div className="relative shrink-0 w-full h-[56px] rounded-[6px] overflow-hidden border border-newTableBorder">
             <VideoOrImage
@@ -351,6 +454,33 @@ export const CalendarItem: FC<{
                 +{post.thumb.count - 1}
               </div>
             )}
+          </div>
+        )}
+        {isPublished && (
+          <div className="hidden group-hover:flex group-focus-within:flex flex-col gap-[5px] border-t border-newTableBorder pt-[5px] text-[9px] leading-[12px]">
+            <span className="text-newTableText">
+              {t('published_cannot_move', "Already published. It can't be moved.")}
+            </span>
+            <div className="flex flex-wrap gap-[4px]">
+              {hasValidReleaseUrl && (
+                <a
+                  href={post.releaseURL!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => event.stopPropagation()}
+                  className="px-[6px] py-[2px] rounded-[4px] border border-newTableBorder text-btnPrimaryAccent hover:underline"
+                >
+                  {t('view_on_platform', 'View on {{platform}}', { platform })}
+                </a>
+              )}
+              <Button
+                secondary
+                onClick={duplicatePost}
+                className="px-[6px] py-[2px] text-[9px]"
+              >
+                {t('duplicate', 'Duplicate')}
+              </Button>
+            </div>
           </div>
         )}
         {hasStats && (

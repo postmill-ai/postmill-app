@@ -108,6 +108,7 @@ export const AnalyticsDashboard: FC = () => {
         integrationId: i.id,
         name: i.name,
         identifier: i.identifier,
+        providerName: i.providerName,
         picture: i.picture,
       })),
     [integrations]
@@ -269,14 +270,15 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const handleSelectDate = useCallback(
-    (date: string) => {
+    (date: string, metric?: string) => {
       if (date) {
-        // The day drill needs a metric — a chart point click only carries the
-        // date, so default to the chart's displayed metric (the first KPI) or
-        // the drawer would never open while the URL still gained ?focusDate.
         updateParams({
           focusDate: date,
-          metric: drillMetric || overviewData?.kpis?.[0]?.metric,
+          metric:
+            metric ||
+            drillMetric ||
+            overviewData?.groups?.find((group) => group.primary)?.metric ||
+            overviewData?.kpis?.[0]?.metric,
         });
         return;
       }

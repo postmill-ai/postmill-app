@@ -461,22 +461,37 @@ export class PaymentsService {
 
   // ---------------------------------------------------------------- lifecycle
 
-  /** `/billing/cancel` — toggles the period-end cancel (or resumes). */
-  async setToCancel(organizationId: string) {
+  cancelAtPeriodEnd(organizationId: string) {
+    return this._setCancellation(organizationId, true);
+  }
+
+  resumeSubscription(organizationId: string) {
+    return this._setCancellation(organizationId, false);
+  }
+
+  private async _setCancellation(organizationId: string, cancel: boolean) {
     const id = makeId(10);
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
     const customerRef = await this._ensureCustomer(org, binding);
-    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, 'toggle');
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, cancel);
     if (result.canceledNow) {
       // The vendor already tore it down (payment had failed) — drop our row too.
+      const accessEndsAt = result.cancelAt ?? new Date();
       await this._subscriptionService.deleteSubscription(customerRef!, binding.providerId);
-      return { id, cancel_at: new Date() };
+      if (cancel && current && !current.cancelAt) {
+        await this._notifyCancellation(organizationId, current.subscriptionTier, accessEndsAt);
+      }
+      return { id, cancel_at: accessEndsAt };
     }
     if (!binding.capability.capabilities.periodEndCancel) {
       // The vendor cancelled immediately but access runs to the period end: keep
       // the row with `cancelAt` so the expiry cron tears it down later.
       await this._subscriptionService.setCancelAt(organizationId, result.cancelAt);
+      if (cancel && current && !current.cancelAt && result.cancelAt) {
+        await this._notifyCancellation(organizationId, current.subscriptionTier, result.cancelAt);
+      }
     }
     return { id, cancel_at: result.cancelAt ?? undefined };
   }
@@ -754,6 +769,9 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
+        const previousCancelAt = state.cancelAt
+          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
+          : null;
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -773,6 +791,9 @@ export class PaymentsService {
         );
         if (state.pendingTier && state.pendingTier !== state.tier) {
           await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
+        }
+        if (state.cancelAt && !previousCancelAt) {
+          await this._notifyCancellation(org.id, state.tier, state.cancelAt);
         }
         return result;
       }
@@ -1099,6 +1120,25 @@ export class PaymentsService {
     };
   }
 
+  private async _notifyCancellation(
+    organizationId: string,
+    plan: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
+    cancelAt: Date
+  ) {
+    if (!this._config.billingEnabled()) return;
+    try {
+      await this._notificationService.notifySubscriptionCancellation(
+        organizationId,
+        plan,
+        cancelAt
+      );
+    } catch (error) {
+      this._logger.warn(
+        `Failed to send cancellation notification: ${(error as Error)?.message || String(error)}`
+      );
+    }
+  }
+
   // Dunning (C2): a past-due subscription enters a grace window + notifies the org
   // instead of tearing down channels. The terminal cancellation still downgrades.
   private async _enterGracePeriod(
@@ -1198,6 +1238,19 @@ export class PaymentsService {
     let failed = 0;
     for (const sub of expired) {
       const org = sub.organization;
+      // Stamp the check first so a row that can never be torn down (no
+      // paymentId, a provider whose keys were removed, a vendor outage) sorts
+      // behind never-checked rows and rotates through the oldest-200 cap
+      // instead of pinning it and starving newer expired rows.
+      try {
+        await this._subscriptionService.markExpiryChecked(sub.organizationId, now);
+      } catch (err) {
+        failed += 1;
+        this._logger.error(
+          `Expiry check stamp failed for subscription ${sub.id} (${sub.provider}): ${(err as Error)?.message ?? err}`
+        );
+        continue;
+      }
       if (!org?.paymentId || sub.provider === MANUAL_PROVIDER) {
         continue;
       }

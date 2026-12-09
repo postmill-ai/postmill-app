@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import dayjs from 'dayjs';
 
 const mockShow = vi.fn();
 const mockReplace = vi.fn();
@@ -10,14 +11,75 @@ let searchParams: Record<string, string> = {};
 // tests flip it to render the page body.
 let integrationsLoading = true;
 
+const createMockCalendar = () => ({
+  startDate: '2026-11-16',
+  endDate: '2026-11-22',
+  display: 'week',
+  setFilters: vi.fn(),
+  listState: 'all',
+  setListState: vi.fn(),
+  listRangeMode: 'week',
+  setListRangeMode: vi.fn(),
+  engagementFilter: 'all',
+  setEngagementFilter: vi.fn(),
+  integrations: [
+    {
+      id: 'channel-1',
+      name: 'Instagram account',
+      identifier: 'instagram',
+      disabled: false,
+      inBetweenSteps: false,
+    },
+  ],
+  channelFilter: [] as string[],
+  setChannelFilter: vi.fn(),
+  campaigns: [{ id: 'campaign-1', name: 'Winter launch' }],
+  campaignFilter: [] as string[],
+  setCampaignFilter: vi.fn(),
+  tags: [],
+  tagFilter: [] as string[],
+  setTagFilter: vi.fn(),
+  metricFilter: {
+    views: { op: 'gte', value: null },
+    likes: { op: 'gte', value: null },
+    comments: { op: 'gte', value: null },
+  },
+  setMetricFilter: vi.fn(),
+  contentSearch: '',
+  setContentSearch: vi.fn(),
+  platformFilter: [] as string[],
+  setPlatformFilter: vi.fn(),
+  creationMethodFilter: [] as string[],
+  setCreationMethodFilter: vi.fn(),
+  approvalFilter: [] as string[],
+  setApprovalFilter: vi.fn(),
+  mediaTypeFilter: 'all',
+  setMediaTypeFilter: vi.fn(),
+  recurringOnly: false,
+  setRecurringOnly: vi.fn(),
+  unreadOnly: false,
+  setUnreadOnly: vi.fn(),
+  appliedFilterCount: 0,
+  customRange: false,
+  applyCustomRange: vi.fn(),
+});
+let mockCalendar = createMockCalendar();
+
 // The heavy calendar tree never renders in these tests: `useIntegrationList`
 // returns `isLoading: true`, so the component short-circuits to the loading
 // state. The mount `useEffect` (which owns the `isSameOrigin` logic under test)
 // still runs because it is declared above that early return.
 vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   CalendarWeekProvider: ({ children }: any) => <>{children}</>,
+  useCalendar: () => mockCalendar,
+  DEFAULT_METRIC_FILTERS: {
+    views: { op: 'gte', value: null },
+    likes: { op: 'gte', value: null },
+    comments: { op: 'gte', value: null },
+  },
 }));
 vi.mock('@postmill-ai/frontend/components/launches/calendar', () => ({
+  UndatedDraftsTray: () => null,
   useCalendar: () => ({ startDate: '', endDate: '', posts: [] }),
 }));
 // `LaunchesAgentContext` pulls useCalendar from the aliased path, which resolves
@@ -26,13 +88,11 @@ vi.mock('@postmill-ai/frontend/components/launches/calendar', () => ({
 // something that has already loaded the alias.
 vi.mock('./calendar', () => ({
   Calendar: () => null,
+  UndatedDraftsTray: () => null,
   useCalendar: () => ({ startDate: null, endDate: null, posts: [] }),
 }));
 vi.mock('@postmill-ai/frontend/components/agent/agent-context-bridge', () => ({
   pushAgentUiContext: () => () => {},
-}));
-vi.mock('@postmill-ai/frontend/components/launches/filters', () => ({
-  Filters: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
   LoadingComponent: () => <div data-testid="loading" />,
@@ -62,6 +122,9 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/dnd.provider', () => 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (...args: any[]) => dayjs(...args),
+}));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
   useIntegrationList: () => ({
     isLoading: integrationsLoading,
@@ -76,8 +139,16 @@ vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () =
 vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
   OnboardingEmptyState: () => <div data-testid="onboarding-empty-state" />,
 }));
+vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
+  default: ({ alt }: any) => <span aria-label={alt} />,
+}));
+vi.mock('@postmill-ai/frontend/components/shared/platform-avatar', () => ({
+  PlatformAvatar: () => null,
+
+}));
 
 import { LaunchesComponent } from './launches.component';
+import { Filters } from './filters';
 
 describe('LaunchesComponent — isSameOrigin (3.5)', () => {
   const originalOpener = Object.getOwnPropertyDescriptor(window, 'opener');
@@ -175,5 +246,98 @@ describe('LaunchesComponent — ?post= deep link', () => {
 
     await waitFor(() => expect(mockReplace).not.toHaveBeenCalled());
     expect(mockOpenModal).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Filters — visible calendar navigation and quick filters', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCalendar = createMockCalendar();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-18T12:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('navigates backward, forward, and to today without opening the drawer', () => {
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(mockCalendar.setFilters).toHaveBeenCalledWith({
+      startDate: '2026-11-23',
+      endDate: '2026-11-29',
+      display: 'week',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(mockCalendar.setFilters).toHaveBeenCalledWith({
+      startDate: '2026-11-09',
+      endDate: '2026-11-15',
+      display: 'week',
+    });
+
+    mockCalendar.startDate = '2026-11-23';
+    mockCalendar.endDate = '2026-11-29';
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+    expect(mockCalendar.setFilters).toHaveBeenCalledWith({
+      startDate: '2026-11-16',
+      endDate: '2026-11-22',
+      display: 'week',
+    });
+  });
+
+  it('switches between day, week, and month from the header tabs', () => {
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Day' }));
+    expect(mockCalendar.setFilters).toHaveBeenLastCalledWith({
+      startDate: '2026-11-18',
+      endDate: '2026-11-18',
+      display: 'day',
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Week' }));
+    expect(mockCalendar.setFilters).toHaveBeenLastCalledWith({
+      startDate: '2026-11-16',
+      endDate: '2026-11-22',
+      display: 'week',
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Month' }));
+    expect(mockCalendar.setFilters).toHaveBeenLastCalledWith({
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+      display: 'month',
+    });
+  });
+
+  it('uses the shared channel, campaign, and status handlers', () => {
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'All channels' }));
+    fireEvent.click(screen.getByRole('option', { name: /Instagram account/ }));
+    expect(mockCalendar.setChannelFilter).toHaveBeenCalledWith(['channel-1']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'All campaigns' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Winter launch' }));
+    expect(mockCalendar.setCampaignFilter).toHaveBeenCalledWith(['campaign-1']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'All statuses' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Published' }));
+    expect(mockCalendar.setListState).toHaveBeenCalledWith('published');
+  });
+
+  it('keeps the drawer status control on the same shared handler', () => {
+    mockCalendar.listState = 'published';
+    mockCalendar.appliedFilterCount = 1;
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Filter/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draft' }));
+
+    expect(mockCalendar.setListState).toHaveBeenCalledWith('draft');
   });
 });
