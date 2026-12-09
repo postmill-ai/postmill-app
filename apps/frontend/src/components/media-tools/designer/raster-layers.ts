@@ -4,6 +4,7 @@ import type {
   DesignerOutput,
   VideoOutput,
 } from './designer.store';
+import { MAX_SIMPLE_UPLOAD_BYTES } from './export-format';
 
 /**
  * Client-side pixel buffers for `raster` elements.
@@ -302,9 +303,6 @@ export const reconcileBuffersWithDoc = (doc: DesignerDoc): void => {
   }
 };
 
-/** Upload endpoint switch — mirrors export-dialog's uploadBlob. */
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-
 export interface CommitResult {
   src: string;
   fileId?: string;
@@ -328,7 +326,7 @@ export const commitCanvas = async (
   formData.append('file', blob, `paint-${id}.png`);
   formData.append('internal', 'design-asset');
   const endpoint =
-    blob.size > MAX_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
+    blob.size > MAX_SIMPLE_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
 
   const res = await fetchFn(endpoint, { method: 'POST', body: formData });
   if (!res.ok) return null;
