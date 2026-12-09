@@ -30,7 +30,7 @@ export const BrandList = () => {
 
   const handleCreate = useCallback(async () => {
     if (!newName.trim()) {
-      toaster.show(t('name_required', 'Name is required'), 'warning');
+      toaster.show(t('brand_name_missing', 'Name is required'), 'warning');
       return;
     }
     const res = await fetch('/brands', {
@@ -38,7 +38,7 @@ export const BrandList = () => {
       body: JSON.stringify({ name: newName.trim() }),
     });
     if (!res.ok) {
-      toaster.show(t('create_failed', 'Failed to create brand'), 'warning');
+      toaster.show(t('brand_create_failed', 'Failed to create brand'), 'warning');
       return;
     }
     setNewName('');
