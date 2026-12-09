@@ -7793,6 +7793,38 @@ paths:
           description: ""
       tags:
         - Design
+  /media/designs/exported-formats:
+    get:
+      operationId: DesignController_getExportedFormatsBatch
+      parameters:
+        - name: ids
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Design
+  /media/designs/exported-formats/{fileId}:
+    get:
+      operationId: DesignController_getExportedFormats
+      parameters:
+        - name: fileId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Design
   /media/designs/{id}:
     get:
       operationId: DesignController_get
@@ -12491,6 +12523,18 @@ components:
           enum:
             - design-preview
             - design-asset
+        designId:
+          type: string
+          maxLength: 128
+        outputId:
+          type: string
+          maxLength: 128
+        formatId:
+          type: string
+          maxLength: 64
+        pageNumber:
+          type: number
+          minimum: 0
         sourceDesignName:
           type: string
           maxLength: 200
@@ -12514,6 +12558,18 @@ components:
           maxLength: 200
         attribution:
           type: object
+        designId:
+          type: string
+          maxLength: 128
+        outputId:
+          type: string
+          maxLength: 128
+        formatId:
+          type: string
+          maxLength: 64
+        pageNumber:
+          type: number
+          minimum: 0
         aiDesigner:
           type: string
           enum:

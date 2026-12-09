@@ -83,6 +83,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { DelayComponent } from '@postmill-ai/frontend/components/composer/delay.component';
+import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
 import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
@@ -505,7 +506,7 @@ export const EditorWrapper: FC<{
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
           <div className="flex gap-[5px] flex-1 min-w-0">
-            <div className="flex-1 flex min-w-0">
+            <div className="flex-1 flex min-w-0 flex-col">
               {index > 0 && (
                 <div className="flex justify-center pl-[12px] text-newSep">
                   <ConnectionLineIcon />
@@ -573,6 +574,15 @@ export const EditorWrapper: FC<{
                   </>
                 }
               />
+              {!internal && (
+                <DesignFormatAttachments
+                  valueId={g.id}
+                  media={g.media}
+                  onRemove={(mediaId) => changeImages(index)(
+                    g.media.filter((candidate) => candidate.id !== mediaId)
+                  )}
+                />
+              )}
             </div>
             {comments && (
               <div className="flex flex-col items-center gap-[10px] pe-[12px]">

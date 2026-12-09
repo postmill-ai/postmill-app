@@ -117,6 +117,7 @@ export default defineConfig({
       'src/components/composer/composer.spec.{ts,tsx}',
       'src/components/composer/editor.spec.{ts,tsx}',
       'src/components/composer/store.spec.{ts,tsx}',
+      'src/components/composer/design-format-*.spec.{ts,tsx}',
       'src/components/composer/providers/**/*.spec.{ts,tsx}',
       'src/components/composer/toolbar-dropdown.spec.{ts,tsx}',
       'src/components/composer/content-tools-insert.spec.{ts,tsx}',
