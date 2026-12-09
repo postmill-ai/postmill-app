@@ -1,4 +1,4 @@
-import { FC } from 'react';
+import { FC, ReactEventHandler } from 'react';
 import { clsx } from 'clsx';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 export const VideoOrImage: FC<{
@@ -7,8 +7,18 @@ export const VideoOrImage: FC<{
   isContain?: boolean;
   imageClassName?: string;
   videoClassName?: string;
+  onLoad?: ReactEventHandler<HTMLImageElement>;
+  onLoadedMetadata?: ReactEventHandler<HTMLVideoElement>;
 }> = (props) => {
-  const { src, autoplay, isContain, imageClassName, videoClassName } = props;
+  const {
+    src,
+    autoplay,
+    isContain,
+    imageClassName,
+    videoClassName,
+    onLoad,
+    onLoadedMetadata,
+  } = props;
   if (isVideoPath(src)) {
     return (
       <video
@@ -17,6 +27,7 @@ export const VideoOrImage: FC<{
         className={clsx('w-full h-full', videoClassName)}
         muted={true}
         loop={true}
+        onLoadedMetadata={onLoadedMetadata}
       />
     );
   }
@@ -30,6 +41,7 @@ export const VideoOrImage: FC<{
       )}
       src={src}
       alt="Media preview"
+      onLoad={onLoad}
     />
   );
 };

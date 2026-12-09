@@ -35,10 +35,32 @@ import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
 import { metadata as providerMetadata } from './metadata';
+
+/**
+ * Channel-aware fetch used by the Bluesky adapter. It is `SocialAbstract.fetch`
+ * bound to the Bluesky identifier (SSRF-safe dispatcher, per-channel VPN egress,
+ * timeout + retry) with support for a per-call timeout override.
+ */
+type ChannelFetch = (
+  input: RequestInfo | URL,
+  init?: RequestInit & { timeoutMs?: number }
+) => Promise<Response>;
+
+/**
+ * Post media URLs are user-influenced, so they must be public HTTPS before they
+ * reach the channel transport. `SocialAbstract.fetch` guarantees connect-time
+ * private-IP blocking (and VPN egress), but unlike `safeFetch` it does not
+ * require HTTPS or re-validate redirect hops — establish that here first.
+ */
+async function assertSafeMediaUrl(url: string): Promise<void> {
+  if (!(await isSafePublicHttpsUrl(url))) {
+    throw new Error('Blocked URL');
+  }
+}
 
 // S-19: validate decoded callback payload before use.
 function validateBlueskyCallback(value: unknown): { service: string; identifier: string; password: string } {
@@ -75,13 +97,16 @@ function validateBlueskyCallback(value: unknown): { service: string; identifier:
     password: body.password,
   };
 }
-async function reduceImageBySize(url: string, maxSizeKB = 976) {
+async function reduceImageBySize(
+  url: string,
+  fetchImpl: ChannelFetch,
+  maxSizeKB = 976
+) {
   try {
-    // Routed through safeFetch so the image download is validated as a public
-    // HTTPS URL and re-validated per redirect hop. This is a post media URL
-    // (not a provider API host), so it does not use SocialAbstract.fetch();
-    // per-channel VPN egress is therefore not applied. See README "Known proxy gap".
-    const response = await safeFetch(url);
+    // The post image is user-influenced: require a public HTTPS URL before it
+    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    await assertSafeMediaUrl(url);
+    const response = await fetchImpl(url);
     if (!response.ok) {
       throw new Error(`Failed to fetch image: ${response.statusText}`);
     }
@@ -120,7 +145,8 @@ async function reduceImageBySize(url: string, maxSizeKB = 976) {
 
 async function uploadVideo(
   agent: AtpAgent,
-  videoPath: string
+  videoPath: string,
+  fetchImpl: ChannelFetch
 ): Promise<AppBskyEmbedVideo.Main> {
   // The service-auth audience must be the account's OWN PDS, not the login
   // entryway: accounts on sharded bsky.network PDSes (e.g.
@@ -129,7 +155,7 @@ async function uploadVideo(
   // DID doc; fall back to the entryway host.
   async function pdsServiceDid(): Promise<string> {
     try {
-      const res = await safeFetch(
+      const res = await fetchImpl(
         `https://plc.directory/${agent.session!.did}`
       );
       if (res.ok) {
@@ -159,11 +185,10 @@ async function uploadVideo(
   async function downloadVideo(
     url: string
   ): Promise<{ video: Buffer; size: number }> {
-    // Known proxy gap: VPN egress not applied (module-scope helper, no `this`).
-    // SSRF is still covered — this uses safeFetch (isSafePublicHttpsUrl +
-    // per-hop re-validation) — but the per-channel VPN dispatcher is skipped.
-    // This is a post media (video) download, not a provider API call.
-    const response = await safeFetch(url);
+    // The post video is user-influenced: require a public HTTPS URL before it
+    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    await assertSafeMediaUrl(url);
+    const response = await fetchImpl(url);
     if (!response.ok) {
       throw new Error(`Failed to fetch video: ${response.statusText}`);
     }
@@ -181,12 +206,7 @@ async function uploadVideo(
   uploadUrl.searchParams.append('did', agent.session!.did);
   uploadUrl.searchParams.append('name', videoPath.split('/').pop()!);
 
-  // Known proxy gap: module-scope helper (no `this`) so SocialAbstract.fetch()
-  // (timeout/retry + per-channel VPN egress) is unreachable here. Routed through
-  // safeFetch so it still gets ssrfSafeDispatcher + per-hop re-validation; the
-  // per-channel VPN selection does not apply to the Bluesky video upload. Fixed
-  // first-party host (low SSRF risk). See README "Known proxy gap".
-  const uploadResponse = await safeFetch(uploadUrl.toString(), {
+  const uploadResponse = await fetchImpl(uploadUrl.toString(), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${serviceAuth.token}`,
@@ -194,6 +214,10 @@ async function uploadVideo(
       'Content-Length': video.size.toString(),
     },
     body: video.video,
+    // The video is downloaded first and then uploaded in one request, so a
+    // large video over a slow link can exceed the default 30 s budget. Give
+    // this single request the same 5 min ceiling `safeFetch` allows.
+    timeoutMs: 300_000,
   });
 
   const jobStatus = (await uploadResponse.json()) as AppBskyVideoDefs.JobStatus;
@@ -206,7 +230,10 @@ async function uploadVideo(
     );
   }
   let blob: BlobRef | undefined = jobStatus.blob;
-  const videoAgent = new AtpAgent({ service: 'https://video.bsky.app' });
+  const videoAgent = new AtpAgent({
+    service: 'https://video.bsky.app',
+    fetch: fetchImpl,
+  });
 
   // Bluesky video blob processing can hang; cap both attempts and wall-clock
   // time so a stuck job fails terminally instead of polling forever.
@@ -259,6 +286,16 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // Bluesky has moderate rate limits
   identifier = 'bluesky';
   name = 'Bluesky';
+  private readonly agentFetch: typeof globalThis.fetch = (input, init) =>
+    this.fetch(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+      init,
+      this.identifier
+    );
   toolTip = "We don’t currently support two-factor authentication. If it’s enabled on Bluesky, you’ll need to disable it."
   isBetweenSteps = false;
 
@@ -361,12 +398,9 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     }
 
     try {
-      // Known proxy gap: the @atproto/api BskyAgent owns its own HTTP client and
-      // cannot accept a custom undici dispatcher, so all agent traffic (login,
-      // getProfile, post, comments) bypasses both ssrfSafeDispatcher and
-      // per-channel VPN egress. Not faked. See README "Known proxy gap".
       const agent = new BskyAgent({
         service: body.service,
+        fetch: this.agentFetch,
       });
 
       const {
@@ -407,12 +441,9 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     const body = JSON.parse(
       AuthService.fixedDecryption(integration.customInstanceDetails)
     );
-    // Known proxy gap: this is the shared chokepoint for the BskyAgent used by
-    // every posting path. @atproto/api cannot accept a custom undici dispatcher,
-    // so all of its traffic bypasses ssrfSafeDispatcher + per-channel VPN egress.
-    // Not faked. See README "Known proxy gap".
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     try {
@@ -440,7 +471,10 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     // Upload images
     const images = await Promise.all(
       imageMedia.map(async (p) => {
-        const { buffer, width, height } = await reduceImageBySize(p.path);
+        const { buffer, width, height } = await reduceImageBySize(
+          p.path,
+          this.agentFetch
+        );
         return {
           width,
           height,
@@ -452,7 +486,11 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     // Upload videos (only one video per post is supported by Bluesky)
     let videoEmbed: AppBskyEmbedVideo.Main | null = null;
     if (videoMedia.length > 0) {
-      videoEmbed = await uploadVideo(agent, videoMedia[0].path);
+      videoEmbed = await uploadVideo(
+        agent,
+        videoMedia[0].path,
+        this.agentFetch
+      );
     }
 
     // Determine embed based on media types
@@ -840,6 +878,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     );
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     await agent.login({
@@ -901,6 +940,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     );
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     await agent.login({
@@ -957,6 +997,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
 
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     await agent.login({
@@ -979,13 +1020,11 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     return `@${idOrHandle}`;
   }
 
-  // Unauthenticated public appview agent for read-only analytics. Known proxy
-  // gap: @atproto/api owns its HTTP client and cannot accept a custom undici
-  // dispatcher, so this read bypasses ssrfSafeDispatcher + per-channel VPN
-  // egress — the same documented gap as the posting agent. Fixed first-party
-  // host, public API only (no credentials).
   private getPublicAgent(): AtpAgent {
-    return new AtpAgent({ service: 'https://public.api.bsky.app' });
+    return new AtpAgent({
+      service: 'https://public.api.bsky.app',
+      fetch: this.agentFetch,
+    });
   }
 
   async analytics(

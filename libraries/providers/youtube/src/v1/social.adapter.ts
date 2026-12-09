@@ -21,7 +21,7 @@ import {
 } from '@postmill-ai/provider-kernel';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
-import { GaxiosResponse } from 'gaxios/build/src/common';
+import type { GaxiosResponse } from 'gaxios';
 import Schema$Video = youtube_v3.Schema$Video;
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';

@@ -31,18 +31,32 @@ import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
+  let postsService: { getComments: ReturnType<typeof vi.fn> };
   let postDeletionService: PostDeletionService;
 
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
+    postsService = { getComments: vi.fn() };
     postDeletionService = new (PostDeletionService as any)();
     controller = new PostsController(
-      {} as PostsService,
+      postsService as unknown as PostsService,
       {} as AgentGraphService,
       shortLinkService,
       postDeletionService,
     );
+  });
+
+  describe('getComments', () => {
+    it('returns internal comments for a post in the current org', async () => {
+      const comments = [{ id: 'comment-1', content: 'Internal note' }];
+      postsService.getComments.mockResolvedValue(comments);
+
+      const result = await controller.getComments({ id: 'org-1' } as any, 'post-1');
+
+      expect(postsService.getComments).toHaveBeenCalledWith('org-1', 'post-1');
+      expect(result).toEqual({ comments });
+    });
   });
 
   describe('shouldShortlink', () => {

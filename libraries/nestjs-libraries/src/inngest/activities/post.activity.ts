@@ -42,7 +42,6 @@ function slimPost(post: any) {
     title,
     parentPostId,
     deletedAt,
-    createdAt,
     updatedAt,
     comments,
     errors,

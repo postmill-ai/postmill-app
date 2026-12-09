@@ -277,6 +277,39 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  describe('draft post', () => {
+    it.each(['day', 'week', 'month'] as const)(
+      'shows a persistent label and dashed outline in %s view',
+      (display) => {
+        const { container } = render(
+          <CalendarItem
+            {...baseProps({ state: 'DRAFT', display })}
+            post={basePost({ state: 'DRAFT' })}
+          />
+        );
+
+        expect(screen.getByText('Draft')).toBeTruthy();
+        expect(container.querySelector('.group')!.className).toContain(
+          'border-dashed'
+        );
+      }
+    );
+
+    it('does not add draft decoration to a scheduled post', () => {
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+
+      expect(screen.queryByText('Draft')).toBeNull();
+      expect(container.querySelector('.group')!.className).not.toContain(
+        'border-dashed'
+      );
+    });
+  });
+
   describe('failed post', () => {
     it('carries the error message in the failed status dot tooltip', () => {
       const { container } = render(
@@ -314,6 +347,45 @@ describe('CalendarItem card layout (C2)', () => {
       const content = screen.getByText('Hello card content');
       expect(content).toBeTruthy();
       expect(content.className.split(/\s+/)).not.toContain('absolute');
+    });
+  });
+
+  describe('heading colour precedence', () => {
+    const tags = [
+      { tag: { id: 'tag-1', name: 'Launch', color: '#30a46c' } },
+    ] as CalendarItemPost['tags'];
+
+    const renderedHeaderColor = (post: CalendarItemPost) => {
+      const { container } = render(
+        <CalendarItem {...baseProps()} post={post} />
+      );
+      const status = container.querySelector('[data-tooltip-content="Published"]');
+      return (status!.parentElement!.parentElement as HTMLElement).style
+        .backgroundColor;
+    };
+
+    it('keeps the post colour ahead of campaign and tag colours', () => {
+      expect(
+        renderedHeaderColor(
+          basePost({
+            color: '#e5484d',
+            campaignColor: '#0091ff',
+            tags,
+          })
+        )
+      ).toBe('rgb(229, 72, 77)');
+    });
+
+    it('uses the campaign colour ahead of the first tag colour', () => {
+      expect(
+        renderedHeaderColor(basePost({ campaignColor: '#0091ff', tags }))
+      ).toBe('rgb(0, 145, 255)');
+    });
+
+    it('falls back to the first tag colour when post and campaign colours are absent', () => {
+      expect(renderedHeaderColor(basePost({ tags }))).toBe(
+        'rgb(48, 164, 108)'
+      );
     });
   });
 });

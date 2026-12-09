@@ -150,7 +150,12 @@ export class FilesController {
           originalName,
           folderId,
           file?.size,
-          { internal: body.internal }
+          {
+            internal: body.internal,
+            ...(body.sourceDesignName
+              ? { source: 'designer', sourceDesignName: body.sourceDesignName }
+              : {}),
+          }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
         return saved;
@@ -214,7 +219,8 @@ export class FilesController {
         file?.size,
         {
           internal: body.internal,
-          source: body.source,
+          source: body.sourceDesignName ? 'designer' : body.source,
+          sourceDesignName: body.sourceDesignName,
           attribution: body.attribution,
           aiDesigner: body.aiDesigner,
         }
