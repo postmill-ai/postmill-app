@@ -36,14 +36,14 @@ const fullData: MetricDetailResponse = {
     {
       postId: 'p1',
       content: 'Top post content',
-      integration: { id: 'i1', name: 'Twitter', identifier: '@twitter', picture: '/tw.png' },
+      integrationId: 'i1',
       publishedAt: '2024-01-01',
-      metrics: { impressions: 1000 },
+      value: 1000,
     },
   ],
   movers: {
-    up: [{ integrationId: 'i1', name: 'Twitter', change: 15.5 }],
-    down: [{ integrationId: 'i2', name: 'LinkedIn', change: -8.2 }],
+    up: [{ integrationId: 'i1', name: 'Twitter', percentageChange: 15.5 }],
+    down: [{ integrationId: 'i2', name: 'LinkedIn', percentageChange: -8.2 }],
   },
 };
 
@@ -124,14 +124,25 @@ describe('MetricDetailPanel', () => {
     expect(screen.getByText('-8.2%')).toBeTruthy();
   });
 
-  it('hides movers when either up or down is empty', () => {
+  it('renders either mover direction independently', () => {
     const data: MetricDetailResponse = {
       ...fullData,
-      movers: { up: [], down: [{ integrationId: 'i2', name: 'LinkedIn', change: -8.2 }] },
+      movers: { up: [], down: [{ integrationId: 'i2', name: 'LinkedIn', percentageChange: -8.2 }] },
     };
     render(<MetricDetailPanel {...baseProps} data={data} />);
     expect(screen.queryByText('Biggest Movers ↑')).toBeNull();
-    expect(screen.queryByText('Biggest Movers ↓')).toBeNull();
+    expect(screen.getByText('Biggest Movers ↓')).toBeTruthy();
+    expect(screen.getByText('-8.2%')).toBeTruthy();
+  });
+
+  it('hides an unavailable headline comparison instead of showing 0.0%', () => {
+    render(
+      <MetricDetailPanel
+        {...baseProps}
+        data={{ ...fullData, previousTotal: null, percentageChange: null }}
+      />
+    );
+    expect(screen.queryByText('0.0%')).toBeNull();
   });
 
   it('displays negative percentage change', () => {

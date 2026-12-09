@@ -54,6 +54,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 
 import { TopMenu, useMenuItem } from './top.menu';
+import { Title } from './title';
 
 describe('TopMenu', () => {
   describe('Posts rename (was Schedule/Launches)', () => {
@@ -123,6 +124,35 @@ describe('TopMenu', () => {
     });
   });
 
+  describe('Inbox navigation', () => {
+    beforeEach(() => {
+      mockIsGeneral = true;
+      mockBillingEnabled = false;
+    });
+
+    it('uses the inbox translation key and keeps the /replies route', () => {
+      const { result } = renderHook(() => useMenuItem());
+      const inbox = result.current.all.find((item) => item.path === '/replies');
+
+      expect(inbox?.name).toBe('Inbox');
+      expect(mockT).toHaveBeenCalledWith('inbox', 'Inbox');
+    });
+
+    it('renders Inbox instead of Replies in the desktop menu', () => {
+      render(<TopMenu />);
+
+      expect(screen.getByTitle('Inbox').getAttribute('href')).toBe('/replies');
+      expect(screen.queryByTitle('Replies')).toBeNull();
+    });
+
+    it('derives the top-bar title from the Inbox menu item', () => {
+      mockPathname = '/replies';
+      render(<Title />);
+
+      expect(screen.getByRole('heading', { name: 'Inbox' })).toBeDefined();
+    });
+  });
+
   describe('Home navigation (2.4)', () => {
     beforeEach(() => {
       mockIsGeneral = true;
@@ -148,5 +178,22 @@ describe('TopMenu', () => {
       const homeLink = screen.getByTitle('Home');
       expect(homeLink.className).toContain('bg-boxFocused');
     });
+  });
+});
+
+
+describe('Campaigns navigation icon', () => {
+  it('is distinct from the Files folder icon', () => {
+    const { result } = renderHook(() => useMenuItem());
+    const campaigns = result.current.firstMenu.find((item) => item.path === '/campaigns');
+    const files = result.current.firstMenu.find((item) => item.path === '/files');
+
+    const campaignsIcon = render(<>{campaigns?.icon}</>);
+    const filesIcon = render(<>{files?.icon}</>);
+
+    expect(campaignsIcon.container.innerHTML).not.toBe(filesIcon.container.innerHTML);
+    expect(campaignsIcon.container.querySelector('path')?.getAttribute('d')).toContain(
+      'm3 11 18-5v12'
+    );
   });
 });

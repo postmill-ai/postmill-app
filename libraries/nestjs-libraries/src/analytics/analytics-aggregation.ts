@@ -86,6 +86,24 @@ export function aggregateSnapshots(
   return allValues.reduce((a, b) => a + b, 0);
 }
 
+export function computeStockGrowth(
+  snapshots: SnapshotLike[],
+  baselines: Map<string, number>,
+  integrationIds: string[]
+): number {
+  let total = 0;
+  for (const integrationId of new Set(integrationIds)) {
+    const rows = snapshots
+      .filter((row) => row.integrationId === integrationId)
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+    const latest = rows.at(-1);
+    if (!latest) continue;
+    const baseline = baselines.get(integrationId) ?? rows[0].value;
+    total += latest.value - baseline;
+  }
+  return Math.max(0, total);
+}
+
 export function buildFilledDayMap(
   snapshots: {
     date: Date;
