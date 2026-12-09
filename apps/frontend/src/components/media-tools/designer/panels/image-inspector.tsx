@@ -73,7 +73,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const commitCropInset = () => {
     if (!cropChanged.current) return;
     cropChanged.current = false;
-    store.getState().pushHistory('Crop image');
+    store.getState().pushHistory('crop_image');
   };
 
   const set = (u: Partial<DesignerElement>) => updateElements(ids, u);
@@ -428,7 +428,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
                 className="text-[10px] text-btnPrimaryAccent"
                 onClick={() => {
                   updateElement(element.id, { crop: undefined });
-                  store.getState().pushHistory('Reset crop');
+                  store.getState().pushHistory('reset_crop');
                 }}
               >
                 {t('reset', 'Reset')}

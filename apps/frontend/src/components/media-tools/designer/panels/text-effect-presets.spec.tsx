@@ -270,6 +270,22 @@ describe('text effect presets', () => {
     expect(store.getState().doc.outputs[0].children[0].textPath).toBeUndefined();
   });
 
+  it('labels effect commits, including slider releases, as edit_text_effects', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element);
+    render(<TextEffectPresets store={store} textElements={[element]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Wave text' }));
+    expect(store.getState().historyLabels.at(-1)).toBe('edit_text_effects');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text shadow' }));
+    expect(store.getState().historyLabels.at(-1)).toBe('edit_text_effects');
+    const blur = screen.getByRole('slider', { name: 'Blur' });
+    fireEvent.change(blur, { target: { value: '12' } });
+    fireEvent.blur(blur);
+    expect(store.getState().historyLabels.at(-1)).toBe('edit_text_effects');
+  });
+
   it('keeps shadow and outline detail controls on their existing document fields', () => {
     const store = createDesignerStore();
     store.getState().addElement(element);

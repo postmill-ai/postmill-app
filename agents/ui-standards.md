@@ -229,6 +229,7 @@ openModal({
 - Timezone handling: `components/layout/set.timezone.tsx` — `getTimezone()` (user's stored timezone, `localStorage('timezone')`, falling back to `dayjs.tz.guess()`), `newDayjs()` (timezone-aware construction; date-only strings parse as midnight **in the user's timezone**), `getTimezoneAbbr()`.
 - UTC→local rendering: `UtcToLocalDateRender` (`@postmill-ai/react/helpers/utc.date.render`) — `date`, `format`.
 - **All user-facing strings** go through `useT()` from `@postmill-ai/react/translation/get.transation.service.client` (the filename typo `transation` is real — import it exactly). Pattern: `t('snake_case_key', 'English fallback', params?)`. Server components use `getT()` from `@postmill-ai/react/translation/get.translation.service.backend`. Form labels use `TranslatedLabel` (`label` = fallback, `translationKey` optional).
+- **Designer history labels are keys, never display strings.** Store/panel code pushes stable keys (`pushHistory('add_text')`) from `HISTORY_LABEL_DEFAULTS` (`components/media-tools/designer/history-labels.ts`); the History panel renders `t('designer_history_' + key, historyLabelDefault(key))`. Catalogs carry `designer_history_<key>` in all 16 locales, and `history-labels-parity.spec` fails on any pushed literal missing from the map or any missing catalog entry.
 - Optional literal-string audit: `I18N_LINT=1 pnpm exec eslint apps/frontend/src` enables `i18next/no-literal-string` at warn (off by default — see eslint.config.mjs).
 
 ## RBAC-aware rendering
