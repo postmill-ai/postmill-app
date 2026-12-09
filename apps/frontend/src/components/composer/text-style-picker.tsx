@@ -118,6 +118,7 @@ export const TextStylePicker: FC<{
     <ToolbarDropdown
       label={t('text_style', 'Text style')}
       width={280}
+      closeOnSelect={false}
       icon={
         <span aria-hidden="true" className="text-[12px] font-[600]">
           Aa

@@ -357,6 +357,7 @@ export const stripHtmlValidation = (
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/&amp;/gi, '&')
+    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/^<p[^>]*>/i, '')
     .replace(/<p[^>]*>/gi, '\n')
     .replace(/<\/p>/gi, '');

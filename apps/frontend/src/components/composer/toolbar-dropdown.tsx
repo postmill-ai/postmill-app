@@ -49,7 +49,11 @@ export const ToolbarDropdown: FC<{
   icon: ReactNode;
   children: ReactNode;
   width?: number;
-}> = ({ label, icon, children, width = MENU_WIDTH }) => {
+  // Release keeps the menu open when a picker needs to apply several marks in
+  // a row (e.g. the text-style picker); every other toolbar menu closes on
+  // select.
+  closeOnSelect?: boolean;
+}> = ({ label, icon, children, width = MENU_WIDTH, closeOnSelect = true }) => {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
   // Portaled to <body>, outside the app's `.dark`/`.light` theme wrapper, so
@@ -68,6 +72,8 @@ export const ToolbarDropdown: FC<{
     const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     setPos({ left, bottom: window.innerHeight - r.top + 8 });
   }, [width]);
+
+  const close = useCallback(() => setOpen(false), []);
 
   const toggle = useCallback(() => {
     setOpen((o) => {
@@ -138,6 +144,15 @@ export const ToolbarDropdown: FC<{
         createPortal(
           <div
             ref={popoverRef}
+            role="menu"
+            aria-label={label}
+            tabIndex={-1}
+            onClick={closeOnSelect ? close : undefined}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                close();
+              }
+            }}
             style={{
               position: 'fixed',
               left: pos.left,
