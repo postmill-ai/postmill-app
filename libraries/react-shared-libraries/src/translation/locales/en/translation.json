@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Move hashtags for channels with separately edited captions from their own editors.",
   "hashtag_set_name_exists": "A saved set with this name already exists",
   "hashtag_set_limit_reached": "A brand can have at most 100 saved sets",
+  "designer_bg_result_sizing": "Result sizing",
   "tool_hint_move": "Drag layers to position them.",
   "tool_hint_artboard": "Drag to create an artboard.",
   "tool_hint_type_horizontal": "Click the canvas to place horizontal text.",

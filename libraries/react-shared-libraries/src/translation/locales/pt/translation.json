@@ -6268,6 +6268,7 @@
   "first_comment_overridden_channels": "Mova as hashtags dos canais com legendas editadas separadamente em seus próprios editores.",
   "hashtag_set_name_exists": "Já existe um conjunto salvo com este nome",
   "hashtag_set_limit_reached": "Uma marca pode ter no máximo 100 conjuntos salvos",
+  "designer_bg_result_sizing": "Dimensionamento do resultado",
   "tool_hint_move": "Arraste camadas para posicioná-las.",
   "tool_hint_artboard": "Arraste para criar uma prancheta.",
   "tool_hint_type_horizontal": "Clique na tela para colocar texto horizontal.",

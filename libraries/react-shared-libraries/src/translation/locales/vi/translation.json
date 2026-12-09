@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Chuyển hashtag của các kênh có chú thích được chỉnh sửa riêng trong trình chỉnh sửa của từng kênh.",
   "hashtag_set_name_exists": "Đã tồn tại bộ đã lưu có tên này",
   "hashtag_set_limit_reached": "Một thương hiệu có thể có tối đa 100 bộ đã lưu",
+  "designer_bg_result_sizing": "Kích thước kết quả",
   "tool_hint_move": "Kéo các lớp để định vị chúng.",
   "tool_hint_artboard": "Kéo để tạo một artboard.",
   "tool_hint_type_horizontal": "Nhấn vào canvas để đặt văn bản ngang.",

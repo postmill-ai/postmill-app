@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "Ayrı ayrı düzenlenmiş açıklamaları olan kanalların hashtaglerini kendi düzenleyicilerinden taşıyın.",
   "hashtag_set_name_exists": "Bu ada sahip kaydedilmiş bir set zaten var",
   "hashtag_set_limit_reached": "Bir markada en fazla 100 kaydedilmiş set olabilir",
+  "designer_bg_result_sizing": "Sonuç boyutlandırma",
   "tool_hint_move": "Katmanları konumlandırmak için sürükleyin.",
   "tool_hint_artboard": "Bir tuval oluşturmak için sürükleyin.",
   "tool_hint_type_horizontal": "Yatın metin yerleştirmek için tuvali tıklayın.",

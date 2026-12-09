@@ -6264,6 +6264,7 @@
   "first_comment_overridden_channels": "キャプションを個別に編集したチャネルでは、それぞれのエディターでハッシュタグを移動してください。",
   "hashtag_set_name_exists": "同じ名前の保存済みセットが既に存在します",
   "hashtag_set_limit_reached": "1 つのブランドに保存できるセットは最大 100 個です",
+  "designer_bg_result_sizing": "結果のサイズ",
   "tool_hint_move": "レイヤーをドラッグして配置します。",
   "tool_hint_artboard": "ドラッグしてアートボードを作成します。",
   "tool_hint_type_horizontal": "キャンバスをクリックして横書きテキストを配置します。",
