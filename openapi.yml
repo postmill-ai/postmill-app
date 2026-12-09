@@ -13858,6 +13858,8 @@ components:
           type: string
         sourceTemplateId:
           type: string
+        isUserNamed:
+          type: boolean
       required:
         - name
         - doc
@@ -13893,6 +13895,11 @@ components:
           type: string
         previewFileId:
           type: string
+        folderId:
+          type: string
+          nullable: true
+        isUserNamed:
+          type: boolean
     RegenPreviewsDto:
       type: object
       properties:

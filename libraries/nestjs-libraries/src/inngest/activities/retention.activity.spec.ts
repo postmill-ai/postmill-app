@@ -45,7 +45,7 @@ describe('RetentionActivity', () => {
     // Design versions of soft-deleted designs ride the same window.
     expect(repository.purgeSoftDeletedDesignVersions).toHaveBeenCalledTimes(1);
     expect(counts.softDeletedDesignVersions).toBe(2);
-    // Blank-canvas purge: 24h-untouched 'Untitled Design' rows.
+    // Blank-canvas purge: 24h-untouched rows that are still using the default/generated name.
     expect(repository.purgeBlankDesigns).toHaveBeenCalledTimes(1);
     expect(counts.blankDesigns).toBe(2);
   });

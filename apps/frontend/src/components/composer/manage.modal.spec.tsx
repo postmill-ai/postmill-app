@@ -327,14 +327,14 @@ describe('ManageModal', () => {
       return res(true, 200, {});
     });
     h.state = {
-      hide: false,
-      setHide: vi.fn(),
       date: dayjs(),
       setDate: vi.fn(),
       current: 'global',
       setCurrent: vi.fn(),
       providerValidation: {},
       settingsRevision: 0,
+      hide: false,
+      setHide: vi.fn(),
       repeater: undefined,
       setRepeater: vi.fn(),
       tags: [],
@@ -1488,6 +1488,68 @@ describe('ManageModal', () => {
     expect(props.instructions).not.toContain('addPostFor');
   });
 
+  it('keeps the settings outlet in the editor scroll area without the legacy blue panel', () => {
+    const { container } = renderModal();
+    const content = container.querySelector('#social-content');
+    const settings = container.querySelector('#social-settings');
+
+    expect(content?.contains(settings)).toBe(true);
+    expect(container.querySelector('#wrapper-settings')).toBeNull();
+    expect(container.querySelector('#social-settings style')).toBeNull();
+  });
+
+  it('lists invalid platforms in All mode and selects the channel on demand', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': { valid: false, errors: ['Title is required'] },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 1 detail/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
+    expect(screen.queryByText('Design account Settings')).toBeNull();
+  });
+
+  it('uses the plural issue label when a platform needs multiple details', () => {
+    h.state.selectedIntegrations = [
+      {
+        integration: {
+          id: 'dribbble-1',
+          identifier: 'dribbble',
+          providerName: 'Dribbble',
+          name: 'Design account',
+        },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.providerValidation = {
+      'dribbble-1': {
+        valid: false,
+        errors: ['Title is required', 'Description is required'],
+      },
+    };
+
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: /dribbble needs 2 details/i })
+    );
+    expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
+  });
+
   it('restores the composer scroll position when the channel picker closes', () => {
     renderModal();
     const content = document.querySelector<HTMLDivElement>('#social-content')!;
@@ -1540,4 +1602,5 @@ describe('ManageModal', () => {
     expect(disclosure.getAttribute('aria-expanded')).toBe('true');
     expect(settingsPanel.className).not.toContain('hidden');
   });
+
 });
