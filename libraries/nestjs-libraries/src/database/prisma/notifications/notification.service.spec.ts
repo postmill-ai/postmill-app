@@ -78,6 +78,8 @@ vi.mock(
 );
 
 import { NotificationService } from './notification.service';
+import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
+import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
@@ -509,6 +511,57 @@ describe('NotificationService', () => {
     });
 
     expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
+  describe('notifySubscriptionCancellation', () => {
+    it('targets each active owner separately with localized transactional email', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      process.env.FRONTEND_URL = 'https://app.test';
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner' } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
+          { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
+        ],
+      });
+
+      await service.notifySubscriptionCancellation('org-1', 'TEAM', new Date('2031-01-15T12:00:00Z'));
+
+      expect(notifySpy).toHaveBeenCalledTimes(2);
+      const english = notifySpy.mock.calls.find(([options]) => options.targetUserIds?.[0] === 'owner-en')?.[0];
+      const german = notifySpy.mock.calls.find(([options]) => options.targetUserIds?.[0] === 'owner-de')?.[0];
+      expect(english).toEqual(expect.objectContaining({
+        category: 'budget', override: true,
+        channels: { email: true, push: false, inApp: false, comms: false },
+      }));
+      expect(english?.title).toContain('TEAM');
+      expect(english?.message).toContain('January 15, 2031');
+      expect(english?.message).toContain('cancellationFeedback=1');
+      expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain('gekündigt');
+      expect(german?.title).toContain('gekündigt');
+      expect(german?.message).toContain('15. Januar 2031');
+    });
+  });
+
+  describe('getTranslationCatalog', () => {
+    it('loads a non-empty catalog for every supported language', async () => {
+      await Promise.all(
+        SUPPORTED_LANGUAGES.map(async (language) => {
+          const catalog = await getTranslationCatalog(language);
+          expect(catalog.cancellation_email_subject.length).toBeGreaterThan(0);
+        })
+      );
+    });
+
+    it('keeps the cancellation email strings localized', async () => {
+      expect((await getTranslationCatalog('en')).cancellation_email_subject).toContain(
+        'cancelled'
+      );
+      expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain(
+        'gekündigt'
+      );
+    });
   });
 
   describe('notifyMediaProviderQuota', () => {
