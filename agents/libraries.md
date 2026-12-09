@@ -158,7 +158,8 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Reseed results include before/after consistency
   counts. `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
   system templates, plus an exact organization when supplied, and atomically writes a sanitized
-  mode-`0600` JSON report of rotated off-canvas text geometry, visible primary origins missing from
+  mode-`0600` JSON report of rotated off-canvas text geometry, visible content intersecting blocking
+  safe-zone obstructions (excluding full-bleed backgrounds), visible primary origins missing from
   linked page-1 outputs, and unsupported/unassessed rows. It never writes template documents, text
   content, asset URLs, or user Designs. The shared rules live in `designer-doc/format-consistency.ts`;
   browser preflight supplies measured text bounds while the CLI checks authored geometry. Only the
@@ -171,7 +172,12 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   `apps/backend/dev.cjs` documents):
   `pnpm build && pnpm exec dotenv -e ../../.env -- pnpm start <command> [args]`
   (from `apps/commands`, with a localhost `DATABASE_URL` for host runs).
-  Touch when adding an operator/maintenance command; **never** put request-path logic here.
+  Standalone command bootstrap sets `POSTMILL_DISABLE_DATABASE_SEED_ON_INIT=1` before creating the
+  Nest context. The shared `RBAC_SEED_ON_INIT` provider therefore skips RBAC seeding, backfills,
+  featured-provider writes, and DesignTemplate reseeding for every CLI invocation (including
+  audit/dry-run commands); ordinary backend bootstrap leaves the flag unset and retains the normal
+  RBAC → backfill → featured → DesignTemplate sequence. Explicit command tasks still perform their
+  own documented writes. Touch this directory when adding an operator/maintenance command; **never** put request-path logic here.
 - **`apps/extension`** (`postmill-extension`) — Vite + `@crxjs` browser extension for cookie-based
   platform auth. `src/background.ts` is the service worker; `src/providers/` holds the per-site
   cookie providers (`providers/list/`, e.g. `skool.provider.ts`), `cookie-provider.interface.ts`,
