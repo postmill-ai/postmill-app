@@ -1,15 +1,21 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 
+const dragState = vi.hoisted(() => ({ options: undefined as any }));
+
 vi.mock('react-dnd', () => ({
-  useDrag: () => [{ opacity: 1 }, vi.fn()],
+  useDrag: (factory: () => any) => {
+    dragState.options = factory();
+    return [{ opacity: 1 }, vi.fn()];
+  },
   useDrop: () => [{ canDrop: false }, vi.fn()],
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback || key,
+  useT: () => (key: string, fallback?: string, params?: Record<string, string>) =>
+    (fallback || key).replace('{{platform}}', params?.platform || '{{platform}}'),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -135,10 +141,7 @@ describe('CalendarItem card layout (C2)', () => {
         <CalendarItem {...baseProps()} post={statsPost()} />
       );
 
-      // Status dot: green = published, state carried in the tooltip
-      const dot = container.querySelector('[data-tooltip-content="Published"]');
-      expect(dot).toBeTruthy();
-      expect(dot!.className).toContain('bg-green-500');
+      expect(screen.getByText('Published')).toBeTruthy();
 
       // Identity row: channel name; no profile → no handle segment, and never
       // a literal '@username' placeholder.
@@ -295,6 +298,18 @@ describe('CalendarItem card layout (C2)', () => {
       }
     );
 
+    it('renders a channel-less draft without an undefined platform icon', () => {
+      const { container } = render(
+        <CalendarItem
+          {...baseProps({ state: 'DRAFT' })}
+          post={basePost({ state: 'DRAFT', integration: null })}
+        />
+      );
+
+      expect(screen.getByText('No channel')).toBeTruthy();
+      expect(container.querySelector('img[src*="undefined"]')).toBeNull();
+    });
+
     it('does not add draft decoration to a scheduled post', () => {
       const { container } = render(
         <CalendarItem
@@ -338,12 +353,116 @@ describe('CalendarItem card layout (C2)', () => {
       expect(screen.getByTestId('creation-method-badge')).toBeTruthy();
       fireEvent.click(screen.getByLabelText('Post actions'));
       expect(screen.getByText('Edit tags')).toBeTruthy();
-      expect(screen.getByText('Duplicate Post')).toBeTruthy();
+      expect(screen.getByText('Duplicate as new post')).toBeTruthy();
       expect(screen.getByText('Preview Post')).toBeTruthy();
       expect(screen.getByText('Statistics')).toBeTruthy();
       expect(screen.queryByText('Edit Post')).toBeNull();
       expect(screen.queryByText('Delete Post')).toBeNull();
       expect(screen.queryByText('Change color')).toBeNull();
+    });
+  });
+
+  describe('state-specific safe actions', () => {
+    it.each(['day', 'week', 'month'] as const)(
+      'does not allow dragging a published card in %s view',
+      (display) => {
+        render(<CalendarItem {...baseProps({ display })} />);
+        expect(dragState.options.canDrag()).toBe(false);
+      }
+    );
+
+    it('keeps non-published cards draggable', () => {
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE' })}
+        />
+      );
+      expect(dragState.options.canDrag()).toBe(true);
+    });
+
+    it('shows the published label, fade, lock explanation, and safe platform link', () => {
+      render(<CalendarItem {...baseProps()} />);
+
+      expect(screen.getByText('Published')).toBeTruthy();
+      expect(screen.getByText("Already published. It can't be moved.")).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'View on X' }).getAttribute('href')).toBe(
+        'https://x.com/status/123'
+      );
+      expect(screen.getByText('Hello card content').parentElement!.className).toContain(
+        'opacity-75'
+      );
+    });
+
+    it.each([undefined, 'missing', 'javascript:alert(1)'])(
+      'hides the platform link for unsafe or missing release URL %s',
+      (releaseURL) => {
+        render(
+          <CalendarItem {...baseProps()} post={basePost({ releaseURL })} />
+        );
+        expect(screen.queryByRole('link', { name: 'View on X' })).toBeNull();
+      }
+    );
+
+    it('offers duplicate and Postmill-only removal instead of full editing', () => {
+      render(<CalendarItem {...baseProps()} />);
+      fireEvent.click(screen.getByLabelText('Post actions'));
+
+      expect(screen.queryByText('Edit Post')).toBeNull();
+      expect(screen.getByText('Duplicate as new post')).toBeTruthy();
+      expect(screen.getByText('Remove from Postmill only')).toBeTruthy();
+    });
+
+    it('retries a failed post from the card', async () => {
+      const retryPost = vi.fn().mockResolvedValue(undefined);
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'ERROR', retryPost })}
+          post={basePost({ state: 'ERROR', error: 'Facebook was disconnected' })}
+        />
+      );
+
+      expect(screen.getByText('Facebook was disconnected')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(retryPost).toHaveBeenCalledTimes(1));
+    });
+
+    it('shows reconnect only when the channel needs authentication', async () => {
+      const reconnectChannel = vi.fn().mockResolvedValue(undefined);
+      const { rerender } = render(
+        <CalendarItem
+          {...baseProps({ state: 'ERROR', reconnectChannel, integrations: [] })}
+          post={basePost({ state: 'ERROR' })}
+        />
+      );
+      expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+
+      rerender(
+        <CalendarItem
+          {...baseProps({
+            state: 'ERROR',
+            reconnectChannel,
+            integrations: [{ id: 'int-1', refreshNeeded: true } as any],
+          })}
+          post={basePost({ state: 'ERROR' })}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+      await waitFor(() => expect(reconnectChannel).toHaveBeenCalledTimes(1));
+    });
+
+    it('offers a date action for a missed draft even when the cell prop is false', () => {
+      const editPost = vi.fn();
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'DRAFT', isBeforeNow: false, editPost })}
+          post={basePost({ state: 'DRAFT', publishDate: new Date('2020-01-01') })}
+        />
+      );
+
+      expect(screen.getByText('Never posted · pick a new date')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Pick a new date' }));
+      expect(editPost).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -381,7 +500,10 @@ describe('CalendarItem card layout (C2)', () => {
       const { container } = render(
         <CalendarItem {...baseProps()} post={post} />
       );
-      const status = container.querySelector('[data-tooltip-content="Published"]');
+      // Published posts show a "Published" pill (#585) rather than a status dot.
+      const status = Array.from(container.querySelectorAll('span')).find(
+        (el) => el.textContent === 'Published'
+      );
       return (status!.parentElement!.parentElement as HTMLElement).style
         .backgroundColor;
     };

@@ -7,6 +7,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 
+describe('ToolRail pending tools', () => {
+  it('keeps Perspective Crop visible but disabled with an explanation', () => {
+    render(
+      <ToolRail activeTool="crop" lastToolPerGroup={{}} onSelect={vi.fn()} aiAvailable onOpenBrand={vi.fn()} />
+    );
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Crop (C)', exact: true }));
+    const pending = screen.getByRole('menuitem', { name: /Perspective Crop/ });
+    expect(pending.hasAttribute('disabled')).toBe(true);
+    expect(pending.getAttribute('data-tooltip-content')).toContain('not available yet');
+  });
+});
+
 describe('ToolRail Brand access', () => {
   it('opens Brand from a visible rail action and reflects its open state', () => {
     const onOpenBrand = vi.fn();

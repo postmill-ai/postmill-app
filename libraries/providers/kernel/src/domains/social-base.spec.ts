@@ -55,6 +55,18 @@ describe('SocialAbstract.fetch', () => {
     ).rejects.toBeInstanceOf(TestBadBodyError);
   });
 
+  it('preserves non-2xx responses for SDK transports', async () => {
+    const response = new Response('{"error":"invalid_grant"}', {
+      status: 400,
+    });
+    setPorts(vi.fn(async () => response));
+
+    await expect(
+      (new TestProvider() as any).fetchRaw('https://api.example.com/x')
+    ).resolves.toBe(response);
+    await expect(response.text()).resolves.toBe('{"error":"invalid_grant"}');
+  });
+
   it('honours a per-call timeoutMs instead of the 30s default', async () => {
     setPorts(
       vi.fn(

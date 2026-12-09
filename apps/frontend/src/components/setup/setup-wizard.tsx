@@ -1,6 +1,7 @@
 'use client';
+import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -8,37 +9,67 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
+import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { SetupStepper } from '@postmill-ai/frontend/components/setup/setup-stepper';
 import { StepImport } from '@postmill-ai/frontend/components/setup/steps/step-import';
 import { StepLlm } from '@postmill-ai/frontend/components/setup/steps/step-llm';
-import { StepAiMedia } from '@postmill-ai/frontend/components/setup/steps/step-ai-media';
 import { StepChannels } from '@postmill-ai/frontend/components/setup/steps/step-channels';
-import { StepContentPacks } from '@postmill-ai/frontend/components/setup/steps/step-content-packs';
-import { StepStorage } from '@postmill-ai/frontend/components/setup/steps/step-storage';
-import { StepShortlinks } from '@postmill-ai/frontend/components/setup/steps/step-shortlinks';
-import { StepVpn } from '@postmill-ai/frontend/components/setup/steps/step-vpn';
+import { StepBrand, type SetupBrandHandle } from '@postmill-ai/frontend/components/setup/steps/step-brand';
+import { StepExtras } from '@postmill-ai/frontend/components/setup/steps/step-extras';
+import {
+  SetupGuidePanel,
+  useSetupGuide,
+} from '@postmill-ai/frontend/components/setup/setup-guide';
 
-// Only StepLlm consumes `onProviderChange` / `onActiveChange`; the others are no-arg
-// components and remain assignable to this prop type (extra optional props are ignored).
-const STEP_COMPONENTS: React.FC<{
+const STEP_IDS = ['channels', 'brand', 'llm', 'extras'] as const;
+type SetupStepId = typeof STEP_IDS[number];
+
+const LEGACY_STEP_IDS: SetupStepId[] = [
+  'channels',
+  'llm',
+  'extras',
+  'channels',
+  'extras',
+  'extras',
+  'extras',
+  'extras',
+];
+
+interface ActiveStepProps {
   onProviderChange?: () => void;
   onActiveChange?: (active: boolean) => void;
-}>[] = [
-  StepImport,
-  StepLlm,
-  StepAiMedia,
-  StepChannels,
-  StepContentPacks,
-  StepStorage,
-  StepShortlinks,
-  StepVpn,
-];
+  ref?: React.Ref<SetupBrandHandle>;
+}
+
+const STEP_COMPONENTS: Record<SetupStepId, React.FC<ActiveStepProps>> = {
+  channels: StepChannels,
+  brand: StepBrand,
+  llm: StepLlm,
+  extras: StepExtras,
+};
+
+const restoreStepIndex = (): number => {
+  if (typeof window === 'undefined') return 0;
+  const saved = storageGet('session', 'setup:step');
+  if (!saved) return 0;
+  if (/^\d+$/.test(saved)) {
+    const legacyId = LEGACY_STEP_IDS[Number(saved)];
+    return legacyId ? STEP_IDS.indexOf(legacyId) : 0;
+  }
+  const index = STEP_IDS.indexOf(saved as SetupStepId);
+  return index >= 0 ? index : 0;
+};
 
 export function SetupWizard() {
   const t = useT();
   const fetch = useFetch();
   const router = useRouter();
   const { mutate: globalMutate } = useSWRConfig();
+  const { openModal } = useModals();
+  const {
+    isOpen: guideOpen,
+    setStep: setGuideStep,
+  } = useSetupGuide();
   const user = useUser();
   useEffect(() => {
     if (user?.setupCompleted) {
@@ -64,18 +95,11 @@ export function SetupWizard() {
     }
   }, [permissions.isLoaded, canCompleteSetup, router]);
 
-  // Restore the active step after an OAuth full-page round-trip (connecting a channel or an
-  // OAuth short-link provider navigates the tab out to the provider and back; the gate then
-  // returns the still-incomplete user to /setup, remounting this wizard). sessionStorage
-  // survives same-tab navigation, so we resume on the step the user left instead of step 0.
-  const [currentStep, setCurrentStep] = useState<number>(() => {
-    if (typeof window === 'undefined') return 0;
-    const saved = window.sessionStorage.getItem('setup:step');
-    const n = saved ? parseInt(saved, 10) : 0;
-    return Number.isInteger(n) && n >= 0 && n < STEP_COMPONENTS.length ? n : 0;
-  });
+  const [currentStep, setCurrentStep] = useState<number>(restoreStepIndex);
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const [skippedSteps, setSkippedSteps] = useState<Set<number>>(new Set());
+  const activeStepRef = useRef<SetupBrandHandle | null>(null);
+  const [advancing, setAdvancing] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
   // Live, uncached active-provider signal reported by StepLlm's own SWR surface — the
@@ -84,14 +108,10 @@ export function SetupWizard() {
 
   const steps = useMemo(
     () => [
-      { id: 'import', label: t('setup_step_import', 'Import') },
-      { id: 'llm', label: t('setup_step_llm', 'LLM'), required: true },
-      { id: 'ai-media', label: t('setup_step_ai_media', 'AI Media') },
-      { id: 'channels', label: t('setup_step_channels', 'Channels') },
-      { id: 'content-packs', label: t('setup_step_content_packs', 'Content Packs') },
-      { id: 'storage', label: t('setup_step_storage', 'Storage') },
-      { id: 'shortlinks', label: t('setup_step_shortlinks', 'Shortlinks') },
-      { id: 'vpn', label: t('setup_step_vpn', 'VPN') },
+      { id: 'channels', label: t('setup_step_channels', 'Connect your accounts') },
+      { id: 'brand', label: t('setup_step_brand', 'Your brand') },
+      { id: 'llm', label: t('setup_step_llm', 'Turn on AI'), required: true },
+      { id: 'extras', label: t('setup_step_extras', 'Extras (optional)') },
     ],
     [t]
   );
@@ -113,42 +133,55 @@ export function SetupWizard() {
     mutateSummary();
   }, [mutateSummary]);
 
-  // Persist the active step so it survives an OAuth round-trip / gate remount (see above).
+  const currentStepId = STEP_IDS[currentStep];
+  useEffect(() => {
+    setGuideStep(currentStepId);
+  }, [currentStepId, setGuideStep]);
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem('setup:step', String(currentStep));
+      storageSet('session', 'setup:step', currentStepId);
     }
-  }, [currentStep]);
+  }, [currentStepId]);
 
   // Prefer the live surface signal; fall back to the (cached) summary so a returning user
   // resuming setup with an already-active provider still clears the gate on first mount.
   const aiProviderActive = llmActive || !!summary?.aiProviderActive;
-  const isLastStep = currentStep === steps.length - 1;
-  const canFinish = aiProviderActive;
+  const isLastStep = currentStepId === 'extras';
+  const canFinish = isLastStep && aiProviderActive;
 
-  const handleNext = useCallback(() => {
-    if (currentStep === 1 && !aiProviderActive) return;
+  const handleNext = useCallback(async () => {
+    if ((currentStepId === 'llm' && !aiProviderActive) || advancing) return;
+    const beforeContinue = activeStepRef.current?.continue;
+    if (beforeContinue) {
+      setAdvancing(true);
+      try {
+        if (!(await beforeContinue())) return;
+      } finally {
+        setAdvancing(false);
+      }
+    }
     setCompletedSteps((prev) => new Set(prev).add(currentStep));
-    setCurrentStep((s) => Math.min(s + 1, steps.length - 1));
-  }, [currentStep, aiProviderActive, steps.length]);
+    setCurrentStep((step) => Math.min(step + 1, steps.length - 1));
+  }, [currentStepId, aiProviderActive, advancing, currentStep, steps.length]);
 
   const handleSkip = useCallback(() => {
-    if (currentStep === 1) return;
+    if (currentStepId === 'llm' || currentStepId === 'extras' || advancing) return;
     setSkippedSteps((prev) => new Set(prev).add(currentStep));
     setCompletedSteps((prev) => new Set(prev).add(currentStep));
-    setCurrentStep((s) => Math.min(s + 1, steps.length - 1));
-  }, [currentStep, steps.length]);
+    setCurrentStep((step) => Math.min(step + 1, steps.length - 1));
+  }, [currentStepId, advancing, currentStep, steps.length]);
 
   const handleBack = useCallback(() => {
-    setCurrentStep((s) => Math.max(s - 1, 0));
-  }, []);
+    if (advancing || finishing) return;
+    setCurrentStep((step) => Math.max(step - 1, 0));
+  }, [advancing, finishing]);
 
   const handleStepClick = useCallback((index: number) => {
-    setCurrentStep(index);
-  }, []);
+    if (!advancing && !finishing) setCurrentStep(index);
+  }, [advancing, finishing]);
 
   const finishSetup = useCallback(async () => {
-    if (!canFinish) return;
+    if (!canFinish || finishing) return;
     setFinishing(true);
     setFinishError(null);
     try {
@@ -166,7 +199,8 @@ export function SetupWizard() {
         { revalidate: true }
       );
       if (typeof window !== 'undefined') {
-        window.sessionStorage.removeItem('setup:step');
+        storageRemove('session', 'setup:step');
+        storageRemove('session', 'setup:extras:open');
       }
       router.replace('/dashboard');
     } catch (err) {
@@ -175,29 +209,55 @@ export function SetupWizard() {
         err instanceof Error ? err.message : t('setup_complete_failed', 'Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.')
       );
     }
-  }, [canFinish, fetch, globalMutate, router, t]);
+  }, [canFinish, finishing, fetch, globalMutate, router, t]);
 
-  const ActiveStepComponent = STEP_COMPONENTS[currentStep];
+  const handleSkipExtras = useCallback(() => {
+    setSkippedSteps((prev) => new Set(prev).add(currentStep));
+    setCompletedSteps((prev) => new Set(prev).add(currentStep));
+    void finishSetup();
+  }, [currentStep, finishSetup]);
+
+  const openImport = useCallback(() => {
+    openModal({
+      id: 'setup-import',
+      title: t('setup_import_modal_title', 'Import a Postmill workspace'),
+      size: 760,
+      children: <StepImport />,
+    });
+  }, [openModal, t]);
+
+  const ActiveStepComponent = STEP_COMPONENTS[currentStepId];
+  // Wait for the roles/me resolution: gating on `!isResolved` used to flash the
+  // link to members while permissions loaded, then snatch it away. Match
+  // StepImport's import policy: the destination organization's actual owners
+  // and admins only. Do not use `permissions.isOwner`, which also includes
+  // platform super admins without an owner/admin membership.
+  const canImport =
+    permissions.isResolved &&
+    (permissions.role === 'owner' || permissions.role === 'admin');
 
   return (
     <div className="flex flex-col h-full">
-      <div className="shrink-0 px-[24px] pt-[20px] pb-[16px] border-b border-newBorder">
-        <h1 className="text-[22px] font-[700] text-btnPrimary">
-          {t('setup_title', "Welcome — let's set up your workspace")}
-        </h1>
-        <p className="text-[13px] text-newTableText mt-[6px] max-w-[720px] leading-[1.5]">
-          {t(
-            'setup_intro',
-            'A quick one-time setup to get Postmill ready. Only the'
-          )}{' '}
-          <span className="text-textColor font-[600]">
-            {t('setup_step_llm', 'LLM')}
-          </span>{' '}
-          {t(
-            'setup_intro_2',
-            'step is required — Postmill uses AI to help write posts, replies and media, so connect an AI provider to continue. Everything else is optional: skip any step and change it later in Settings.'
-          )}
-        </p>
+      <div className="shrink-0 px-[24px] pt-[20px] pb-[16px] border-b border-newBorder flex items-start justify-between gap-[20px] mobile:flex-col">
+        <div>
+          <h1 className="text-[22px] font-[700] text-btnPrimary">
+            {t('setup_title', "Welcome! Let's set up your workspace")}
+          </h1>
+          <p className="text-[13px] text-newTableText mt-[6px] max-w-[720px] leading-[1.5]">
+            {t(
+              'setup_intro',
+              '4 quick steps, about 5 minutes. Skip anything optional and change it later in Settings.'
+            )}
+          </p>
+        </div>
+        {canImport && (
+          <Button
+            onClick={openImport}
+            className="bg-transparent! text-btnPrimaryAccent! hover:underline p-0! text-[12px] font-normal shrink-0"
+          >
+            {t('setup_import_link', 'Moving from another Postmill workspace? Import it')}
+          </Button>
+        )}
       </div>
 
       <SetupStepper
@@ -208,15 +268,19 @@ export function SetupWizard() {
         onStepClick={handleStepClick}
       />
 
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <ActiveStepComponent
-          onProviderChange={handleProviderChange}
-          onActiveChange={setLlmActive}
-        />
+      <div className="flex-1 min-h-0 overflow-hidden flex">
+        <div className={`flex-1 min-w-0 ${guideOpen ? 'mobile:hidden' : ''}`}>
+          <ActiveStepComponent
+            ref={activeStepRef}
+            onProviderChange={handleProviderChange}
+            onActiveChange={setLlmActive}
+          />
+        </div>
+        {guideOpen && <SetupGuidePanel />}
       </div>
 
       {finishError && (
-        <div className="shrink-0 px-[24px] py-[8px] bg-red-500/10 border-t border-red-500/20 text-red-500 text-[13px]">
+        <div className="shrink-0 px-[24px] py-[8px] bg-dangerText/10 border-t border-dangerText/20 text-dangerText text-[13px]">
           {finishError}
         </div>
       )}
@@ -226,37 +290,39 @@ export function SetupWizard() {
           <Button
             type="button"
             onClick={handleBack}
-            disabled={currentStep === 0}
+            disabled={currentStep === 0 || advancing || finishing}
             className="bg-transparent! border border-newTableBorder text-textColor mobile:self-start"
           >
             {t('back', 'Back')}
           </Button>
-          <div className="flex items-center gap-[16px] text-[12px] mobile:justify-between mobile:text-[11px]">
-            <a
-              href="https://docs.postmill.ai/user-guide/first-run-setup"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-btnPrimaryAccent hover:underline whitespace-nowrap"
-            >
-              {t('setup_help_guide', 'Need help? Read the setup guide')} ↗
-            </a>
-            <a
-              href="mailto:support@postmill.ai"
-              className="text-btnPrimaryAccent hover:underline whitespace-nowrap"
-            >
-              {t('setup_help_support', 'Contact support')}
-            </a>
-          </div>
         </div>
 
         <div className="flex items-center gap-[12px] mobile:justify-end">
-          {currentStep !== 1 && !isLastStep && (
+          {currentStepId === 'llm' && (
+            <span className="text-[12px] text-newTableText me-[4px]">
+              {t('setup_next_extras', 'Next: Extras (optional)')}
+            </span>
+          )}
+
+          {currentStepId !== 'llm' && !isLastStep && (
             <Button
               type="button"
               onClick={handleSkip}
-              className="bg-transparent! border border-newTableBorder text-textColor"
+              disabled={advancing}
+              className="bg-transparent! border border-newTableBorder text-textColor!"
             >
               {t('skip', 'Skip')}
+            </Button>
+          )}
+
+          {isLastStep && (
+            <Button
+              type="button"
+              onClick={handleSkipExtras}
+              disabled={!canFinish || finishing}
+              className="bg-transparent! border border-newTableBorder text-textColor!"
+            >
+              {t('setup_skip_extras', 'Skip extras')}
             </Button>
           )}
 
@@ -277,10 +343,10 @@ export function SetupWizard() {
             <Button
               type="button"
               onClick={handleNext}
-              disabled={currentStep === 1 && !aiProviderActive}
+              disabled={(currentStepId === 'llm' && !aiProviderActive) || advancing}
               className="bg-btnPrimary text-white"
             >
-              {t('next', 'Next')}
+              {advancing ? t('setup_continuing', 'Continuing...') : t('continue', 'Continue')}
             </Button>
           )}
         </div>

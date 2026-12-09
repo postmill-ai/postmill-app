@@ -40,6 +40,8 @@ import { ShortlinkActiveDto } from '@postmill-ai/nestjs-libraries/dtos/posts/sho
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { ChangePostDateDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change-post-date.dto';
 import { UpdatePostTagsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update.post.tags.dto';
+import { FindSlotDto } from '@postmill-ai/nestjs-libraries/dtos/posts/find-slot.dto';
+import { UpdatePostMetadataDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-post-metadata.dto';
 import { Throttle } from '@nestjs/throttler';
 import {
   AuthorizationActions,
@@ -204,16 +206,35 @@ export class PostsController {
   }
 
   @Get('/find-slot')
-  async findSlot(@GetOrgFromRequest() org: Organization) {
-    return { date: await this._postsService.findFreeDateTime(org.id) };
+  async findSlot(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: FindSlotDto
+  ) {
+    const integrationIds = query.integrations
+      ?.split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds:
+          query.integrations === undefined ? undefined : integrationIds,
+        timezone: query.tz,
+      }),
+    };
   }
 
   @Get('/find-slot/:id')
   async findSlotIntegration(
     @GetOrgFromRequest() org: Organization,
-    @Param('id') id?: string
+    @Param('id') id: string,
+    @Query('tz') timezone?: string
   ) {
-    return { date: await this._postsService.findFreeDateTime(org.id, id) };
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds: [id],
+        timezone,
+      }),
+    };
   }
 
   @Get('/list')
@@ -257,6 +278,11 @@ export class PostsController {
     const parsed = Number.parseInt(page, 10);
     if (Number.isNaN(parsed) || parsed < 1) return { page: 1 };
     return { page: Math.min(parsed, 1000) };
+  }
+
+  @Get('/drafts/undated')
+  getUndatedDrafts(@GetOrgFromRequest() org: Organization) {
+    return this._postsService.getUndatedDrafts(org.id);
   }
 
   @Get('/:id')
@@ -368,6 +394,16 @@ export class PostsController {
     @Body() body: SetPostColorDto
   ) {
     return this._postsService.setGroupColor(org.id, group, body.color || null);
+  }
+
+  @Put('/:id/metadata')
+  @RequirePermission('posts', 'update')
+  updatePostMetadata(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: UpdatePostMetadataDto
+  ) {
+    return this._postsService.updatePostMetadata(org.id, id, body);
   }
 
   @Put('/:id/date')

@@ -13,8 +13,7 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
 
-  const make = (count: number) => {
-    const all = Array.from({ length: count }, (_, i) => ({ id: `p-${i}` }));
+  const makeWithPosts = (all: any[]) => {
     const postsService = { getPosts: vi.fn().mockResolvedValue(all) };
     const ctrl = new (PublicIntegrationsController as any)(
       {}, // integrationService
@@ -29,6 +28,14 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     );
     return { ctrl, all };
   };
+
+  const make = (count: number) =>
+    makeWithPosts(
+      Array.from({ length: count }, (_, i) => ({
+        id: `p-${i}`,
+        integration: { id: 'int-1' },
+      }))
+    );
 
   const query = (extra: Record<string, any> = {}) =>
     ({ startDate: 'x', endDate: 'y', ...extra }) as any;
@@ -59,6 +66,20 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     const { ctrl, all } = make(12);
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toEqual(all);
+    expect(res.cursor).toBeNull();
+  });
+
+  it('omits channel-less drafts from the stable public response', async () => {
+    const { ctrl } = makeWithPosts([
+      { id: 'post-1', integration: { id: 'int-1' } },
+      { id: 'draft-1', state: 'DRAFT', integration: null },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts).toEqual([
+      { id: 'post-1', integration: { id: 'int-1' } },
+    ]);
     expect(res.cursor).toBeNull();
   });
 });
