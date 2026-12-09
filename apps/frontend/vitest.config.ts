@@ -83,6 +83,7 @@ export default defineConfig({
       'src/components/preview/*.spec.{ts,tsx}',
       'src/components/layout/set.timezone.spec.{ts,tsx}',
       'src/components/layout/use-permissions.spec.{ts,tsx}',
+      'src/components/layout/set.timezone.spec.{ts,tsx}',
       'src/components/layout/check.payment.spec.{ts,tsx}',
       'src/components/layout/blur-me.spec.{ts,tsx}',
       'src/components/layout/use-ai-active.spec.{ts,tsx}',
