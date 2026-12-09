@@ -84,7 +84,7 @@ export const useMenuItem = () => {
       path: '/agents',
     },
     {
-      name: t('replies', 'Replies'),
+      name: t('inbox', 'Inbox'),
       icon: (
         <svg
           xmlns="http://www.w3.org/2000/svg"

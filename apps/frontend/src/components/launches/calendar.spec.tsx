@@ -6,8 +6,14 @@ import utc from 'dayjs/plugin/utc';
 
 dayjs.extend(utc);
 
+import { convertTimeFormatBasedOnLocality } from './calendar/helpers';
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
+  isUSCitizen: () => true,
 }));
 
 vi.mock('react-dnd', () => ({
@@ -525,5 +531,19 @@ describe('CalendarColumn empty-slot creation', () => {
     expect(container.querySelector('.repeated-strip')).not.toBeNull();
     expect(container.querySelector('.col-calendar')).toBeNull();
     expect(screen.queryByText('Date passed')).toBeNull();
+  });
+});
+
+describe('convertTimeFormatBasedOnLocality', () => {
+  it('uses 12 for midnight and noon in 12-hour time', () => {
+    expect(convertTimeFormatBasedOnLocality(0)).toBe('12:00 AM');
+    expect(convertTimeFormatBasedOnLocality(12)).toBe('12:00 PM');
+  });
+
+  it('keeps the surrounding hours on the correct side of noon', () => {
+    expect(convertTimeFormatBasedOnLocality(1)).toBe('1:00 AM');
+    expect(convertTimeFormatBasedOnLocality(11)).toBe('11:00 AM');
+    expect(convertTimeFormatBasedOnLocality(13)).toBe('1:00 PM');
+    expect(convertTimeFormatBasedOnLocality(23)).toBe('11:00 PM');
   });
 });

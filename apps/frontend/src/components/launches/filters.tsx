@@ -25,6 +25,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import i18next from 'i18next';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
 // Helper function to get start and end dates based on display type
 function getDateRange(
@@ -799,6 +800,7 @@ export const Filters = () => {
             </button>
           )}
         </div>
+        <CalendarShareButton />
         {viewToggle}
         <button
           type="button"
