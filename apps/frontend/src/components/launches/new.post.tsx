@@ -1,21 +1,15 @@
 'use client';
 import React, { useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
 
 export const NewPost = () => {
-  const fetch = useFetch();
   const router = useRouter();
   const t = useT();
 
-  const createAPost = useCallback(async () => {
-    const { date } = await (await fetch('/posts/find-slot')).json();
-    const params = new URLSearchParams();
-    params.set('date', dayjs.utc(date).local().format('YYYY-MM-DDTHH:mm:ss'));
-    router.push(`/posts/post?${params.toString()}`);
-  }, [router, fetch]);
+  const createAPost = useCallback(() => {
+    router.push('/posts/post');
+  }, [router]);
 
   return (
     <button

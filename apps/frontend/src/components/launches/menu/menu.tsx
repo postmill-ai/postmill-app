@@ -228,16 +228,11 @@ export const Menu: FC<{
     (integration: Integrations) => async () => {
       setShow(false);
 
-      const { date } = await (
-        await fetch(`/posts/find-slot/${integration.id}`)
-      ).json();
-
       const params = new URLSearchParams();
-      params.set('date', dayjs.utc(date).local().format('YYYY-MM-DDTHH:mm:ss'));
       params.set('channel', integration.id);
       router.push(`/posts/post?${params.toString()}`);
     },
-    [router, fetch]
+    [router]
   );
 
   const changeBotPicture = useCallback(() => {

@@ -73,6 +73,7 @@ export class PostsRepository {
   searchForMissingThreeHoursPosts() {
     return this._post.model.post.findMany({
       where: {
+        integrationId: { not: null },
         integration: {
           refreshNeeded: false,
           inBetweenSteps: false,
@@ -217,11 +218,19 @@ export class PostsRepository {
               },
             ],
           },
+          { publishDate: { not: null } },
+          {
+            OR: [
+              {
+                integration: {
+                  deletedAt: null,
+                  organizationId: orgId,
+                },
+              },
+              { state: State.DRAFT, integration: null },
+            ],
+          },
         ],
-        integration: {
-          deletedAt: null,
-          organizationId: orgId,
-        },
         deletedAt: null,
         parentPostId: null,
       },
@@ -257,6 +266,8 @@ export class PostsRepository {
           select: {
             id: true,
             providerIdentifier: true,
+            providerConfigId: true,
+            refreshNeeded: true,
             name: true,
             picture: true,
             // Channel handle — the calendar's mini-post cards render it as @handle.
@@ -312,6 +323,40 @@ export class PostsRepository {
         campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
         thumb: this._computeThumb(image),
       };
+    });
+  }
+
+  getUndatedDrafts(orgId: string) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        state: State.DRAFT,
+        publishDate: null,
+        deletedAt: null,
+        parentPostId: null,
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 100,
+      select: {
+        id: true,
+        content: true,
+        publishDate: true,
+        state: true,
+        group: true,
+        campaignId: true,
+        approvalStatus: true,
+        creationMethod: true,
+        tags: { select: { tag: true } },
+        integration: {
+          select: {
+            id: true,
+            providerIdentifier: true,
+            name: true,
+            picture: true,
+            profile: true,
+          },
+        },
+      },
     });
   }
 
@@ -421,10 +466,24 @@ export class PostsRepository {
       parentPostId: null as string | null,
       intervalInDays: null as number | null,
 
-      integration: {
-        deletedAt: null as any,
-        organizationId: orgId,
-      },
+      ...(stateFilter === 'draft'
+        ? {
+            OR: [
+              { integration: null },
+              {
+                integration: {
+                  deletedAt: null as any,
+                  organizationId: orgId,
+                },
+              },
+            ],
+          }
+        : {
+            integration: {
+              deletedAt: null as any,
+              organizationId: orgId,
+            },
+          }),
     };
 
     const [posts, total] = await Promise.all([
@@ -535,6 +594,11 @@ export class PostsRepository {
       },
       include: {
         integration: true,
+        analyticsSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true },
+        },
         tags: {
           select: {
             tag: true,
@@ -560,6 +624,11 @@ export class PostsRepository {
         ...(includeIntegration
           ? {
               integration: true,
+              analyticsSnapshots: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { createdAt: true },
+              },
               tags: {
                 select: {
                   tag: true,
@@ -729,6 +798,8 @@ export class PostsRepository {
         state: 'QUEUE',
         pausedAt: null,
         deletedAt: null,
+        publishDate: { not: null },
+        integrationId: { not: null },
       },
       data: { state: 'PUBLISHING' },
     });
@@ -747,6 +818,7 @@ export class PostsRepository {
       where: {
         state: 'PUBLISHING',
         deletedAt: null,
+        integrationId: { not: null },
         publishDate: {
           gte: dayjs.utc().subtract(2, 'day').toDate(),
           lt: dayjs.utc().subtract(3, 'hour').toDate(),
@@ -808,7 +880,7 @@ export class PostsRepository {
           data: {
             message: safeErr,
             organizationId: update.organizationId,
-            platform: update.integration.providerIdentifier,
+            platform: update.integration?.providerIdentifier ?? 'unknown',
             postId: update.id,
             body: safeBody,
           },
@@ -907,10 +979,33 @@ export class PostsRepository {
     });
   }
 
+  async hasPublishedPostForUpdate(
+    orgId: string,
+    postIds: string[],
+    groups: string[]
+  ) {
+    if (!postIds.length && !groups.length) {
+      return false;
+    }
+    const post = await this._post.model.post.findFirst({
+      where: {
+        organizationId: orgId,
+        state: State.PUBLISHED,
+        deletedAt: null,
+        OR: [
+          ...(postIds.length ? [{ id: { in: postIds } }] : []),
+          ...(groups.length ? [{ group: { in: groups } }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    return !!post;
+  }
+
   async createOrUpdatePost(
     state: 'draft' | 'schedule' | 'now' | 'update',
     orgId: string,
-    date: string,
+    date: string | undefined,
     body: PostBody,
     tags: { value: string; label: string }[],
     creationMethod: CreationMethod,
@@ -936,13 +1031,19 @@ export class PostsRepository {
 
     for (const value of body.value) {
       const updateData = (type: 'create' | 'update') => ({
-        publishDate: dayjs.utc(date).toDate(),
-        integration: {
-          connect: {
-            id: body.integration.id,
-            organizationId: orgId,
-          },
-        },
+        publishDate: date ? dayjs.utc(date).toDate() : null,
+        ...(body.integration?.id
+          ? {
+              integration: {
+                connect: {
+                  id: body.integration.id,
+                  organizationId: orgId,
+                },
+              },
+            }
+          : type === 'update'
+          ? { integration: { disconnect: true } }
+          : {}),
         ...(posts?.[posts.length - 1]?.id
           ? {
               parentPost: {
@@ -1154,12 +1255,16 @@ export class PostsRepository {
   async getPostsCountsByDates(
     orgId: string,
     times: number[],
-    date: dayjs.Dayjs
+    date: dayjs.Dayjs,
+    integrationIds?: string[]
   ) {
     const dates = await this._post.model.post.findMany({
       where: {
         deletedAt: null,
         organizationId: orgId,
+        ...(integrationIds
+          ? { integrationId: { in: integrationIds } }
+          : {}),
         publishDate: {
           in: times.map((time) => {
             return date.clone().add(time, 'minutes').toDate();
@@ -1180,6 +1285,35 @@ export class PostsRepository {
               .diff(date.clone().startOf('day'), 'minutes') == time
           );
         })
+    );
+  }
+
+  async getAvailablePostingDates(
+    orgId: string,
+    candidates: Date[],
+    integrationIds?: string[]
+  ) {
+    if (!candidates.length) return [];
+
+    const dates = await this._post.model.post.findMany({
+      where: {
+        deletedAt: null,
+        organizationId: orgId,
+        ...(integrationIds
+          ? { integrationId: { in: integrationIds } }
+          : {}),
+        publishDate: { in: candidates },
+      },
+      select: { publishDate: true },
+    });
+    const occupied = new Set(
+      dates.map(({ publishDate }) => publishDate.getTime())
+    );
+
+    return candidates.filter(
+      (candidate) =>
+        dayjs.utc(candidate).isAfter(dayjs.utc()) &&
+        !occupied.has(candidate.getTime())
     );
   }
 
@@ -1365,7 +1499,10 @@ export class PostsRepository {
         state: State.DRAFT,
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
     });
   }
@@ -1452,7 +1589,10 @@ export class PostsRepository {
         approvalStatus: 'pending',
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { createdAt: 'asc' },
       take: limit,
@@ -1487,7 +1627,10 @@ export class PostsRepository {
         approvalStatus: 'pending',
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
     });
   }
@@ -1541,7 +1684,10 @@ export class PostsRepository {
         state: State.DRAFT,
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { publishDate: 'asc' },
       include: {
@@ -1557,7 +1703,10 @@ export class PostsRepository {
         organizationId: orgId,
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { publishDate: 'desc' },
       include: {
@@ -1585,6 +1734,68 @@ export class PostsRepository {
         clientChangeNote: null,
       },
     });
+  }
+
+  async updatePostMetadata(
+    orgId: string,
+    postId: string,
+    campaignId?: string | null,
+    tagIds?: string[]
+  ) {
+    const root = await this._post.model.post.findFirst({
+      where: {
+        id: postId,
+        organizationId: orgId,
+        parentPostId: null,
+        deletedAt: null,
+      },
+      select: { group: true },
+    });
+    if (!root) {
+      return null;
+    }
+
+    const roots = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        group: root.group,
+        parentPostId: null,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    const rootIds = roots.map((post) => post.id);
+    const operations: Prisma.PrismaPromise<any>[] = [];
+
+    if (campaignId !== undefined) {
+      operations.push(
+        this._post.model.post.updateMany({
+          where: { organizationId: orgId, group: root.group, deletedAt: null },
+          data: { campaignId },
+        })
+      );
+    }
+
+    if (tagIds !== undefined) {
+      operations.push(
+        this._tagsPosts.model.tagsPosts.deleteMany({
+          where: { postId: { in: rootIds } },
+        })
+      );
+      if (tagIds.length && rootIds.length) {
+        operations.push(
+          this._tagsPosts.model.tagsPosts.createMany({
+            data: rootIds.flatMap((id) => tagIds.map((tagId) => ({ postId: id, tagId }))),
+            skipDuplicates: true,
+          })
+        );
+      }
+    }
+
+    if (operations.length) {
+      await this._transaction.model.$transaction(operations);
+    }
+    return { group: root.group, channels: rootIds.length };
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {

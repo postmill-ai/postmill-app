@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (92 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed, from the `0_init` baseline |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -50,9 +50,12 @@ against the production DB at boot, so every schema change must be backward-compa
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 
 Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP COLUMN`,
-`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`. Exit codes: `1` = findings
-and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input
-(upstream diff failed).
+`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`. The ADD COLUMN rule is
+evaluated per clause, not per statement: Prisma folds many changes into one `ALTER TABLE`, so
+a nullable `ADD COLUMN` is safe even when the same statement has an `ALTER COLUMN ... DROP NOT
+NULL` / `SET NOT NULL`, and commas inside type parentheses (`DECIMAL(10,2)`) or string
+defaults do not split a clause. Exit codes: `1` = findings and no override; `0` = clean or
+`ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input (upstream diff failed).
 
 ## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `test`)
 
@@ -106,13 +109,15 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 
 | Domain | Key models |
 |---|---|
+| File library | `File`, `FileFolder`, `FileUsageEvent` |
 | Identity / RBAC / sessions | `User`, `UserProfile`, `Session`, `AppRole`, `Permission`, `AppRolePermission` |
 | Org | `Organization`, `UserOrganization`, `OrgPortabilityJob` |
 | Channels | `Integration`, `OrgProviderConfiguration` |
-| Posts / comments / client sharing | `Post`, `Comments`, `PostCommentRead`, `Media`, `CalendarShare` |
+| Posts / comments / client sharing | `Post`, `Comments`, `PostCommentRead`, `Media`, `CalendarShare`. `Post.publishDate`/`integrationId` may be null only for `DRAFT`; scheduling and publishing require both. |
 | Designer | `Design`, `DesignBatch`, `DesignVersion`, `DesignShare`, `DesignShareComment`, `DesignTemplate`, `DesignTemplateFolder`, `DesignerRecentOpen`, `AiDesignerSession` |
+| Brands | `AIBrandProfile`, `BrandHashtagSet`, `AIContentIndex` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
-| Billing | `Subscription`, `Credits` |
+| Billing | `Subscription`, `SubscriptionCancellationFeedback`, `Credits` |
 | Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue` |
 | Analytics | `AnalyticsSnapshot`, `PostAnalyticsSnapshot`, `AnalyticsAnomaly`, `AnalyticsAlertRule`, `AnalyticsShare` |
 | Webhooks | `Webhooks` |

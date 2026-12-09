@@ -482,17 +482,21 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const replacePicker = useMediaPicker({
     title: translate('replace_image', 'Replace image'),
     kinds: ['image'],
-    onSelect: (item) => {
-      void replaceClipImage({
-        store,
-        target: { outputIndex, trackId, clipId },
-        item,
-      }).catch(() => {
+    usageAction: 'replace',
+    onSelect: async (item) => {
+      try {
+        return await replaceClipImage({
+          store,
+          target: { outputIndex, trackId, clipId },
+          item,
+        });
+      } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-      });
+        return false;
+      }
     },
   });
 
@@ -838,7 +842,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         store,
         target: { outputIndex, trackId, clipId },
       });
-      if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The image changed before the result was ready. Please try again.'));
+      if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
       modals.openModal({
         title: translate('designer_review_background_removal', 'Review background removal'),
         size: 720,
@@ -858,7 +862,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
                 fetch,
               });
               if (applied) close();
-              else throw new Error(translate('designer_bg_result_outdated', 'The image changed before the result was ready. Please try again.'));
+              else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
             }}
           />
         ),

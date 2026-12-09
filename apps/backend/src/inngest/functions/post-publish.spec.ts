@@ -119,6 +119,7 @@ const rootPost = (over: any = {}) => ({
   id: 'post-1',
   organizationId: 'org-1',
   state: 'QUEUE',
+  integrationId: 'int-1',
   publishDate: new Date(Date.now() - 1000).toISOString(),
   createdAt: new Date('2026-07-01T00:00:00.000Z'),
   settings: JSON.stringify({}),
@@ -186,6 +187,21 @@ const runEvent = (over: any = {}) => ({
 });
 
 describe('runPostPublish handler', () => {
+  it('does not claim or publish an undated channel-less row', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () =>
+        rootPost({ publishDate: null, integrationId: null, integration: null })
+      ),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
   it('0.7 — aborts without posting when claimForPublish loses the race (0)', async () => {
     const activity = makeActivity({ claimForPublish: vi.fn(async () => 0) });
     const handler = getHandler(activity);
