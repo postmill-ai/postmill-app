@@ -43,9 +43,11 @@ vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
     content: string;
     className?: string;
   }) => (
-    <div data-testid="preview-content" className={className}>
-      {content}
-    </div>
+    <div
+      data-testid="preview-content"
+      className={className}
+      dangerouslySetInnerHTML={{ __html: content }}
+    />
   ),
 }));
 
@@ -326,6 +328,8 @@ describe('GeneralPreviewComponent caption wrapping', () => {
     expect(preview?.parentElement?.classList.contains('min-w-0')).toBe(true);
     expect(preview?.textContent).toContain(longCaption);
     expect(preview?.textContent).toContain(`First line\n\n${longUrl}`);
+    expect(preview?.textContent).not.toContain('<span');
+    expect(preview?.textContent).not.toContain('<mark');
   });
 });
 
