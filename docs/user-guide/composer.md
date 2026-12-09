@@ -72,11 +72,13 @@ validates:
   [Supported Channels](./supported-channels.md) matrix.
 - **File size limits**: Enforced per platform.
 
-Attached media appear as numbered thumbnails with an always-visible remove button. Drag a
+Attached media appear as numbered thumbnails. Each one's remove button appears on hover or keyboard
+focus, and is always shown on touch devices. Drag a
 thumbnail to reorder it; on platforms that use one, the first item is labelled **Cover**. Each
 thumbnail's menu offers Move left / Move right, **Make it the cover**, **Edit in Designer**, **Media
 Settings**, and **Remove**, and **View** opens an in-app media viewer with alt text, crop, replace,
-and remove actions. Uploads show per-file progress with Cancel and Retry.
+and remove actions. Uploads into the post show a progress bar; uploads in the media picker also show
+per-file progress with Cancel and Retry.
 
 When you attach an image exported from the [Designer](./media/designer.md), the composer shows a
 **Postmill design** card and uses the design's matching format for each selected platform (for

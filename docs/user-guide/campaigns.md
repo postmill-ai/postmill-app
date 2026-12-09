@@ -6,7 +6,7 @@ Campaigns are org-scoped command centers for organising, planning, and reporting
 
 1. Navigate to **Campaigns** (`/campaigns`).
 2. Click **New** (or choose **New campaign** from the header **+** create menu).
-3. Fill in the **New Campaign** form (details on the left, goals on the right; everything except the name can be changed later):
+3. Fill in the **New Campaign** form (details on the left, goals on the right; everything, including the name, can be changed later):
    - **Name** — a descriptive name (e.g. "Summer Product Launch").
    - **Brand** (optional) — links the campaign to a brand. Choosing a brand fills **Client** with the brand's name.
    - **Client (optional)** / **Project (optional)** — free-text labels for internal tracking.

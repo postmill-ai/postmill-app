@@ -149,6 +149,19 @@ describe('CommentInbox empty states', () => {
     expect(screen.getByText('No comments yet.')).toBeTruthy();
   });
 
+  it('treats a brand-only filter as active and clears it', () => {
+    searchParams = new URLSearchParams('brandId=brand-1');
+    render(<CommentInbox />);
+
+    expect(inboxKeys().at(-1)).toContain('brandId=brand-1');
+    expect(screen.getByText('Nothing matches these filters')).toBeTruthy();
+    expect(screen.queryByText('No comments yet.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+
+    expect(inboxKeys().at(-1)).toBe('/posts/inbox?');
+    expect(screen.getByText('No comments yet.')).toBeTruthy();
+  });
+
   it('treats search as a filter and restores loaded comments when cleared', () => {
     setComments([{ id: 'c1', content: 'First comment', authorName: 'Ann' }]);
     render(<CommentInbox />);

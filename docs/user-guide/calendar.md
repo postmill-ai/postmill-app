@@ -224,7 +224,9 @@ VK, Discord, Slack, Telegram, Tumblr, WordPress, Pixelfed, and PeerTube.
 
 **Pause all posts** in the calendar header (owners, admins, and editors; it needs `posts:manage`)
 asks for confirmation with the number of scheduled posts and channels, then stops all publishing
-for the organisation. Published posts, replies, and comments are not affected. While paused, a
+for the organisation. Posts that are already published stay up, but their scheduled follow-ups
+(first comments, delayed comments, and plugs) wait until posting resumes, and repeating posts don't
+schedule their next run while paused. While paused, a
 banner shows when posting was paused, by whom, and how many scheduled posts are on hold; scheduled
 cards are greyed out and marked **Paused**. Owners and admins receive a notification when posting
 is paused or resumed.

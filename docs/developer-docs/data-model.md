@@ -266,7 +266,9 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 migrations are backward-compatible. New tables: `BrandHashtagSet`
+The v1.7.0 migrations are backward-compatible. New tables: `TemplateStoreRegistration` and
+`TemplateStorePairing` (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
+(`20261204182512_template_store_submissions`), `BrandHashtagSet`
 (`20261205174352_add_brand_hashtag_sets`), `SubscriptionCancellationFeedback`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum

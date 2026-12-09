@@ -12,8 +12,8 @@ The page is a single responsive column of cards:
 2. **Setup Checklist** — for new orgs: connect AI, media, storage, channels, create a first post, invite a team member. Dismissed automatically when all steps are complete.
 3. **Needs Attention** — priority feed of issues across your org.
 4. **Your channels** — each connected channel with its platform icon, account name, and connection
-   state (Connected, Disabled, Setup incomplete, or Reconnect). Members who can add channels also
-   get **Manage**, **Add Channel**, and **Reconnect** actions; everyone else sees the statuses only.
+   state (Connected, Disabled, Setup incomplete, or Reconnect), plus a **Manage** link. Members who
+   can add channels (`channels:create`) also get **Add Channel** and **Reconnect**.
 5. **Next 7 Days** — a scrollable day-by-day schedule with gap-fill shortcuts and previous/next
    controls.
 6. **At a Glance** — KPI tiles (published, scheduled, engagement, unread replies, channels).

@@ -163,10 +163,28 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```
   See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
-  `Post.integrationId` as required. Before rolling back, give every undated or channel-less draft a
-  date and a channel, or delete it. This query lists them:
+  `Post.integrationId` as required, so this query must return no rows before you roll back:
   ```sql
-  SELECT id, "organizationId" FROM "Post" WHERE "publishDate" IS NULL OR "integrationId" IS NULL;
+  SELECT id, "organizationId", "deletedAt" FROM "Post"
+  WHERE "publishDate" IS NULL OR "integrationId" IS NULL;
+  ```
+  For rows where `deletedAt` is empty, give each draft a date and a channel in the app. Deleting it
+  in the app does not help: deletion is a soft delete that only sets `deletedAt`, and the row stays.
+  Rows that are already soft-deleted can't be edited in the app, so remove them with an explicit
+  hard delete. Take a backup first. The tags, internal comments, and error records that block the
+  delete are removed with them; other dependent rows cascade, and posts threaded under them lose
+  their parent link.
+  ```sql
+  BEGIN;
+  CREATE TEMP TABLE rollback_posts ON COMMIT DROP AS
+    SELECT id FROM "Post"
+    WHERE "deletedAt" IS NOT NULL
+      AND ("publishDate" IS NULL OR "integrationId" IS NULL);
+  DELETE FROM "TagsPosts" WHERE "postId" IN (SELECT id FROM rollback_posts);
+  DELETE FROM "Comments"  WHERE "postId" IN (SELECT id FROM rollback_posts);
+  DELETE FROM "Errors"    WHERE "postId" IN (SELECT id FROM rollback_posts);
+  DELETE FROM "Post"      WHERE id IN (SELECT id FROM rollback_posts);
+  COMMIT;
   ```
 - **Rolling back to v1.6.x with imported posts.** The v1.6.x Prisma client does not know the
   `IMPORT` creation method, and Prisma fails a query that returns an enum value missing from its
@@ -205,6 +223,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     that no Inngest handler has claimed, with `handler_unavailable`.
   - `FILE_USAGE_EVENT_RETENTION_DAYS` (default `30`) sets how long `retention-purge` keeps
     `FileUsageEvent` rows.
+  - Template store (Sell Design): `TEMPLATE_STORE_URL` (default `https://templates.postmill.ai`),
+    `TEMPLATE_STORE_MAX_PART_BYTES` (default `209715200`), `TEMPLATE_STORE_MAX_SUBMISSION_BYTES`
+    (default `629145600`), and `TEMPLATE_STORE_UPLOAD_TIMEOUT_MS` (default `1800000`, 30 minutes).
+  - `ALLOW_LOOPBACK_PUBLIC_URL` (default `false`): set it to `true` only to test production mode
+    against a loopback HTTP `TEMPLATE_STORE_URL`. Public HTTP origins are still rejected.
+  - `TEMPLATE_RESEED_BACKUP_DIRECTORY` (default `postmill-template-reseed` in the system temp
+    directory) is where the template-format reseed command backs up documents before rewriting them.
 - **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
   `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
   on large images. The bundled nginx allows 2 GB.

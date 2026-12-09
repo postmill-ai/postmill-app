@@ -95,6 +95,7 @@ export const CommentInbox: FC = () => {
       filters.assigneeId ||
       filters.integrationIds.length ||
       filters.campaignIds.length ||
+      filters.brandIds.length ||
       filters.unreadOnly ||
       filters.sentiment ||
       filters.priority ||
