@@ -145,6 +145,8 @@ interface StoreState {
   setLoaded?: (loaded: boolean) => void;
   setChars: (id: string, chars: number) => void;
   chars: Record<string, number>;
+  settingsRevision: number;
+  bumpSettingsRevision: () => void;
   setComments: (comments: boolean | 'no-media') => void;
   firstComment: string;
   setFirstComment: (firstComment: string) => void;
@@ -177,6 +179,7 @@ const initialState = {
   designManualSelections: {} as Record<string, string>,
   channelPostTypes: {} as Record<string, string>,
   chars: {},
+  settingsRevision: 0,
   firstComment: '',
   campaignId: null as string | null,
   brandId: null as string | null,
@@ -204,6 +207,8 @@ const pruneDesignState = (
 
 export const useLaunchStore = create<StoreState>()((set) => ({
   ...initialState,
+  bumpSettingsRevision: () =>
+    set((state) => ({ settingsRevision: state.settingsRevision + 1 })),
   setCurrent: (current: string) =>
     set((state) => ({
       current: current,
