@@ -16,9 +16,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 import { SetupStepper, SetupStep } from './setup-stepper';
 
 const steps: SetupStep[] = [
-  { id: 'llm', label: 'LLM', required: true },
-  { id: 'ai-media', label: 'AI Media' },
-  { id: 'channels', label: 'Channels' },
+  { id: 'channels', label: 'Connect your accounts' },
+  { id: 'brand', label: 'Your brand' },
+  { id: 'llm', label: 'Turn on AI', required: true },
+  { id: 'extras', label: 'Extras (optional)' },
 ];
 
 describe('SetupStepper', () => {
@@ -32,9 +33,10 @@ describe('SetupStepper', () => {
         onStepClick={vi.fn()}
       />
     );
-    expect(screen.getAllByText('LLM').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('AI Media').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Channels').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Connect your accounts').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Your brand').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Turn on AI').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Extras (optional)').length).toBeGreaterThanOrEqual(1);
   });
 
   it('marks the active step with the accent style', () => {
@@ -47,8 +49,40 @@ describe('SetupStepper', () => {
         onStepClick={vi.fn()}
       />
     );
-    const active = container.querySelector('[class*="bg-[#2B5CD3]/15"]');
+    const active = container.querySelector('[class*="bg-btnPrimary/15"]');
     expect(active).not.toBeNull();
+  });
+
+  it('shows step progress and a textual Required badge', () => {
+    render(
+      <SetupStepper
+        steps={steps}
+        currentStep={2}
+        completedSteps={new Set([0, 1])}
+        skippedSteps={new Set()}
+        onStepClick={vi.fn()}
+      />
+    );
+
+    expect(screen.getAllByText('Step 3 of 4')).toHaveLength(2);
+    expect(screen.getAllByText('Required').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('●')).toBeNull();
+  });
+
+  it('renders skipped state when a step is also marked completed', () => {
+    render(
+      <SetupStepper
+        steps={steps}
+        currentStep={1}
+        completedSteps={new Set([0])}
+        skippedSteps={new Set([0])}
+        onStepClick={vi.fn()}
+      />
+    );
+
+    const skipped = screen.getAllByRole('button')[0];
+    expect(skipped.className).toContain('text-newTableText');
+    expect(skipped.querySelector('svg')).toBeNull();
   });
 
   it('calls onStepClick only for completed/visited steps', () => {

@@ -324,6 +324,22 @@ docker compose -f docker/docker-compose.dev.yaml up -d
 pnpm run build
 ```
 
+Run `pnpm install` and every build as the same user that runs the services. Don't use `sudo`, and
+don't build from a container running as root with the checkout mounted into it: either one leaves
+root-owned build output behind, and the next build as the service user then fails with `EACCES`
+(for example on `apps/frontend/.next`).
+
+To recover, give the build output back to the service user from the repository root, and check for
+any other root-owned files outside `node_modules`:
+
+```bash
+sudo chown -R <service-user>: apps/frontend/.next
+sudo find . -path ./node_modules -prune -o -user root -print
+```
+
+On a live server, don't delete `apps/frontend/.next` to fix this: the running frontend serves from
+it until the next build replaces it.
+
 ## Rollback
 
 If an upgrade causes issues:

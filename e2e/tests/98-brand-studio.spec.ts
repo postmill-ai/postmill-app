@@ -335,9 +335,10 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await page.goto('/brands/brand-b/knowledge');
   await page.getByRole('button', { name: 'Enable Knowledge', exact: true }).click();
   await expect(page.getByText('Knowledge enabled for this organization')).toBeVisible();
+  await expect(page.getByText('Items the AI learned', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '+ Add Content', exact: true }).click();
-  await page.getByPlaceholder('Paste or type content to index...').fill('Brand B launch fact');
-  await page.getByRole('button', { name: 'Index', exact: true }).click();
+  await page.getByPlaceholder('Paste or type something for the AI to learn...').fill('Brand B launch fact');
+  await page.getByRole('button', { name: 'Add to Knowledge', exact: true }).click();
   await expect(page.getByText('text_1', { exact: true })).toBeVisible();
   expect(state.knowledge.every((item) => item.brandId === 'brand-b')).toBe(true);
 
@@ -363,7 +364,9 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await expect(page.getByText('Off-brand elements detected', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Remove logo', exact: true }).click();
-  expect(state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds).toEqual([]);
+  await expect.poll(
+    () => state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds,
+  ).toEqual([]);
   expect(state.doc.outputs[0].children).toHaveLength(1);
 
   await picker.selectOption('');
@@ -392,7 +395,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByRole('button', { name: 'Remove Inter', exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
-  await page.getByRole('combobox', { name: 'Colour role for #222222', exact: true }).selectOption('background');
+  await page.getByRole('combobox', { name: 'Color role for #222222', exact: true }).selectOption('background');
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
   await page.getByRole('link', { name: 'Logos', exact: true }).first().click();
   await page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true }).selectOption('icon');
@@ -401,7 +404,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('All changes saved');
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Colour role for #222222', exact: true })).toHaveValue('background');
+  await expect(page.getByRole('combobox', { name: 'Color role for #222222', exact: true })).toHaveValue('background');
   await expect(page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true })).toHaveCount(0);
   await expect(page.getByText('Icon', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove Inter', exact: true })).toBeVisible();
@@ -409,12 +412,12 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page.getByText('B Custom', { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.getByRole('combobox', { name: 'Colour role for #111111', exact: true }).selectOption('text');
+  await page.getByRole('combobox', { name: 'Color role for #111111', exact: true }).selectOption('text');
   await page.getByRole('button', { name: 'More Brand Kit sections', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Templates', exact: true }).click();
   await expect(page).toHaveURL(/#templates$/);
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
-  await expect(page.getByRole('combobox', { name: 'Colour role for #111111', exact: true })).toHaveValue('text');
+  await expect(page.getByRole('combobox', { name: 'Color role for #111111', exact: true })).toHaveValue('text');
   await expect(page.getByRole('status')).toHaveText('Unsaved changes');
 });
 
@@ -477,7 +480,8 @@ test('member can read Brand Kits and Knowledge but cannot mutate them', async ({
   await expect(page.getByRole('button', { name: /^Unassign / })).toHaveCount(0);
 
   await page.goto('/brands/brand-a/knowledge');
-  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toBeDisabled();
+  await expect(page.getByText('Knowledge is turned off for this organization. Ask an administrator with AI settings permission to enable it.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '+ Add Content', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Learn from my posts', exact: true })).toBeDisabled();
 
@@ -512,8 +516,8 @@ test('an org cannot enable Knowledge while the operator switch is off', async ({
   state.ragGlobalEnabled = false;
 
   await page.goto('/brands/brand-a/knowledge');
-  await expect(page.getByText('Knowledge is disabled by the platform operator.', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toBeDisabled();
+  await expect(page.getByText('Knowledge is turned off for this deployment. Contact the platform operator to turn it on.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable Knowledge', exact: true })).toHaveCount(0);
   expect(state.ragEnabled).toBe(false);
   expect(state.platformSettingsRequests).toBe(0);
 });
