@@ -52,7 +52,7 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 
 | Primitive | Import | Key props / contract |
 |---|---|---|
-| `Button` | `@postmill-ai/react/form/button` | Native `<button>` + `secondary`, `danger`, `loading` (built-in spinner, disables), `innerClassName`. Defaults `type="button"`. |
+| `Button` | `@postmill-ai/react/form/button` | Native `<button>` + `secondary`, `danger`, `loading` (built-in spinner, disables), `innerClassName`, `size` (`default` \| `compact` \| `compact-icon`). Compact variants own height/padding/font size; do not add conflicting sizing utilities. Defaults `type="button"`. |
 | `Input` | `@postmill-ai/react/form/input` | `label`, `name` (both required), `icon`, `error`, `removeError`, `disableForm`, `customUpdate` (called when the RHF value changes), `translationKey`/`translationParams`. Reads RHF field error automatically. |
 | `Select` | `@postmill-ai/react/form/select` | `label`, `name`, `extraForm` (RegisterOptions), `hideErrors`, `disableForm`. |
 | `CustomSelect` | `@postmill-ai/react/form/custom.select` | `options: {value, label, icon?}[]`; stores the whole `{value,label}` object in RHF (`form.setValue`). **Requires FormProvider** — calls `form.watch`/`form.setValue` unconditionally; `disableForm` is declared but not implemented. |
@@ -65,8 +65,9 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 
 **There is one tab bar.** `OverflowTabs`
 (`apps/frontend/src/components/ui/overflow-tabs.tsx`) is the only way to render a horizontal
-tab/chip/sub-nav row. Below `mobile:` (≤1025px) it keeps **three items inline and folds the rest into
-a ⋮ menu**; at desktop widths everything stays inline.
+tab/chip/sub-nav row. By default, below `mobile:` (≤1025px) it keeps **three items inline and folds
+the rest into a ⋮ menu**; at desktop widths everything stays inline. Narrow docked panels can opt into
+container-width folding with `containerAware`, without changing the default behavior of other hosts.
 
 ```tsx
 <OverflowTabs
@@ -76,6 +77,8 @@ a ⋮ menu**; at desktop widths everything stays inline.
   variant="underline"        // 'underline' | 'pill' | 'outline'
   semantics="tabs"           // 'tabs' → tablist/tab · 'nav' → aria-current · 'toolbar' → aria-pressed
   ariaLabel={t('more_tabs', 'More tabs')}
+  containerAware             // opt-in: fold from this bar's inline size, not the viewport
+  wrap                       // pill variant only: wrap every desktop chip onto additional rows
   renderItem={…}             // only for a bespoke selected style; must apply `slotProps`
 />
 ```
@@ -88,6 +91,9 @@ a ⋮ menu**; at desktop widths everything stays inline.
   `aria-controls`/`aria-labelledby`.
 - **The active item is always one of the three visible** — the component swaps it forward. Never
   re-implement `items.slice(0, 3)` by hand; two copies of that had already drifted apart.
+- Both viewport and `containerAware` folding are pure CSS; never add `matchMedia` or measurement
+  hooks. Use `wrap` only for pill bars such as Designer Elements where every desktop category should
+  remain visible on multiple rows; other variants keep the single-row scroll safety valve.
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
   which can carry 14–47 entries). Pass an **already-translated** label.
 - Using `renderItem`? You must spread `slotProps` (class + `data-overflow-slot`) or your overflow
@@ -97,7 +103,7 @@ a ⋮ menu**; at desktop widths everything stays inline.
   `matchMedia`, the component deliberately doesn't use it.
 
 Deliberately *not* using this pattern (each solves mobile another way): the bottom tab bar
-(4 pinned + a bottom sheet), the Designer menu bar (`☰`), the Designer output tabs (`…` past 6), and
+(three navigation slots around a central Create action, with More/Create bottom sheets), the Designer menu bar (`☰`), the Designer output tabs (`…` past 6), and
 the setup stepper (progress bar).
 
 ### Picking a file or media asset
@@ -182,13 +188,13 @@ openModal({
 });
 ```
 
-- `openModal` params: `title?`, `children` (`ReactNode | ((close: () => void) => ReactNode)` — the render-prop `close` honors `askClose`), `size?`, `maxSize?`, `height?`, `top?`, `fullScreen?`, `center?`, `askClose?` (confirm before closing), `withCloseButton?` (default true), `closeOnEscape?`, `closeOnClickOutside?`, `onClose?`, `id?` (dedupes by id), `removeLayout?` (bare overlay, no card chrome), `classNames?.modal`.
+- `openModal` params: `title?`, `ariaLabel?` (accessible dialog name, especially with `removeLayout`), `children` (`ReactNode | ((close: () => void) => ReactNode)` — the render-prop `close` honors `askClose`), `size?`, `maxSize?`, `height?`, `top?`, `fullScreen?`, `center?`, `askClose?` (confirm before closing), `withCloseButton?` (default true), `closeOnEscape?`, `closeOnClickOutside?`, `onClose?`, `id?` (dedupes by id), `removeLayout?` (bare overlay, no card chrome), `classNames?.modal`.
 - Modals **stack**: each layer renders at `zIndex = 200 + index`; only the topmost responds to Escape,
   including from focused form fields and content-editable controls. `closeOnEscape: false` opts out.
 - A11y and chrome are built in: `role="dialog"` + `aria-modal`, `aria-labelledby` from `title`, focus trap (Tab cycles, focus restored on close), body scroll-lock, backdrop blur of `.blurMe` elements.
 - `useHasOpenModals()` — true while any modal is open (e.g. to hide the mobile nav).
 - `showModalEmitter(params)` — open a modal from non-React contexts (emitter).
-- **Confirm dialogs**: `const decision = useDecisionModal(); const ok = await decision.open({ title?, description?, approveLabel?, cancelLabel?, onlyApprove? })` → `Promise<boolean>` (resolves `false` on dismiss). `areYouSure({...})` is the same thing callable outside React via `decisionModalEmitter` (handled by `<DecisionEverywhere/>`). Note `areYouSure` does **not** forward `onlyApprove` — for an OK-only dialog use the hook.
+- **Confirm dialogs**: `const decision = useDecisionModal(); const ok = await decision.open({ title?, description?, approveLabel?, cancelLabel?, onlyApprove?, approveDanger? })` → `Promise<boolean>` (resolves `false` on dismiss). Cancel/No is always secondary; set `approveDanger: true` for destructive approvals. `areYouSure({...})` is the same thing callable outside React via `decisionModalEmitter` (handled by `<DecisionEverywhere/>`). Note `areYouSure` forwards `approveDanger` but does **not** forward `onlyApprove` — for an OK-only dialog use the hook.
 - **Text input (the `prompt()` replacement)**: `const prompt = usePromptModal(); const value = await prompt.open({ title?, label?, placeholder?, initialValue?, approveLabel?, cancelLabel? })` → `Promise<string | null>`. Resolves the **trimmed** value on submit and **`null`** when cancelled or dismissed — the `null` vs `''` distinction is load-bearing (callers use it to tell "aborted" from "submitted empty", e.g. clearing a link vs. leaving it alone).
 - **Native `alert`/`confirm`/`prompt` are banned and lint-enforced** — `no-alert` + `no-restricted-globals` in the frontend block of `eslint.config.mjs`. They block the event loop, ignore theme tokens, can't be translated, can't be focus-trapped alongside stacked modals, and are auto-dismissed by Playwright in `e2e/`.
 

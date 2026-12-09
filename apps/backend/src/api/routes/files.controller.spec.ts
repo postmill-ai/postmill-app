@@ -276,6 +276,23 @@ describe('FilesController', () => {
       );
     });
 
+    it.each(['uploadSimple', 'uploadServer'] as const)('forwards Designer provenance from %s', async (method) => {
+      const controller = makeController();
+
+      await controller[method](
+        org,
+        { originalname: 'launch.png', mimetype: 'image/png', size: 100 } as any,
+        { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 } as any,
+      );
+
+      expect(mockSaveFile.mock.calls[0][6]).toEqual(expect.objectContaining({
+        designId: 'design-1',
+        outputId: 'output-1',
+        formatId: 'ig-portrait',
+        pageNumber: 0,
+      }));
+    });
+
     it('forwards source design provenance for small and large Designer exports', async () => {
       const controller = makeController();
       const file = { originalname: 'feed.png', mimetype: 'image/png', size: 100 } as any;

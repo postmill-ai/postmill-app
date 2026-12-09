@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useLaunchStore } from './store';
+import { designAttachmentKey, designSelectionKey } from './design-format-matching';
 
 const integration = (id: string) =>
   ({ id, name: `Channel ${id}`, identifier: 'twitter' } as any);
@@ -106,5 +107,76 @@ describe('useLaunchStore', () => {
       // Content shifted up onto the surviving ids — the deliberate behavior.
       expect(global.map((g) => g.content)).toEqual(['A', 'C']);
     });
+  });
+});
+
+
+describe('useLaunchStore Designer assignments', () => {
+  const catalog = {
+    design: { id: 'design-1', name: 'Launch' },
+    sourceFileId: 'file-ig',
+    sourceOutputId: 'ig',
+    formats: [
+      {
+        outputId: 'ig', formatId: 'ig-portrait', name: 'IG', width: 1080, height: 1350,
+        provider: 'instagram', category: 'social', file: { id: 'file-ig', path: '/ig.png' },
+      },
+      {
+        outputId: 'fb', formatId: 'fb-post', name: 'Facebook', width: 1200, height: 630,
+        provider: 'facebook', category: 'social', file: { id: 'file-fb', path: '/fb.png' },
+      },
+    ],
+  } as const;
+
+  beforeEach(() => resetStore());
+
+  it('freezes the effective matched media only when entering explicit channel editing', () => {
+    const channel = { ...integration('facebook-channel'), identifier: 'facebook' };
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'value-1', content: 'Shared', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+    ]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
+    useLaunchStore.getState().setDesignAttachment(
+      designAttachmentKey('value-1', 'file-ig'),
+      catalog as any,
+    );
+
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    useLaunchStore.getState().addRemoveInternal(channel.id);
+
+    expect(useLaunchStore.getState().internal[0].integrationValue[0]).toMatchObject({
+      content: 'Shared',
+      media: [{ id: 'file-fb', path: '/fb.png' }],
+    });
+  });
+
+  it('clears catalogs and manual selections when the source media is removed', () => {
+    const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'value-1', content: '', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+    ]);
+    useLaunchStore.getState().setDesignAttachment(attachmentKey, catalog as any);
+    useLaunchStore.getState().setDesignManualSelection(attachmentKey, 'channel-1', 'fb');
+
+    useLaunchStore.getState().setGlobalValueMedia(0, []);
+
+    expect(useLaunchStore.getState().designAttachments).toEqual({});
+    expect(useLaunchStore.getState().designManualSelections).toEqual({});
+  });
+
+  it('prunes manual selections and post types on channel deselection', () => {
+    const channel = integration('channel-1');
+    const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
+    useLaunchStore.getState().setDesignManualSelection(attachmentKey, channel.id, 'fb');
+    useLaunchStore.getState().setChannelPostType(channel.id, 'story');
+    expect(useLaunchStore.getState().designManualSelections[
+      designSelectionKey(attachmentKey, channel.id)
+    ]).toBe('fb');
+
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
+
+    expect(useLaunchStore.getState().designManualSelections).toEqual({});
+    expect(useLaunchStore.getState().channelPostTypes).toEqual({});
   });
 });

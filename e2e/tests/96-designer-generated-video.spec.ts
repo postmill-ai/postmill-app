@@ -477,6 +477,12 @@ class DesignerMocks {
         await json(route, { role: 'owner', permissions: [], isSuperAdmin: true });
         return;
       }
+      // The narrow-window bottom bar (visible in the mobile projects) requests its
+      // Inbox badge; this harness runs with no backend behind the mocked routes.
+      if (method === 'GET' && pathname === '/posts/inbox/unread-count') {
+        await json(route, { unreadCount: 0 });
+        return;
+      }
       if (method === 'GET' && pathname === '/user/organizations') {
         await json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
         return;
@@ -2837,7 +2843,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('1:1');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('1:1');
     await expect(page.getByTestId('crop-actions')).toBeVisible();
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -2846,7 +2852,7 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
 
     await page.getByRole('button', { name: 'Crop (C)', exact: true }).click();
-    await page.getByLabel('Ratio', { exact: true }).selectOption('free');
+    await page.getByRole('combobox', { name: 'Ratio', exact: true }).selectOption('free');
     await cropFromRightHandle(page, 400, 300, 300, 100, 200);
     expect(mocks.doc.outputs[0].children?.[0]?.crop).toBeUndefined();
     await page.getByRole('button', { name: 'Done', exact: true }).click();

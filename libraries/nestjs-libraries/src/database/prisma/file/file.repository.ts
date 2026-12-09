@@ -133,6 +133,10 @@ export class FileRepository {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
       sourceDesignName?: string;
     }
   ) {
@@ -149,6 +153,12 @@ export class FileRepository {
     if (options?.source) meta.source = options.source;
     if (options?.attribution) meta.attribution = options.attribution;
     if (options?.aiDesigner) meta.aiDesigner = options.aiDesigner;
+    if (options?.designId && options.outputId && options.formatId) {
+      meta.designId = options.designId;
+      meta.outputId = options.outputId;
+      meta.formatId = options.formatId;
+      if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
+    }
     if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
 
     let resolvedFileSize = fileSize ?? 0;
@@ -259,6 +269,29 @@ export class FileRepository {
             name: true,
           },
         },
+      },
+    });
+  }
+
+  findDesignExportFiles(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['designId'], equals: designId } },
+          { metadata: { path: ['outputId'], not: Prisma.AnyNull } },
+          { metadata: { path: ['formatId'], not: Prisma.AnyNull } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        path: true,
+        alt: true,
+        thumbnail: true,
+        thumbnailTimestamp: true,
+        metadata: true,
       },
     });
   }
@@ -468,7 +501,7 @@ export class FileRepository {
     }
 
     const direction = order === 'asc' ? 'asc' : 'desc';
-    let orderBy: any;
+    let orderBy: any[];
     if (sort === 'lastUsedAt') {
       orderBy = [
         { lastUsedAt: { sort: direction, nulls: 'last' } },
@@ -482,14 +515,10 @@ export class FileRepository {
         { createdAt: direction },
         { id: direction },
       ];
-    } else if (sort === 'name') {
-      orderBy = { name: direction };
-    } else if (sort === 'size') {
-      orderBy = { fileSize: direction };
-    } else if (sort === 'type') {
-      orderBy = { type: direction };
     } else {
-      orderBy = { createdAt: direction };
+      const field =
+        sort === 'name' ? 'name' : sort === 'size' ? 'fileSize' : sort === 'type' ? 'type' : 'createdAt';
+      orderBy = [{ [field]: direction }, { id: direction }];
     }
 
     const query = { where };

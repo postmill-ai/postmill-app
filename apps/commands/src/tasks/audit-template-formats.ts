@@ -18,7 +18,7 @@ export class AuditTemplateFormats {
 
   @Command({
     command: 'templates:audit-formats <report> [org]',
-    describe: 'Audit store template variants for off-canvas text and missing linked elements without writing documents',
+    describe: 'Audit store template variants for off-canvas text, safe-zone overlaps, and missing linked elements without writing documents',
   })
   async run(
     @Positional({ name: 'report', type: 'string' }) report: string,
@@ -58,7 +58,8 @@ export class AuditTemplateFormats {
         return {
           id: template.id,
           name: template.name,
-          status: consistency.offCanvasText.length || consistency.missingLinkedElements.length
+          status: consistency.offCanvasText.length || consistency.safeZoneOverlaps.length ||
+            consistency.missingLinkedElements.length
             ? 'flagged' as const
             : 'clear' as const,
           outputs,

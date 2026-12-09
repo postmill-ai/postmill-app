@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { restoreMissingPrimaryElements, seedChildren } from './seed-copy';
 import type { DesignerElement, DesignerOutput } from './designer-doc.schema';
 import { computeMediaDraw } from './media-geometry';
+import { getEnforcedSafeZones } from './safe-zones';
 
 const expectDrawInsideCrop = (
   copy: DesignerElement,
@@ -199,6 +200,52 @@ describe('seedChildren rich-text reflow', () => {
     );
 
     expect(copy.fitMode).toBe('contain');
+  });
+});
+
+describe('seedChildren LinkedIn Banner safe zones', () => {
+  it.each([
+    { width: 1080, height: 1080 },
+    { width: 1584, height: 396 },
+  ])('keeps every content type out of Profile Photo from a $width×$height primary', (source) => {
+    const base = {
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+    };
+    const elements = [
+      { ...base, id: 'headline', originId: 'headline', type: 'text', text: 'Holiday travel', fontSize: 48, x: 30, y: 650, width: 500, height: 90 },
+      { ...base, id: 'logo', originId: 'logo', type: 'image', src: '/logo.png', fitMode: 'contain', naturalWidth: 240, naturalHeight: 160, x: 20, y: 500, width: 120, height: 80 },
+      { ...base, id: 'icon', originId: 'icon', type: 'icon', x: 20, y: 200, width: 80, height: 80 },
+      { ...base, id: 'path', originId: 'path', type: 'path', nodes: [{ x: 0, y: 0 }, { x: 90, y: 90 }], x: 30, y: 350, width: 90, height: 90 },
+      { ...base, id: 'folder', originId: 'folder', type: 'group', x: 0, y: 0, width: 0, height: 0 },
+      { ...base, id: 'grouped-icon', originId: 'grouped-icon', type: 'icon', parentId: 'folder', groupId: 'lockup', x: 20, y: 60, width: 60, height: 60 },
+      { ...base, id: 'grouped-path', originId: 'grouped-path', type: 'path', parentId: 'folder', groupId: 'lockup', nodes: [{ x: 0, y: 0 }, { x: 50, y: 50 }], x: 90, y: 60, width: 50, height: 50 },
+    ] as DesignerElement[];
+    const before = structuredClone(elements);
+    const target = { width: 1584, height: 396, formatId: 'linkedin-banner' };
+
+    const copies = seedChildren(elements, source, target, (element) => element.originId);
+    const profilePhoto = getEnforcedSafeZones(target.formatId, target.width, target.height)
+      .find((zone) => zone.kind === 'obstruction' && zone.label === 'Profile Photo')!;
+
+    for (const copy of copies.filter((element) => element.type !== 'group')) {
+      expect(copy.x).toBeGreaterThanOrEqual(0);
+      expect(copy.y).toBeGreaterThanOrEqual(0);
+      expect(copy.x + copy.width).toBeLessThanOrEqual(target.width);
+      expect(copy.y + copy.height).toBeLessThanOrEqual(target.height);
+      const intersectsProfile = copy.x < profilePhoto.x + profilePhoto.width &&
+        copy.x + copy.width > profilePhoto.x &&
+        copy.y < profilePhoto.y + profilePhoto.height &&
+        copy.y + copy.height > profilePhoto.y;
+      expect(intersectsProfile, `${copy.originId} intersects Profile Photo`).toBe(false);
+    }
+    const folder = copies.find((element) => element.originId === 'folder')!;
+    expect(folder).toMatchObject({ x: 0, y: 0, width: 0, height: 0 });
+    const groupedIcon = copies.find((element) => element.originId === 'grouped-icon')!;
+    expect(groupedIcon.parentId).toBe(folder.id);
+    expect(elements).toEqual(before);
   });
 });
 
