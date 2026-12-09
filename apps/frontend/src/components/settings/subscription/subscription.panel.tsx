@@ -19,6 +19,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
+import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 import {
   refreshSubscriptionData,
   useSubscription,
@@ -761,6 +762,7 @@ export const SubscriptionPanel: React.FC = () => {
         )}
       </div>
       )}
+      <BillingContact />
 
       {/* Add-ons (hidden for lifetime orgs — no base vendor subscription to ride on — and for providers without them) */}
       {!subscription?.isLifetime && can('addons') && (

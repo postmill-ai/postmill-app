@@ -1779,6 +1779,12 @@ paths:
           in: query
           schema:
             type: string
+        - name: cursorId
+          required: false
+          in: query
+          schema:
+            format: uuid
+            type: string
         - name: unreadOnly
           required: false
           in: query
@@ -1880,9 +1886,18 @@ paths:
           in: query
           schema:
             type: string
+        - name: cursorId
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - SocialComments
     post:
@@ -2609,6 +2624,75 @@ paths:
           description: ""
       tags:
         - Campaigns
+  /calendar-share:
+    get:
+      operationId: CalendarShareController_getShare
+      parameters:
+        - name: scope
+          required: true
+          in: query
+          schema:
+            type: string
+            enum:
+              - CAMPAIGN
+              - BRAND
+              - ALL
+        - name: campaignId
+          required: false
+          in: query
+          schema:
+            type: string
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Calendar sharing
+    put:
+      operationId: CalendarShareController_saveShare
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCalendarShareDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Calendar sharing
+    delete:
+      operationId: CalendarShareController_disableShare
+      parameters:
+        - name: scope
+          required: true
+          in: query
+          schema:
+            type: string
+            enum:
+              - CAMPAIGN
+              - BRAND
+              - ALL
+        - name: campaignId
+          required: false
+          in: query
+          schema:
+            type: string
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Calendar sharing
   /posts/{id}/statistics:
     get:
       operationId: PostsController_getStatistics
@@ -2711,6 +2795,19 @@ paths:
       tags:
         - Posts
   /posts/{id}/comments:
+    get:
+      operationId: PostsController_getComments
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
     post:
       operationId: PostsController_createComment
       parameters:
@@ -8392,6 +8489,32 @@ paths:
           description: ""
       tags:
         - Design Templates
+  /media/design-templates/{id}/preview:
+    get:
+      operationId: DesignTemplateController_preview
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: outputIndex
+          required: false
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+          description: ""
+      tags:
+        - Design Templates
   /media/design-templates/{id}:
     get:
       operationId: DesignTemplateController_get
@@ -9982,6 +10105,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: tz
+          required: false
+          in: query
+          schema:
+            type: string
         - name: sort
           required: false
           in: query
@@ -10701,6 +10829,88 @@ paths:
           description: ""
       tags:
         - Public design sharing
+  /public/calendar-share/{token}:
+    get:
+      operationId: PublicCalendarShareController_getPublicCalendar
+      parameters:
+        - name: token
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: startDate
+          required: true
+          in: query
+          schema:
+            type: string
+        - name: endDate
+          required: true
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Public calendar sharing
+  /public/calendar-share/{token}/posts/{reference}/approve:
+    post:
+      operationId: PublicCalendarShareController_approve
+      parameters:
+        - name: token
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: reference
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveCalendarSharePostDto"
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Public calendar sharing
+  /public/calendar-share/{token}/posts/{reference}/request-changes:
+    post:
+      operationId: PublicCalendarShareController_requestChanges
+      parameters:
+        - name: token
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: reference
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestCalendarShareChangesDto"
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Public calendar sharing
 info:
   title: Postmill API
   description: OpenAPI description of the Postmill backend (NestJS). Generated from the controllers — do not hand-edit; run `pnpm run openapi:generate`.
@@ -11103,6 +11313,12 @@ components:
         thumbnail:
           type: string
           format: uri
+        width:
+          type: number
+          minimum: 1
+        height:
+          type: number
+          minimum: 1
       required:
         - id
         - path
@@ -11429,12 +11645,16 @@ components:
           type: string
         color:
           type: string
+          nullable: true
         description:
           type: string
+          nullable: true
         startDate:
           type: string
+          nullable: true
         endDate:
           type: string
+          nullable: true
         archived:
           type: boolean
         utmEnabled:
@@ -11450,6 +11670,7 @@ components:
             type: string
             maxLength: 40
         goals:
+          nullable: true
           type: array
           items:
             $ref: "#/components/schemas/CampaignGoalDto"
@@ -11654,6 +11875,27 @@ components:
           maxLength: 16
       required:
         - emoji
+    UpdateCalendarShareDto:
+      type: object
+      properties:
+        scope:
+          enum:
+            - CAMPAIGN
+            - BRAND
+            - ALL
+          type: string
+        campaignId:
+          type: string
+        brandId:
+          type: string
+        enabled:
+          type: boolean
+        approvalsEnabled:
+          type: boolean
+        expiresAt:
+          type: string
+      required:
+        - scope
     UpdateReleaseIdDto:
       type: object
       properties:
@@ -12249,6 +12491,9 @@ components:
           enum:
             - design-preview
             - design-asset
+        sourceDesignName:
+          type: string
+          maxLength: 200
     UploadSimpleBodyDto:
       type: object
       properties:
@@ -12264,6 +12509,9 @@ components:
         source:
           type: string
           maxLength: 64
+        sourceDesignName:
+          type: string
+          maxLength: 200
         attribution:
           type: object
         aiDesigner:
@@ -13544,6 +13792,9 @@ components:
           maximum: 180000
         folderId:
           type: string
+        sourceDesignName:
+          type: string
+          maxLength: 200
       required:
         - composition
     RenderVideoStatusDto:
@@ -14345,5 +14596,24 @@ components:
         name:
           type: string
           maxLength: 80
+      required:
+        - name
+    ApproveCalendarSharePostDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 80
+      required:
+        - name
+    RequestCalendarShareChangesDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 80
+        note:
+          type: string
+          maxLength: 2000
       required:
         - name

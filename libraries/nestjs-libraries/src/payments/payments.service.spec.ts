@@ -64,6 +64,10 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     setCancelAt: vi.fn().mockResolvedValue(undefined),
     findExpiredCancellations: vi.fn().mockResolvedValue([]),
     findStaleStripeCancellations: vi.fn().mockResolvedValue({ count: 0, sample: [] }),
+    findReminderCandidates: vi.fn().mockResolvedValue([]),
+    findSubscriptionsMissingSchedule: vi.fn().mockResolvedValue([]),
+    updateSchedule: vi.fn().mockResolvedValue(undefined),
+    markScheduleChecked: vi.fn().mockResolvedValue(undefined),
     getCode: vi.fn().mockResolvedValue(null),
   };
   const organizationService = {
@@ -71,7 +75,15 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
       ref === org.paymentId && (!provider || provider === org.paymentProvider) ? org : null,
     ),
     getOrgById: vi.fn().mockImplementation(async (id: string) => (id === org.id ? org : null)),
-    getTeam: vi.fn().mockResolvedValue({ users: [{ user: { email: 'owner@x.y' } }] }),
+    getTeam: vi.fn().mockResolvedValue({
+      users: [
+        {
+          disabled: false,
+          roleRef: { key: 'owner' },
+          user: { id: 'owner-1', email: 'owner@x.y', activated: true },
+        },
+      ],
+    }),
   };
   const userService = { getUserById: vi.fn().mockResolvedValue({ id: 'user-1', email: 'u@x.y', ip: '1.1.1.1', agent: 'ua' }) };
   const trackService = { track: vi.fn() };
@@ -80,6 +92,14 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     exists: vi.fn().mockImplementation(async (id: string) => recorded.has(id)),
     record: vi.fn().mockImplementation(async (id: string) => {
       recorded.add(id);
+    }),
+    claim: vi.fn().mockImplementation(async (id: string) => {
+      if (recorded.has(id)) return false;
+      recorded.add(id);
+      return true;
+    }),
+    release: vi.fn().mockImplementation(async (id: string) => {
+      recorded.delete(id);
     }),
     getGracePeriod: vi.fn().mockResolvedValue(null),
     setGracePeriod: vi.fn().mockResolvedValue(undefined),
@@ -132,6 +152,30 @@ const activated = (overrides: Record<string, any> = {}, stateOverrides: Record<s
   ...overrides,
 });
 const webhook = (rawBody = '{}') => ({ rawBody: Buffer.from(rawBody), headers: { 'stripe-signature': 'sig' }, query: {} });
+const upcoming = (overrides: Record<string, any> = {}) => ({
+  type: 'subscription.renewal_upcoming' as const,
+  customerRef: 'cus_1',
+  providerSubscriptionRef: 'sub_1',
+  kind: 'trial_end' as const,
+  amountCents: 2900,
+  currency: 'usd',
+  chargeDate: new Date('2030-01-15T00:00:00.000Z'),
+  tier: 'TEAM' as const,
+  period: 'MONTHLY' as const,
+  ...overrides,
+});
+const reminderSubscription = (overrides: Record<string, any> = {}) => ({
+  id: 'db_sub_1',
+  organizationId: 'org-1',
+  provider: 'stripe',
+  period: 'MONTHLY',
+  subscriptionTier: 'TEAM',
+  isLifetime: false,
+  cancelAt: null,
+  trialEndsAt: null,
+  currentPeriodEnd: new Date('2030-01-15T00:00:00.000Z'),
+  ...overrides,
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -203,7 +247,7 @@ describe('applyEvent — subscription transitions', () => {
   it('creates the subscription row with the plan channel count and audits the status', async () => {
     const { service, subscriptionService, audit } = build();
     await service.applyEvent('stripe', activated());
-    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(false, 'u1', 'cus_1', pricing.TEAM.channel, 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'stripe');
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(false, 'u1', 'cus_1', pricing.TEAM.channel, 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'stripe', { trialEndsAt: null, currentPeriodEnd: null });
     expect(audit.record).toHaveBeenCalledWith({ orgId: 'org-1', action: 'billing.subscription.changed', resource: 'subscription', metadata: { status: 'active' } });
   });
 
@@ -308,12 +352,189 @@ describe('applyEvent — subscription transitions', () => {
   });
 });
 
+describe('upcoming payment reminders', () => {
+  it('emails active owners once with the trial amount, date, plan, and billing link', async () => {
+    const { service, subscriptionService, notificationService, organizationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue(reminderSubscription());
+    await expect(service.applyEvent('stripe', upcoming())).resolves.toEqual({ ok: true, reminded: true });
+    expect(organizationService.getTeam).toHaveBeenCalledWith('org-1');
+    expect(notificationService.notify).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      category: 'budget',
+      title: 'Your Postmill trial ends on January 15, 2030',
+      message: 'Your free trial will end on January 15, 2030, with a charge of $29.00 for the TEAM plan. Change or cancel your plan: https://app/billing',
+      link: 'https://app/billing',
+      channels: { email: true, push: false, inApp: false, comms: false },
+      override: true,
+      targetUserIds: ['owner-1'],
+    });
+    await service.applyEvent('stripe', upcoming());
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('reminds for yearly renewal but not monthly renewal, cancellation, or disabled billing', async () => {
+    const annual = build();
+    annual.subscriptionService.getSubscription.mockResolvedValue(
+      reminderSubscription({ period: 'YEARLY', trialEndsAt: null }),
+    );
+    await expect(
+      annual.service.applyEvent(
+        'stripe',
+        upcoming({ kind: 'renewal', period: 'YEARLY', amountCents: 29000 }),
+      ),
+    ).resolves.toEqual({ ok: true, reminded: true });
+    expect(annual.notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Your Postmill plan renews on January 15, 2030',
+        message: expect.stringContaining('$290.00'),
+      }),
+    );
+
+    const monthly = build();
+    monthly.subscriptionService.getSubscription.mockResolvedValue(reminderSubscription());
+    await monthly.service.applyEvent('stripe', upcoming({ kind: 'renewal' }));
+    expect(monthly.notificationService.notify).not.toHaveBeenCalled();
+
+    const cancelled = build();
+    cancelled.subscriptionService.getSubscription.mockResolvedValue(
+      reminderSubscription({ cancelAt: new Date('2029-12-01T00:00:00.000Z') }),
+    );
+    await cancelled.service.applyEvent('stripe', upcoming());
+    expect(cancelled.notificationService.notify).not.toHaveBeenCalled();
+
+    const disabled = build();
+    disabled.subscriptionService.getSubscription.mockResolvedValue(reminderSubscription());
+    disabled.config.billingEnabled.mockReturnValue(false);
+    await disabled.service.applyEvent('stripe', upcoming());
+    expect(disabled.notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('suppresses a renewal event for the trial charge and releases failed sends for retry', async () => {
+    const trialCharge = build();
+    trialCharge.subscriptionService.getSubscription.mockResolvedValue(
+      reminderSubscription({ period: 'YEARLY', trialEndsAt: new Date('2030-01-15T00:00:00.000Z') }),
+    );
+    await trialCharge.service.applyEvent('stripe', upcoming({ kind: 'renewal', period: 'YEARLY' }));
+    expect(trialCharge.notificationService.notify).not.toHaveBeenCalled();
+
+    const retry = build();
+    retry.subscriptionService.getSubscription.mockResolvedValue(reminderSubscription());
+    retry.notificationService.notify.mockRejectedValueOnce(new Error('mail down'));
+    await expect(retry.service.applyEvent('stripe', upcoming())).rejects.toThrow('mail down');
+    expect(retry.paymentEventRepository.release).toHaveBeenCalledWith(
+      'reminder:stripe:db_sub_1:trial_end:2030-01-15T00:00:00.000Z',
+    );
+    await retry.service.applyEvent('stripe', upcoming());
+    expect(retry.notificationService.notify).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('upcoming payment reminder sweep', () => {
+  it('refreshes live state and sends a provider-normalized trial reminder', async () => {
+    const capability = fakeCapability({ name: 'paypal' });
+    const now = new Date('2030-01-12T00:00:00.000Z');
+    const chargeDate = new Date('2030-01-15T00:00:00.000Z');
+    const liveState = state({
+      period: 'MONTHLY',
+      status: 'trialing',
+      isTrialing: true,
+      trialEndsAt: chargeDate,
+      currentPeriodEnd: chargeDate,
+      upcomingAmountCents: 4900,
+      upcomingCurrency: 'usd',
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(liveState);
+    const f = build(capability, { paymentId: 'I-1', paymentProvider: 'paypal' });
+    const candidate = {
+      ...reminderSubscription({ provider: 'paypal', currentPeriodEnd: chargeDate }),
+      organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: true },
+    };
+    f.subscriptionService.findReminderCandidates.mockResolvedValue([candidate]);
+    f.subscriptionService.getSubscription.mockResolvedValue(candidate);
+    await expect(f.service.sendUpcomingReminders(now)).resolves.toEqual({
+      checked: 1,
+      synced: 0,
+      reminded: 1,
+      failed: 0,
+    });
+    expect(f.subscriptionService.updateSchedule).toHaveBeenCalledWith('org-1', {
+      trialEndsAt: chargeDate,
+      currentPeriodEnd: chargeDate,
+    });
+    expect(f.notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('$49.00') }),
+    );
+  });
+
+  it('does nothing with billing disabled', async () => {
+    const f = build();
+    f.config.billingEnabled.mockReturnValue(false);
+    await expect(f.service.sendUpcomingReminders()).resolves.toEqual({
+      checked: 0,
+      synced: 0,
+      reminded: 0,
+      failed: 0,
+    });
+    expect(f.subscriptionService.findReminderCandidates).not.toHaveBeenCalled();
+    expect(f.notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('backfills missing schedules and stamps the check even when live state is unavailable', async () => {
+    const now = new Date('2030-01-12T00:00:00.000Z');
+    const liveState = state({
+      period: 'MONTHLY',
+      status: 'active',
+      trialEndsAt: null,
+      currentPeriodEnd: new Date('2030-02-12T00:00:00.000Z'),
+    });
+
+    const synced = build(fakeCapability({ name: 'paypal' }), { paymentId: 'I-1', paymentProvider: 'paypal' });
+    synced.capability.fetchSubscriptionState.mockResolvedValue(liveState);
+    synced.subscriptionService.findSubscriptionsMissingSchedule.mockResolvedValue([
+      {
+        ...reminderSubscription({ provider: 'paypal', organizationId: 'org-1' }),
+        organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: false },
+      },
+    ]);
+    await expect(synced.service.sendUpcomingReminders(now)).resolves.toEqual({
+      checked: 0,
+      synced: 1,
+      reminded: 0,
+      failed: 0,
+    });
+    expect(synced.subscriptionService.markScheduleChecked).toHaveBeenCalledWith('org-1', now);
+    expect(synced.subscriptionService.updateSchedule).toHaveBeenCalledWith('org-1', {
+      trialEndsAt: null,
+      currentPeriodEnd: new Date('2030-02-12T00:00:00.000Z'),
+    });
+
+    // A row with no live provider state still counts as checked, so it is
+    // skipped for the recheck window instead of pinning the capped query.
+    const stuck = build(fakeCapability({ name: 'paypal' }), { paymentId: 'I-2', paymentProvider: 'paypal' });
+    stuck.capability.fetchSubscriptionState.mockResolvedValue(null);
+    stuck.subscriptionService.findSubscriptionsMissingSchedule.mockResolvedValue([
+      {
+        ...reminderSubscription({ provider: 'paypal', organizationId: 'org-2' }),
+        organization: { id: 'org-2', paymentId: 'I-2', paymentProvider: 'paypal', isTrailing: false },
+      },
+    ]);
+    await expect(stuck.service.sendUpcomingReminders(now)).resolves.toEqual({
+      checked: 0,
+      synced: 0,
+      reminded: 0,
+      failed: 0,
+    });
+    expect(stuck.subscriptionService.markScheduleChecked).toHaveBeenCalledWith('org-2', now);
+    expect(stuck.subscriptionService.updateSchedule).not.toHaveBeenCalled();
+  });
+});
+
 describe('applyEvent — org resolution by hint', () => {
   it('binds an unbound org from orgIdHint on first activation', async () => {
     const { service, subscriptionService } = build(fakeCapability({ name: 'paypal' }), { paymentId: null, paymentProvider: null });
     await service.applyEvent('paypal', activated({ customerRef: 'I-1', orgIdHint: 'org-1' }));
     expect(subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'I-1', 'paypal');
-    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(expect.anything(), 'u1', 'I-1', expect.anything(), 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'paypal');
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(expect.anything(), 'u1', 'I-1', expect.anything(), 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'paypal', expect.anything());
   });
 
   it('re-points a rotated Google purchase token only when the vendor asserts the link (previousCustomerRef)', async () => {
