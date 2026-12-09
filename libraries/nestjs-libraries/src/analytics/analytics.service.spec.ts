@@ -42,6 +42,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getBestTimePosts = mkMock();
       getBestTimeSnapshots = mkMock();
       getLastSnapshotDates = mkMock();
+      getLastSyncedDates = mkMock();
       getContentInsightPosts = mkMock();
       upsertChannelSnapshot = mkMock();
       listAnomalies = mkMock();
@@ -56,6 +57,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service', () => ({
   IntegrationService: class MockService {
     checkAnalytics = vi.fn();
+    getIntegrationsHealth = vi.fn().mockResolvedValue([]);
   },
 }));
 
@@ -1754,7 +1756,7 @@ describe('AnalyticsService', () => {
       expect(recs.some((r: any) => r.type === 'underperforming')).toBe(false);
     });
 
-    it('returns a structured best-time recommendation in the requested timezone', async () => {
+    it('keeps a thin best-time slot unnamed and reports the requested timezone', async () => {
       seedCurrent(500);
       (analyticsRepository.getBestTimePosts as any).mockResolvedValue([
         {
@@ -1775,14 +1777,14 @@ describe('AnalyticsService', () => {
 
       expect(recommendation.title).toBe('Best time to post');
       expect(recommendation.bestTime).toEqual({
-        day: 1,
-        hour: 4,
+        day: null,
+        hour: null,
         tz: 'Asia/Shanghai',
         sampleSize: 1,
       });
     });
 
-    it('uses the slot count as sampleSize so single-post slots stay thin', async () => {
+    it('reports the full heatmap sample instead of a single thin slot', async () => {
       seedCurrent(500);
       const spreadPosts = Array.from({ length: 6 }, (_, hour) => ({
         id: `spread-${hour}`,
@@ -1801,7 +1803,12 @@ describe('AnalyticsService', () => {
       const recommendation = recs.find((r: any) => r.type === 'best_time');
 
       expect(recommendation.title).toBe('Best time to post');
-      expect(recommendation.bestTime.sampleSize).toBe(1);
+      expect(recommendation.bestTime).toEqual({
+        day: null,
+        hour: null,
+        tz: 'UTC',
+        sampleSize: 6,
+      });
     });
 
     it('names a well-sampled slot when single-post slots have a higher average', async () => {
@@ -1838,7 +1845,7 @@ describe('AnalyticsService', () => {
         day: 3,
         hour: 12,
         tz: 'UTC',
-        sampleSize: 12,
+        sampleSize: 22,
       });
     });
   });
@@ -1947,10 +1954,12 @@ describe('AnalyticsService', () => {
 
   // ── 6.6: data-health panel ──
   describe('getDataHealth (6.6)', () => {
-    it('labels unsupported providers and flags stale/coverage', async () => {
-      (analyticsRepository.getBestTimeIntegrations as any).mockResolvedValue([
-        { id: 'i1', name: 'IG', providerIdentifier: 'instagram', picture: null }, // supports analytics
-        { id: 'i2', name: 'Disc', providerIdentifier: 'discord', picture: null }, // no analytics
+    it('labels unsupported providers and returns stale and connection states', async () => {
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([
+        { id: 'i1', name: 'IG', providerIdentifier: 'instagram', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: false },
+        { id: 'i2', name: 'Disc', providerIdentifier: 'discord', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: false },
+        { id: 'i3', name: 'Paused FB', providerIdentifier: 'facebook', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: true },
+        { id: 'i4', name: 'Disconnected FB', providerIdentifier: 'facebook', providerVersion: 'v1', picture: null, refreshNeeded: true, disabled: false },
       ]);
       // i1 has 4 distinct covered days in the 7-day window
       (analyticsRepository.checkCoverage as any).mockResolvedValue([
@@ -1963,6 +1972,9 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getLastSnapshotDates as any).mockResolvedValue([
         { integrationId: 'i1', date: d(2020, 1, 1) },
       ]);
+      (analyticsRepository.getLastSyncedDates as any).mockResolvedValue([
+        { integrationId: 'i1', createdAt: new Date('2024-01-04T12:30:00.000Z') },
+      ]);
 
       const rows = await service.getDataHealth(mockOrg as any);
       const i1 = rows.find((r) => r.integrationId === 'i1')!;
@@ -1971,15 +1983,26 @@ describe('AnalyticsService', () => {
       expect(i1.supportsAnalytics).toBe(true);
       expect(i1.coverage).toBeCloseTo(4 / 7);
       expect(i1.stale).toBe(true);
+      expect(i1.lastSyncedAt).toBe('2024-01-04T12:30:00.000Z');
+      expect(i2.lastSyncedAt).toBeNull();
       // unsupported channel is labeled, not zeroed as "broken"
       expect(i2.supportsAnalytics).toBe(false);
       expect(i2.coverage).toBe(0);
       expect(i2.stale).toBe(false);
       expect(i2.lastSnapshotDate).toBeNull();
+      expect(i1.refreshNeeded).toBe(false);
+      expect(i1.disabled).toBe(false);
+      expect(rows.find((r) => r.integrationId === 'i3')?.disabled).toBe(true);
+      expect(rows.find((r) => r.integrationId === 'i4')?.refreshNeeded).toBe(true);
+      for (const row of rows) {
+        expect(row).not.toHaveProperty('token');
+        expect(row).not.toHaveProperty('refreshToken');
+      }
+      expect(analyticsRepository.getBestTimeIntegrations).not.toHaveBeenCalled();
     });
 
     it('empty org → empty array', async () => {
-      (analyticsRepository.getBestTimeIntegrations as any).mockResolvedValue([]);
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([]);
       expect(await service.getDataHealth(mockOrg as any)).toEqual([]);
     });
   });

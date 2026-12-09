@@ -7,10 +7,12 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Slider } from '../controls';
 import type { DesignerElement } from '../designer.store';
 import {
+  aiDetectSubject,
   aiImageToImage,
   aiInpaint,
   aiRemoveBackground,
@@ -43,6 +45,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const fetch = useFetch();
   const modals = useModals();
   const { operationAvailable } = useMediaToolsStatus();
+  const aiActive = useAiActive();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<string | false>(false);
   const [upscaleScale, setUpscaleScale] = useState(2);
@@ -216,6 +219,18 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
         />
       ),
     });
+  };
+
+  const handleDetectSubject = async () => {
+    if (!element.src) return;
+    setAiLoading('detect-subject');
+    try {
+      await aiDetectSubject({ fetch, store, elementId: element.id });
+    } catch (err) {
+      toaster.show((err as Error)?.message || t('subject_detection_failed', 'Subject detection failed'), 'warning');
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const initMaskCanvases = useCallback(() => {
@@ -479,6 +494,24 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             onToggle={() => toggle('outpaint')}
           >
             <AiGenerateButton disabled={!!aiLoading || !element.src} onClick={handleOutpaint} />
+          </AiToolCard>
+        )}
+
+        {aiActive && (
+          <AiToolCard
+            id="auto-detect-subject"
+            title={t('designer_auto_detect_subject', 'Auto-detect Subject')}
+            description={t('designer_ai_detect_subject_desc', 'Find the main subject and set the focal point so crops and frames keep it in view.')}
+            expanded={expanded === 'detect-subject'}
+            onToggle={() => toggle('detect-subject')}
+          >
+            <AiGenerateButton
+              busy={aiLoading === 'detect-subject'}
+              busyLabelKey="designer_detecting_ellipsis"
+              busyLabel="Detecting…"
+              disabled={!!aiLoading || !element.src}
+              onClick={handleDetectSubject}
+            />
           </AiToolCard>
         )}
       </div>

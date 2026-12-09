@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { Organization, User } from '@prisma/client';
 import { GetPostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.posts.dto';
@@ -39,6 +40,7 @@ import { SetPostColorDto } from '@postmill-ai/nestjs-libraries/dtos/posts/set.po
 import { ShortlinkActiveDto } from '@postmill-ai/nestjs-libraries/dtos/posts/shortlink-active.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { ChangePostDateDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change-post-date.dto';
+import { FindSlotDto } from '@postmill-ai/nestjs-libraries/dtos/posts/find-slot.dto';
 import { UpdatePostMetadataDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-post-metadata.dto';
 import { Throttle } from '@nestjs/throttler';
 import {
@@ -54,6 +56,7 @@ import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.g
 export class PostsController {
   constructor(
     private _postsService: PostsService,
+    private _postPauseService: PostPauseService,
     private _agentGraphService: AgentGraphService,
     private _shortLinkService: ShortLinkService
   ) {}
@@ -194,16 +197,35 @@ export class PostsController {
   }
 
   @Get('/find-slot')
-  async findSlot(@GetOrgFromRequest() org: Organization) {
-    return { date: await this._postsService.findFreeDateTime(org.id) };
+  async findSlot(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: FindSlotDto
+  ) {
+    const integrationIds = query.integrations
+      ?.split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds:
+          query.integrations === undefined ? undefined : integrationIds,
+        timezone: query.tz,
+      }),
+    };
   }
 
   @Get('/find-slot/:id')
   async findSlotIntegration(
     @GetOrgFromRequest() org: Organization,
-    @Param('id') id?: string
+    @Param('id') id: string,
+    @Query('tz') timezone?: string
   ) {
-    return { date: await this._postsService.findFreeDateTime(org.id, id) };
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds: [id],
+        timezone,
+      }),
+    };
   }
 
   @Get('/list')
@@ -247,6 +269,30 @@ export class PostsController {
     const parsed = Number.parseInt(page, 10);
     if (Number.isNaN(parsed) || parsed < 1) return { page: 1 };
     return { page: Math.min(parsed, 1000) };
+  }
+
+  @Get('/pause')
+  @RequirePermission('posts', 'read')
+  getPauseStatus(@GetOrgFromRequest() org: Organization) {
+    return this._postPauseService.getStatus(org.id);
+  }
+
+  @Post('/pause')
+  @RequirePermission('posts', 'manage')
+  pausePosts(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User
+  ) {
+    return this._postPauseService.pause(org.id, user.id);
+  }
+
+  @Post('/resume')
+  @RequirePermission('posts', 'manage')
+  resumePosts(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User
+  ) {
+    return this._postPauseService.resume(org.id, user.id);
   }
 
   @Get('/drafts/undated')

@@ -13,6 +13,8 @@ import { pageChildren, pageCount } from '@postmill-ai/nestjs-libraries/media/des
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { outputsLinkedForInsertion } from '@postmill-ai/nestjs-libraries/media/designer-doc/apply-linked';
 import { FormatThumbnail } from './format-thumbnail';
+import { groupFormatPresets } from './format-presets';
+import { FormatPresetIcon } from './format-preset-icon';
 import { analyzeDesignerPreflight } from './design-preflight';
 
 interface OutputTabsProps {
@@ -20,38 +22,7 @@ interface OutputTabsProps {
   onPagesContentAdded?: () => void;
 }
 
-const CHANNEL_GROUPS: Record<
-  string,
-  { label: string; presets: ChannelPreset[]; mode: 'image' | 'video' }
-> = {
-  instagram: { label: 'Instagram', presets: [], mode: 'image' },
-  facebook: { label: 'Facebook', presets: [], mode: 'image' },
-  x: { label: 'X', presets: [], mode: 'image' },
-  linkedin: { label: 'LinkedIn', presets: [], mode: 'image' },
-  threads: { label: 'Threads', presets: [], mode: 'image' },
-  tiktok: { label: 'TikTok', presets: [], mode: 'image' },
-  youtube: { label: 'YouTube', presets: [], mode: 'image' },
-  pinterest: { label: 'Pinterest', presets: [], mode: 'image' },
-  custom: { label: 'Custom', presets: [], mode: 'image' },
-  video: { label: 'Video', presets: [], mode: 'video' },
-};
-
-for (const p of CHANNEL_PRESETS) {
-  if (p.id.startsWith('ig-')) CHANNEL_GROUPS.instagram.presets.push(p);
-  else if (p.id.startsWith('fb-')) CHANNEL_GROUPS.facebook.presets.push(p);
-  else if (p.id === 'x-post') CHANNEL_GROUPS.x.presets.push(p);
-  else if (p.id.startsWith('linkedin-'))
-    CHANNEL_GROUPS.linkedin.presets.push(p);
-  else if (p.id.startsWith('threads-'))
-    CHANNEL_GROUPS.threads.presets.push(p);
-  else if (p.id === 'tiktok') CHANNEL_GROUPS.tiktok.presets.push(p);
-  else if (p.id.startsWith('yt-'))
-    CHANNEL_GROUPS.youtube.presets.push(p);
-  else if (p.id === 'pinterest-pin')
-    CHANNEL_GROUPS.pinterest.presets.push(p);
-  else if (p.id === 'custom') CHANNEL_GROUPS.custom.presets.push(p);
-  else if (p.category === 'video') CHANNEL_GROUPS.video.presets.push(p);
-}
+const FORMAT_GROUPS = groupFormatPresets();
 
 const RECOMMENDED_IDS = ['ig-post', 'ig-story', 'linkedin-post', 'x-post'];
 
@@ -290,9 +261,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const [cH, setCH] = useState('1080');
   const [linkContent, setLinkContent] = useState(true);
   const [removedFormat, setRemovedFormat] = useState<RemovedFormatState | null>(null);
-  const compatiblePresets = Object.values(CHANNEL_GROUPS).filter((group) =>
-    mode === 'video' ? group.mode === 'video' : group.mode !== 'video'
-  ).flatMap((group) => group.presets).filter((preset) =>
+  const compatiblePresets = FORMAT_GROUPS[mode].flatMap((group) => group.presets).filter((preset) =>
     preset.id !== 'custom' && preset.id !== 'custom-video' &&
     !outputs.some((output) => output.formatId === preset.id)
   );
@@ -624,7 +593,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   );
 
   return (
-    <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 border-t border-studioBorder bg-newBgColorInner">
+    <div className="relative shrink-0 flex items-center gap-2 px-3 py-2 mobile:py-1 border-t border-studioBorder bg-newBgColorInner">
       {visibleRemoval && (
         <div
           role="status"
@@ -649,12 +618,13 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           <div
             key={output.id}
             data-format-card={output.id}
+            data-format-id={output.formatId}
             data-output-index={i}
             onContextMenu={(event) => {
               event.preventDefault();
               openPopover('formatActions', event.currentTarget, { outputIndex: i });
             }}
-            className={`relative group shrink-0 rounded-md border-2 transition-colors ${
+            className={`relative group shrink-0 rounded-md border-2 transition-colors mobile:h-[52px]! ${
               i === currentOutput ? 'border-designerAccent' : 'border-studioBorder'
             }`}
             style={{ minWidth: THUMB_MIN_W, height: THUMB_H }}
@@ -664,7 +634,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               data-format-select={output.id}
               onClick={() => store.getState().setCurrentOutput(i)}
               aria-current={i === currentOutput}
-              className={`absolute inset-0 flex flex-col items-center justify-start text-center px-2 pb-1 pt-8 gap-0 rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+              className={`absolute inset-0 flex flex-col items-center justify-start text-center px-2 pb-1 pt-8 gap-0 rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent mobile:justify-center mobile:px-7 mobile:py-1 ${
                 i === currentOutput ? 'bg-designerAccent/10' : ''
               }`}
             >
@@ -685,14 +655,14 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 output={output}
                 symbols={doc.symbols}
                 maxDim={72}
-                className="h-[20px] max-w-[40px]"
+                className="h-[20px] max-w-[40px] mobile:hidden"
               />
-              <span className="text-[11px] font-medium text-textColor leading-tight truncate max-w-[94px]">
+              <span className="text-[11px] font-medium text-textColor leading-tight truncate max-w-[94px] mobile:max-w-[54px]">
                 {output.name}
               </span>
               {/* Frozen and page-count badges wrap beside the dimensions so neither
                   covers them, and Frozen stays neutral so it never reads as selected. */}
-              <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none">
+              <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none mobile:hidden">
                 <span className="text-[9px] text-textColor/50">
                   {output.width}×{output.height}
                 </span>
@@ -791,7 +761,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                 }
               }}
               aria-label={t('designer_more_formats_aria', 'More formats')}
-              className="flex items-center justify-center rounded-md border border-studioBorder text-textColor/60 hover:border-studioBorder hover:text-textColor text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+              className="flex items-center justify-center rounded-md border border-studioBorder text-textColor/60 hover:border-studioBorder hover:text-textColor text-[13px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent mobile:h-[52px]!"
               style={{ width: 32, height: THUMB_H }}
             >
               …
@@ -937,7 +907,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           aria-label={t('designer_add_format_aria', 'Add format')}
           data-tooltip-id="tooltip"
           data-tooltip-content={t('designer_add_format_aria', 'Add format')}
-          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder"
+          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
           style={{ minWidth: 96, height: THUMB_H }}
         >
           <span className="text-[22px] leading-none">+</span>
@@ -1026,16 +996,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           )}
 
           <div className="max-h-52 overflow-y-auto space-y-0.5">
-            {Object.entries(CHANNEL_GROUPS).map(
-              ([key, group]) => {
-                if (group.presets.length === 0) return null;
-                // Video docs clone timeline variants — only video-category
-                // presets fit; image docs keep the image preset groups.
-                if (mode === 'video' ? group.mode !== 'video' : group.mode === 'video') return null;
+            {FORMAT_GROUPS[mode].map((group) => {
+                const key = group.key;
                 return (
                   <div key={key}>
                     <div className="text-[10px] font-semibold text-textColor/30 uppercase tracking-wider px-1 py-1">
-                      {key === 'custom' ? t('designer_group_custom', 'Custom') : group.label}
+                      {key === 'custom' ? t('designer_group_custom', 'Custom') : t(`preferred_format_platform_${key}`, group.label)}
                     </div>
                     {group.presets.map((p) => {
                       return (
@@ -1049,10 +1015,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                         >
                           <input
                             type="checkbox"
+                            data-format-id={p.id}
                             checked={pendingFormats.has(p.id)}
                             onChange={() => toggleFormat(p.id)}
                             className="w-3.5 h-3.5 accent-designerAccent disabled:opacity-30 shrink-0"
                           />
+                          <FormatPresetIcon preset={p} size={28} />
                           <span className="flex-1 truncate">
                             {p.name}
                           </span>

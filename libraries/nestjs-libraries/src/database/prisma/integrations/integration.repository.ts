@@ -501,6 +501,7 @@ export class IntegrationRepository {
         id: true,
         name: true,
         providerIdentifier: true,
+        providerVersion: true,
         picture: true,
         refreshNeeded: true,
         disabled: true,
@@ -641,15 +642,16 @@ export class IntegrationRepository {
   }
 
 
-  async getPostingTimes(orgId: string, integrationsId?: string) {
+  async getPostingTimes(orgId: string, integrationIds?: string[]) {
     return this._integration.model.integration.findMany({
       where: {
-        ...(integrationsId ? { id: integrationsId } : {}),
+        ...(integrationIds ? { id: { in: integrationIds } } : {}),
         organizationId: orgId,
         disabled: false,
         deletedAt: null,
       },
       select: {
+        id: true,
         postingTimes: true,
       },
     });

@@ -7,8 +7,23 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 let searchParams = new URLSearchParams();
+const mockPush = vi.fn();
 vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
+  useRouter: () => ({ push: mockPush }),
+}));
+
+const mockAddChannel = vi.fn();
+vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
+  useAddProvider: () => mockAddChannel,
+}));
+let permissionAllowed = true;
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
+}));
+let totalPosts = 0;
+vi.mock('@postmill-ai/frontend/components/dashboard/hooks/useDashboardSummary', () => ({
+  useDashboardSummary: () => ({ data: { totalPosts }, isLoading: false }),
 }));
 
 const mockFetch = vi.fn();
@@ -27,8 +42,8 @@ const swrKeys: string[] = [];
 const emptyResult = { data: [], isLoading: false, error: undefined, mutate: vi.fn() };
 
 vi.mock('swr', () => ({
-  default: (key: string, fetcher: (key: string) => Promise<unknown>) => {
-    if (!key.startsWith('/posts/inbox')) return emptyResult;
+  default: (key: string | null, fetcher: (key: string) => Promise<unknown>) => {
+    if (!key || !key.startsWith('/posts/inbox')) return emptyResult;
     swrKeys.push(key);
     if (inboxResult.error) void fetcher(key).catch(() => {});
     return inboxResult;
@@ -47,8 +62,9 @@ vi.mock('./filters/replies.filter.bar', () => ({
   ),
 }));
 
+let integrationsData: any[] = [];
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: integrationsData, isLoading: false }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
@@ -67,6 +83,9 @@ beforeEach(() => {
   searchParams = new URLSearchParams();
   swrKeys.length = 0;
   fetchStatus = 200;
+  integrationsData = [];
+  totalPosts = 0;
+  permissionAllowed = true;
   setComments();
   mockFetch.mockImplementation(async () => ({
     ok: fetchStatus < 400,
@@ -92,6 +111,30 @@ describe('CommentInbox empty states', () => {
     ).toBeTruthy();
     expect(screen.queryByText('Nothing matches these filters')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+  });
+
+  it('connects a channel from a new organization empty state', () => {
+    render(<CommentInbox />);
+    fireEvent.click(screen.getByRole('button', { name: 'Connect a channel' }));
+    expect(mockAddChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers first-post creation with channels and no posts, then inbox navigation for established organizations', () => {
+    integrationsData = [{ id: 'channel-1' }];
+    const { rerender } = render(<CommentInbox />);
+    fireEvent.click(screen.getByRole('button', { name: 'Create your first post' }));
+    expect(mockPush).toHaveBeenCalledWith('/posts/post');
+
+    totalPosts = 2;
+    rerender(<CommentInbox />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
+    expect(mockPush).toHaveBeenCalledWith('/replies');
+  });
+
+  it('hides the onboarding mutation from a viewer', () => {
+    permissionAllowed = false;
+    render(<CommentInbox />);
+    expect(screen.queryByRole('button', { name: 'Connect a channel' })).toBeNull();
   });
 
   it('shows and clears a filtered empty state seeded by the URL', () => {

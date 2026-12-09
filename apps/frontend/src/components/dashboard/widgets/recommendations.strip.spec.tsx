@@ -27,6 +27,9 @@ const mockUseRecommendations = vi.fn();
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
   useRecommendations: () => mockUseRecommendations(),
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title }: { title: string }) => <div data-testid="empty-state">{title}</div>,
+}));
 
 describe('RecommendationsStrip', () => {
   beforeEach(() => {
@@ -94,26 +97,24 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText('channel gap')).toBeTruthy();
   });
 
-  it('returns null when there are no recommendations', () => {
+  it('renders an empty state when there are no recommendations', () => {
     mockUseRecommendations.mockReturnValue({
       data: { recommendations: [] },
       isLoading: false,
     });
 
-    const { container } = render(<RecommendationsStrip />);
-
-    expect(container.firstChild).toBeNull();
+    render(<RecommendationsStrip />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
-  it('returns null when data is undefined', () => {
+  it('renders an empty state when data is undefined', () => {
     mockUseRecommendations.mockReturnValue({
       data: undefined,
       isLoading: false,
     });
 
-    const { container } = render(<RecommendationsStrip />);
-
-    expect(container.firstChild).toBeNull();
+    render(<RecommendationsStrip />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
   it('navigates to the recommendation link when the action button is clicked', () => {
@@ -159,6 +160,36 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
     expect(screen.getByText(/Asia\/Shanghai time/)).toBeTruthy();
     expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
+  });
+
+  it('does not name a thin-data best-time slot on Home', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Publish more posts.',
+            action: 'View analytics',
+            link: '/analytics/v2?tab=insights',
+            priority: 2,
+            bestTime: {
+              day: null,
+              hour: null,
+              tz: 'Asia/Manila',
+              sampleSize: 22,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+
+    render(<RecommendationsStrip />);
+
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText(/Monday/)).toBeNull();
+    expect(screen.getByText(/Based on 22 posts/)).toBeTruthy();
   });
 
   it('limits the rendered cards to the first four recommendations without duplicate keys', () => {

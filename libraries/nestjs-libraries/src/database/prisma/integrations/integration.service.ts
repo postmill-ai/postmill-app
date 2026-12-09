@@ -22,7 +22,7 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
-import { uniq, uniqBy } from 'lodash';
+import { uniqBy } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -289,8 +289,12 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  getIntegrationsHealth(org: string) {
+    return this._integrationRepository.getIntegrationsHealth(org);
+  }
+
   async getHealthSummary(org: string) {
-    const list = await this._integrationRepository.getIntegrationsHealth(org);
+    const list = await this.getIntegrationsHealth(org);
     return list.filter((i) => i.refreshNeeded || i.disabled);
   }
 
@@ -813,21 +817,17 @@ export class IntegrationService {
 
   async findFreeDateTime(
     orgId: string,
-    integrationsId?: string
-  ): Promise<number[]> {
+    integrationIds?: string[]
+  ): Promise<{ id: string; times: number[] }[]> {
     const findTimes = await this._integrationRepository.getPostingTimes(
       orgId,
-      integrationsId
+      integrationIds
     );
-    return uniq(
-      findTimes.reduce((all: any, current: any) => {
-        return [
-          ...all,
-          ...JSON.parse(current.postingTimes).map(
-            (p: { time: number }) => p.time
-          ),
-        ];
-      }, [] as number[])
-    );
+    return findTimes.map((current) => ({
+      id: current.id,
+      times: JSON.parse(current.postingTimes).map(
+        (postingTime: { time: number }) => postingTime.time
+      ),
+    }));
   }
 }
