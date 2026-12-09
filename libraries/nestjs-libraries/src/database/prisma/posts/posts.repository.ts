@@ -392,8 +392,9 @@ export class PostsRepository {
             },
           };
 
+    // Published and draft lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' ? 'desc' : 'asc';
+      stateFilter === 'published' || stateFilter === 'draft' ? 'desc' : 'asc';
 
     const where = {
       AND: [
@@ -406,9 +407,9 @@ export class PostsRepository {
         },
       ],
       ...stateAndDate,
-      // Published posts were already posted (publishDate in the past), so fetch
-      // all of them; everything else stays upcoming. Ordering handles the rest.
-      ...(stateFilter === 'published'
+      // Drafts and published posts remain visible after their date passes;
+      // queued and combined views stay upcoming. Ordering handles the rest.
+      ...(['published', 'draft'].includes(stateFilter)
         ? {}
         : { publishDate: { gte: dayjs.utc().toDate() } }),
       deletedAt: null as Date | null,
