@@ -42,6 +42,8 @@ const POST_ITEM_KEYS: Record<string, string> = {
 const INTEGRATION_KEYS: Record<string, string> = {
   id: 'i',
   providerIdentifier: 'pi',
+  providerConfigId: 'pc',
+  refreshNeeded: 'rn',
   name: 'n',
   picture: 'p',
   profile: 'pr',
