@@ -36,6 +36,7 @@ export default async function ShareLayout({
           backendUrl={process.env.NEXT_PUBLIC_BACKEND_URL!}
           payments={paymentsVars.payments}
           billingEnabled={paymentsVars.billingEnabled}
+          billingContactEmail={paymentsVars.billingContactEmail}
           discordUrl={process.env.NEXT_PUBLIC_DISCORD_SUPPORT!}
           frontEndUrl={process.env.FRONTEND_URL!}
           isGeneral={!!process.env.IS_GENERAL}

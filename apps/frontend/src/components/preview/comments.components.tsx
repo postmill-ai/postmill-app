@@ -13,9 +13,14 @@ export const RenderComponents: FC<{
   const { postId } = props;
   const fetch = useFetch();
   const comments = useCallback(async () => {
-    return (await fetch(`/public/posts/${postId}/comments`)).json();
+    const res = await fetch(`/posts/${postId}/comments`);
+    if (!res.ok) {
+      throw new Error('failed_to_load_comments');
+    }
+    return res.json();
   }, [fetch, postId]);
   const { data, mutate, isLoading } = useSWR(['comments', postId], comments);
+  const commentList = data?.comments || [];
   const mapUsers = useMemo(() => {
     return (data?.comments || []).reduce(
       (all: any, current: any) => {
@@ -81,10 +86,10 @@ export const RenderComponents: FC<{
         </form>
       </div>
       <div className="space-y-4">
-        {!!data.comments.length && (
+        {!!commentList.length && (
           <h3 className="text-lg font-semibold">{t('comments', 'Comments')}</h3>
         )}
-        {data.comments.map((comment: any) => (
+        {commentList.map((comment: any) => (
           <div
             key={comment.id}
             className="flex space-x-3 border-t border-newTableBorder py-3"

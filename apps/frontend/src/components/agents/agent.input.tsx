@@ -15,7 +15,7 @@ export const Input = ({
   onUpload,
   hideStopButton = false,
   onChange,
-}: InputProps & { onChange: (value: string) => void }) => {
+}: InputProps & { onChange?: (value: string) => void }) => {
   const context = useChatContext();
   const copilotContext = useCopilotContext();
   const t = useT();
@@ -82,7 +82,7 @@ export const Input = ({
           maxRows={MAX_NEWLINES}
           value={text}
           onChange={(event) => {
-            onChange(event.target.value);
+            onChange?.(event.target.value);
             setText(event.target.value);
           }}
           onCompositionStart={() => setIsComposing(true)}

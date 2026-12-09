@@ -186,14 +186,12 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       const { Composer } = await import(
         '@postmill-ai/frontend/components/composer/composer'
       );
-      const dayjs = (await import('dayjs')).default;
       modal.closeAll();
       modal.openModal({
         fullScreen: true,
         removeLayout: true,
         children: (
           <Composer
-            date={dayjs()}
             integrations={integrations}
             allIntegrations={integrations}
             onlyValues={[
