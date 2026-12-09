@@ -112,7 +112,7 @@ Register the package in `apps/backend/src/providers.generated.ts` (committed, al
 
 ## 4. Capabilities matrix
 
-Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/domains/social-capabilities.ts` (`ProviderCapability`, line 1). This feeds the module manifest `capabilities` and the composer UI.
+Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/domains/social-capabilities.ts` (`ProviderCapability`, line 1). This feeds the module manifest `capabilities` and the composer UI. If the adapter implements `SocialMediaIntegration.comment` for scheduled thread comments, also add its identifier to `SCHEDULED_COMMENT_PROVIDERS` in that file; the `comments` flag covers the separate comment-reading/reply surface and must not be used for scheduled-comment support.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -244,7 +244,7 @@ Per `agents/providers/overview.md`, the full add-a-provider sequence is: create 
 1. [ ] Create `libraries/providers/<id>` workspace package (`@postmill-ai/provider-<id>`, depends only on `@postmill-ai/provider-kernel`) with `src/index.ts`, `src/v1/{index.ts,metadata.ts,social.adapter.ts}`.
 2. [ ] Implement the adapter: `extends SocialAbstract implements SocialProvider` (or a family base for Mastodon/Instagram/LinkedIn APIs) with all required members; `makeOauthState()` for OAuth state; `this.fetch()`/`safeFetch` only for HTTP; `handleErrors` override for platform error mapping.
 3. [ ] Export `<id>SocialModule` via `ProviderModule` + `SocialProviderKernelAdapter`, and default-export `[<id>SocialModule]` from `src/index.ts`.
-4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`.
+4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`; if `comment` is implemented, also add the identifier to `SCHEDULED_COMMENT_PROVIDERS`.
 5. [ ] If the provider has per-post settings: add the DTO in `kernel/src/domains/social-dtos/<id>.dto.ts`, the re-export shim in `nestjs-libraries/src/dtos/posts/providers-settings/<id>.dto.ts`, set `dto` on the adapter, and register in **both** the `AllProvidersSettings` union and `allProviders()` array; otherwise use `None` + `setEmpty` entries.
 6. [ ] Optionally add the `CHANNEL_ENV_MAPPINGS` row in `channel-env-credentials.ts` for env-based click-connect.
 7. [ ] Optionally implement `ISocialMediaComments` + `commentsCapabilities` for the comments surface.

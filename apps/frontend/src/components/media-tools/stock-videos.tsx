@@ -208,7 +208,7 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_videos_for_query', 'No videos for "{{query}}"', { query: debouncedQuery })
+              ? t('no_videos_for_query', 'No videos for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_clip', 'Find the perfect clip')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">

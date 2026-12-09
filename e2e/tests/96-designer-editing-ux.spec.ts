@@ -196,6 +196,8 @@ async function installMocks(
     bulkRequests: [] as any[],
     batchStarted: false,
     designCreates: 0,
+    createdDesigns: [] as any[],
+    designSaveFailures: 0,
   };
   const templateDoc = structuredClone(initialDoc);
   templateDoc.outputs[0].children[1].name = 'Product hero';
@@ -266,7 +268,8 @@ async function installMocks(
     if (catalog === 'gallery' && method === 'GET' && pathname === '/media/designs') {
       const query = (url.searchParams.get('query') || '').toLowerCase();
       const sort = url.searchParams.get('sort') || 'newest';
-      const filtered = galleryDesigns.filter((design) => !query || design.name.toLowerCase().includes(query));
+      const allDesigns = [...state.createdDesigns, ...galleryDesigns];
+      const filtered = allDesigns.filter((design) => !query || design.name.toLowerCase().includes(query));
       const ordered = [...filtered].sort((a, b) => {
         if (sort === 'name') return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
         if (sort === 'recent') {
@@ -320,8 +323,8 @@ async function installMocks(
     if (method === 'GET' && /^\/media\/designs\/gallery-design-/.test(pathname)) {
       const id = pathname.split('/').pop()!;
       state.recentDesignIds = [id, ...state.recentDesignIds.filter((entry) => entry !== id)];
-      const design = galleryDesigns.find((entry) => entry.id === id)!;
-      return json(route, { id, name: design.name, doc: initialDoc });
+      const design = [...state.createdDesigns, ...galleryDesigns].find((entry) => entry.id === id)!;
+      return json(route, { id, name: design.name, doc: design.doc || initialDoc });
     }
     if (method === 'GET' && /^\/media\/design-templates\/gallery-template-/.test(pathname)) {
       const id = pathname.split('/').pop()!;
@@ -332,10 +335,15 @@ async function installMocks(
     }
     if (catalog === 'gallery' && method === 'POST' && pathname === '/media/designs') {
       const body = request.postDataJSON() as { name: string; doc: unknown; sourceTemplateId?: string };
+      state.designCreates++;
+      state.createdDesigns.unshift({
+        id: 'gallery-design-created', name: body.name, doc: body.doc, mode: 'image',
+        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', previewUrl: PNG_DATA_URL,
+      });
       if (body.sourceTemplateId) {
         state.recentTemplateIds = [body.sourceTemplateId, ...state.recentTemplateIds.filter((id) => id !== body.sourceTemplateId)];
       }
-      return json(route, { id: 'gallery-created-design', name: body.name, doc: body.doc }, 201);
+      return json(route, { id: 'gallery-design-created', name: body.name, doc: body.doc }, 201);
     }
     if (method === 'GET' && pathname === '/media/designs/batches') {
       return json(route, {
@@ -408,6 +416,10 @@ async function installMocks(
       return json(route, { id: DESIGN_ID, name: 'Editing UX', doc: state.doc });
     }
     if (method === 'PUT' && pathname === `/media/designs/${DESIGN_ID}`) {
+      if (state.designSaveFailures > 0) {
+        state.designSaveFailures--;
+        return json(route, { message: 'Injected save failure' }, 500);
+      }
       const body = request.postDataJSON() as { doc?: typeof state.doc };
       if (body.doc) {
         state.saveDocs.push(body.doc);
@@ -737,6 +749,162 @@ test('focal editor changes cached canvas crops and preserves per-format settings
   await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
 });
 
+test('focal editor repositions explicit crops and preserves per-format settings', async ({ page }) => {
+  const focalImage = {
+    id: 'focal-image', originId: 'focal-image-origin', name: 'Focal image', type: 'image',
+    src: FOCAL_IMAGE_DATA_URL, x: 150, y: 100, width: 100, height: 200,
+    naturalWidth: 400, naturalHeight: 200, fitMode: 'cover', focalPoint: { x: 0, y: 0.5 },
+    crop: { x: 0, y: 0, width: 100, height: 200 },
+    rotation: 0, opacity: 1, locked: false, hidden: false, filters: ['brightness:1.1'],
+    styles: [{ type: 'drop-shadow', color: '#000000', opacity: 0.4, distance: 4, angle: 45, size: 4, spread: 0 }],
+  };
+  const doc = {
+    version: 13,
+    mode: 'image',
+    outputs: [{
+      id: 'focal-square', formatId: 'custom-square', name: 'Square', width: 400, height: 400,
+      background: '#ffffff', contentLinkGroup: 'focal-linked', children: [focalImage],
+    }, {
+      id: 'focal-second', formatId: 'custom-second', name: 'Second', width: 400, height: 400,
+      background: '#ffffff', contentLinkGroup: 'focal-linked',
+      children: [{
+        ...focalImage, id: 'focal-second-image', focalPoint: { x: 0.25, y: 0.5 },
+        crop: { x: 75, y: 0, width: 100, height: 200 },
+      }],
+    }],
+  };
+  const state = await installMocks(page, doc);
+  const persist = async () => {
+    const before = state.saveDocs.length;
+    await page.getByRole('textbox', { name: 'Design name' }).click();
+    await page.keyboard.press('Control+s');
+    await expect.poll(() => state.saveDocs.length).toBeGreaterThan(before);
+    return (state.saveDocs.at(-1) as any).outputs;
+  };
+  const selectImage = async () => {
+    await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+    await page.locator('[data-element-id="focal-image"]').click();
+    await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+    await expect(page.getByRole('group', { name: 'Focal point preview' })).toBeVisible();
+  };
+
+  await openDesigner(page);
+  await fitContextMenuCanvas(page);
+  await selectImage();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([255, 0, 0, 255]);
+
+  await page.getByRole('button', { name: 'Set focal point: 100%, 50%' }).click();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+  let outputs = await persist();
+  expect(outputs[0].children[0].focalPoint).toEqual({ x: 1, y: 0.5 });
+  expect(outputs[0].children[0].crop).toEqual({ x: 300, y: 0, width: 100, height: 200 });
+  expect(outputs[1].children[0].focalPoint).toEqual({ x: 0.25, y: 0.5 });
+  expect(outputs[1].children[0].crop).toEqual({ x: 75, y: 0, width: 100, height: 200 });
+  await expect(page.getByRole('img', { name: 'Second crop preview' }).locator('img')).toHaveAttribute('style', /left:\s*-75%/);
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await selectImage();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([255, 0, 0, 255]);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('0');
+
+  const preview = page.getByRole('group', { name: 'Focal point preview' });
+  const previewBox = await preview.boundingBox();
+  if (!previewBox) throw new Error('Focal preview has no bounding box');
+  const finalPointerX = previewBox.x + previewBox.width * 0.8;
+  await page.mouse.move(previewBox.x + previewBox.width * 0.2, previewBox.y + previewBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(finalPointerX, previewBox.y + previewBox.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+  const markerBox = await preview.locator('[data-focal-marker]').boundingBox();
+  if (!markerBox) throw new Error('Focal marker has no bounding box');
+  expect(Math.abs(markerBox.x + markerBox.width / 2 - finalPointerX)).toBeLessThanOrEqual(2);
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await selectImage();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([255, 0, 0, 255]);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('0');
+
+  const focalX = page.getByRole('spinbutton', { name: 'Focal X (%)' });
+  await focalX.fill('80');
+  await page.getByText('Focal point', { exact: true }).click();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+
+  await preview.dispatchEvent('wheel', {
+    deltaY: -100,
+    ctrlKey: true,
+    clientX: previewBox.x + previewBox.width / 2,
+    clientY: previewBox.y + previewBox.height / 2,
+  });
+  const resetZoom = page.getByRole('button', { name: 'Reset preview zoom' });
+  await expect(resetZoom).toHaveText('272%');
+  await expect(focalX).toHaveValue('80');
+  await resetZoom.click();
+  await expect(resetZoom).toHaveText('100%');
+  await preview.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(resetZoom).toHaveText('125%');
+  await preview.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  await expect(resetZoom).toHaveText('100%');
+
+  await page.getByRole('radio', { name: 'Fit', exact: true }).click();
+  await expect(page.getByText('Focal point applies when the image is cropped (Cover).')).toHaveCount(0);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('80');
+  await page.getByRole('radio', { name: 'Fill', exact: true }).click();
+  await expect(page.getByText('Focal point applies when the image is cropped (Cover).')).toHaveCount(0);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('80');
+  await page.getByRole('radio', { name: 'Cover', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('80');
+
+  await page.getByRole('button', { name: 'Reset focal point (this format)', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('50');
+  await page.getByRole('button', { name: 'Set focal point: 100%, 50%' }).click();
+  outputs = await persist();
+  expect(outputs[0].children[0].focalPoint).toEqual({ x: 1, y: 0.5 });
+  expect(outputs[0].children[0].crop).toEqual({ x: 300, y: 0, width: 100, height: 200 });
+  expect(outputs[1].children[0].focalPoint).toEqual({ x: 0.25, y: 0.5 });
+  expect(outputs[1].children[0].crop).toEqual({ x: 75, y: 0, width: 100, height: 200 });
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
+  await fitContextMenuCanvas(page);
+  await selectImage();
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('100');
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+});
+
+test('focal editor adjusts an existing image without fit metadata', async ({ page }) => {
+  const focalImage = {
+    id: 'legacy-focal-image', name: 'Legacy focal image', type: 'image',
+    src: FOCAL_IMAGE_DATA_URL, x: 150, y: 100, width: 100, height: 200,
+    naturalWidth: 400, naturalHeight: 200,
+    rotation: 0, opacity: 1, locked: false, hidden: false,
+  };
+  const state = await installMocks(page, {
+    version: 13,
+    mode: 'image',
+    outputs: [{
+      id: 'legacy-focal', formatId: 'custom-square', name: 'Square', width: 400, height: 400,
+      background: '#ffffff', children: [focalImage],
+    }],
+  });
+
+  await openDesigner(page);
+  await fitContextMenuCanvas(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="legacy-focal-image"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Focal point preview' })).toBeVisible();
+  await page.getByRole('button', { name: 'Set focal point: 100%, 50%' }).click();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+
+  const before = state.saveDocs.length;
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(before);
+  const saved = (state.saveDocs.at(-1) as any).outputs[0].children[0];
+  expect(saved.fitMode).toBe('cover');
+  expect(saved.focalPoint).toEqual({ x: 1, y: 0.5 });
+});
+
 test('selected words retain independent colors through autosave and reopen', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
@@ -776,6 +944,116 @@ test('selected words retain independent colors through autosave and reopen', asy
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
   await editText(page);
   await expect(page.locator('[data-text-editor-id="body-copy"]')).toContainText('Hello world');
+});
+
+test('Inspector font weight styles only the highlighted text run', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fontWeight: 700 },
+  ]);
+  expect(state.doc.outputs[0].children[0].fontWeight).toBeUndefined();
+  expect(state.doc.outputs[0].children[0].text).toBe('Hello world');
+
+  // The ticket's own flow: after the Inspector edit, keep typing in the
+  // editor, then leave — the run must survive the commit with the new text.
+  await editText(page);
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    // The committed runs render as multiple text nodes — walk them so the
+    // range addresses the same serialized offsets in either layout.
+    const range = document.createRange();
+    let startSet = false;
+    let pos = 0;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const len = (node.textContent || '').length;
+      if (!startSet && 6 <= pos + len) {
+        range.setStart(node, 6 - pos);
+        startSet = true;
+      }
+      if (startSet && 11 <= pos + len) {
+        range.setEnd(node, 11 - pos);
+        break;
+      }
+      pos += len;
+      node = walker.nextNode();
+    }
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.locator('[data-text-editor-id="body-copy"]').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hello world!');
+  // The caret sat inside the bold run, so the typed character joins it — the
+  // regression that matters is that the Inspector's run (and the typing)
+  // both survive the commit.
+  await expect.poll(() => state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world!', fontWeight: 700 },
+  ]);
+
+  // Typing BEFORE the Inspector edit must never lose the typed character:
+  // the overlay declines to rewrite the DOM from store runs while uncommitted
+  // typing has diverged the text, and commits the DOM as the user left it.
+  await editText(page);
+  await page.locator('[data-text-editor-id="body-copy"]').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('?');
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    let startSet = false;
+    let pos = 0;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const len = (node.textContent || '').length;
+      if (!startSet && 6 <= pos + len) {
+        range.setStart(node, 6 - pos);
+        startSet = true;
+      }
+      if (startSet && 11 <= pos + len) {
+        range.setEnd(node, 11 - pos);
+        break;
+      }
+      pos += len;
+      node = walker.nextNode();
+    }
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hello world!?');
+  // As in the earlier phase, the caret sat at the end of the bold run, so
+  // the typed character extends it — the guard's promise is that the typing
+  // and the Inspector's run both survive the commit untouched.
+  await expect.poll(() => state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world!?', fontWeight: 700 },
+  ]);
 });
 
 test('Edit as Video preserves the source and opens a timed editable design through resize and reload', async ({ page }) => {
@@ -1034,6 +1312,7 @@ test('shape insertion stays on an independent format through save, reload, and e
   };
   await openDesigner(page);
   await page.locator('[data-format-select="independent-output"]').click();
+  await expect(page.locator('[data-format-select="independent-output"]')).toHaveAttribute('aria-current', 'true');
 
   const stage = page.locator('.konva-stage').first();
   // The canvas menu opens only on the bare stage: right of the 20px ruler,
@@ -1049,6 +1328,7 @@ test('shape insertion stays on an independent format through save, reload, and e
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
   await expect(page.locator('.konva-stage').first()).toBeVisible();
   await page.locator('[data-format-select="independent-output"]').click();
+  await expect(page.locator('[data-format-select="independent-output"]')).toHaveAttribute('aria-current', 'true');
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Save to Files' }).click();
   await page.getByRole('button', { name: 'Next: Choose Folder' }).click();
@@ -1146,9 +1426,16 @@ test('cross-format Paste centers a complete group at the pointer through reload 
   await page.mouse.move(box.x + 45, box.y + 40, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
+  // Chromium dispatches mouse events on integer device pixels, so a fractional
+  // target here can land up to a pixel away from the document point this test
+  // models. Rounding keeps the click and the expected 200,200 center aligned
+  // across layout/font-size changes.
   await stage.click({
     button: 'right',
-    position: { x: outputX + 15 + 200 * zoom, y: outputY + 10 + 200 * zoom },
+    position: {
+      x: Math.round(outputX + 15 + 200 * zoom),
+      y: Math.round(outputY + 10 + 200 * zoom),
+    },
   });
   await page.getByRole('button', { name: 'Paste', exact: true }).click();
   await persist();
@@ -1402,7 +1689,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await page.getByRole('textbox', { name: 'Design name' }).click();
   await page.getByRole('tab', { name: 'Effects', exact: true }).click();
 
-  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  const textEffects = page.getByRole('region', { name: 'Text Effects', exact: true });
   for (const name of ['Arc', 'Wave', 'Circle', 'Drop shadow']) {
     await textEffects.getByRole('button', { name, exact: true }).click();
   }
@@ -1418,7 +1705,7 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   await expect.poll(() => state.doc.outputs[0].children[0].textShadow).toBeDefined();
   await selectBodyCopy(page);
 
-  const heading = page.getByRole('button', { name: /H Heading 1/ });
+  const heading = page.getByRole('button', { name: 'Heading 1', exact: true });
   await heading.hover();
   await expect(page.getByRole('spinbutton', { name: 'Size', exact: true })).toHaveValue('32');
   await page.waitForTimeout(2300);
@@ -1472,6 +1759,161 @@ test('text effects remain editable through Paint layers, preview, undo, reopen, 
   const download = await downloadEvent;
   expect(download.suggestedFilename()).toMatch(/\.png$/);
   expect(await download.failure()).toBeNull();
+});
+
+test('text formatting tiles preserve highlighted runs and clear multiple effects with one Undo', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  const colorInput = page.getByLabel('Text color', { exact: true });
+  await colorInput.dispatchEvent('mousedown');
+  await colorInput.evaluate((input: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '#00ff00');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return JSON.stringify(text.richText);
+  }).toContain('"text":"world","fill":"rgb(0, 255, 0)"');
+
+  const heading2 = page.getByRole('button', { name: 'Heading 2', exact: true });
+  await heading2.click();
+  await expect(heading2).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontSize).toBe(18);
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  const pairingHeading = page.getByRole('button', { name: 'Apply Editorial heading', exact: true });
+  await expect(pairingHeading.locator('span').nth(1)).toHaveCSS('font-family', '"Playfair Display"');
+  await pairingHeading.click();
+  await expect(pairingHeading).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].fontFamily).toBe('Playfair Display');
+  expect(state.doc.outputs[0].children[0].richText).toEqual([
+    { text: 'Hello ' },
+    { text: 'world', fill: 'rgb(0, 255, 0)' },
+  ]);
+
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).fill('12');
+  await page.getByRole('spinbutton', { name: 'Paragraph space', exact: true }).blur();
+  await expect.poll(() => state.doc.outputs[0].children[0].paragraphSpacing).toBe(12);
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  const circle = page.getByRole('button', { name: 'Circle', exact: true });
+  const gradient = page.getByRole('button', { name: 'Gradient', exact: true });
+  const outline = page.getByRole('button', { name: 'Outline', exact: true });
+  const shadow = page.getByRole('button', { name: 'Drop shadow', exact: true });
+  for (const effect of [wave, gradient, outline, shadow]) await effect.click();
+  for (const effect of [wave, gradient, outline, shadow]) {
+    await expect(effect).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return !!(text.textPath?.includes(' Q ') && text.fillGradient && text.textStroke && text.textShadow);
+  }).toBe(true);
+
+  await circle.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'false');
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => state.doc.outputs[0].children[0].textPath).toContain(' A ');
+
+  const beforeClear = structuredClone(state.doc.outputs[0].children[0]);
+  await page.getByRole('button', { name: 'Clear effects', exact: true }).click();
+  await expect.poll(() => {
+    const text = state.doc.outputs[0].children[0];
+    return text.curve === 0 && text.textPath === undefined && text.fillGradient === undefined &&
+      text.textStroke === undefined && text.textShadow === undefined && text.styles === undefined;
+  }).toBe(true);
+  const cleared = state.doc.outputs[0].children[0];
+  expect(cleared.textPath).toBeUndefined();
+  expect(cleared.curve).toBe(0);
+  expect(cleared.fillGradient).toBeUndefined();
+  expect(cleared.textStroke).toBeUndefined();
+  expect(cleared.textShadow).toBeUndefined();
+  expect(cleared.styles).toBeUndefined();
+  expect(cleared.text).toBe('Hello world');
+  expect(cleared.fill).toBe('#111111');
+  expect(cleared.richText).toEqual(beforeClear.richText);
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children[0]).toEqual(beforeClear);
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  await expect(circle).toHaveAttribute('aria-pressed', 'true');
+  await editBodyCopyWithPointer(page);
+  await expect(page.locator('[data-text-editor-id="body-copy"]')).toBeVisible();
+});
+
+test('text effect bounds stay aligned through drag, resize, undo, and reopen', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const textEffects = page.getByText('Text Effects', { exact: true }).locator('..');
+  for (const name of ['Arc', 'Drop shadow', 'Outline']) {
+    await textEffects.getByRole('button', { name, exact: true }).click();
+  }
+  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
+
+  const dragFrom = await editingCanvasPoint(page, 100, 60);
+  const dragTo = await editingCanvasPoint(page, 130, 80);
+  await page.mouse.move(dragFrom.x, dragFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(dragTo.x, dragTo.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].x - 70)).toBeLessThanOrEqual(1);
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
+
+  const resizeFrom = await editingCanvasPoint(page, 370, 80);
+  const resizeTo = await editingCanvasPoint(page, 390, 80);
+  await page.mouse.move(resizeFrom.x, resizeFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(resizeTo.x, resizeTo.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].x - 70)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
+  expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
+
+  await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
+  await expect.poll(() => state.doc.outputs[0].children[0].width).toBe(300);
+  await page.getByRole('button', { name: 'Redo (Ctrl+Shift+Z)', exact: true }).click();
+  await expect.poll(() => Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
+
+  await expect.poll(() => {
+    const saved = state.saveDocs.at(-1) as any;
+    return saved ? Math.abs(saved.outputs[0].children[0].width - 320) : Infinity;
+  }).toBeLessThanOrEqual(1);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
+  await expect(page.locator('.konva-stage').first()).toBeVisible();
+  expect(Math.abs(state.doc.outputs[0].children[0].x - 70)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].y - 60)).toBeLessThanOrEqual(1);
+  expect(Math.abs(state.doc.outputs[0].children[0].width - 320)).toBeLessThanOrEqual(1);
+  expect(state.doc.outputs[0].children[0].height).toBeCloseTo(40, 5);
+  expect(state.doc.outputs[0].children[0]).toMatchObject({
+    curve: 45,
+    textShadow: { blur: 8, offsetX: 4, offsetY: 4 },
+    textStroke: { color: '#000000', width: 2 },
+  });
 });
 
 test('touchpad mode pans without changing zoom and pinches to zoom', async ({ page }) => {
@@ -1585,7 +2027,7 @@ test('desktop workspace tabs switch the visible panel and keep View display-only
   const dark = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.evaluate(() => {
     document.querySelectorAll('.dark').forEach((element) => element.classList.remove('dark'));
-    document.body.classList.add('light');
+    document.documentElement.classList.add('light');
   });
   const light = await panel.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(light).not.toBe(dark);
@@ -1808,7 +2250,7 @@ test('File Library and Insert Image stock drags replace without uploads or sourc
   await page.getByRole('button', { name: 'Undo (Ctrl+Z)', exact: true }).click();
   await expect.poll(() => state.doc.outputs[0].children[1].fileId).toBe('old-image-file');
   await openPicker();
-  await page.getByRole('tab', { name: 'Photos', exact: true }).click();
+  await page.getByRole('tab', { name: 'Stock Photos', exact: true }).click();
   await dragToImage(page.getByRole('button', { name: 'Picker stock photo', exact: true }));
   await expect.poll(() => state.doc.outputs[0].children[1].src).toBe(STOCK_IMAGE_URL);
   expect(state.doc.outputs[0].children).toHaveLength(2);
@@ -1935,7 +2377,10 @@ test('safe zones scale to platform formats and keep the custom guide unshaded', 
     {
       name: 'Story enlarged', width: 2118, height: 3763,
       samples: [
-        { x: 1059, y: 20, expected: 'shaded' },
+        // Sample the top band right of its label: at this zoom the label's
+        // screen-space padding reaches y=20 near the centerline, so a font-size
+        // change can antialias the sample onto the label edge.
+        { x: 2000, y: 40, expected: 'shaded' },
         { x: 1059, y: 3700, expected: 'shaded' },
         { x: 1059, y: 1800, expected: 'clear' },
       ],
@@ -2317,6 +2762,19 @@ test('mobile inspector sheet shares the task tabs and remembers them', async ({ 
 
   await page.getByRole('tab', { name: 'Text', exact: true }).click();
   await expect(page.getByText('Text Styles', { exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'UPPERCASE', exact: true })).toBeVisible();
+  const formatting = page.getByRole('region', { name: 'Text formatting', exact: true });
+  const widths = await formatting.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.client + 1);
+  await page.getByRole('button', { name: 'More spacing', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Paragraph space', exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Effects', exact: true }).click();
+  const wave = page.getByRole('button', { name: 'Wave', exact: true });
+  await wave.click();
+  await expect(wave).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Clear effects', exact: true })).toBeEnabled();
+  await page.getByRole('tab', { name: 'Text', exact: true }).click();
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
@@ -2744,6 +3202,113 @@ async function openTemplateGallery(page: Page) {
   return page.getByRole('dialog', { name: 'Browse templates', exact: true });
 }
 
+type DesignerStartSource = 'New Photo' | 'Template' | 'Recent Design';
+type DesignerReturnControl = 'top bar' | 'Designer nav';
+
+async function openDesignerStartSource(page: Page, source: DesignerStartSource) {
+  await page.goto('/media/designer');
+  const dialog = page.getByRole('dialog');
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+
+  if (source === 'New Photo') {
+    await dialog.getByRole('button', { name: /New Photo/ }).click();
+    await dialog.getByRole('button', { name: /1080 × 1080/ }).first().click();
+    await dialog.getByRole('button', { name: /^Create \(\d+\)$/ }).click();
+    await expect(dialog).toHaveCount(0);
+    return 'Untitled Design';
+  }
+
+  if (source === 'Template') {
+    await dialog.getByRole('button', { name: 'Templates', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Apply template Gallery template 01', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery template 01');
+    await expect(dialog).toHaveCount(0);
+    return 'Gallery template 01';
+  }
+
+  await dialog.getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Gallery design 01');
+  await expect(dialog).toHaveCount(0);
+  return 'Gallery design 01';
+}
+
+async function returnToDesignerStart(page: Page, control: DesignerReturnControl, expectedRecentName: string) {
+  if (control === 'top bar') {
+    await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  } else {
+    await page.getByRole('link', { name: 'Designer', exact: true }).first().click();
+  }
+
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/media\/designer$/);
+  await expect(page.getByText('Discard unsaved changes? Your current design will be replaced.')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByText(expectedRecentName, { exact: true }).first()).toBeVisible();
+}
+
+for (const source of ['New Photo', 'Template', 'Recent Design'] as const) {
+  for (const control of ['top bar', 'Designer nav'] as const) {
+    test(`Designer start navigation returns from ${source} via ${control}`, async ({ page }) => {
+      const state = await installMocks(page);
+      let recentName = await openDesignerStartSource(page, source);
+      if (source === 'New Photo') {
+        recentName = `New Photo via ${control}`;
+        await page.getByRole('textbox', { name: 'Design name' }).fill(recentName);
+      }
+
+      await returnToDesignerStart(page, control, recentName);
+      expect(state.designCreates).toBe(source === 'Recent Design' ? 0 : 1);
+    });
+  }
+}
+
+test('Designer start navigation returns from Recent Design via mobile Designer nav', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMocks(page);
+  const recentName = await openDesignerStartSource(page, 'Recent Design');
+  await expect(page.getByRole('button', { name: 'Back to designs', exact: true })).toBeVisible();
+  await returnToDesignerStart(page, 'Designer nav', recentName);
+});
+
+test('Designer start navigation replaces the editor history entry', async ({ page }) => {
+  await installMocks(page);
+  await page.goto('/media');
+  await page.getByRole('link', { name: 'Designer', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Open Gallery design 01', exact: true }).click();
+  await expect(page).toHaveURL(/designId=gallery-design-1/);
+
+  await returnToDesignerStart(page, 'top bar', 'Gallery design 01');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/media$/);
+  await expect(page.getByText('Start a design', { exact: true })).toHaveCount(0);
+});
+
+test('Designer start navigation keeps failed unsaved work until discard is approved', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  const nameInput = page.getByRole('textbox', { name: 'Design name' });
+  await nameInput.fill('Unsaved return attempt');
+  state.designSaveFailures = 10;
+
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  let decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
+  await expect(decision).toBeVisible();
+  await decision.getByRole('button', { name: 'No', exact: true }).click();
+  await expect(decision).toHaveCount(0);
+  await expect(nameInput).toHaveValue('Unsaved return attempt');
+  await expect(page).toHaveURL(new RegExp(`designId=${DESIGN_ID}`));
+  await expect(page.getByText('Start a design', { exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Back to designs', exact: true }).click();
+  decision = page.getByRole('dialog').filter({ hasText: 'Discard unsaved changes? Your current design will be replaced.' });
+  await expect(decision).toBeVisible();
+  await decision.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(page.getByText('Start a design', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/media\/designer$/);
+  expect(state.saveDocs).toHaveLength(0);
+  await expect(page.getByRole('dialog').getByText('Gallery design 01', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('Unsaved return attempt', { exact: true })).toHaveCount(0);
+});
+
 const galleryColumnCount = (list: Locator) => list.evaluate((element) =>
   getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length
 );
@@ -2873,15 +3438,15 @@ test('Bulk Create entry points preserve source context and batches survive navig
 
   await dialog.getByRole('link', { name: 'Open editable design' }).first().click();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Variation 1');
-  await expect(page.getByRole('link', { name: '← Back to batch' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Back to batch' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Variation 1');
-  await page.getByRole('link', { name: '← Back to batch' }).click();
+  await page.getByRole('link', { name: 'Back to batch' }).click();
 
   await expect(page).toHaveURL(/batchId=batch-1/);
   await expect(page.getByText('Variation 1', { exact: true })).toBeVisible();
   await expect(page.getByText('Variation 2', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '← All designs' }).click();
+  await page.getByRole('button', { name: 'All designs' }).click();
   await expect(page.getByText('Catalog Template', { exact: true })).toBeVisible();
   await expect(page.getByText('Variation 1', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Variation 2', { exact: true })).toHaveCount(0);
@@ -2891,7 +3456,7 @@ test('Bulk Create entry points preserve source context and batches survive navig
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Variation 2');
   await expect(page).toHaveURL(/designId=variation-2/);
   await page.reload();
-  await expect(page.getByRole('link', { name: '← Back to batch' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Back to batch' })).toBeVisible();
 });
 
 
@@ -3009,4 +3574,35 @@ test('text readability warning keeps fixes on one row and toggles the backdrop',
     darken: 'Achtergrond verdonkeren',
     color: 'Tekstkleur',
   });
+});
+
+test('selection toolbar stays inside the available canvas beside the desktop panel', async ({ page }) => {
+  await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+
+  const toolbar = page.locator('[data-selection-toolbar]');
+  const canvas = page.locator('[data-designer-canvas-area]');
+  const panel = page.locator('[data-workspace-panel]');
+  await expect(toolbar).toBeVisible();
+  const toolbarBox = await toolbar.boundingBox();
+  const canvasBox = await canvas.boundingBox();
+  const panelBox = await panel.boundingBox();
+  if (!toolbarBox || !canvasBox || !panelBox) throw new Error('Missing desktop toolbar layout bounds');
+  expect(toolbarBox.x).toBeGreaterThanOrEqual(canvasBox.x);
+  expect(toolbarBox.x + toolbarBox.width).toBeLessThanOrEqual(panelBox.x);
+  expect(Math.abs((toolbarBox.x + toolbarBox.width / 2) - (canvasBox.x + canvasBox.width / 2))).toBeLessThanOrEqual(2);
+
+  await page.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await expect(panel).toBeHidden();
+  const collapsedToolbar = await toolbar.boundingBox();
+  const collapsedCanvas = await canvas.boundingBox();
+  if (!collapsedToolbar || !collapsedCanvas) throw new Error('Missing collapsed toolbar layout bounds');
+  expect(Math.abs((collapsedToolbar.x + collapsedToolbar.width / 2) - (collapsedCanvas.x + collapsedCanvas.width / 2))).toBeLessThanOrEqual(2);
+
+  await page.getByRole('button', { name: 'Expand properties panel', exact: true }).click();
+  await expect(panel).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-element-id="body-copy"]')).toHaveCount(0);
 });
