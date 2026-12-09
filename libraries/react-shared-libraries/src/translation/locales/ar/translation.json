@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "أخبرنا بالسبب",
   "cancellation_email_manage_subscription": "إدارة الاشتراك",
   "channels_needing_details": "القنوات التي تحتاج إلى تفاصيل",
-  "channels_selected_count": "تم تحديد {{count}}",
   "customize_for_platform": "تخصيص لـ {{platform}}",
   "platform_details": "تفاصيل {{platform}}",
   "platform_needs_details_zero": "يحتاج {{platform}} إلى {{count}} تفاصيل",

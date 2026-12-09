@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "告诉我们原因",
   "cancellation_email_manage_subscription": "管理订阅",
   "channels_needing_details": "需要补充详情的频道",
-  "channels_selected_count": "已选择 {{count}} 个",
   "customize_for_platform": "为 {{platform}} 自定义",
   "platform_details": "{{platform}} 详情",
   "platform_needs_details_one": "{{platform}} 需要补充 {{count}} 项详情",

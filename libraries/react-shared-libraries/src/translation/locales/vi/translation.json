@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "Cho chúng tôi biết lý do",
   "cancellation_email_manage_subscription": "Quản lý đăng ký",
   "channels_needing_details": "Kênh cần bổ sung chi tiết",
-  "channels_selected_count": "Đã chọn {{count}}",
   "customize_for_platform": "Tùy chỉnh cho {{platform}}",
   "platform_details": "Chi tiết {{platform}}",
   "platform_needs_details_one": "{{platform}} cần {{count}} chi tiết",

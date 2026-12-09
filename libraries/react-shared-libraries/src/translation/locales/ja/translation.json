@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "理由を教えてください",
   "cancellation_email_manage_subscription": "サブスクリプションを管理",
   "channels_needing_details": "詳細が必要なチャンネル",
-  "channels_selected_count": "{{count}} 件選択中",
   "customize_for_platform": "{{platform}} 用にカスタマイズ",
   "platform_details": "{{platform}} の詳細",
   "platform_needs_details_one": "{{platform}} には {{count}} 件の詳細が必要です",

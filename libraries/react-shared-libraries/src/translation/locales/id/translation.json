@@ -47,7 +47,6 @@
   "cancellation_email_tell_us_why": "Beri tahu alasannya",
   "cancellation_email_manage_subscription": "Kelola langganan",
   "channels_needing_details": "Saluran yang memerlukan detail",
-  "channels_selected_count": "{{count}} dipilih",
   "customize_for_platform": "Sesuaikan untuk {{platform}}",
   "platform_details": "Detail {{platform}}",
   "platform_needs_details_one": "{{platform}} memerlukan {{count}} detail",
