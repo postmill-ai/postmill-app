@@ -2711,6 +2711,19 @@ paths:
       tags:
         - Posts
   /posts/{id}/comments:
+    get:
+      operationId: PostsController_getComments
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
     post:
       operationId: PostsController_createComment
       parameters:

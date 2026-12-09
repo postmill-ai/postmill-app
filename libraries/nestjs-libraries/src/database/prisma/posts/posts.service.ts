@@ -1815,8 +1815,12 @@ export class PostsService {
     );
   }
 
-  getComments(postId: string) {
-    return this._postRepository.getComments(postId);
+  async getComments(orgId: string, postId: string) {
+    const post = await this._postRepository.getPost(postId, orgId);
+    if (!post) {
+      throw new BadRequestException('Post not found');
+    }
+    return this._postRepository.getComments(orgId, postId);
   }
 
   getTags(orgId: string) {
