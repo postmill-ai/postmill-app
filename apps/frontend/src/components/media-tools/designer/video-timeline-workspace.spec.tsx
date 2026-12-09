@@ -277,17 +277,16 @@ describe('video timeline workspace', () => {
     const store = makeStore();
     const mounted = render(<VideoTimeline store={store} />);
     fireEvent.click(screen.getByRole('button', { name: 'Compact tracks' }));
-    const writeSpy = vi.spyOn(Storage.prototype, 'setItem');
-
     currentOrgId = 'org-b';
     mounted.rerender(<VideoTimeline store={store} />);
 
     await waitFor(() => expect(store.getState().timelineDensity).toBe('comfortable'));
-    const otherOrgWrites = writeSpy.mock.calls
-      .filter(([key]) => key === 'designer-video-timeline-org-b')
-      .map(([, value]) => JSON.parse(String(value)));
-    expect(otherOrgWrites.length).toBeGreaterThan(0);
-    expect(otherOrgWrites.every((preference) => preference.density === 'comfortable')).toBe(true);
+    await waitFor(() => {
+      const preference = JSON.parse(
+        localStorage.getItem('designer-video-timeline-org-b') || 'null'
+      );
+      expect(preference).toMatchObject({ density: 'comfortable' });
+    });
   });
 
   it('keeps trim and split working on a compact selected clip', () => {

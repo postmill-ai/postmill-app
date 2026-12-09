@@ -9,7 +9,6 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { CloseModalButton } from '@postmill-ai/frontend/components/shared/close-modal-button';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 export const useCampaignNewPost = (
   campaignId: string,
@@ -55,7 +54,6 @@ export const useCampaignNewPost = (
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              date={newDayjs()}
               integrations={integrations}
               allIntegrations={integrations}
               mutate={refresh}

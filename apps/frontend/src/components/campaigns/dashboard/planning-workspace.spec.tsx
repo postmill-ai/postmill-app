@@ -68,6 +68,20 @@ describe('PlanningWorkspace', () => {
     expect(onMutateMock).toHaveBeenCalled();
   });
 
+  it('promotes each selected draft once when drafts belong to different groups', async () => {
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} />);
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[1]);
+    fireEvent.click(checkboxes[3]);
+
+    expect(screen.queryAllByRole('button', { name: 'Promote 3' })).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Promote 2' })[0]);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/campaigns/c1/promote',
+      expect.objectContaining({ body: JSON.stringify({ postIds: ['p1', 'p2'] }) })
+    ));
+  });
+
   it('retains bulk selection and promotion', async () => {
     draftData = { g1: [pending, approved] };
     render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} embedded approvalFilter="all" />);

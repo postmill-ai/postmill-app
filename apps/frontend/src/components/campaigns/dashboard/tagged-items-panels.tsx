@@ -231,7 +231,7 @@ export const AddItemsModal: FC<{
               {alreadyTagged ? (
                 <span className="text-[11px] text-newTableText shrink-0">{t('tagged', 'Tagged')}</span>
               ) : taggingId === entity.id ? (
-                <span className="text-[11px] text-newTableText shrink-0">{t('saving', 'Saving…')}</span>
+                <span className="text-[11px] text-newTableText shrink-0">{t('saving', 'Saving...')}</span>
               ) : null}
             </button>
           );
