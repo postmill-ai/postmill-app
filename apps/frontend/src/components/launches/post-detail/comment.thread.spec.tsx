@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 
 const mockFetchFn = vi.fn();
 
@@ -75,6 +75,31 @@ function buildComment(id: string, overrides?: Record<string, any>): Record<strin
 describe('CommentThread', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('sends both cursor parts when loading more replies', async () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        nextCursor: '2024-01-01T12:00:00.000Z',
+        nextCursorId: 'c1',
+      },
+    });
+    mockFetchFn.mockResolvedValue({
+      ok: true,
+      json: async () => ({ comments: [], nextCursor: undefined }),
+    });
+    render(
+      <CommentThread postId="p1" integrationId="i1" releaseId="r1" integrationName="Twitter" />
+    );
+
+    fireEvent.click(screen.getByText('Load more replies'));
+
+    await waitFor(() => {
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/p1/social-comments?cursor=2024-01-01T12%3A00%3A00.000Z&cursorId=c1'
+      );
+    });
   });
 
   it('shows "Loading comments..." when loading', () => {

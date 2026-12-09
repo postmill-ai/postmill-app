@@ -74,6 +74,7 @@ describe('SocialCommentsController', () => {
       const result = await controller.getComments(
         'post-1',
         'cursor-value',
+        'cursor-id',
         mockOrg,
         mockUser
       );
@@ -82,7 +83,8 @@ describe('SocialCommentsController', () => {
         'org-1',
         'user-1',
         'post-1',
-        'cursor-value'
+        'cursor-value',
+        'cursor-id'
       );
       expect(result).toEqual(mockResult);
     });
@@ -94,12 +96,13 @@ describe('SocialCommentsController', () => {
         unreadCount: 0,
       });
 
-      await controller.getComments('post-1', undefined, mockOrg, mockUser);
+      await controller.getComments('post-1', undefined, undefined, mockOrg, mockUser);
 
       expect(service.getComments).toHaveBeenCalledWith(
         'org-1',
         'user-1',
         'post-1',
+        undefined,
         undefined
       );
     });

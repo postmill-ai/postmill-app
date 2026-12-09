@@ -44,6 +44,7 @@ export interface InboxFilterOptions {
   status?: string;
   assigneeId?: string;
   cursor?: string;
+  cursorId?: string;
   unreadOnly?: boolean;
   // Multi-select: empty/absent = no filter; one or more ids = `where … { in: [...] }`.
   campaignIds?: string[];
@@ -180,6 +181,13 @@ export class SocialCommentsService {
       throw new BadRequestException('Invalid assigneeId');
     }
 
+    if (query.cursorId && !query.cursor) {
+      throw new BadRequestException('cursorId requires cursor');
+    }
+    if (query.cursorId && !isUUID(query.cursorId)) {
+      throw new BadRequestException('Invalid cursorId');
+    }
+
     // integrationId/campaignId accept a single id or a comma-separated list
     // (multi-select filter). A lone value stays byte-for-byte compatible
     // (splits to a 1-element array).
@@ -207,6 +215,7 @@ export class SocialCommentsService {
       status: query.status,
       assigneeId: query.assigneeId,
       cursor: query.cursor,
+      cursorId: query.cursorId,
       unreadOnly: query.unreadOnly,
       campaignIds,
       integrationIds,
@@ -270,22 +279,28 @@ export class SocialCommentsService {
     return { token, integration };
   }
 
-  async getComments(orgId: string, userId: string, postId: string, cursor?: string) {
+  async getComments(orgId: string, userId: string, postId: string, cursor?: string, cursorId?: string) {
+    if (cursorId && !cursor) throw new BadRequestException('cursorId requires cursor');
+    if (cursorId && !isUUID(cursorId)) throw new BadRequestException('Invalid cursorId');
+
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
       return { comments: [], nextCursor: undefined, unreadCount: 0 };
     }
 
-    const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor);
+    const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
     const hasMore = comments.length > 50;
     const items = hasMore ? comments.slice(0, 50) : comments;
     const nextCursor = hasMore && items.length
       ? items[items.length - 1].platformCreatedAt.toISOString()
       : undefined;
+    const nextCursorId = hasMore && items.length
+      ? items[items.length - 1].id
+      : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount };
   }
 
   async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
