@@ -10,7 +10,6 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useModals, areYouSure } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import dayjs from 'dayjs';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -222,7 +221,6 @@ export const CampaignFilesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              date={newDayjs()}
               integrations={integrations || []}
               allIntegrations={integrations || []}
               onlyValues={[
@@ -270,6 +268,9 @@ export const CampaignFilesSection: FC<{
     title: t('add_files_to_campaign', 'Add files to campaign'),
     multiple: true,
     requireFile: true,
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_campaign', 'Add to campaign')
+      : t('add_to_campaign_count', 'Add {{count}} to campaign', { count }),
     onConfirm: async (items) => {
       const ids = items.map((i) => i.fileId).filter(Boolean) as string[];
       if (ids.length === 0) return;

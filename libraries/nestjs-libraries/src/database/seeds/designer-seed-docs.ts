@@ -122,8 +122,8 @@ export const SYSTEM_DESIGN_TEMPLATES: SystemTemplateSpec[] = [
         align: 'left',
         lineHeight: 1.1,
       }),
-      rect('r-cta', [100, 1720, 500, 120], '#f59e0b'),
-      text('t-cta', [100, 1752, 500, 60], 'Learn more', {
+      rect('r-cta', [100, 1660, 500, 120], '#f59e0b'),
+      text('t-cta', [100, 1692, 500, 60], 'Learn more', {
         fontSize: 40,
         fontWeight: 700,
         fill: '#111827',

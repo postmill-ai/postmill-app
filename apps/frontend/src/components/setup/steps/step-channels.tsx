@@ -9,7 +9,7 @@ export function StepChannels() {
   const t = useT();
   return (
     <StepFrame
-      title={t('setup_channels_title', 'Connect channels')}
+      title={t('setup_channels_title', 'Connect your accounts')}
       subtitle={t(
         'setup_channels_subtitle',
         'Configure the social channels you want to publish to. You can add more channels later from Settings → Channels.'

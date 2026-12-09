@@ -18,7 +18,7 @@ import {
   templateCategoryLabel,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/template-category';
 import type { DesignerDoc } from '../designer.store';
-import { captureStageThumbnail } from '../stage-thumbnail';
+import { renderDesignLibraryPreview } from '../output-thumbnail';
 import { readErrorMessage } from '../read-error-message';
 import { useBrandKit } from '../brand-kit-context';
 import { PanelSkeletonGrid, PanelError } from './panel-states';
@@ -29,6 +29,7 @@ import { UNFILED_FOLDER_KEY, type FolderSelection } from './template-folders';
 import { TemplateFolderTree, useTemplateFolders } from './template-folder-tree';
 import { MoveTemplateModal } from './move-template-modal';
 import { SaveTemplateModal } from './save-template-modal';
+import { TemplatePreviewModal } from './template-preview-modal';
 import { DesignerGalleryToolbar } from './gallery-toolbar';
 import { designerGalleryGridStyle, useDesignerGallerySize } from './gallery-preferences';
 import { GalleryCardActions, GalleryPreviewFallback } from './gallery-card';
@@ -178,18 +179,16 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
     modal.openModal({
       title: template.name,
       size: 900,
+      center: true,
       children: (
-        <div className="w-full min-w-0 overflow-hidden rounded-[8px] border border-studioBorder bg-studioBorder/10">
-          <DesignPreviewImage
-            src={template.thumbnail}
-            alt={t('gallery_template_preview', '{{name}} preview', { name: template.name, interpolation: { escapeValue: false } })}
-            className="max-h-[70vh] w-full object-contain"
-            fallback={<GalleryPreviewFallback className="aspect-[16/9]" />}
-          />
-        </div>
+        <TemplatePreviewModal
+          templateId={template.id}
+          templateName={template.name}
+          fallbackThumbnail={template.thumbnail}
+        />
       ),
     });
-  }, [modal, t]);
+  }, [modal]);
 
   const applyTemplate = useCallback(async (template: DesignTemplate) => {
     const fullRes = await fetch(`/media/design-templates/${template.id}`);
@@ -249,7 +248,7 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
   const persistTemplate = useCallback(async (category: string): Promise<boolean> => {
     const state = store.getState();
     const name = state.designName;
-    const previewDataUrl = state.doc.mode === 'image' ? captureStageThumbnail() : undefined;
+    const previewDataUrl = await renderDesignLibraryPreview(state.doc);
     let thumbnailFileId: string | undefined;
     if (previewDataUrl) {
       try {
