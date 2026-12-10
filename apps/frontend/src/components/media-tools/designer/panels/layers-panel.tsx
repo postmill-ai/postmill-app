@@ -225,7 +225,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
 
   if (!rows.length) {
     return (
-      <div className="text-[12px] text-textColor/50 text-center py-6">
+      <div className="text-[12px] text-newTableText text-center py-6">
         {t('layers_panel_empty', 'No layers on this output')}
       </div>
     );
@@ -433,7 +433,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                     )}
                   </span>
                   {isGroup && (
-                    <span className="text-[9px] text-textColor/50">
+                    <span className="text-[9px] text-newTableText">
                       {t('designer_group_items', '{{count}} items', { count: groupItemCount })}
                     </span>
                   )}
@@ -442,7 +442,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
 
               {el.styles?.some((style) => style.enabled !== false) && (
                 <span
-                  className="shrink-0 text-[10px] text-textColor/50"
+                  className="shrink-0 text-[10px] text-newTableText"
                   data-tooltip-id="tooltip"
                   data-tooltip-content={t('layer_effects', 'Effects')}
                 >

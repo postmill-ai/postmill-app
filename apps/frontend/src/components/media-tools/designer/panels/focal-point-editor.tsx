@@ -233,7 +233,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-textColor/50">{t('designer_label_focal_point', 'Focal point')}</span>
+        <span className="text-[11px] text-newTableText">{t('designer_label_focal_point', 'Focal point')}</span>
         {interactive && (
           <button
             type="button"
@@ -429,7 +429,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
 
       {source && formats.length > 0 && (
         <div className="space-y-1.5 pt-1">
-          <div className="text-[10px] text-textColor/50">{t('designer_format_crops', 'Format crops')}</div>
+          <div className="text-[10px] text-newTableText">{t('designer_format_crops', 'Format crops')}</div>
           <div className="grid grid-cols-3 gap-2">
             {formats.map(({ output, element: formatElement, index }: { output: DesignerOutput; element: DesignerElement; index: number }) => {
               const style = focalThumbnailImageStyle(formatElement, source);

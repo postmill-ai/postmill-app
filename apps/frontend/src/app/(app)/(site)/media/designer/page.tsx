@@ -15,7 +15,7 @@ const DesignerLoading = () => {
       <div className="h-[44px] shrink-0 border-b border-studioBorder bg-newBgColorInner" />
       <div className="flex-1 flex flex-col items-center justify-center gap-3">
         <Logo size={32} className="animate-pulse" />
-        <span className="text-[12px] text-textColor/50">{t('designer_loading', 'Loading Designer…')}</span>
+        <span className="text-[12px] text-newTableText">{t('designer_loading', 'Loading Designer…')}</span>
       </div>
     </div>
   );
