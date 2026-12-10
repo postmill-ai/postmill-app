@@ -47,6 +47,18 @@ describe('video output actions', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('rejects Freeze Frame on a locked track without history changes', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setPlayhead(1500);
+    store.getState().setTrackLocked(0, trackId, true);
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
   it('commits and rejects caption batches through the same guarded action', () => {
     const { store } = videoStore();
     const clips = [{ id: 'caption', startMs: 0, endMs: 1000, text: 'Caption' }] as VideoClip[];

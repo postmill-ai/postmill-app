@@ -19,7 +19,7 @@ export const freezeFrameAt = (
   if (!output) return false;
   const track = output.tracks.find((candidate) => candidate.id === trackId);
   const clipIndex = track?.clips.findIndex((clip) => clip.id === clipId);
-  if (clipIndex == null || clipIndex < 0 || !track) return false;
+  if (clipIndex == null || clipIndex < 0 || !track || track.locked) return false;
 
   const original = track.clips[clipIndex];
   const freezeDuration = 2000;
