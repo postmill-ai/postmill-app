@@ -179,6 +179,21 @@ describe('CalendarItem card layout (C2)', () => {
       expect(container.querySelector('span[title="Likes"]')).toBeTruthy();
       expect(container.querySelector('span[title="Replies"]')).toBeTruthy();
     });
+
+    it('does not put aria-label on the generic metric span (a11y)', () => {
+      const { container } = render(
+        <CalendarItem {...baseProps()} post={statsPost()} />
+      );
+
+      // A bare <span> is generic, whose role prohibits aria-label
+      // (axe: aria-prohibited-attr). The metric name must be real text instead.
+      for (const title of ['Views', 'Likes', 'Replies']) {
+        const metric = container.querySelector(`span[title="${title}"]`)!;
+        expect(metric).toBeTruthy();
+        expect(metric.getAttribute('aria-label')).toBeNull();
+        expect(metric.textContent).toContain(title);
+      }
+    });
   });
 
   describe('mini post identity', () => {

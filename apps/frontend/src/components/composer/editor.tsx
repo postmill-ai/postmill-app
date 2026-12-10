@@ -1091,6 +1091,11 @@ export const OnlyEditor = forwardRef<
     immediatelyRender: false,
     editorProps: {
       attributes: {
+        // A contenteditable `<div>` has the generic role, which forbids a name
+        // (axe: aria-prohibited-attr). `textbox` is the role an editable field
+        // should expose and is where aria-label/aria-multiline belong.
+        role: 'textbox',
+        'aria-multiline': 'true',
         'aria-label': t('post_content', 'Post content'),
       },
     },

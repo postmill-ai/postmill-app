@@ -346,39 +346,46 @@ export const CalendarItem: FC<{
         )}
         {hasStats && (
           <div className="flex items-center gap-[6px] overflow-hidden whitespace-nowrap text-[9px] leading-[12px] text-textColor/70 [&_svg]:h-[9px] [&_svg]:w-[9px]">
+            {/* `aria-label` is prohibited on the generic role a bare span carries
+                (axe: aria-prohibited-attr), so each metric gets an sr-only label
+                alongside its visible count instead. */}
             {post.lastViews !== undefined && post.lastViews !== null && (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('views', 'Views')}
-                aria-label={t('views', 'Views')}
               >
-                <ViewsIcon /> {formatCompactNumber(post.lastViews)}
+                <ViewsIcon />{' '}
+                <span className="sr-only">{t('views', 'Views')}</span>
+                {formatCompactNumber(post.lastViews)}
               </span>
             )}
             {post.lastLikes !== undefined && post.lastLikes !== null && (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('likes', 'Likes')}
-                aria-label={t('likes', 'Likes')}
               >
-                <LikesIcon /> {formatCompactNumber(post.lastLikes)}
+                <LikesIcon />{' '}
+                <span className="sr-only">{t('likes', 'Likes')}</span>
+                {formatCompactNumber(post.lastLikes)}
               </span>
             )}
             {post.lastComments !== undefined && post.lastComments !== null ? (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('replies', 'Replies')}
-                aria-label={t('replies', 'Replies')}
               >
-                <CommentsIcon /> {formatCompactNumber(post.lastComments)}
+                <CommentsIcon />{' '}
+                <span className="sr-only">{t('replies', 'Replies')}</span>
+                {formatCompactNumber(post.lastComments)}
               </span>
             ) : post.commentCount ? (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('replies', 'Replies')}
-                aria-label={t('replies', 'Replies')}
               >
-                <CommentsIcon /> {formatCompactNumber(post.commentCount)}
+                <CommentsIcon />{' '}
+                <span className="sr-only">{t('replies', 'Replies')}</span>
+                {formatCompactNumber(post.commentCount)}
               </span>
             ) : null}
           </div>
