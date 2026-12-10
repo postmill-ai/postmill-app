@@ -5,6 +5,7 @@ import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encr
 import { ProviderKernel, ProviderNotFoundError } from '@postmill-ai/provider-kernel';
 import type { ShortLinkAdapter, ShortLinkCapabilities, ShortLinkCredentialField } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
+import { shortLinkAccountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 
 const mockCapabilities: ShortLinkCapabilities = {
   create: true,
@@ -456,7 +457,7 @@ describe('OrgShortLinkSettingsService', () => {
       expect(repository.updateById).toHaveBeenCalledWith(orgId, 'cfg-1', {
         enabled: true,
         customDomain,
-        accountFingerprint: service.computeAccountFingerprint(
+        accountFingerprint: shortLinkAccountFingerprint(
           'bitly',
           storedCredentials,
           customDomain,
@@ -473,7 +474,7 @@ describe('OrgShortLinkSettingsService', () => {
       expect(repository.updateById).toHaveBeenCalledWith(orgId, 'cfg-1', {
         enabled: true,
         credentials: `encrypted:${JSON.stringify(credentials)}`,
-        accountFingerprint: service.computeAccountFingerprint(
+        accountFingerprint: shortLinkAccountFingerprint(
           'bitly',
           credentials,
           'old.link',
