@@ -248,8 +248,8 @@ export class PostActivity {
     }
   }
 
-  async updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
-    await this._postService.updatePost(id, postId, releaseURL, orgId);
+  async updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
+    await this._postService.updatePost(id, postId, releaseURL, orgId, settings);
   }
 
   async getPost(orgId: string, postId: string) {

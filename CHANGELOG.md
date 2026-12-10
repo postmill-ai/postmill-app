@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Slack inbox replies:** comment sync and inbox replies now use the conversation id returned when the post was published, and Slack requests `channels:history` and `groups:history`. **Existing Slack connections must reconnect and grant the new history scopes** before thread replies can sync or be answered. Connections that report missing scopes are marked for reconnect.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

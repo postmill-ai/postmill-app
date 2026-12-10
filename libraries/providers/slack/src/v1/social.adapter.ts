@@ -8,7 +8,7 @@ import {
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId, makeOauthState, SocialNotFoundError } from '@postmill-ai/provider-kernel';
+import { makeId, makeOauthState, NotEnoughScopes, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -24,9 +24,11 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
   editor = 'normal' as const;
   scopes = [
     'channels:read',
+    'channels:history',
     'chat:write',
     'users:read',
     'groups:read',
+    'groups:history',
     'channels:join',
     'chat:write.customize',
   ];
@@ -58,7 +60,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     setupSteps: [
       'Open the Slack API portal and click "Create New App" → "From scratch" (or pick an existing app).',
       'Under OAuth & Permissions → Redirect URLs, add the callback URL shown below and save.',
-      'Under OAuth & Permissions → Scopes → Bot Token Scopes, add: channels:read, chat:write, users:read, groups:read, channels:join, chat:write.customize.',
+      'Under OAuth & Permissions → Scopes → Bot Token Scopes, add: channels:read, channels:history, chat:write, users:read, groups:read, groups:history, channels:join, chat:write.customize.',
       'Copy the Client ID and Client Secret from Basic Information → App Credentials into the fields below.',
     ],
   };
@@ -149,7 +151,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         clientInformation?.client_id || ''
       }&redirect_uri=${encodeURIComponent(
         this._buildRedirectUri('/integrations/social/slack')
-      )}&scope=channels:read,chat:write,users:read,groups:read,channels:join,chat:write.customize&state=${state}`,
+      )}&scope=${this.scopes.join(',')}&state=${state}`,
       codeVerifier: makeId(10),
       state,
     };
@@ -324,6 +326,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         postId: ts,
         releaseURL: permalink || '',
         status: 'posted',
+        settings: { ...firstPost.settings, channel: responseChannel },
       },
     ];
   }
@@ -405,10 +408,15 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    postSettings?: { channel?: string }
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      const channel = id;
+      const channel = postSettings?.channel;
+      if (!channel) {
+        throw new Error('Slack conversation id is missing from the stored post settings');
+      }
       let url = `https://slack.com/api/conversations.replies?channel=${channel}&ts=${postId}&limit=100`;
       if (cursor) {
         url += `&cursor=${cursor}`;
@@ -421,6 +429,11 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         },
       });
       const json = await response.json() as any;
+      if (json?.error === 'missing_scope') {
+        throw new NotEnoughScopes(
+          'Slack needs channels:history and groups:history. Reconnect Slack and grant the new scopes.'
+        );
+      }
       if (json?.ok === false) {
         throw new Error('Slack comment fetch failed');
       }
@@ -458,10 +471,15 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    postSettings?: { channel?: string }
   ): Promise<SocialCommentDTO> {
     try {
-      const channel = id;
+      const channel = postSettings?.channel;
+      if (!channel) {
+        throw new Error('Slack conversation id is missing from the stored post settings');
+      }
       const response = await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -477,6 +495,11 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       });
       const json = await response.json() as any;
+      if (json?.error === 'missing_scope') {
+        throw new NotEnoughScopes(
+          'Slack needs channels:history and groups:history. Reconnect Slack and grant the new scopes.'
+        );
+      }
 
       return {
         platformCommentId: json.ts || '',
@@ -491,6 +514,9 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         createdAt: new Date().toISOString(),
       };
     } catch (err) {
+      if (err instanceof NotEnoughScopes) {
+        throw err;
+      }
       return {
         platformCommentId: '',
         parentPlatformCommentId: parentCommentId,

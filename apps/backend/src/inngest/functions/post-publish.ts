@@ -274,7 +274,8 @@ const runPostPublish = (postActivity: PostActivity) =>
               postsList[i].id,
               postsResults[i].postId,
               postsResults[i].releaseURL,
-              organizationId
+              organizationId,
+              postsResults[i].settings
             )
           );
 

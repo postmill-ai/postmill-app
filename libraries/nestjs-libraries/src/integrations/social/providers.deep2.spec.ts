@@ -380,13 +380,15 @@ describe('slack deep', () => {
   it('generateAuthUrl constructs URL', async () => {
     const r = await provider.generateAuthUrl();
     expect(r.url).toContain('slack.com/oauth/v2/authorize');
+    expect(r.url).toContain('channels:history');
+    expect(r.url).toContain('groups:history');
     expect(r).toHaveProperty('codeVerifier');
     expect(r).toHaveProperty('state');
   });
 
   it('authenticate exchanges code for tokens', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ access_token: 'tok', team: { id: 'team-123' }, bot_user_id: 'B123', scope: 'channels:read,chat:write,users:read,groups:read,channels:join,chat:write.customize' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ access_token: 'tok', team: { id: 'team-123' }, bot_user_id: 'B123', scope: 'channels:read,channels:history,chat:write,users:read,groups:read,groups:history,channels:join,chat:write.customize' })))
       .mockImplementationOnce(() => Promise.resolve(resp({ user: { real_name: 'Slack Bot', name: 'slackbot', profile: { image_original: 'https://ex.com/pic.jpg' } } })));
     const r = await provider.authenticate({ code: 'code', codeVerifier: 'v' });
     expect(r.accessToken).toBe('tok');
