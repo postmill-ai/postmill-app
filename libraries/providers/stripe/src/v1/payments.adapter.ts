@@ -486,6 +486,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return (await this._activeSubscriptions(customer)).filter((s) => s.metadata?.addon);
   }
 
+  // A subscription still exists at Stripe unless it was canceled or its
+  // incomplete checkout expired. Teardown paths must reach these rows too:
+  // past_due/unpaid add-ons are not "active" but still bill.
+  private _isCancelable(sub: Stripe.Subscription) {
+    return sub.status !== 'canceled' && sub.status !== 'incomplete_expired';
+  }
+
+  private async _getAddonSubscriptionsForCancellation(customer: string) {
+    const list = await this.stripe.subscriptions.list({ customer, status: 'all' });
+    return list.data.filter((s) => s.metadata?.addon && this._isCancelable(s));
+  }
+
   // ---------------------------------------------------------------- checkout
 
   async createCheckout(request: PaymentsCheckoutRequest): Promise<PaymentsCheckoutResult> {
@@ -699,7 +711,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
     const baseSub = await this._getCancellableBaseSubscription(customerRef);
-    const addonSubs = await this._getAddonSubscriptions(customerRef);
+    const addonSubs = await this._getAddonSubscriptionsForCancellation(customerRef);
     if (!baseSub) {
       throw new Error('No active subscription found');
     }
