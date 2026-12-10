@@ -41,6 +41,7 @@ import {
   rebakeSmartFilters,
 } from './smart-filters';
 import { clipMediaSourceMatches } from './clip-media';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 
 /**
  * The operations that act on PIXELS rather than on the document: the Select
@@ -68,6 +69,12 @@ export interface PixelTarget {
 
 const activeOutput = (store: Store): DesignerOutput | undefined =>
   store.getState().doc.outputs[store.getState().currentOutput] as DesignerOutput | undefined;
+
+const activeChildren = (store: Store): DesignerElement[] => {
+  const state = store.getState();
+  const output = activeOutput(store);
+  return output ? pageChildren(output, state.currentPage) : [];
+};
 
 /** Layer types whose pixels exist already — anything else must be rasterized. */
 const RASTERIZED_TYPES = new Set(['raster', 'image', 'icon']);
@@ -155,7 +162,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
   const selectedLayer = useCallback((): DesignerElement | undefined => {
     const st = store.getState();
     if (st.selectedIds.length !== 1) return undefined;
-    return (activeOutput(store)?.children || []).find((c) => c.id === st.selectedIds[0]);
+    return activeChildren(store).find((c) => c.id === st.selectedIds[0]);
   }, [store]);
 
   const canEditPixels = useCallback(() => {
@@ -230,7 +237,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     if (!ctx) return null;
 
     // Re-read: rasterizing rewrote the element.
-    const fresh = (activeOutput(store)?.children || []).find((c) => c.id === el.id) || el;
+    const fresh = activeChildren(store).find((c) => c.id === el.id) || el;
     return { element: fresh, canvas, ctx };
   }, [selectedLayer, decision, rasterizeLayer, store, toaster, t]);
 
@@ -417,7 +424,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
    */
   const rebake = useCallback(
     async (elementId: string) => {
-      const el = (activeOutput(store)?.children || []).find((c) => c.id === elementId);
+      const el = activeChildren(store).find((c) => c.id === elementId);
       if (!el) return;
       const run = beginRebakeRun(elementId);
       setBaking(elementId);
@@ -611,7 +618,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         return previous !== undefined && previous !== sig && hasOriginal;
       };
 
-      for (const el of (activeOutput(store)?.children || []) as DesignerElement[]) {
+      for (const el of activeChildren(store)) {
         if (note(el.id, stackSignature(el), !!el.originalSrc)) changedLayers.push(el.id);
       }
 

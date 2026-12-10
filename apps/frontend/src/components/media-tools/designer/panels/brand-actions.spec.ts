@@ -28,6 +28,22 @@ describe('Brand actions', () => {
     expect(store.getState().historyLabels).toContain('apply_brand_font');
   });
 
+  it('applies color and font to text on the active later page only', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({ ...textElement, id: 'page-2-text' });
+    store.getState().setSelectedIds(['page-2-text']);
+
+    expect(applyBrandColor(store, '#ff0000')).toBe(true);
+    expect(applyBrandFont(store, 'Georgia')).toBe(true);
+
+    const output = store.getState().doc.outputs[0];
+    expect(output.children).toHaveLength(0);
+    expect(output.pages![0].children[0]).toMatchObject({
+      id: 'page-2-text', fill: '#ff0000', fontFamily: 'Georgia',
+    });
+  });
+
   it('applies color and font to selected video text clips', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');

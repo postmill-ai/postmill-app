@@ -85,7 +85,7 @@ export const addImageElementFromMedia = (store: Store, item: MediaImageItem): vo
     if (!dims) return;
     const cur = store.getState();
     const out = cur.doc.outputs[cur.currentOutput] as DesignerOutput | undefined;
-    const el = out?.children.find((c) => c.id === id);
+    const el = out && pageChildren(out, cur.currentPage).find((c) => c.id === id);
     // Deleted, replaced, or dragged into another output meanwhile — leave it.
     if (!el || el.src !== item.url) return;
     if (el.width === w && el.height === h) {

@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
-import { addBrandLogo } from './brand-actions';
+import { addBrandLogo, applyBrandColor, applyBrandFont } from './brand-actions';
 import { createDesignerStore } from '../designer.store';
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
@@ -185,5 +185,29 @@ describe('BrandPanel stickers', () => {
     };
     rerender(<BrandPanel store={store} />);
     expect(screen.getByRole('button', { name: 'Sunny Bakery' })).toBeTruthy();
+  });
+});
+
+
+describe('BrandPanel active-page selection', () => {
+  it('enables palette and font actions for selected text on a later page', () => {
+    vi.clearAllMocks();
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({
+      id: 'page-2-text', type: 'text', text: 'Headline', x: 0, y: 0, width: 300, height: 80,
+      rotation: 0, opacity: 1, locked: false, hidden: false, fontFamily: 'Inter', fill: '#ffffff',
+    });
+    store.getState().setSelectedIds(['page-2-text']);
+    render(<BrandPanel store={store} />);
+
+    const color = screen.getByTitle('#112233');
+    const font = screen.getByRole('button', { name: 'Legacy Sans' });
+    expect(color).toHaveProperty('disabled', false);
+    expect(font).toHaveProperty('disabled', false);
+    fireEvent.click(color);
+    fireEvent.click(font);
+    expect(applyBrandColor).toHaveBeenCalledWith(store, '#112233');
+    expect(applyBrandFont).toHaveBeenCalledWith(store, 'Legacy Sans');
   });
 });
