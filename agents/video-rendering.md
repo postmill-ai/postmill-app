@@ -256,7 +256,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      source frame stays continuous in forward and reverse. A ramped clip also
      splits the curve at the cut (`splitSpeedCurveForClip`): each side keeps
      the points for the source window it plays, re-based (reversed clips
-     mirror — the second half keeps the original trim-in).
+     mirror — the second half keeps the original trim-in). Splitting likewise
+     divides the clip's own animation state: the first half keeps `fadeInMs`
+     and the second `fadeOutMs` (never both on both halves, which dips at
+     every cut), keyframes are windowed to each half and re-based on the
+     second, and entrance presets stay on the first half so the cut does not
+     replay them.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per
