@@ -1,12 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
   mockToast: vi.fn(),
   mockEvents: vi.fn(),
+  mockOpenModal: vi.fn(),
+  mockCloseAll: vi.fn(),
+  mockBillingConfig: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -20,15 +23,11 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
   useCancellationFeedbackModal: () => mockOpenFeedback,
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
-  useBillingConfig: () => ({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
-    } } },
-  }),
+  useBillingConfig: () => mockBillingConfig(),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
+  useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({ useDubClickId: () => null }));
 vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ useUtmUrl: () => ({}) }));
@@ -54,10 +53,32 @@ const subscription = (cancelAt?: Date) => ({
   totalChannels: 10, isLifetime: false, cancelAt: cancelAt || null,
 } as any);
 
+const openDiscountOffer = async () => {
+  mockBillingConfig.mockReturnValue({
+    data: { org: { checkoutMode: 'embedded', capabilities: {
+      periodEndCancel: true, promoCodes: true, planChange: true, portal: true,
+    } } },
+  });
+  mockFetch.mockResolvedValueOnce({
+    ok: true,
+    json: vi.fn().mockResolvedValue({ offerCoupon: true }),
+  });
+  render(<MainBillingComponent sub={subscription()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel subscription' }));
+
+  await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+  render(mockOpenModal.mock.calls[0][0].children);
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
+  mockBillingConfig.mockReturnValue({
+    data: { org: { checkoutMode: 'embedded', capabilities: {
+      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+    } } },
+  });
 });
 
 describe('MainBillingComponent cancellation actions', () => {
@@ -94,5 +115,60 @@ describe('MainBillingComponent cancellation actions', () => {
 
     await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalled());
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('MainBillingComponent retention discount', () => {
+  it('shows the server error and keeps the offer open when the discount fails', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ message: 'Discount unavailable' }),
+    });
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Discount unavailable', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith('50% discount applied successfully');
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('shows a generic error and re-enables the action when the request rejects', async () => {
+    await openDiscountOffer();
+    mockFetch.mockRejectedValueOnce(new Error('Network unavailable'));
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('An error occurred. Please try again.', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith('50% discount applied successfully');
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('treats the empty 201 body that /billing/apply-discount returns as success', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply 50% discount for 3 months' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('50% discount applied successfully'));
+    expect(mockToast).not.toHaveBeenCalledWith('An error occurred. Please try again.', 'warning');
+    expect(mockCloseAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves the offer only after a successful discount response', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ success: true }),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply 50% discount for 3 months' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('50% discount applied successfully'));
+    expect(mockCloseAll).toHaveBeenCalledTimes(1);
   });
 });
