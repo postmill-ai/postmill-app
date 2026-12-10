@@ -562,20 +562,27 @@ export class BackfillService {
    * written through DesignPreviewService, which sets the marker itself.
    */
   private async backfillAgentDesignPreviews(tx: Prisma.TransactionClient) {
+    // Only the agent tool's own output: it wrote `name` and `originalName` as
+    // the same generated `design-preview-<timestamp>.png`. Storage adapters
+    // rewrite `name` on upload but preserve the user's `originalName`, so a
+    // user re-uploading such a file (or naming a file that way) must not match.
     const rows = await tx.file.findMany({
       where: {
         deletedAt: null,
         type: 'image',
         metadata: { path: ['internal'], equals: Prisma.AnyNull },
-        OR: [
-          { name: { startsWith: 'design-preview-' } },
-          { originalName: { startsWith: 'design-preview-' } },
-        ],
+        name: { startsWith: 'design-preview-' },
       },
-      select: { id: true, metadata: true },
+      select: { id: true, name: true, originalName: true, metadata: true },
     });
 
     for (const row of rows) {
+      if (
+        !/^design-preview-\d+\.png$/.test(row.name) ||
+        row.originalName !== row.name
+      ) {
+        continue;
+      }
       const metadata =
         typeof row.metadata === 'object' &&
         row.metadata !== null &&
@@ -583,8 +590,10 @@ export class BackfillService {
           ? { ...(row.metadata as Record<string, unknown>) }
           : {};
       metadata.internal = 'design-preview';
-      await tx.file.update({
-        where: { id: row.id },
+      // updateMany: a row deleted between the read and the write must not throw
+      // P2025 and roll the whole one-time step back on every boot.
+      await tx.file.updateMany({
+        where: { id: row.id, deletedAt: null },
         data: { metadata: metadata as Prisma.InputJsonValue },
       });
     }
