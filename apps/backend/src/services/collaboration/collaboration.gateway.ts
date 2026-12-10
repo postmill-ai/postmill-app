@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as http from 'http';
+import type { Duplex } from 'stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
@@ -19,18 +20,44 @@ export interface CollaborationIdentity {
 export class CollaborationGateway {
   private readonly logger = new Logger(CollaborationGateway.name);
   private wss: WebSocketServer | null = null;
+  private upgradeServer: http.Server | null = null;
+  private upgradeHandler:
+    | ((req: http.IncomingMessage, socket: Duplex, head: Buffer) => void)
+    | null = null;
   private rooms = new Map<string, RoomClients>();
   private clientRoom = new WeakMap<WebSocket, string>();
 
   constructor(private readonly _authContext: AuthContextResolver) {}
 
   initialize(server: http.Server) {
-    this.wss = new WebSocketServer({ server, path: '/collaboration' });
+    // Do NOT use `{ server, path }`: the ws package attaches a listener that
+    // answers every non-matching upgrade with 400, which kills the AI
+    // Designer's /socket.io/ upgrade on this same HTTP server. With noServer we
+    // route only /collaboration below and leave all other upgrades to their
+    // owner (Socket.IO's engine), so the AI Designer can upgrade to WebSocket.
+    const wss = new WebSocketServer({ noServer: true });
+    this.wss = wss;
+
+    this.upgradeServer = server;
+    this.upgradeHandler = (req, socket, head) => {
+      let pathname: string;
+      try {
+        pathname = new URL(req.url || '/', `http://${req.headers.host}`).pathname;
+      } catch {
+        return;
+      }
+      if (pathname !== '/collaboration') return;
+      wss.handleUpgrade(req, socket, head, (client) => {
+        wss.emit('connection', client, req);
+      });
+    };
+    server.on('upgrade', this.upgradeHandler);
+
     const allowedOrigins = [process.env.FRONTEND_URL, process.env.MAIN_URL].filter(
       (origin): origin is string => Boolean(origin)
     );
 
-    this.wss.on('connection', (socket, req) => {
+    wss.on('connection', (socket, req) => {
       if (!req.headers.origin || !allowedOrigins.includes(req.headers.origin)) {
         socket.close(4003, 'Invalid origin');
         return;
@@ -85,8 +112,15 @@ export class CollaborationGateway {
 
   async close() {
     const wss = this.wss;
-    if (!wss) return;
+    const server = this.upgradeServer;
+    const handler = this.upgradeHandler;
     this.wss = null;
+    this.upgradeServer = null;
+    this.upgradeHandler = null;
+    if (server && handler) {
+      server.off('upgrade', handler);
+    }
+    if (!wss) return;
     for (const client of wss.clients) {
       client.terminate();
     }
