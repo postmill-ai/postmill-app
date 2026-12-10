@@ -1298,6 +1298,7 @@ describe('DesignService', () => {
         }],
       }],
     ])('getVersionPreview validates and renders a %s document without persisting', async (mode, doc) => {
+      repository.findById.mockResolvedValue(designRow());
       repository.findVersion.mockResolvedValue({ id: 'v1', designId: 'd1', doc });
       previewService.renderPreviewBuffer.mockResolvedValue(Buffer.from(`png-${mode}`));
 
@@ -1314,6 +1315,7 @@ describe('DesignService', () => {
     });
 
     it('getVersionPreview 404s before rendering a foreign or unknown version', async () => {
+      repository.findById.mockResolvedValue(designRow());
       repository.findVersion.mockResolvedValue(null);
 
       await expect(service.getVersionPreview('org-1', 'd1', 'missing')).rejects.toThrow(NotFoundException);
@@ -1361,6 +1363,7 @@ describe('DesignService', () => {
     });
 
     it('deleteVersion removes the row and confirms', async () => {
+      repository.findById.mockResolvedValue(designRow());
       repository.findVersion.mockResolvedValue({ id: 'v1', designId: 'd1' });
       repository.deleteVersion.mockResolvedValue({ count: 1 });
 
@@ -1368,6 +1371,21 @@ describe('DesignService', () => {
         service.deleteVersion('org-1', 'd1', 'v1')
       ).resolves.toEqual({ success: true });
       expect(repository.deleteVersion).toHaveBeenCalledWith('org-1', 'd1', 'v1');
+    });
+
+    it('getVersion 404s on a deleted or foreign design before reading a version', async () => {
+      repository.findById.mockResolvedValue(null);
+
+      await expect(service.getVersion('org-1', 'd1', 'v1')).rejects.toThrow(NotFoundException);
+      expect(repository.findVersion).not.toHaveBeenCalled();
+    });
+
+    it('deleteVersion 404s on a deleted or foreign design and never deletes', async () => {
+      repository.findById.mockResolvedValue(null);
+
+      await expect(service.deleteVersion('org-1', 'd1', 'v1')).rejects.toThrow(NotFoundException);
+      expect(repository.findVersion).not.toHaveBeenCalled();
+      expect(repository.deleteVersion).not.toHaveBeenCalled();
     });
   });
 

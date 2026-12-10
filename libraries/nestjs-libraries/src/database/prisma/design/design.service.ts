@@ -589,6 +589,8 @@ export class DesignService {
   }
 
   async getVersion(orgId: string, designId: string, versionId: string) {
+    const design = await this._designRepository.findById(orgId, designId);
+    if (!design) throw new NotFoundException('Design not found');
     const version = await this._designRepository.findVersion(orgId, designId, versionId);
     if (!version) throw new NotFoundException('Version not found');
     return version;
@@ -624,6 +626,8 @@ export class DesignService {
   }
 
   async deleteVersion(orgId: string, designId: string, versionId: string) {
+    const design = await this._designRepository.findById(orgId, designId);
+    if (!design) throw new NotFoundException('Design not found');
     const version = await this._designRepository.findVersion(orgId, designId, versionId);
     if (!version) throw new NotFoundException('Version not found');
     await this._designRepository.deleteVersion(orgId, designId, versionId);
