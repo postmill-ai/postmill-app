@@ -609,7 +609,10 @@ export class BackfillService {
             size = s.size;
           } else if (row.path.startsWith('http://') || row.path.startsWith('https://')) {
             const res = await safeFetch(row.path, { method: 'HEAD' });
-            const len = res.headers.get('content-length');
+            // safeFetch returns 4xx/5xx instead of throwing; an error page's
+            // length is not the file's size. The step is ledger-gated, so a
+            // wrong value would never be revisited.
+            const len = res.ok ? res.headers.get('content-length') : null;
             if (len) size = parseInt(len, 10);
           }
         } catch (err) {

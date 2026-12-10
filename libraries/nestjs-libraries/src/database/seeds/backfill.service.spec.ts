@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: vi.fn(),
+}));
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
@@ -641,6 +646,22 @@ describe('BackfillService — zero-size file backfill outside transactions', () 
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('ignores the content-length of a non-2xx HEAD response', async () => {
+    vi.mocked(safeFetch).mockResolvedValue(
+      new Response(null, { status: 404, headers: { 'content-length': '243' } }),
+    );
+    const file = makeFileDelegate([
+      { id: 'file-1', path: 'https://cdn.example.com/missing.png' },
+    ]);
+
+    await (new BackfillService({} as never) as any).backfillFileSize({
+      file,
+    });
+
+    expect(safeFetch).toHaveBeenCalledTimes(1);
+    expect(file.updateMany).not.toHaveBeenCalled();
   });
 
   it('skips a row whose fileSize was resolved while the step ran', async () => {
