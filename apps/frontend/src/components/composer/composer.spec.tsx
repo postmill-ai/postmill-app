@@ -146,6 +146,9 @@ describe('Composer existing-data initialization', () => {
 
   afterEach(() => {
     cleanup();
+    // `repeater` is not part of the store's initial state yet, so reset() does
+    // not clear it — clear it explicitly to keep tests isolated.
+    useLaunchStore.setState({ repeater: undefined });
     useLaunchStore.getState().reset();
   });
 
@@ -215,5 +218,35 @@ describe('Composer existing-data initialization', () => {
     ).toEqual(['post-1', 'post-1-reply']);
     expect(useLaunchStore.getState().internal).toEqual([]);
     expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('restores a set\u2019s channels and repeat interval', async () => {
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          set={{
+            inter: 7,
+            posts: [
+              {
+                integration: { id: channel.id },
+                settings: {},
+                value: [{ content: 'Weekly launch', delay: 0 }],
+              },
+            ],
+          }}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      const state = useLaunchStore.getState();
+      expect(state.selectedIntegrations.map((item) => item.integration.id)).toEqual([
+        channel.id,
+      ]);
+      expect(state.repeater).toBe(7);
+      expect(state.global[0]?.content).toBe('<p>Weekly launch</p>');
+    });
   });
 });
