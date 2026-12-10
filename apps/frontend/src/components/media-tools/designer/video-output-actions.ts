@@ -22,16 +22,18 @@ export const freezeFrameAt = (
   if (clipIndex == null || clipIndex < 0 || !track) return false;
 
   const original = track.clips[clipIndex];
-  const freezeDuration = 2000;
   const splitPoint = Math.max(
     original.startMs + 100,
     Math.min(original.endMs - 100, state.playheadMs)
   );
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
+  const freezeDuration = Math.min(2000, original.endMs - splitPoint);
+  const resumePoint = splitPoint + freezeDuration;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
   const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
+  const resumeCurveSplit = splitSpeedCurveForClip(original, resumePoint - original.startMs);
   const frozenSourceMs = curveSplit
     ? sourceTimeForClipTime(original, splitPoint - original.startMs)
     : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
@@ -45,33 +47,26 @@ export const freezeFrameAt = (
       : {}),
   };
   const freeze: VideoClip = {
+    ...original,
     id: `el-${Date.now()}-${counter + 1}`,
     startMs: splitPoint,
-    endMs: splitPoint + freezeDuration,
-    src: original.src,
-    fileId: original.fileId,
-    x: original.x,
-    y: original.y,
-    width: original.width,
-    height: original.height,
-    rotation: original.rotation,
-    opacity: original.opacity,
-    naturalWidth: original.naturalWidth,
-    naturalHeight: original.naturalHeight,
+    endMs: resumePoint,
     speed: 0,
     trimInMs: frozenSourceMs,
   };
-  const second: VideoClip = {
-    ...original,
-    id: `el-${Date.now()}-${counter + 2}`,
-    startMs: splitPoint + freezeDuration,
-    ...(curveSplit
-      ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-      : { trimInMs: frozenSourceMs }),
-  };
+  const replacement: VideoClip[] = [first, freeze];
+  if (resumePoint < original.endMs) {
+    replacement.push({
+      ...original,
+      id: `el-${Date.now()}-${counter + 2}`,
+      startMs: resumePoint,
+      trimInMs: sourceTimeForClipTime(original, resumePoint - original.startMs),
+      ...(resumeCurveSplit ? { speedCurve: resumeCurveSplit.second.speedCurve } : {}),
+    });
+  }
 
   const clips = [...track.clips];
-  clips.splice(clipIndex, 1, first, freeze, second);
+  clips.splice(clipIndex, 1, ...replacement);
   return state.commitVideoOutput(outputIndex, {
     ...output,
     tracks: output.tracks.map((candidate) =>
