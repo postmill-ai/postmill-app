@@ -4343,6 +4343,7 @@
   "confirm_delete_brand": "Excluir \"{{name}}\"?",
   "compliance_issues": "{{count}} problema(s) encontrado(s)",
   "poll_option_placeholder": "Opção {{number}}...",
+  "poll_min_options": "Adicione pelo menos {{count}} opções à enquete.",
   "revoke_api_key_description": "Isso revogará permanentemente \"{{name}}\". Todas as integrações que usam esta chave deixarão de funcionar imediatamente.",
   "add_a_thread_finisher": "Adicionar um finalizador de thread",
   "thread_finisher_description": "Adicione automaticamente uma publicação de encerramento ao final da sua thread.",

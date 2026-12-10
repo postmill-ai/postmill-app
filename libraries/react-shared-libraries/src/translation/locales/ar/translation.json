@@ -4360,6 +4360,7 @@
   "confirm_delete_brand": "هل تريد حذف \"{{name}}\"؟",
   "compliance_issues": "تم العثور على {{count}} مشكلة",
   "poll_option_placeholder": "الخيار {{number}}...",
+  "poll_min_options": "أضف {{count}} من خيارات الاستطلاع على الأقل.",
   "revoke_api_key_description": "سيؤدي هذا إلى إلغاء \"{{name}}\" نهائيًا. ستتوقف أي تكاملات تستخدم هذا المفتاح عن العمل فورًا.",
   "add_a_thread_finisher": "إضافة خاتمة للسلسلة",
   "thread_finisher_description": "أضف تلقائيًا منشورًا ختاميًا إلى نهاية السلسلة.",

@@ -81,7 +81,13 @@ const SettingsComponent = () => {
 
       <PollBuilder
         value={watch('poll')}
-        onChange={(poll) => setValue('poll', poll)}
+        onChange={(poll) =>
+          setValue('poll', poll, {
+            shouldValidate: true,
+            shouldDirty: true,
+            shouldTouch: true,
+          })
+        }
         maxOptions={4}
         minOptions={2}
         maxDuration={168}

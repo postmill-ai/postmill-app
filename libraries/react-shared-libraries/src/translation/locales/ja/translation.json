@@ -4340,6 +4340,7 @@
   "confirm_delete_brand": "「{{name}}」を削除しますか？",
   "compliance_issues": "{{count}} 件の問題が見つかりました",
   "poll_option_placeholder": "選択肢 {{number}}...",
+  "poll_min_options": "アンケートの選択肢を{{count}}つ以上追加してください。",
   "revoke_api_key_description": "「{{name}}」を完全に無効化します。このキーを使用している連携は直ちに動作しなくなります。",
   "add_a_thread_finisher": "スレッドの締めくくりを追加",
   "thread_finisher_description": "スレッドの最後に締めくくりの投稿を自動的に追加します。",

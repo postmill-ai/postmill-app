@@ -4340,6 +4340,7 @@
   "confirm_delete_brand": "Xóa \"{{name}}\"?",
   "compliance_issues": "Đã tìm thấy {{count}} vấn đề",
   "poll_option_placeholder": "Lựa chọn {{number}}...",
+  "poll_min_options": "Thêm ít nhất {{count}} lựa chọn cho cuộc thăm dò.",
   "revoke_api_key_description": "Thao tác này sẽ thu hồi vĩnh viễn \"{{name}}\". Mọi tích hợp đang sử dụng khóa này sẽ ngừng hoạt động ngay lập tức.",
   "add_a_thread_finisher": "Thêm phần kết thúc chuỗi bài đăng",
   "thread_finisher_description": "Tự động thêm bài đăng kết thúc vào cuối chuỗi bài đăng của bạn.",

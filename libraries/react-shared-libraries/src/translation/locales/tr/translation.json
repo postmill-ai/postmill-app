@@ -4340,6 +4340,7 @@
   "confirm_delete_brand": "\"{{name}}\" silinsin mi?",
   "compliance_issues": "{{count}} sorun bulundu",
   "poll_option_placeholder": "Seçenek {{number}}...",
+  "poll_min_options": "En az {{count}} anket seçeneği ekleyin.",
   "revoke_api_key_description": "Bu, \"{{name}}\" anahtarını kalıcı olarak iptal edecektir. Bu anahtarı kullanan entegrasyonlar hemen çalışmayı durduracaktır.",
   "add_a_thread_finisher": "Zincir sonlandırıcı ekle",
   "thread_finisher_description": "Zincirinizin sonuna otomatik olarak bir kapanış gönderisi ekleyin.",

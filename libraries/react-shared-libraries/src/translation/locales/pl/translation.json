@@ -4379,6 +4379,7 @@
   "confirm_delete_brand": "Usunąć „{{name}}”?",
   "compliance_issues": "Znalezione problemy: {{count}}",
   "poll_option_placeholder": "Opcja {{number}}...",
+  "poll_min_options": "Dodaj co najmniej {{count}} opcje ankiety.",
   "revoke_api_key_description": "Spowoduje to trwałe unieważnienie klucza „{{name}}”. Wszystkie integracje korzystające z tego klucza natychmiast przestaną działać.",
   "add_a_thread_finisher": "Dodaj zakończenie wątku",
   "thread_finisher_description": "Automatycznie dodaj post końcowy na końcu wątku.",
