@@ -478,7 +478,15 @@ test.describe('composer — full UI walkthrough', () => {
       element.scrollTop = 0;
     });
 
-    await page.getByRole('button', { name: 'More channels', exact: true }).first().click();
+    // The overflow kebab is a sibling of the tablist track, not a child, so
+    // scope to the parent; this keeps the character-counter "More channels"
+    // control out of the match.
+    const moreChannels = page
+      .getByRole('tablist', { name: 'Post channels' })
+      .locator('..')
+      .getByRole('button', { name: 'More channels', exact: true });
+    await expect(moreChannels).toHaveCount(1);
+    await moreChannels.click();
     const channelMenu = page.getByRole('menu');
     await expect(channelMenu.getByRole('menuitem')).toHaveCount(6);
     await channelMenu.getByRole('menuitem', { name: 'X · Channel 11', exact: true }).click();
