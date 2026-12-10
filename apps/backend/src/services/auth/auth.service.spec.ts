@@ -89,6 +89,7 @@ const ENV_KEYS = [
   'DATAFAST_API_KEY',
   'FRONTEND_URL',
   'ADMIN_NOTIFICATIONS_EMAIL',
+  'JWT_SECRET',
 ] as const;
 const originalEnv = ENV_KEYS.map((k) => [k, process.env[k]] as const);
 
@@ -927,24 +928,85 @@ describe('AuthService (backend)', () => {
       expect(service.getOrgFromCookie('garbage')).toBe(false);
     });
 
-    it('returns false for an expired timeLimit', () => {
-      authCheckerMock.verifyJWT.mockReturnValue({
-        timeLimit: dayjs().subtract(1, 'hour').toISOString(),
-      });
-      expect(service.getOrgFromCookie('cookie')).toBe(false);
+    it.each([
+      ['session', { id: 'user-1', email: 'user@example.com', activated: true }],
+      [
+        'password-reset',
+        { id: 'user-1', expires: dayjs().add(20, 'minutes').toISOString() },
+      ],
+      ['activation', { id: 'user-1', email: 'user@example.com', activated: false }],
+    ])('returns false for a signed %s token', async (_name, payload) => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.verifyJWT.mockImplementation((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      expect(
+        service.getOrgFromCookie(RealAuthService.signJWT(payload))
+      ).toBe(false);
     });
 
-    it('returns the org payload while still valid', () => {
-      const payload = {
+    it('returns false for a signed invite without timeLimit', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.verifyJWT.mockImplementation((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+      const token = RealAuthService.signJWT({
+        email: 'a@b.com',
+        role: 'ADMIN',
+        orgId: 'org-1',
+        id: 'invite-1',
+      });
+
+      expect(service.getOrgFromCookie(token)).toBe(false);
+    });
+
+    it.each([
+      { orgId: undefined },
+      { orgId: '' },
+      { orgId: 1 },
+      { id: undefined },
+      { id: '' },
+      { id: 1 },
+      { timeLimit: undefined },
+      { timeLimit: 'not-a-date' },
+      { timeLimit: dayjs().subtract(1, 'hour').toISOString() },
+      { purpose: 'password_reset' },
+      { purpose: 'activation' },
+    ])('returns false for an invalid invite claim: %j', (claims) => {
+      authCheckerMock.verifyJWT.mockReturnValue({
         email: 'a@b.com',
         role: 'ADMIN',
         orgId: 'org-1',
         id: 'invite-1',
         timeLimit: dayjs().add(1, 'hour').toISOString(),
-      };
-      authCheckerMock.verifyJWT.mockReturnValue(payload);
-      expect(service.getOrgFromCookie('cookie')).toEqual(payload);
+        ...claims,
+      });
+
+      expect(service.getOrgFromCookie('cookie')).toBe(false);
     });
+
+    it.each([undefined, 'invite'])(
+      'returns the org payload while still valid (purpose: %s)',
+      (purpose) => {
+        const payload = {
+          email: 'a@b.com',
+          role: 'ADMIN',
+          orgId: 'org-1',
+          id: 'invite-1',
+          timeLimit: dayjs().add(1, 'hour').toISOString(),
+          purpose,
+        };
+        authCheckerMock.verifyJWT.mockReturnValue(payload);
+        expect(service.getOrgFromCookie('cookie')).toEqual(payload);
+      }
+    );
   });
 
   // ── Password reset / activation ──
