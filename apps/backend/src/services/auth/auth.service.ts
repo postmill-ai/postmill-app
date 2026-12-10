@@ -14,6 +14,13 @@ import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/news
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
 
+// Fixed bcrypt hash at the same cost as `AuthService.hashPassword` (12).
+// LOCAL login compares against it when the email is unknown, so the bcrypt
+// work — and therefore the response time — does not reveal whether an
+// account exists.
+export const DUMMY_PASSWORD_HASH =
+  '$2b$12$3jIgmb9V3aXTzcwHwoQTG.m19/e7wWo9GrZDJwa59AjZ2u6wWNPxi';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -185,7 +192,15 @@ export class AuthService {
         return { addedOrg, jwt, refreshToken };
       }
 
-      if (!existingUser || !AuthChecker.comparePassword(body.password, existingUser.password)) {
+      if (!existingUser) {
+        // Burn the same bcrypt work as a real account before rejecting, so
+        // response timing cannot distinguish an unknown email from a wrong
+        // password. Never short-circuit before the compare.
+        AuthChecker.comparePassword(body.password, DUMMY_PASSWORD_HASH);
+        throw new Error('Invalid user name or password');
+      }
+
+      if (!AuthChecker.comparePassword(body.password, existingUser.password)) {
         throw new Error('Invalid user name or password');
       }
 
@@ -456,12 +471,10 @@ export class AuthService {
   async resendActivationEmail(email: string) {
     const user = await this._userService.getUserByEmail(email);
 
-    if (!user) {
-      throw new Error('User not found');
-    }
-
-    if (user.activated) {
-      throw new Error('Account is already activated');
+    // Do not reveal whether an address is unknown or already activated:
+    // every input resolves the same way and only a pending account sends mail.
+    if (!user || user.activated) {
+      return true;
     }
 
     const jwt = await this.jwt(user);

@@ -105,6 +105,17 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `autopost-process.ts:21` deliberately sends **no** id so hourly hops are not deduped;
   `post-publish.ts:512` keys repeats by post/index/createdAt. See `agents/jobs.md`.
 
+## Authentication — no account enumeration
+
+- `POST /auth/resend-activation` responds `{ success: true }` for every address —
+  unknown, pending, or already activated — and only a pending account sends mail.
+- `POST /auth/login` runs the bcrypt compare against
+  `AuthService.DUMMY_PASSWORD_HASH` (a fixed cost-12 hash,
+  `apps/backend/src/services/auth/auth.service.ts`) when the email is unknown, so
+  the bcrypt work is not skipped and response timing does not reveal registration.
+  Both routes return the same body/status for every case. Specs:
+  `auth.controller.spec.ts`, `auth.service.spec.ts`.
+
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
