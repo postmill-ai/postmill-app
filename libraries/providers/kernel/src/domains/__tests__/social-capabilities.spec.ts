@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  PARENT_COMMENT_ANALYTICS_PROVIDER_IDS,
   PARENT_COMMENT_PROVIDER_IDS,
   PROVIDER_CAPABILITIES,
 } from '../social-capabilities';
@@ -11,6 +12,19 @@ describe('PROVIDER_CAPABILITIES', () => {
 
   it('distinguishes parent comments from standalone thread posts', () => {
     expect(PARENT_COMMENT_PROVIDER_IDS).toEqual([
+      'linkedin',
+      'linkedin-page',
+      'reddit',
+      'instagram',
+      'instagram-standalone',
+      'lemmy',
+      'vk',
+      'moltbook',
+      'whop',
+      'skool',
+      'peertube',
+    ]);
+    expect(PARENT_COMMENT_ANALYTICS_PROVIDER_IDS).toEqual([
       'linkedin',
       'linkedin-page',
       'reddit',
@@ -28,6 +42,14 @@ describe('PROVIDER_CAPABILITIES', () => {
     expect(
       PROVIDER_CAPABILITIES['threads'].threadChildrenAreComments
     ).toBeUndefined();
+    // Facebook comment ids expose replies through `GET /{comment-id}/comments`,
+    // so comment sync keeps them even though post analytics must skip them.
+    expect(
+      PROVIDER_CAPABILITIES['facebook'].threadChildrenAreComments
+    ).toBeUndefined();
+    expect(
+      PROVIDER_CAPABILITIES['facebook'].threadChildrenAreAnalyticsComments
+    ).toBe(true);
   });
 
   it('does not advertise the orphaned mastodon-custom identifier (6.8)', () => {

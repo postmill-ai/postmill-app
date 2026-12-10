@@ -10,6 +10,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { PostValidationException } from '@postmill-ai/nestjs-libraries/errors/post-validation.exception';
+import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
@@ -253,6 +254,19 @@ export class PostsService {
 
     if (post.releaseId === 'missing') {
       return { missing: true };
+    }
+
+    // Comment-object thread children cannot be queried as posts. Analytics is
+    // always empty for them, so skip the provider call entirely (Facebook keeps
+    // these ids in comment sync, where `GET /{comment-id}/comments` returns the
+    // replies, but `/insights` does not accept comment ids).
+    if (
+      post.parentPostId &&
+      PARENT_COMMENT_ANALYTICS_PROVIDER_IDS.includes(
+        post.integration.providerIdentifier
+      )
+    ) {
+      return [];
     }
 
     // Unchecked lookup: see getMissingContent above — keep analytics working for

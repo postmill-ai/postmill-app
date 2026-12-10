@@ -1,6 +1,6 @@
 import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
+import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { Prisma } from '@prisma/client';
 
 @Injectable()
@@ -681,7 +681,9 @@ export class AnalyticsRepository {
           {
             integration: {
               is: {
-                providerIdentifier: { notIn: PARENT_COMMENT_PROVIDER_IDS },
+                providerIdentifier: {
+                  notIn: PARENT_COMMENT_ANALYTICS_PROVIDER_IDS,
+                },
               },
             },
           },

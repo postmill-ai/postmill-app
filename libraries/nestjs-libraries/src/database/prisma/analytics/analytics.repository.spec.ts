@@ -540,4 +540,37 @@ describe('AnalyticsRepository — post snapshot eligibility', () => {
       'x-thread',
     ]);
   });
+
+  it('excludes Facebook comment children from post analytics', async () => {
+    const posts = [
+      { id: 'facebook-root', parentPostId: null, integration: { providerIdentifier: 'facebook' } },
+      { id: 'facebook-comment', parentPostId: 'facebook-root', integration: { providerIdentifier: 'facebook' } },
+      { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+      { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+    ];
+    const findMany = vi.fn(async ({ where }: any) =>
+      posts.filter((post) => {
+        if (!where.OR) return true;
+        return where.OR.some((clause: any) => {
+          if (clause.parentPostId === null) return post.parentPostId === null;
+          const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+          return post.parentPostId !== null && notIn &&
+            !notIn.includes(post.integration.providerIdentifier);
+        });
+      })
+    );
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+
+    const result = await repo.findPostsForSnapshots(
+      'org1',
+      new Date('2024-01-01')
+    );
+
+    expect(result.map((post) => post.id)).toEqual([
+      'facebook-root',
+      'x-root',
+      'x-thread',
+    ]);
+  });
 });
