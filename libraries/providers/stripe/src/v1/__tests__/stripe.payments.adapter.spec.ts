@@ -430,6 +430,33 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
+  it('finds and cancels a past_due base subscription (KAN-650)', async () => {
+    // The status alone (no open/uncollectible invoice) must reach the cancel call.
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base({ status: 'past_due', latest_invoice: null })],
+    });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(r).toMatchObject({ cancelAtPeriodEnd: false, canceledNow: true });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('still prefers an active base subscription over a past_due one', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({ id: 'sub_old', status: 'past_due' }),
+        base({ id: 'sub_new', status: 'active' }),
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_new', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill' },
+    });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
   it('cancelNow throws without a live subscription', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 's', status: 'canceled' }] });
     await expect(adapter.cancelNow('cus_1')).rejects.toThrow('No active subscription found');
