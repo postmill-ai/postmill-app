@@ -417,6 +417,38 @@ describe('AnalyticsDashboard', () => {
     expect(url).not.toContain('metric');
   });
 
+  it('resets Posts pagination when the date range changes', () => {
+    mockSearchParams = new URLSearchParams('tab=posts&page=3&sort=publishedAt&dir=asc');
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Day' }));
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0], 'http://localhost');
+    expect(target.searchParams.get('page')).toBe('1');
+    expect(target.searchParams.get('sort')).toBe('publishedAt');
+    expect(target.searchParams.get('dir')).toBe('asc');
+  });
+
+  it('resets Posts pagination when a channel filter changes', () => {
+    mockSearchParams = new URLSearchParams('tab=posts&integrations=i1&page=3');
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter' }));
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0], 'http://localhost');
+    expect(target.searchParams.get('page')).toBe('1');
+    expect(target.searchParams.has('integrations')).toBe(false);
+  });
+
+  it('resets Posts pagination when a campaign filter changes', () => {
+    mockSearchParams = new URLSearchParams('tab=posts&campaigns=c1&page=3');
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter' }));
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0], 'http://localhost');
+    expect(target.searchParams.get('page')).toBe('1');
+    expect(target.searchParams.has('campaigns')).toBe(false);
+  });
+
   it('passes error state to the active tab', () => {
     mockUseOverview.mockReturnValue({
       data: undefined,
