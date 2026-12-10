@@ -72,7 +72,13 @@ export class CampaignsRepository {
     project?: string;
     tags?: any;
   }) {
-    return this._prisma.campaign.create({ data });
+    return this._prisma.campaign.create({
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+      },
+    });
   }
 
   update(
@@ -100,6 +106,7 @@ export class CampaignsRepository {
       data: {
         ...data,
         ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
       },
     });
   }
