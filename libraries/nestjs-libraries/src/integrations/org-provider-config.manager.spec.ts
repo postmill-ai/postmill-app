@@ -211,6 +211,26 @@ describe('OrgProviderConfigManager', () => {
     });
   });
 
+  it('disconnects the duplicated connection when SUBSCRIBE is rejected', async () => {
+    const subscriber = {
+      on: vi.fn(),
+      subscribe: vi.fn().mockRejectedValue(new Error('NOPERM')),
+      disconnect: vi.fn(),
+      unsubscribe: vi.fn().mockResolvedValue(1),
+      quit: vi.fn().mockResolvedValue('OK'),
+    };
+    mockIoRedis.duplicate = vi.fn(() => subscriber);
+
+    await manager.onModuleInit();
+
+    await vi.waitFor(() => expect(subscriber.disconnect).toHaveBeenCalledTimes(1));
+
+    await manager.onModuleDestroy();
+
+    // The connection is already released; teardown must not try to quit it again.
+    expect(subscriber.quit).not.toHaveBeenCalled();
+  });
+
   it('re-reads on another manager after a write invalidates the shared channel', async () => {
     const messageHandlers = new Set<(channel: string, message: string) => void>();
     mockIoRedis.duplicate = vi.fn(() => ({

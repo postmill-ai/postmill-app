@@ -65,6 +65,10 @@ export class OrgProviderConfigManager implements OnModuleInit, OnModuleDestroy {
         }
       });
       subscriber.subscribe(INVALIDATE_CHANNEL).catch((err: Error) => {
+        // The duplicate opened a dedicated connection; release it when the
+        // subscription is rejected (e.g. Redis ACL denies SUBSCRIBE), otherwise
+        // it stays open for the life of the process.
+        subscriber.disconnect();
         this._subscriber = null;
         this._logger.error(`Failed to subscribe to provider config invalidation: ${err.message}`);
       });
