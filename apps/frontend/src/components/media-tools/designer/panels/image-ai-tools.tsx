@@ -54,6 +54,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const [inpaintPrompt, setInpaintPrompt] = useState('');
   const [imageToImagePrompt, setImageToImagePrompt] = useState('');
   const [inpaintMaskUrl, setInpaintMaskUrl] = useState<string | null>(null);
+  const [inpaintMaskSource, setInpaintMaskSource] = useState<string | undefined>();
   const [masking, setMasking] = useState(false);
   const [brushSize, setBrushSize] = useState(14);
   const [isDrawingMask, setIsDrawingMask] = useState(false);
@@ -64,14 +65,14 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
 
   useEffect(() => {
     maskSourceRef.current = element.src;
-    setInpaintMaskUrl(null);
-    setInpaintPrompt('');
     setMasking(false);
     setIsDrawingMask(false);
     maskCanvasRef.current = null;
     overlayCanvasRef.current = null;
     previewImgRef.current = null;
   }, [element.src]);
+
+  const maskReady = !!inpaintMaskUrl && inpaintMaskSource === element.src;
 
   const toggle = (id: string) => setExpanded((current) => current === id ? null : id);
   const outdated = () => toaster.show(
@@ -164,7 +165,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   };
 
   const handleInpaint = async () => {
-    if (!inpaintPrompt.trim() || !inpaintMaskUrl) return;
+    if (!inpaintPrompt.trim() || !maskReady) return;
     setAiLoading('inpaint');
     try {
       if (!await aiInpaint(
@@ -335,6 +336,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
       if (!url) throw new Error('No mask URL');
       if (maskSourceRef.current !== requestedSource) return;
       setInpaintMaskUrl(url);
+      setInpaintMaskSource(requestedSource);
       setMasking(false);
     } catch {
       toaster.show(t('designer_mask_upload_failed', 'Mask upload failed'), 'warning');
@@ -500,13 +502,13 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                 onClick={() => setMasking(true)}
                 disabled={!!aiLoading}
               >
-                {inpaintMaskUrl ? t('designer_edit_mask', 'Edit mask') : t('designer_draw_mask', 'Draw mask…')}
+                {maskReady ? t('designer_edit_mask', 'Edit mask') : t('designer_draw_mask', 'Draw mask…')}
               </button>
             )}
-            {inpaintMaskUrl && !masking && <div className="text-[10px] text-positive">{t('designer_mask_ready', 'Mask ready')}</div>}
+            {maskReady && !masking && <div className="text-[10px] text-positive">{t('designer_mask_ready', 'Mask ready')}</div>}
             <AiGenerateButton
               busy={aiLoading === 'inpaint'}
-              disabled={!!aiLoading || !element.src || !inpaintPrompt.trim() || !inpaintMaskUrl}
+              disabled={!!aiLoading || !element.src || !inpaintPrompt.trim() || !maskReady}
               onClick={handleInpaint}
             />
           </AiToolCard>

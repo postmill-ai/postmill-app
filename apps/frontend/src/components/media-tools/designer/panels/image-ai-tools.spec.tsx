@@ -158,7 +158,7 @@ describe('ImageAiTools', () => {
     expect(body.get('internal')).toBe('design-asset');
   });
 
-  it('clears an uploaded inpaint mask and prompt after same-ID source replacement', async () => {
+  it('disables an uploaded inpaint mask after same-ID source replacement', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
       callback(new Blob(['mask'], { type: 'image/png' }));
     });
@@ -175,10 +175,39 @@ describe('ImageAiTools', () => {
 
     rerender(<ImageAiTools element={{ ...original, src: '/uploads/replacement.png' }} store={store} />);
 
-    expect(screen.getByRole('textbox', { name: 'Inpaint' })).toHaveProperty('value', '');
+    expect(screen.queryByText('Mask ready')).toBeNull();
     expect(generate.disabled).toBe(true);
     fireEvent.click(generate);
     expect(mocks.aiInpaint).not.toHaveBeenCalled();
+  });
+
+  it('restores the source mask and prompt after undoing an inpaint', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+      callback(new Blob(['mask'], { type: 'image/png' }));
+    });
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ path: '/uploads/mask-a.png' }) });
+    mocks.aiInpaint.mockResolvedValue(true);
+    const original = element();
+    const { rerender } = render(<ImageAiTools element={original} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.load(document.querySelector('img')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
+    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    await waitFor(() => expect(generate.disabled).toBe(false));
+
+    rerender(<ImageAiTools element={{ ...original, src: '/uploads/inpainted.png' }} store={store} />);
+    expect(generate.disabled).toBe(true);
+
+    rerender(<ImageAiTools element={original} store={store} />);
+    expect(generate.disabled).toBe(false);
+    fireEvent.click(generate);
+
+    await waitFor(() => expect(mocks.aiInpaint).toHaveBeenCalledWith(
+      expect.objectContaining({ elementId: 'image-1' }),
+      { maskUrl: '/uploads/mask-a.png', prompt: 'remove the sign' }
+    ));
   });
 
   it('does not attach a late mask upload to a replacement source', async () => {
