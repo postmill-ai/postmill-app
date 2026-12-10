@@ -163,7 +163,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     },
     clientInformation?: ClientInformation
   ) {
-    const { access_token, team, bot_user_id, scope } = await (
+    const tokenResponse = await (
       await this.fetch(`https://slack.com/api/oauth.v2.access`, {
         method: 'POST',
         headers: {
@@ -180,9 +180,24 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       })
     ).json();
 
-    this.checkScopes(this.scopes, scope.split(','));
+    // Slack returns HTTP 200 with `ok: false` for a rejected or expired code.
+    // Return a user-facing reason instead of crashing on `scope.split`.
+    if (
+      tokenResponse?.ok === false ||
+      !tokenResponse?.access_token ||
+      !tokenResponse?.team?.id ||
+      !tokenResponse?.bot_user_id
+    ) {
+      return `Slack authorization failed: ${
+        tokenResponse?.error || 'invalid_response'
+      }`;
+    }
 
-    const { user } = await (
+    const { access_token, team, bot_user_id, scope } = tokenResponse;
+
+    this.checkScopes(this.scopes, (scope || '').split(','));
+
+    const userResponse = await (
       await this.fetch(`https://slack.com/api/users.info?user=${bot_user_id}`, {
         method: 'GET',
         headers: {
@@ -190,6 +205,14 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         },
       })
     ).json();
+
+    if (userResponse?.ok === false || !userResponse?.user) {
+      return `Slack authorization failed: ${
+        userResponse?.error || 'user_lookup_failed'
+      }`;
+    }
+
+    const { user } = userResponse;
 
     return {
       id: team.id,
