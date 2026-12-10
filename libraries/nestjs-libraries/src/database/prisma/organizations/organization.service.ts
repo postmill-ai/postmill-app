@@ -63,6 +63,15 @@ export class OrganizationService {
     );
   }
 
+  assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    return this._organizationRepository.assertInviteUsable(invite);
+  }
+
   async getCount() {
     return this._organizationRepository.getCount();
   }

@@ -138,7 +138,8 @@ export class AuthService {
     body: CreateOrgUserDto | LoginUserDto,
     ip: string,
     userAgent: string,
-    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
+    inviteToken?: string
   ) {
     let user: User;
     let addedOrg: UserOrganization | false = false;
@@ -157,14 +158,34 @@ export class AuthService {
         }
 
         if (existingUser) {
+          // A self-hosted instance with no email provider signs a new user in
+          // immediately, so there is no generic "check your email" answer:
+          // keep the explicit error that the ticket allows as an exception.
+          if (!this._notificationService.hasEmailProvider()) {
+            throw new Error('Email already exists');
+          }
+
+          // A consumed or otherwise unusable invite must answer the same for
+          // an existing email as it does for a new one. Read-only: this never
+          // joins, creates or attaches anything.
+          if (addToOrg && typeof addToOrg !== 'boolean') {
+            await this._organizationService.assertInviteUsable(addToOrg);
+          }
+
           // Match the new-account bcrypt cost and never await mail enqueue:
           // either would let anonymous callers distinguish account existence.
           AuthChecker.hashPassword(body.password);
+
+          const signInLink =
+            addToOrg && typeof addToOrg !== 'boolean' && inviteToken
+              ? `<a href="${process.env.FRONTEND_URL}/?org=${inviteToken}">Sign in to accept the invitation</a>`
+              : `<a href="${process.env.FRONTEND_URL}/auth/login">Sign in to your account</a>`;
+
           void this._notificationService.sendEmail(
             existingUser.email,
             'You already have a Postmill account',
             `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
-             <p><a href="${process.env.FRONTEND_URL}/auth/login">Sign in to your account</a>. If this wasn't you, you can ignore this email.</p>`
+             <p>${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
           ).catch((err) => {
             Logger.warn(
               `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`

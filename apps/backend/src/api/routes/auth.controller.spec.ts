@@ -176,110 +176,248 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ message });
       expect(res.send).not.toHaveBeenCalled();
     });
-    it.each([
-      [false, true],
-      [false, false],
-      [true, true],
-      [true, false],
-    ])(
-      'returns the same registration response for new and existing LOCAL emails (invite: %s, email configured: %s)',
-      async (invited, emailConfigured) => {
+    function makeRegisterController(opts: {
+      existing: boolean;
+      invited: boolean;
+      emailConfigured: boolean;
+    }) {
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+      const usersService = {
+        getUserByEmail: vi.fn().mockResolvedValue(
+          opts.existing ? { id: 'user-1', email: 'a@b.com' } : null
+        ),
+        updateUserAvatar: vi.fn().mockResolvedValue(undefined),
+        createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
+      };
+      const organizationService = {
+        getCount: vi.fn().mockResolvedValue(1),
+        createOrgAndUser: vi.fn().mockResolvedValue({
+          id: 'org-1',
+          users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+        }),
+        createInvitedUser: vi.fn().mockResolvedValue({
+          user: { id: 'user-1', email: 'a@b.com' },
+          membership: { id: 'membership-1', organizationId: 'org-9' },
+        }),
+        assertInviteUsable: vi.fn().mockResolvedValue(undefined),
+        addUserToOrg: vi.fn().mockResolvedValue(undefined),
+      };
+      const notificationService = {
+        sendEmail: vi.fn().mockResolvedValue(undefined),
+        hasEmailProvider: vi.fn().mockReturnValue(opts.emailConfigured),
+      };
+      const service = new AuthService(
+        usersService as any,
+        organizationService as any,
+        notificationService as any,
+        {} as any
+      );
+      if (opts.invited) {
+        vi.spyOn(service, 'getOrgFromCookie').mockReturnValue(invite);
+      }
+      const controller = new AuthController(
+        service,
+        { hasProvider: vi.fn().mockReturnValue(opts.emailConfigured) } as any,
+        { getProviders: vi.fn() } as any
+      );
+      return { controller, usersService, organizationService, notificationService };
+    }
+
+    async function submitRegister(
+      controller: AuthController,
+      invited: boolean
+    ) {
+      const res = mockResponse();
+      await controller.register(
+        { cookies: invited ? { org: 'valid-invite' } : {} } as any,
+        Object.assign(new CreateOrgUserDto(), {
+          provider: 'LOCAL',
+          email: 'a@b.com',
+          password: 'password123',
+          company: 'Acme',
+        }),
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+      return res;
+    }
+
+    it.each([[false], [true]])(
+      'returns the same registration response for new and existing LOCAL emails (invite: %s)',
+      async (invited) => {
         process.env.FRONTEND_URL = 'https://app.example.com';
         process.env.JWT_SECRET = 'registration-controller-test-secret';
-        const invite = {
-          orgId: 'org-9',
-          role: 'USER' as const,
-          id: 'invite-1',
-          roleId: 'role-member',
-        };
-        const responses: Array<{
-          status: number;
-          body: unknown;
-          activate: string | undefined;
-        }> = [];
-
-        for (const existing of [false, true]) {
-          const usersService = {
-            getUserByEmail: vi.fn().mockResolvedValue(
-              existing ? { id: 'user-1', email: 'a@b.com' } : null
-            ),
-            updateUserAvatar: vi.fn().mockResolvedValue(undefined),
-            createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
-          };
-          const organizationService = {
-            getCount: vi.fn().mockResolvedValue(1),
-            createOrgAndUser: vi.fn().mockResolvedValue({
-              id: 'org-1',
-              users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
-            }),
-            createInvitedUser: vi.fn().mockResolvedValue({
-              user: { id: 'user-1', email: 'a@b.com' },
-              membership: { id: 'membership-1', organizationId: 'org-9' },
-            }),
-          };
-          const notificationService = {
-            sendEmail: vi.fn().mockResolvedValue(undefined),
-          };
-          const service = new AuthService(
-            usersService as any,
-            organizationService as any,
-            notificationService as any,
-            {} as any
-          );
-          if (invited) {
-            vi.spyOn(service, 'getOrgFromCookie').mockReturnValue(invite);
-          }
-          const controller = new AuthController(
-            service,
-            { hasProvider: vi.fn().mockReturnValue(emailConfigured) } as any,
-            { getProviders: vi.fn() } as any
-          );
-          const res = mockResponse();
-
-          await controller.register(
-            { cookies: invited ? { org: 'valid-invite' } : {} } as any,
-            Object.assign(new CreateOrgUserDto(), {
-              provider: 'LOCAL',
-              email: 'a@b.com',
-              password: 'password123',
-              company: 'Acme',
-            }),
-            res,
-            '1.2.3.4',
-            'agent'
-          );
-
-          responses.push({
-            status: res.status.mock.calls[0][0],
-            body: res.json.mock.calls[0][0],
-            activate: res.header.mock.calls.find(
-              ([name]: [string]) => name === 'activate'
-            )?.[1],
-          });
-          if (existing) {
-            expect(res.cookie).not.toHaveBeenCalledWith(
-              'auth',
-              expect.anything(),
-              expect.anything()
-            );
-            expect(usersService.createSession).not.toHaveBeenCalled();
-          } else if (!emailConfigured) {
-            expect(res.cookie).toHaveBeenCalledWith(
-              'auth',
-              expect.any(String),
-              expect.any(Object)
-            );
-          }
-        }
-
-        expect(responses[1]).toEqual(responses[0]);
-        expect(responses[0]).toEqual({
-          status: 200,
-          body: emailConfigured ? { activate: true } : { register: true },
-          activate: emailConfigured ? 'true' : undefined,
+        const fresh = makeRegisterController({
+          existing: false,
+          invited,
+          emailConfigured: true,
         });
+        const existing = makeRegisterController({
+          existing: true,
+          invited,
+          emailConfigured: true,
+        });
+
+        const freshRes = await submitRegister(fresh.controller, invited);
+        const existingRes = await submitRegister(existing.controller, invited);
+
+        for (const res of [freshRes, existingRes]) {
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.json).toHaveBeenCalledWith({ activate: true });
+          expect(res.header).toHaveBeenCalledWith('activate', 'true');
+          expect(res.cookie).not.toHaveBeenCalledWith(
+            'auth',
+            expect.anything(),
+            expect.anything()
+          );
+        }
+        expect(fresh.usersService.createSession).toHaveBeenCalled();
+        expect(existing.usersService.createSession).not.toHaveBeenCalled();
+        expect(existing.notificationService.sendEmail).toHaveBeenCalledWith(
+          'a@b.com',
+          'You already have a Postmill account',
+          expect.stringContaining(
+            invited
+              ? 'https://app.example.com/?org=valid-invite'
+              : 'https://app.example.com/auth/login'
+          )
+        );
       }
     );
+
+    it.each([[false], [true]])(
+      'keeps the explicit error for an existing LOCAL email without an email provider (invite: %s)',
+      async (invited) => {
+        process.env.FRONTEND_URL = 'https://app.example.com';
+        process.env.JWT_SECRET = 'registration-controller-test-secret';
+        const fresh = makeRegisterController({
+          existing: false,
+          invited,
+          emailConfigured: false,
+        });
+        const existing = makeRegisterController({
+          existing: true,
+          invited,
+          emailConfigured: false,
+        });
+
+        const freshRes = await submitRegister(fresh.controller, invited);
+        expect(freshRes.status).toHaveBeenCalledWith(200);
+        expect(freshRes.json).toHaveBeenCalledWith({ register: true });
+        expect(freshRes.cookie).toHaveBeenCalledWith(
+          'auth',
+          expect.any(String),
+          expect.any(Object)
+        );
+
+        const existingRes = await submitRegister(existing.controller, invited);
+        expect(existingRes.status).toHaveBeenCalledWith(400);
+        expect(existingRes.json).toHaveBeenCalledWith({
+          message: 'Registration failed',
+        });
+        expect(existingRes.cookie).not.toHaveBeenCalledWith(
+          'auth',
+          expect.anything(),
+          expect.anything()
+        );
+        expect(existing.notificationService.sendEmail).not.toHaveBeenCalled();
+        expect(existing.usersService.createSession).not.toHaveBeenCalled();
+      }
+    );
+
+    it('gives an existing email the same invite error a new email gets', async () => {
+      process.env.FRONTEND_URL = 'https://app.example.com';
+      process.env.JWT_SECRET = 'registration-controller-test-secret';
+      const fresh = makeRegisterController({
+        existing: false,
+        invited: true,
+        emailConfigured: true,
+      });
+      fresh.organizationService.createInvitedUser.mockRejectedValue(
+        new BadRequestException('Invitation has already been used')
+      );
+      const existing = makeRegisterController({
+        existing: true,
+        invited: true,
+        emailConfigured: true,
+      });
+      existing.organizationService.assertInviteUsable.mockRejectedValue(
+        new BadRequestException('Invitation has already been used')
+      );
+
+      const freshRes = await submitRegister(fresh.controller, true);
+      const existingRes = await submitRegister(existing.controller, true);
+
+      for (const res of [freshRes, existingRes]) {
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith({
+          message: 'Invitation has already been used',
+        });
+      }
+    });
+    it.each([[true], [false]])(
+      'register with a valid invite joins the inviting org and never creates one (email configured: %s)',
+      async (emailConfigured) => {
+        process.env.FRONTEND_URL = 'https://app.example.com';
+        process.env.JWT_SECRET = 'registration-controller-test-secret';
+        const { controller, organizationService } = makeRegisterController({
+          existing: false,
+          invited: true,
+          emailConfigured,
+        });
+
+        const res = await submitRegister(controller, true);
+
+        expect(organizationService.createInvitedUser).toHaveBeenCalledWith(
+          expect.objectContaining({ email: 'a@b.com' }),
+          '1.2.3.4',
+          'agent',
+          expect.objectContaining({ orgId: 'org-9', id: 'invite-1' })
+        );
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.json).toHaveBeenCalledWith(
+          emailConfigured ? { activate: true } : { register: true }
+        );
+        if (!emailConfigured) {
+          expect(res.cookie).toHaveBeenCalledWith(
+            'showorg',
+            'org-9',
+            expect.any(Object)
+          );
+        }
+      }
+    );
+  });
+
+  describe('activate', () => {
+    it('needs no invite cookie to activate the account', async () => {
+      process.env.FRONTEND_URL = 'https://app.example.com';
+      process.env.JWT_SECRET = 'registration-controller-test-secret';
+      const activate = vi.fn().mockResolvedValue('activated-jwt');
+      const { controller } = makeController({
+        authService: { activate } as any,
+      });
+      const res = mockResponse();
+
+      await controller.activate('activation-code', 'visitor-1', res);
+
+      expect(activate).toHaveBeenCalledWith('activation-code', 'visitor-1');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ can: true });
+      expect(res.cookie).toHaveBeenCalledWith(
+        'auth',
+        'activated-jwt',
+        expect.any(Object)
+      );
+    });
   });
 
   describe('login', () => {

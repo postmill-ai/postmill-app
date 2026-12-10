@@ -131,8 +131,12 @@ describe('AuthService (backend)', () => {
       createOrgAndUser: vi.fn(),
       createInvitedUser: vi.fn(),
       addUserToOrg: vi.fn(),
+      assertInviteUsable: vi.fn().mockResolvedValue(undefined),
     };
-    notificationService = { sendEmail: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      sendEmail: vi.fn().mockResolvedValue(undefined),
+      hasEmailProvider: vi.fn().mockReturnValue(true),
+    };
     providerInstance = {
       getUser: vi.fn(),
       getToken: vi.fn(),
@@ -508,9 +512,84 @@ describe('AuthService (backend)', () => {
         'You already have a Postmill account',
         expect.stringContaining('https://app.example.com/auth/login')
       );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'new@example.com',
+        'You already have a Postmill account',
+        expect.stringContaining('https://app.example.com/auth/forgot')
+      );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('keeps the explicit error for an existing email without an email provider', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      notificationService.hasEmailProvider.mockReturnValue(false);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
+      ).rejects.toThrow('Email already exists');
+
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('puts the invite link and a reset link in the notice for an invited existing account', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+
+      await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua',
+        invite,
+        'invite-jwt'
+      );
+
+      const html = notificationService.sendEmail.mock.calls[0][2];
+      expect(html).toContain('https://app.example.com/?org=invite-jwt');
+      expect(html).toContain('/auth/forgot');
+      expect(html).not.toContain('/auth/login');
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+      expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
+    });
+
+    it('rejects an existing email with the invite error a new email would get', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      organizationService.assertInviteUsable.mockRejectedValue(
+        new BadRequestException('Invitation has already been used')
+      );
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua', invite, 'invite-jwt')
+      ).rejects.toThrow('Invitation has already been used');
+
+      expect(organizationService.assertInviteUsable).toHaveBeenCalledWith(invite);
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
     });
 
     it('uses the same existing-account outcome during invite acceptance', async () => {

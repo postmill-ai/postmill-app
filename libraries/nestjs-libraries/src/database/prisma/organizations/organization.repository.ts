@@ -1,5 +1,5 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType } from '@prisma/client';
+import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType, Prisma } from '@prisma/client';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
@@ -355,6 +355,56 @@ export class OrganizationRepository {
     }
   }
 
+  // Shared by the write path and the read-only pre-check so an existing
+  // account and a new one get the same invite errors.
+  private async _assertInviteOpen(
+    db: Pick<Prisma.TransactionClient, 'user' | 'organization'>,
+    invite: { orgId: string; id: string },
+  ) {
+    const inviteConsumed = await db.user.findFirst({
+      where: { inviteId: invite.id },
+      select: { id: true },
+    });
+    if (inviteConsumed) {
+      throw new BadRequestException('Invitation has already been used');
+    }
+
+    const organization = await db.organization.findFirst({
+      where: { id: invite.orgId },
+      select: { subscription: true },
+    });
+    if (!organization) {
+      throw new BadRequestException('Organization not found');
+    }
+    if (
+      billingEnabled() &&
+      organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
+    ) {
+      throw new BadRequestException('The organization has no available seats');
+    }
+  }
+
+  // Read-only invite validation for an existing account at registration: it
+  // must surface the same errors `createInvitedUser` would, without joining or
+  // attaching the existing account to the org.
+  async assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    if (invite.roleId) {
+      await this._resolveOrgRole(invite.orgId, invite.roleId);
+    }
+    await this._assertInviteOpen(
+      {
+        user: this._user.model.user,
+        organization: this._organization.model.organization,
+      },
+      invite,
+    );
+  }
+
   async createInvitedUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
     hasEmail: boolean,
@@ -369,27 +419,7 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
-      const inviteConsumed = await tx.user.findFirst({
-        where: { inviteId: invite.id },
-        select: { id: true },
-      });
-      if (inviteConsumed) {
-        throw new BadRequestException('Invitation has already been used');
-      }
-
-      const organization = await tx.organization.findFirst({
-        where: { id: invite.orgId },
-        select: { subscription: true },
-      });
-      if (!organization) {
-        throw new BadRequestException('Organization not found');
-      }
-      if (
-        billingEnabled() &&
-        organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
-      ) {
-        throw new BadRequestException('The organization has no available seats');
-      }
+      await this._assertInviteOpen(tx, invite);
 
       const existingUser = await tx.user.findFirst({
         where: { email: body.email, providerName: body.provider },
