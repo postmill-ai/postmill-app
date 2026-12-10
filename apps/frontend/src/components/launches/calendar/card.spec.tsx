@@ -13,6 +13,10 @@ vi.mock('./context', () => ({
 }));
 
 const dragState = vi.hoisted(() => ({ options: undefined as any }));
+const permissionState = vi.hoisted(() => ({
+  resolved: true,
+  canUpdatePosts: true,
+}));
 
 vi.mock('react-dnd', () => ({
   useDrag: (factory: () => any) => {
@@ -38,6 +42,16 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
     id: 'user-1',
     impersonate: false,
     isSuperAdmin: false,
+  }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionState.resolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update'
+        ? permissionState.canUpdatePosts
+        : false,
   }),
 }));
 
@@ -138,6 +152,8 @@ function baseProps(overrides?: Partial<CalendarItemProps>): CalendarItemProps {
 describe('CalendarItem card layout (C2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionState.resolved = true;
+    permissionState.canUpdatePosts = true;
     calendarState.pauseStatus = null;
     calendarState.timezone = undefined;
     calendarState.userTimezone = undefined;
@@ -527,6 +543,35 @@ describe('CalendarItem card layout (C2)', () => {
       expect(screen.getByText('Facebook was disconnected')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       await waitFor(() => expect(retryPost).toHaveBeenCalledTimes(1));
+    });
+
+    it('hides Retry without posts:update while keeping the error and Reconnect', () => {
+      permissionState.canUpdatePosts = false;
+      render(
+        <CalendarItem
+          {...baseProps({
+            state: 'ERROR',
+            retryPost: vi.fn(),
+            reconnectChannel: vi.fn(),
+            integrations: [],
+          })}
+          post={basePost({
+            state: 'ERROR',
+            error: 'Facebook was disconnected',
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'x',
+              picture: '/x.jpg',
+              name: 'X',
+              refreshNeeded: true,
+            } as any,
+          })}
+        />
+      );
+
+      expect(screen.getByText('Facebook was disconnected')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
     });
 
     it('shows reconnect only when the channel needs authentication', async () => {
