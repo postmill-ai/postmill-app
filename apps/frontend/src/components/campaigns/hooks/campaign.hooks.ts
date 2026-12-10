@@ -190,7 +190,7 @@ export interface DiscussionNote {
   editedAt: string | null;
   createdAt: string;
   isOwn: boolean;
-  author: { id: string; name: string; avatarUrl: string | null } | null;
+  author: { id: string; name: string | null; avatarUrl: string | null } | null;
   reactions: DiscussionReaction[];
   replies: DiscussionNote[];
 }

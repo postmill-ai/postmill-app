@@ -28,8 +28,8 @@ export class UsersService {
     return this._usersRepository.getNamesByIds(ids);
   }
 
-  getPublicProfilesByIds(ids: string[]) {
-    return this._usersRepository.getPublicProfilesByIds(ids);
+  getPublicProfilesByIds(ids: string[], includeEmail = false) {
+    return this._usersRepository.getPublicProfilesByIds(ids, includeEmail);
   }
 
   // layering: route through OrganizationService because there is no DI cycle

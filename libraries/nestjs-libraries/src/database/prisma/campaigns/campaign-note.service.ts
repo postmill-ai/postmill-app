@@ -98,7 +98,7 @@ export class CampaignNoteService {
     note: NoteRow,
     profiles: Map<
       string,
-      { id: string; name: string; email: string; avatarUrl: string | null }
+      { id: string; name: string | null; avatarUrl: string | null }
     >,
     userId: string
   ): any {

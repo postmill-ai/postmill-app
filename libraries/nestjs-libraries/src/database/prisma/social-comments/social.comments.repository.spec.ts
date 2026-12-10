@@ -306,7 +306,16 @@ describe('SocialCommentsRepository', () => {
       expect(call.include.post.select.brand).toEqual({
         select: { id: true, name: true },
       });
-      expect(call.include.handledBy).toBeTruthy();
+      expect(call.include.handledBy.select.email).toBe(false);
+    });
+
+    it('includes handler email only when team-read access was established', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', {} as any, true);
+
+      const call = mockSocialComment.findMany.mock.calls[0][0];
+      expect(call.include.handledBy.select.email).toBe(true);
     });
   });
 

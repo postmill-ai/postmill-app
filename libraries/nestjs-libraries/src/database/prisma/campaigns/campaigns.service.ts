@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
@@ -16,6 +16,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
 import { randomBytes } from 'crypto';
 import dayjs from 'dayjs';
@@ -46,6 +47,8 @@ export class CampaignsService {
     private _fileService: FileService,
     private _analyticsService: AnalyticsService,
     private _brandsService: BrandsService,
+    @Optional()
+    private _rolesService?: RolesService,
   ) {}
 
   // Full file records for a campaign's tagged files (newest-tagged first,
@@ -367,9 +370,16 @@ export class CampaignsService {
     }));
   }
 
-  async getDashboard(id: string, organizationId: string) {
+  async getDashboard(
+    id: string,
+    organizationId: string,
+    user?: { id: string; isSuperAdmin?: boolean }
+  ) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
+    const canReadTeam = user
+      ? (await this._rolesService?.canReadTeam(organizationId, user.id, user.isSuperAdmin)) ?? false
+      : false;
 
     const [
       engagement,
@@ -425,7 +435,7 @@ export class CampaignsService {
     const names = userIds.length ? await this._usersService.getNamesByIds(userIds as string[]) : new Map<string, string>();
     const changelog = recentChangelog.map((l: any) => ({
       ...l,
-      user: l.userId ? { name: names.get(l.userId) || l.userId } : null,
+      user: l.userId ? { name: names.get(l.userId) ?? null } : null,
     }));
 
     // Channels the campaign actually uses = union of (a) channels its posts publish
@@ -490,11 +500,19 @@ export class CampaignsService {
 
     // Resolve the creator into a display object the header can link to.
     let createdBy:
-      | { id: string; name: string; email: string; avatarUrl: string | null }
+      | { id: string; name: string | null; email?: string; avatarUrl: string | null }
       | null = null;
     if (campaign.createdById) {
-      const profiles = await this._usersService.getPublicProfilesByIds([campaign.createdById]);
-      createdBy = profiles.get(campaign.createdById) || null;
+      const profiles = await this._usersService.getPublicProfilesByIds(
+        [campaign.createdById],
+        canReadTeam
+      );
+      const profile = profiles.get(campaign.createdById);
+      createdBy = profile
+        ? canReadTeam
+          ? profile
+          : { id: profile.id, name: profile.name, avatarUrl: profile.avatarUrl }
+        : null;
     }
 
     // NOTE: shareToken/shareEnabled are intentionally KEPT here — this is the authenticated,

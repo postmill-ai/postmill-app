@@ -36,7 +36,12 @@ export class SocialCommentsRepository {
     };
   }
 
-  async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
+  async getInbox(
+    orgId: string,
+    userId: string,
+    filters: InboxFilterOptions,
+    includeHandledByEmail = false
+  ) {
     const where: any = {
       organizationId: orgId,
       deletedAt: null,
@@ -111,7 +116,7 @@ export class SocialCommentsRepository {
         handledBy: {
           select: {
             id: true,
-            email: true,
+            email: includeHandledByEmail,
             profile: { select: { name: true } },
           },
         },

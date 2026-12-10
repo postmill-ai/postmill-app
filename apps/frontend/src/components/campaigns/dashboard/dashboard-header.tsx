@@ -145,7 +145,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
 
   const exportUrl = useCallback((format: string) => `/campaigns/${campaign.id}/report?format=${format}`, [campaign.id]);
 
-  const createdByName = campaign.createdBy?.name || campaign.createdBy?.email || t('unknown', 'Unknown');
+  const createdByName = campaign.createdBy?.name || t('team_member_fallback', 'Team member');
   const createdByElement = campaign.createdBy?.id ? (
     <Link
       href={`/profile/${campaign.createdBy.id}`}

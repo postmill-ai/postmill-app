@@ -24,7 +24,7 @@ interface NoteCardProps {
   onMutate: () => void;
 }
 
-const UserAvatar: FC<{ url?: string | null; name?: string; size?: number }> = ({
+const UserAvatar: FC<{ url?: string | null; name?: string | null; size?: number }> = ({
   url,
   name,
   size = 32,
@@ -55,6 +55,7 @@ export const NoteCard: FC<NoteCardProps> = ({
   const [busy, setBusy] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const resolved = !!note.resolvedAt;
+  const authorName = note.author?.name || t('team_member_fallback', 'Team member');
 
   const call = useCallback(
     async (url: string, method: string, body?: any) => {
@@ -143,11 +144,11 @@ export const NoteCard: FC<NoteCardProps> = ({
       )}
     >
       <div className="flex items-start gap-[10px]">
-        <UserAvatar url={note.author?.avatarUrl} name={note.author?.name} />
+        <UserAvatar url={note.author?.avatarUrl} name={authorName} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-[8px] flex-wrap">
             <span className="text-[13px] font-semibold text-textColor">
-              {note.author?.name || t('unknown', 'Unknown')}
+              {authorName}
             </span>
             <span className="text-[11px] text-newTableText">
               {dayjs(note.createdAt).fromNow()}

@@ -36,6 +36,7 @@ import {
 import { Post, Integration } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
 const CommentStatus = {
   NEEDS_REPLY: 'needs_reply',
@@ -83,6 +84,8 @@ export class SocialCommentsService {
     private _defaultsResolution?: DefaultsResolutionService,
     @Optional()
     private _aiModelProvider?: AIModelProvider,
+    @Optional()
+    private _rolesService?: RolesService,
   ) {}
 
   // The org's output guardrail is ALWAYS enforced on outward replies — enforcement
@@ -864,9 +867,16 @@ Return valid JSON matching the requested schema.`,
     return { synced: true, timestamp: new Date().toISOString() };
   }
 
-  async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
+  async getInbox(
+    orgId: string,
+    userId: string,
+    filters: InboxFilterOptions,
+    isSuperAdmin = false
+  ) {
+    const canReadTeam =
+      (await this._rolesService?.canReadTeam(orgId, userId, isSuperAdmin)) ?? false;
     const [inbox, aiSuggestionsEnabled] = await Promise.all([
-      this._socialCommentsRepository.getInbox(orgId, userId, filters),
+      this._socialCommentsRepository.getInbox(orgId, userId, filters, canReadTeam),
       this.areAiReplySuggestionsAvailable(orgId),
     ]);
     return {
@@ -874,6 +884,9 @@ Return valid JSON matching the requested schema.`,
       aiSuggestionsEnabled,
       comments: inbox.comments.map((comment) => ({
         ...comment,
+        handledBy: comment.handledBy && !canReadTeam
+          ? { id: comment.handledBy.id, profile: comment.handledBy.profile }
+          : comment.handledBy,
         post: comment.post?.integration
           ? {
               ...comment.post,

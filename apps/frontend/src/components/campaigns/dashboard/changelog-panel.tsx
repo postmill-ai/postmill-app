@@ -36,7 +36,7 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
   const items = useMemo(() => {
     return (logs || []).map((log) => {
       const details = parseDetails(log.details);
-      const userName = log.user?.name || log.user?.email || log.userId || '';
+      const userName = log.user?.name || t('team_member_fallback', 'Team member');
       let text = '';
 
       switch (log.action) {
