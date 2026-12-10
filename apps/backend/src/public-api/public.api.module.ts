@@ -70,11 +70,12 @@ const publicController = [
 export class PublicApiModule implements NestModule {
   constructor(private _idempotencyFactory: IdempotencyFactory) {}
 
-  // J4 — Idempotency-Key on public mutations. Reuses the Redis-backed MCP
-  // IdempotencyFactory: a repeat with the same key within the TTL replays the
-  // first response instead of re-running the mutation.
+  // J4 — Idempotency-Key on public mutations. Uses the replay middleware,
+  // which holds the claim until the handler finishes and caches the result even
+  // if the client has already disconnected. (The stock library middleware
+  // releases on `close`, which made an aborted request retryable.)
   private _idempotency = (req: Request, res: Response, next: NextFunction) => {
-    const mw = this._idempotencyFactory.getMiddleware();
+    const mw = this._idempotencyFactory.getReplayMiddleware();
     if (!mw) return next();
 
     const rawKey = req.headers['idempotency-key'];
@@ -86,18 +87,6 @@ export class PublicApiModule implements NestModule {
     const orgId = (req as any).org?.id;
     if (orgId) {
       req.headers['idempotency-key'] = `${orgId}:${rawKey}`;
-    }
-
-    // The factory middleware only processes POST/PUT/PATCH. Public DELETEs also
-    // accept the key, so present them under a covered verb for keying, then
-    // restore the real verb so the route still matches on a cache miss.
-    if (req.method === 'DELETE') {
-      const realMethod = req.method;
-      req.method = 'POST';
-      return mw(req, res, (err?: any) => {
-        req.method = realMethod;
-        next(err);
-      });
     }
 
     return mw(req, res, next);
@@ -112,13 +101,15 @@ export class PublicApiModule implements NestModule {
 
     // Auth is applied first (above) so the org is resolved before idempotency
     // keys are namespaced. Scope to the mutating public routes only.
-    consumer.apply(this._idempotency).forRoutes(
-      { path: 'public/v1/upload', method: RequestMethod.POST },
-      { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
-      { path: 'public/v1/posts', method: RequestMethod.POST },
-      { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
-      { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
-      { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE }
-    );
+    consumer
+      .apply(this._idempotency)
+      .forRoutes(
+        { path: 'public/v1/upload', method: RequestMethod.POST },
+        { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
+        { path: 'public/v1/posts', method: RequestMethod.POST },
+        { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
+        { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
+        { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE },
+      );
   }
 }
