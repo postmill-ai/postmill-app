@@ -127,7 +127,8 @@ Deep tour of the libraries: `agents/libraries.md`.
     runs **before** listen; fatal-missing secrets exit non-zero in production or under
     `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
-    `CollaborationGateway.initialize(server, jwtAuthFn)`.
+    `CollaborationGateway.initialize(server)` (socket auth resolves through
+    `AuthContextResolver`, the same as HTTP).
 
 ### Per-request pipeline
 
