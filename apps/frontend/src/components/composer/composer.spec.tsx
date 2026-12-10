@@ -36,6 +36,7 @@ const channel = {
 } as any;
 
 const existingData = {
+  group: 'group-1',
   integration: channel.id,
   settings: {},
   posts: [
@@ -126,5 +127,24 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  it('opens a disconnected post as an editable channel-less draft', async () => {
+    render(
+      <ExistingDataContextProvider value={existingData}>
+        <Composer allIntegrations={[]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(useLaunchStore.getState().global).toEqual([
+      expect.objectContaining({
+        id: 'post-1',
+        content: '<p>Loaded existing content</p>',
+        media: [],
+      }),
+    ]);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
   });
 });
