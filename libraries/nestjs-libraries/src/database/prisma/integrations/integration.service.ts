@@ -645,7 +645,7 @@ export class IntegrationService {
         const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
           getIntegration,
           await this._integrationManager.requireClientInformation(
-            integration,
+            getIntegration.providerIdentifier,
             getIntegration.organizationId,
             getIntegration.providerConfigId
           ).catch(() => undefined)
