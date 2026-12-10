@@ -254,7 +254,7 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
       const res = await fetch('/billing/apply-discount', {
         method: 'POST',
       });
-      const body = await res.json();
+      const body = await res.json().catch(() => null);
       if (!res.ok) {
         toaster.show(
           body?.message || t('error_occurred', 'An error occurred. Please try again.'),

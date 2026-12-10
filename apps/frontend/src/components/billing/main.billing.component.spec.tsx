@@ -148,6 +148,17 @@ describe('MainBillingComponent retention discount', () => {
     expect(apply.getAttribute('aria-busy')).toBeNull();
   });
 
+  it('treats the empty 201 body that /billing/apply-discount returns as success', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply 50% discount for 3 months' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('50% discount applied successfully'));
+    expect(mockToast).not.toHaveBeenCalledWith('An error occurred. Please try again.', 'warning');
+    expect(mockCloseAll).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves the offer only after a successful discount response', async () => {
     await openDiscountOffer();
     mockFetch.mockResolvedValueOnce({
