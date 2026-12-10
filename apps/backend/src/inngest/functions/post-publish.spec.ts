@@ -385,6 +385,51 @@ describe('runPostPublish handler', () => {
     );
   });
 
+  it('continues side effects and recurrence when a root-only thread finisher fails', async () => {
+    const root = rootPost({
+      settings: JSON.stringify({
+        active_thread_finisher: true,
+        thread_finisher: 'Closing post',
+        firstComment: 'First comment',
+      }),
+      intervalInDays: 7,
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root]),
+      postThreadFinisher: vi.fn(async () => {
+        throw new Error('Duplicate finisher');
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostFailed).toHaveBeenCalledWith(
+      'org-1',
+      'X',
+      'post-1',
+      'comment',
+      'Duplicate finisher'
+    );
+    const stepIds = step.run.mock.calls.map(([id]) => id);
+    expect(stepIds).toContain('notify-thread-finisher-failed');
+    expect(stepIds).toContain('post-first-comment');
+    expect(stepIds).toContain('internal-plugs');
+    expect(stepIds).toContain('global-plugs');
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
+    expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      'repeat-post-0',
+      expect.objectContaining({ name: 'post/publish' })
+    );
+    expect(
+      activity.changeState.mock.calls.some((call: any[]) => call[1] === 'ERROR')
+    ).toBe(false);
+  });
+
   it('2.3 — a mid-thread failure keeps the root PUBLISHED, notifies, and still sends webhooks', async () => {
     const root = rootPost();
     const child = {

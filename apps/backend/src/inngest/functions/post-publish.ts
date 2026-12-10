@@ -371,16 +371,28 @@ const runPostPublish = (postActivity: PostActivity) =>
     }
 
     if (postsResults.length > 0 && postsResults.length === postsList.length) {
-      await step.run('post-thread-finisher', () =>
-        postActivity.postThreadFinisher(
-          postsResults[0].postId,
-          postsResults.length === 1
-            ? undefined
-            : postsResults[postsResults.length - 1].postId,
-          post.integration,
-          postsList[0]
-        )
-      );
+      try {
+        await step.run('post-thread-finisher', () =>
+          postActivity.postThreadFinisher(
+            postsResults[0].postId,
+            postsResults.length === 1
+              ? undefined
+              : postsResults[postsResults.length - 1].postId,
+            post.integration,
+            postsList[0]
+          )
+        );
+      } catch (err) {
+        await step.run('notify-thread-finisher-failed', () =>
+          postActivity.notifyPostFailed(
+            post.organizationId,
+            post?.integration?.name ?? '',
+            post.id,
+            'comment',
+            (err as any)?.message
+          )
+        );
+      }
     }
 
     // First Comment (2F/4.4d) — crash-safe: post the comment in one step, then
