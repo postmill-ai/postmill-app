@@ -31,9 +31,15 @@ const CONTENT_PACK_LABELS: Record<string, string> = {
 interface StockPreviewModalProps {
   item: StockPhotoItem | StockVideoItem | StockVectorItem | StockStickerItem | StockIconItem;
   type: 'photo' | 'video' | 'vector' | 'sticker' | 'icon';
+  /** Hide import actions for read-only roles; the preview itself stays open. */
+  canImport?: boolean;
 }
 
-export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialItem, type }) => {
+export const StockPreviewModal: FC<StockPreviewModalProps> = ({
+  item: initialItem,
+  type,
+  canImport = true,
+}) => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
@@ -93,6 +99,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
   );
 
   const handleSaveToFiles = useCallback(() => {
+    if (!canImport) return;
     let name: string;
     const source = item.source;
     let downloadLocation: string | undefined;
@@ -155,13 +162,13 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       ),
       size: 'lg',
     });
-  }, [modal, item, type]);
+  }, [modal, item, type, canImport]);
 
   // Stickers' real home is a post, not the Designer (which flattens the
   // animation to frame 1). Save the original animated file, then open the
   // composer with it pre-attached — animation survives all the way to publish.
   const handleSaveAndPost = useCallback(async () => {
-    if (posting) return;
+    if (posting || !canImport) return;
     setPosting(true);
     try {
       const name = `${item.source}-${item.id}.gif`;
@@ -207,7 +214,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
     } finally {
       setPosting(false);
     }
-  }, [posting, fetch, modal, toaster, item, type, t]);
+  }, [posting, canImport, fetch, modal, toaster, item, type, t]);
 
   const renderPreview = () => {
     if (type === 'video') {
@@ -352,7 +359,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
           </div>
           {renderAttributionLine()}
           <div className="text-[12px] text-newTextColor/60">{item.description}</div>
-          {type === 'sticker' ? (
+          {type === 'sticker' && canImport && (
             <button
               onClick={handleSaveAndPost}
               disabled={posting}
@@ -363,7 +370,8 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
               </svg>
               {posting ? t('saving_ellipsis', 'Saving…') : t('save_and_post', 'Save & Post')}
             </button>
-          ) : (
+          )}
+          {type !== 'sticker' && (
             <button
               onClick={handleOpenInDesigner}
               className="px-[16px] py-[10px] rounded-[8px] bg-green-600 text-white text-[13px] font-[500] hover:bg-green-700 transition-all flex items-center gap-[6px]"
@@ -374,15 +382,17 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
               {t('open_in_designer', 'Open in Designer')}
             </button>
           )}
-          <button
-            onClick={handleSaveToFiles}
-            className="px-[16px] py-[10px] rounded-[8px] bg-[#2B5CD3] text-white text-[13px] font-[500] hover:bg-[#2B5CD3]/80 transition-all flex items-center gap-[6px]"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-            </svg>
-            {t('save_to_files', 'Save to Files')}
-          </button>
+          {canImport && (
+            <button
+              onClick={handleSaveToFiles}
+              className="px-[16px] py-[10px] rounded-[8px] bg-[#2B5CD3] text-white text-[13px] font-[500] hover:bg-[#2B5CD3]/80 transition-all flex items-center gap-[6px]"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              </svg>
+              {t('save_to_files', 'Save to Files')}
+            </button>
+          )}
         </div>
       </div>
 

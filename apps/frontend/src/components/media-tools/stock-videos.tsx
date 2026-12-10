@@ -16,9 +16,11 @@ interface StockVideosProps {
   onSelectFull?: (item: StockMediaSelection) => void;
   onDragStart?: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) => void;
   compact?: boolean;
+  /** Hide import/selection actions for read-only roles while keeping browse. */
+  canImport?: boolean;
 }
 
-export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false }) => {
+export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport = true }) => {
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
@@ -68,10 +70,10 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
         closeOnEscape: true,
         withCloseButton: true,
         classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
-        children: <StockPreviewModal item={video} type="video" />,
+        children: <StockPreviewModal item={video} type="video" canImport={canImport} />,
         size: '80%',
       }),
-    [modal]
+    [modal, canImport]
   );
 
   const initialLoading = isLoading && items.length === 0 && !error;
@@ -248,7 +250,7 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
                 name: video.description || undefined,
               };
               const activate = () => {
-                if (mode === 'select' && (onSelect || onSelectFull)) {
+                if (mode === 'select' && canImport && (onSelect || onSelectFull)) {
                   onSelectFull?.(payload);
                   onSelect?.(payload);
                 } else {

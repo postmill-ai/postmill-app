@@ -81,6 +81,23 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
+describe('StockPreviewModal — import permissions', () => {
+  it('hides Save to Files and Save & Post for roles without media:create', () => {
+    render(<StockPreviewModal item={iconItem('iconify') as any} type="icon" canImport={false} />);
+    expect(screen.queryByText('Save to Files')).toBeNull();
+
+    cleanup();
+    render(<StockPreviewModal item={iconItem('giphy') as any} type="sticker" canImport={false} />);
+    expect(screen.queryByText('Save & Post')).toBeNull();
+    expect(screen.queryByText('Save to Files')).toBeNull();
+  });
+
+  it('keeps import actions when media:create is allowed', () => {
+    render(<StockPreviewModal item={iconItem('iconify') as any} type="icon" />);
+    expect(screen.getByText('Save to Files')).toBeTruthy();
+  });
+});
+
 describe('StockPreviewModal — Save to Files', () => {
   it('imports a premium content-pack icon server-side with its licensed downloadLocation', async () => {
     const [url, init] = await openSaveAndSubmit(iconItem('magnific'), 'icon');

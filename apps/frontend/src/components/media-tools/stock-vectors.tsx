@@ -54,9 +54,11 @@ interface StockVectorsProps {
   onSelectFull?: (item: StockMediaSelection) => void;
   onDragStart?: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) => void;
   compact?: boolean;
+  /** Hide import/selection actions for read-only roles while keeping browse. */
+  canImport?: boolean;
 }
 
-export const StockVectors: FC<StockVectorsProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false }) => {
+export const StockVectors: FC<StockVectorsProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport = true }) => {
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
@@ -105,10 +107,10 @@ export const StockVectors: FC<StockVectorsProps> = ({ mode = 'browse', onSelect,
         closeOnEscape: true,
         withCloseButton: true,
         classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
-        children: <StockPreviewModal item={vector} type="vector" />,
+        children: <StockPreviewModal item={vector} type="vector" canImport={canImport} />,
         size: '80%',
       }),
-    [modal]
+    [modal, canImport]
   );
 
   const initialLoading = isLoading && items.length === 0 && !error;
@@ -301,7 +303,7 @@ export const StockVectors: FC<StockVectorsProps> = ({ mode = 'browse', onSelect,
                 name: vector.description || undefined,
               };
               const activate = () => {
-                if (mode === 'select' && (onSelect || onSelectFull)) {
+                if (mode === 'select' && canImport && (onSelect || onSelectFull)) {
                   onSelectFull?.(payload);
                   onSelect?.(payload);
                 } else {

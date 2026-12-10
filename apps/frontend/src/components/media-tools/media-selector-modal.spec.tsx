@@ -111,14 +111,21 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 const mockFetch = vi.fn();
+let mockMediaCreateAllowed = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockMediaCreateAllowed,
+  }),
 }));
 
 // The stock tabs and the file browser each pull in large trees; this spec is
 // about the picker's chrome and selection contract, so stand them in.
 vi.mock('./stock-photos', () => ({
-  StockPhotos: ({ onSelectFull, onDragStart }: any) => {
+  StockPhotos: ({ onSelectFull, onDragStart, canImport }: any) => {
     const item = {
       url: 'https://stock.example/p.jpg',
       width: 10,
@@ -127,6 +134,9 @@ vi.mock('./stock-photos', () => ({
       name: 'Stock Photo',
       source: 'unsplash',
     };
+    if (canImport === false) {
+      return <div data-testid="stock-browse-only">browse stock</div>;
+    }
     return (
       <button
         data-testid="stock-photo"
@@ -183,6 +193,7 @@ beforeEach(() => {
   mockUploaderProps.current = null;
   mockDashboardProps.current = null;
   mockLanguage.current = 'en';
+  mockMediaCreateAllowed = true;
   mockUppy.reset();
 });
 afterEach(() => {
@@ -426,6 +437,40 @@ describe('MediaSelectorModal selection', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
     expect(mockFetch.mock.calls[0][0]).toBe('/files/successful-file/usage');
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MediaSelectorModal stock import permissions', () => {
+  it('hides stock import actions without media:create while preserving existing-file selection', async () => {
+    mockMediaCreateAllowed = false;
+    const onSelect = vi.fn();
+    render(
+      <MediaSelectorModal
+        open
+        onClose={noop}
+        onSelect={onSelect}
+        tabs={['My Files', 'Stock Photos']}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
+    expect(screen.queryByTestId('stock-photo')).toBeNull();
+    expect(screen.getByTestId('stock-browse-only')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'My Files' }));
+    fireEvent.click(screen.getByTestId('my-file'));
+
+    await waitFor(() => expect(onSelect).toHaveBeenCalled());
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ source: 'file', fileId: 'file-1' });
+  });
+
+  it('keeps stock import actions with media:create', () => {
+    render(
+      <MediaSelectorModal open onClose={noop} tabs={['My Files', 'Stock Photos']} />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
+    expect(screen.getByTestId('stock-photo')).toBeTruthy();
   });
 });
 
