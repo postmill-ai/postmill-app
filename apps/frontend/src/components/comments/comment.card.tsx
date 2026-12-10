@@ -284,7 +284,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         {currentStatus === 'handled' && comment.handledAt && (
           <p className="text-[11px] text-newTableText mb-[8px]">
             {t('comment_inbox.handled_by', 'Handled by')}{' '}
-            {comment.handledBy?.profile?.name || t('team_member_fallback', 'Team member')}{' '}
+            {comment.handledBy?.profile?.name || t('comment_inbox.a_teammate', 'a teammate')}{' '}
             · {dayjs(comment.handledAt).fromNow()}
           </p>
         )}

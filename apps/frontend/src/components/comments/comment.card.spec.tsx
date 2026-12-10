@@ -98,7 +98,7 @@ describe('CommentCard', () => {
 
     render(<CommentCard comment={comment} onChanged={vi.fn()} />);
 
-    expect(screen.getByText(/Handled by Team member/)).toBeTruthy();
+    expect(screen.getByText(/Handled by a teammate/)).toBeTruthy();
     expect(screen.queryByText(/private@example.com/)).toBeNull();
   });
 

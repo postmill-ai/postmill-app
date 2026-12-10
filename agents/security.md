@@ -324,8 +324,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - **Teammate email is behind team-read access.** Campaign creator and inbox `handledBy` payloads
   include email only when `RolesService.canReadTeam` confirms `settings:read`/`settings:manage`
   (or the platform super-admin bypass). Campaign notes and changelog payloads never include it.
-  Public display names never fall back to email: they use `name: null`, and the frontend renders
-  `team_member_fallback`.
+  Public display names never fall back to email: they use `name: null`; campaign surfaces render
+  `team_member_fallback` and the inbox handled-by label renders `comment_inbox.a_teammate`.
 
 ## Brand Kits and Knowledge isolation
 
