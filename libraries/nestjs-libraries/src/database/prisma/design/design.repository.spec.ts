@@ -403,6 +403,23 @@ describe('DesignRepository — Bulk Create batches', () => {
 });
 
 
+describe('DesignRepository — design updates', () => {
+  it('scopes updates to live designs and propagates not-found for a deleted row', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.design.update.mockRejectedValue(notFound);
+
+    await expect(repo.update('deleted-design', 'org-1', { name: 'Changed' })).rejects.toBe(notFound);
+
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'deleted-design', organizationId: 'org-1', deletedAt: null },
+      data: { name: 'Changed' },
+    });
+    expect(model.$transaction).not.toHaveBeenCalled();
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('DesignRepository — share approval invalidation', () => {
   it('updates a document and resets its share approval in one transaction', async () => {
     const { repo, model } = makeRepo();
@@ -412,7 +429,7 @@ describe('DesignRepository — share approval invalidation', () => {
 
     expect(model.$transaction).toHaveBeenCalledTimes(1);
     expect(model.design.update).toHaveBeenCalledWith({
-      where: { id: 'design-1', organizationId: 'org-1' },
+      where: { id: 'design-1', organizationId: 'org-1', deletedAt: null },
       data: { doc },
     });
     expect(model.designShare.updateMany).toHaveBeenCalledWith({
@@ -431,7 +448,7 @@ describe('DesignRepository — share approval invalidation', () => {
     expect(model.$transaction).not.toHaveBeenCalled();
     expect(model.designShare.updateMany).not.toHaveBeenCalled();
     expect(model.design.update).toHaveBeenCalledWith({
-      where: { id: 'design-1', organizationId: 'org-1' },
+      where: { id: 'design-1', organizationId: 'org-1', deletedAt: null },
       data: { name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1', isUserNamed: true },
     });
   });
