@@ -94,3 +94,75 @@ describe('OAuthRepository org-scoped mutations (TI-12)', () => {
     expect(await repo.updateApp('org-1', { name: 'Updated' })).toBeNull();
   });
 });
+
+describe('OAuthRepository refresh-token rotation', () => {
+  const makeRepo = () => {
+    const upsert = vi.fn().mockResolvedValue({});
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const update = vi.fn().mockResolvedValue({});
+    const oauthAuth = {
+      model: { oAuthAuthorization: { upsert, findFirst, update } },
+    } as any;
+    const repo = new OAuthRepository(
+      { model: { oAuthApp: {} } } as any,
+      oauthAuth
+    );
+    return { repo, upsert, findFirst, update };
+  };
+
+  it('clears every issued token when an authorization is re-approved', async () => {
+    const { repo, upsert } = makeRepo();
+    await repo.createAuthorization({
+      oauthAppId: 'app-1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      authorizationCode: 'code-hash',
+      codeExpiresAt: new Date(),
+    });
+
+    expect(upsert.mock.calls[0][0].update).toMatchObject({
+      accessToken: null,
+      tokenExpiresAt: null,
+      refreshToken: null,
+      previousRefreshToken: null,
+      refreshTokenExpiresAt: null,
+      revokedAt: null,
+    });
+  });
+
+  it('finds rotated-out refresh hashes only on active authorizations', () => {
+    const { repo, findFirst } = makeRepo();
+    repo.findByPreviousRefreshToken('old-hash');
+
+    expect(findFirst).toHaveBeenCalledWith({
+      where: {
+        previousRefreshToken: 'old-hash',
+        revokedAt: null,
+      },
+    });
+  });
+
+  it('persists the previous refresh hash during rotation', async () => {
+    const { repo, update } = makeRepo();
+    const tokenExpiresAt = new Date();
+    const refreshTokenExpiresAt = new Date();
+    await repo.updateTokens('auth-1', 'org-1', 'user-1', {
+      accessToken: 'new-access-hash',
+      refreshToken: 'new-refresh-hash',
+      previousRefreshToken: 'old-refresh-hash',
+      tokenExpiresAt,
+      refreshTokenExpiresAt,
+    });
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'auth-1', organizationId: 'org-1', userId: 'user-1' },
+      data: {
+        accessToken: 'new-access-hash',
+        refreshToken: 'new-refresh-hash',
+        previousRefreshToken: 'old-refresh-hash',
+        tokenExpiresAt,
+        refreshTokenExpiresAt,
+      },
+    });
+  });
+});

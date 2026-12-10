@@ -21,6 +21,10 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
         organizationId: 'org-1',
         organization: { paymentId: 'cus-1' },
       }),
+      findByRefreshToken: vi.fn(),
+      findByPreviousRefreshToken: vi.fn(),
+      updateTokens: vi.fn().mockResolvedValue({}),
+      revokeAuthorization: vi.fn().mockResolvedValue({}),
     };
     service = new OAuthService(repository);
   });
@@ -153,6 +157,112 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
           refreshToken: sha256Lookup(result.refresh_token),
         })
       );
+    });
+  });
+
+  describe('refreshAccessToken', () => {
+    const app = {
+      id: 'app-1',
+      clientSecret: sha256Lookup('pcs_secret'),
+    };
+    const storedAuth = {
+      id: 'auth-1',
+      oauthAppId: 'app-1',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      refreshToken: sha256Lookup('old-refresh'),
+      refreshTokenExpiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null,
+    };
+
+    beforeEach(() => {
+      repository.getAppByClientId.mockResolvedValue(app);
+      repository.findByRefreshToken.mockResolvedValue(storedAuth);
+      repository.findByPreviousRefreshToken.mockResolvedValue(null);
+    });
+
+    it('rotates both tokens and stores the rotated-out refresh hash', async () => {
+      const result = await service.refreshAccessToken(
+        'old-refresh',
+        'client-1',
+        'pcs_secret'
+      );
+
+      expect(result).toEqual({
+        access_token: expect.stringMatching(/^pos_/),
+        token_type: 'bearer',
+        expires_in: 3600,
+        refresh_token: expect.stringMatching(/^posr_/),
+      });
+      expect(repository.updateTokens).toHaveBeenCalledWith(
+        'auth-1',
+        'org-1',
+        'user-1',
+        {
+          accessToken: sha256Lookup(result.access_token),
+          refreshToken: sha256Lookup(result.refresh_token),
+          previousRefreshToken: sha256Lookup('old-refresh'),
+          tokenExpiresAt: expect.any(Date),
+          refreshTokenExpiresAt: expect.any(Date),
+        }
+      );
+      expect(repository.findByPreviousRefreshToken).not.toHaveBeenCalled();
+    });
+
+    it('revokes the authorization when a rotated-out token is replayed', async () => {
+      repository.findByRefreshToken.mockResolvedValue(null);
+      repository.findByPreviousRefreshToken.mockResolvedValue(storedAuth);
+
+      await expect(
+        service.refreshAccessToken('old-refresh', 'client-1', 'pcs_secret')
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
+      expect(repository.revokeAuthorization).toHaveBeenCalledWith('user-1', 'auth-1');
+      expect(repository.updateTokens).not.toHaveBeenCalled();
+    });
+
+    it('rejects a wrong client secret without looking up the token', async () => {
+      await expect(
+        service.refreshAccessToken('old-refresh', 'client-1', 'wrong-secret')
+      ).rejects.toMatchObject({
+        status: 401,
+        response: { error: 'invalid_client' },
+      });
+      expect(repository.findByRefreshToken).not.toHaveBeenCalled();
+      expect(repository.revokeAuthorization).not.toHaveBeenCalled();
+    });
+
+    it('rejects another app\'s rotated-out token without revoking its grant', async () => {
+      repository.findByRefreshToken.mockResolvedValue(null);
+      repository.findByPreviousRefreshToken.mockResolvedValue({
+        ...storedAuth,
+        oauthAppId: 'app-2',
+      });
+
+      await expect(
+        service.refreshAccessToken('old-refresh', 'client-1', 'pcs_secret')
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
+      expect(repository.revokeAuthorization).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired refresh token without rotating it', async () => {
+      repository.findByRefreshToken.mockResolvedValue({
+        ...storedAuth,
+        refreshTokenExpiresAt: new Date(Date.now() - 60_000),
+      });
+
+      await expect(
+        service.refreshAccessToken('old-refresh', 'client-1', 'pcs_secret')
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
+      expect(repository.updateTokens).not.toHaveBeenCalled();
     });
   });
 });

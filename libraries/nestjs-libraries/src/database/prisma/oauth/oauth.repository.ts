@@ -170,6 +170,10 @@ export class OAuthRepository {
         codeChallengeMethod: data.codeChallengeMethod,
         scope: data.scope,
         accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        previousRefreshToken: null,
+        refreshTokenExpiresAt: null,
         revokedAt: null,
       },
     });
@@ -266,6 +270,15 @@ export class OAuthRepository {
     });
   }
 
+  findByPreviousRefreshToken(encryptedRefreshToken: string) {
+    return this._oauthAuth.model.oAuthAuthorization.findFirst({
+      where: {
+        previousRefreshToken: encryptedRefreshToken,
+        revokedAt: null,
+      },
+    });
+  }
+
   updateTokens(
     id: string,
     organizationId: string,
@@ -273,6 +286,7 @@ export class OAuthRepository {
     data: {
       accessToken: string;
       refreshToken: string;
+      previousRefreshToken: string;
       tokenExpiresAt: Date;
       refreshTokenExpiresAt: Date;
     },
@@ -282,6 +296,7 @@ export class OAuthRepository {
       data: {
         accessToken: data.accessToken,
         refreshToken: data.refreshToken,
+        previousRefreshToken: data.previousRefreshToken,
         tokenExpiresAt: data.tokenExpiresAt,
         refreshTokenExpiresAt: data.refreshTokenExpiresAt,
       },

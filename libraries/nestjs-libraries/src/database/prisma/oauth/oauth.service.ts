@@ -269,7 +269,18 @@ export class OAuthService {
 
     const encryptedRefresh = this.lookupHash(refreshToken);
     const auth = await this._oauthRepository.findByRefreshToken(encryptedRefresh);
-    if (!auth || auth.oauthAppId !== app.id) {
+    if (!auth) {
+      const previousAuth = await this._oauthRepository.findByPreviousRefreshToken(encryptedRefresh);
+      if (previousAuth?.oauthAppId === app.id) {
+        await this._oauthRepository.revokeAuthorization(previousAuth.userId, previousAuth.id);
+      }
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
+    if (auth.oauthAppId !== app.id) {
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST
@@ -294,6 +305,7 @@ export class OAuthService {
     await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
       accessToken: encryptedNewToken,
       refreshToken: encryptedNewRefresh,
+      previousRefreshToken: encryptedRefresh,
       tokenExpiresAt,
       refreshTokenExpiresAt,
     });
