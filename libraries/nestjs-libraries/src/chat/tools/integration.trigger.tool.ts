@@ -12,18 +12,30 @@ import {
   parseOrg,
   requireRead,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { Integration } from '@prisma/client';
 
 @Injectable()
 export class IntegrationTriggerTool implements AgentToolInterface {
   constructor(
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
-    private _refreshIntegrationService: RefreshIntegrationService
+    private _refreshIntegrationService: RefreshIntegrationService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
   private readonly _logger = new Logger(IntegrationTriggerTool.name);
   private static readonly MAX_REFRESH_ATTEMPTS = 2;
   private static readonly MAX_OUTPUT_CHARS = 100_000;
   name = 'triggerTool';
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   run() {
     return createTool({
@@ -110,18 +122,20 @@ export class IntegrationTriggerTool implements AgentToolInterface {
           attempt++
         ) {
           try {
-            // @ts-ignore
-            const load = await integrationProvider[inputData.methodName](
-              getIntegration.token,
-              inputData.dataSchema.reduce(
-                (all: Record<string, string>, current: { key: string; value: string }) => ({
-                  ...all,
-                  [current.key]: current.value,
-                }),
-                {} as Record<string, string>
-              ),
-              getIntegration.internalId,
-              getIntegration
+            const load = await this._runWithChannelEgress(getIntegration, () =>
+              // @ts-ignore
+              integrationProvider[inputData.methodName](
+                getIntegration.token,
+                inputData.dataSchema.reduce(
+                  (all: Record<string, string>, current: { key: string; value: string }) => ({
+                    ...all,
+                    [current.key]: current.value,
+                  }),
+                  {} as Record<string, string>
+                ),
+                getIntegration.internalId,
+                getIntegration
+              )
             );
 
             // Cap uncapped provider payloads: only oversized ones get serialized +
@@ -152,8 +166,8 @@ export class IntegrationTriggerTool implements AgentToolInterface {
                 };
               }
 
-              const data = await this._refreshIntegrationService.refresh(
-                getIntegration
+              const data = await this._runWithChannelEgress(getIntegration, () =>
+                this._refreshIntegrationService.refresh(getIntegration)
               );
 
               if (!data) {

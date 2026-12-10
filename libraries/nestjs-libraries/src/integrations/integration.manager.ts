@@ -25,6 +25,7 @@ import {
   isEnvEnabled,
 } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
+import { Integration } from '@prisma/client';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -34,6 +35,7 @@ import {
   PROVIDER_CAPABILITIES,
   ProviderCapability,
 } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 @Injectable()
 export class IntegrationManager {
@@ -46,6 +48,7 @@ export class IntegrationManager {
     private _integrationRepository: IntegrationRepository,
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
+    private _channelEgressService?: ChannelEgressService,
   ) {}
 
   // Raw social provider singletons, sourced through ProviderResolutionService so
@@ -631,6 +634,15 @@ export class IntegrationManager {
 
   // ── Function dispatch whitelist (A-19) ──
 
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T,
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
+
   /**
    * Dynamically dispatch a whitelisted provider method. The method name must be
    * either a @Tool-decorated method on the provider or the special `mention`
@@ -676,17 +688,19 @@ export class IntegrationManager {
     }
 
     try {
-      // @ts-ignore
-      return await integrationProvider[name](
-        getIntegration.token,
-        data,
-        getIntegration.internalId,
-        getIntegration
+      return await this._runWithChannelEgress(getIntegration, () =>
+        // @ts-ignore
+        integrationProvider[name](
+          getIntegration.token,
+          data,
+          getIntegration.internalId,
+          getIntegration
+        )
       );
     } catch (err) {
       if (err instanceof RefreshToken) {
-        const refreshed = await this._refreshIntegrationService.refresh(
-          getIntegration
+        const refreshed = await this._runWithChannelEgress(getIntegration, () =>
+          this._refreshIntegrationService.refresh(getIntegration)
         );
         if (!refreshed || !refreshed.accessToken) {
           return false;

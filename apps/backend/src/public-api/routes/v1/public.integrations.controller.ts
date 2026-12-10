@@ -23,7 +23,7 @@ import {
 import { parseQualified } from '@postmill-ai/provider-kernel';
 import { Throttle } from '@nestjs/throttler';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { Integration, Organization } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
@@ -86,6 +86,7 @@ import { VideoDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { TriggerIntegrationToolDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/trigger-integration-tool.dto';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 @ApiTags('Public API')
 @ApiSecurity('api-key')
@@ -102,7 +103,17 @@ export class PublicIntegrationsController {
     private _storageService: StorageService,
     private _aiDefaults: AiDefaultsService,
     private _aiMediaService: AiMediaService,
+    private _channelEgressService?: ChannelEgressService,
   ) {}
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   @Post('/upload')
   @ApiHeader({
@@ -707,12 +718,14 @@ export class PublicIntegrationsController {
     const MAX_REFRESH_RETRIES = 2;
     for (let attempt = 0; attempt <= MAX_REFRESH_RETRIES; attempt++) {
       try {
-        // @ts-ignore
-        const result = await integrationProvider[body.methodName](
-          getIntegration.token,
-          body.data || {},
-          getIntegration.internalId,
-          getIntegration
+        const result = await this._runWithChannelEgress(getIntegration, () =>
+          // @ts-ignore
+          integrationProvider[body.methodName](
+            getIntegration.token,
+            body.data || {},
+            getIntegration.internalId,
+            getIntegration
+          )
         );
 
         return { output: result };
@@ -727,8 +740,8 @@ export class PublicIntegrationsController {
             );
           }
 
-          const data = await this._refreshIntegrationService.refresh(
-            getIntegration
+          const data = await this._runWithChannelEgress(getIntegration, () =>
+            this._refreshIntegrationService.refresh(getIntegration)
           );
 
           if (!data) {
