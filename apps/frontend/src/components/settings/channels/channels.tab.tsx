@@ -6,7 +6,9 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { ChannelConfigForm, ChannelCustomField, ChannelSetupDescriptor } from './channel-edit.modal';
-import ProviderListShell from '@postmill-ai/frontend/components/settings/shared/provider-list-shell';
+import ProviderListShell, {
+  ProviderConfigItem,
+} from '@postmill-ai/frontend/components/settings/shared/provider-list-shell';
 import ProviderModalTitle from '@postmill-ai/frontend/components/settings/shared/provider-modal-title';
 import {
   useProviderCatalog,
@@ -498,10 +500,9 @@ export const ChannelsTab: FC = () => {
     [filteredConfigs, catalog]
   );
 
-  // Reopen a config from the lifecycle banner (Upgrade / Reconfigure).
-  const openConfigByIdentifier = useCallback(
-    (identifier: string) => {
-      const config = filteredConfigs.find((c) => c.identifier === identifier);
+  const openConfigById = useCallback(
+    (identifier: string, provider: ProviderConfigItem) => {
+      const config = filteredConfigs.find((c) => c.id === provider.id);
       openConfig(identifier, config);
     },
     [filteredConfigs, openConfig]
@@ -529,8 +530,8 @@ export const ChannelsTab: FC = () => {
     <ProviderListShell
       title=""
       providers={shellProviders}
-      onConfigure={openConfigByIdentifier}
-      onUpgrade={openConfigByIdentifier}
+      onConfigure={openConfigById}
+      onUpgrade={openConfigById}
       onRemove={() => undefined}
       ProviderIconComponent={ChannelProviderIcon}
       toolbar={
@@ -578,7 +579,7 @@ export const ChannelsTab: FC = () => {
       }}
       // The whole row opens the config modal — no separate Edit button.
       renderActions={() => null}
-      onRowClick={(provider) => openConfigByIdentifier(provider.identifier)}
+      onRowClick={(provider) => openConfigById(provider.identifier, provider)}
     />
   );
 };
