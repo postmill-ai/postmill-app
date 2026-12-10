@@ -1,7 +1,9 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AiImage } from '../launches/ai.image';
 import { AiPromptLibraryInsert } from '../launches/ai.prompt-library.insert';
+import { AiVideo } from '../launches/ai.video';
 import { MenuItem, ToolbarDropdown } from './toolbar-dropdown';
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -131,6 +133,50 @@ describe('ToolbarDropdown', () => {
     expect(document.activeElement).toBe(second);
     expect(first.tabIndex).toBe(-1);
     expect(second.tabIndex).toBe(0);
+  });
+
+  it('exposes AI Image and AI Video as named menu items', () => {
+    const onChange = vi.fn();
+
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem nested label="AI Image">
+          <AiImage value="" onChange={onChange} />
+        </MenuItem>
+        <MenuItem nested label="AI Video">
+          <AiVideo value="" onChange={onChange} />
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+
+    expect(screen.getByRole('menuitem', { name: /ai image/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /ai video/i })).toBeTruthy();
+  });
+
+  it('keeps disabled AI Image and AI Video out of the roving set', () => {
+    const onChange = vi.fn();
+
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem nested label="AI Image">
+          <AiImage value="" onChange={onChange} disabled />
+        </MenuItem>
+        <MenuItem nested label="AI Video">
+          <AiVideo value="" onChange={onChange} disabled />
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+
+    expect(
+      (screen.getByRole('button', { name: /ai image/i }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    expect(screen.queryByRole('menuitem', { name: /ai image/i })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /ai video/i })).toBeNull();
   });
 
   it('keeps the Prompt Library inline panel open inside the menu', () => {
