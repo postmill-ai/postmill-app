@@ -10,6 +10,7 @@ const s256Challenge = (verifier: string) =>
 
 describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => {
   let repository: any;
+  let files: any;
   let service: OAuthService;
 
   beforeEach(() => {
@@ -22,7 +23,43 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
         organization: { paymentId: 'cus-1' },
       }),
     };
-    service = new OAuthService(repository);
+    files = { assertFileAvailable: vi.fn().mockResolvedValue(undefined) };
+    service = new OAuthService(repository, files);
+  });
+
+  describe('OAuth app picture ownership', () => {
+    it('validates a new app picture in the active organization', async () => {
+      repository.getAppByOrgId = vi.fn().mockResolvedValue(null);
+      repository.createApp = vi.fn().mockResolvedValue({ id: 'app-1' });
+      const dto = { name: 'App', redirectUrl: 'https://example.com/cb', pictureId: 'file-1' };
+
+      await service.createApp('org-1', dto);
+
+      expect(files.assertFileAvailable).toHaveBeenCalledWith('org-1', 'file-1');
+      expect(repository.createApp).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({ pictureId: 'file-1' }),
+      );
+    });
+
+    it('validates an updated app picture before mutation', async () => {
+      repository.updateApp = vi.fn().mockResolvedValue({ id: 'app-1' });
+
+      await service.updateApp('org-1', { pictureId: 'file-1' });
+
+      expect(files.assertFileAvailable).toHaveBeenCalledWith('org-1', 'file-1');
+      expect(repository.updateApp).toHaveBeenCalledWith('org-1', { pictureId: 'file-1' });
+    });
+
+    it('does not mutate an app when picture validation fails', async () => {
+      repository.updateApp = vi.fn();
+      files.assertFileAvailable.mockRejectedValue(new Error('File not found'));
+
+      await expect(service.updateApp('org-1', { pictureId: 'file-2' })).rejects.toThrow(
+        'File not found',
+      );
+      expect(repository.updateApp).not.toHaveBeenCalled();
+    });
   });
 
   describe('createAuthorizationCode', () => {
