@@ -305,6 +305,7 @@ export class CampaignNoteService {
     campaignId: string,
     organizationId: string
   ) {
+    await this._requireCampaign(campaignId, organizationId);
     const note = await this._notes.findById(noteId, organizationId);
     if (!note || note.campaignId !== campaignId) {
       throw new NotFoundException('Note not found');
