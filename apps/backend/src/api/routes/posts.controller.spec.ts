@@ -197,6 +197,73 @@ describe('PostsController', () => {
         action: 'delete',
       });
     });
+
+    it('rejects recurring series before deleting only their latest occurrence', async () => {
+      const { PostDeletionService: ActualPostDeletionService } = await vi.importActual<
+        typeof import('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service')
+      >('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service');
+      const provider = { deletePost: vi.fn() };
+      const repository = {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          {
+            id: 'post-1',
+            organizationId: 'org-1',
+            integrationId: 'integration-1',
+            integration: {
+              id: 'integration-1',
+              organizationId: 'org-1',
+              providerIdentifier: 'x',
+              providerVersion: 'v1',
+              name: 'X account',
+            },
+            state: 'PUBLISHED',
+            creationMethod: 'UNKNOWN',
+            releaseId: 'latest-release',
+            intervalInDays: 7,
+            deletedAt: null,
+          },
+        ]),
+      };
+      const localPostsService = { deletePost: vi.fn() };
+      const auditService = { record: vi.fn() };
+      const actualDeletionService = new ActualPostDeletionService(
+        repository as any,
+        localPostsService as any,
+        {
+          getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        } as any,
+        {} as any,
+        {} as any,
+        { resolve: vi.fn() } as any,
+        auditService as any
+      );
+      const actualController = new PostsController(
+        postsService as unknown as PostsService,
+        postPauseService,
+        {} as AgentGraphService,
+        shortLinkService,
+        actualDeletionService
+      );
+
+      const capabilities = await actualController.getDeletionCapabilities(
+        { id: 'org-1' } as any,
+        'group-1'
+      );
+      expect(capabilities).toMatchObject({
+        canDelete: false,
+        channels: [{ supported: false, reasonCode: 'recurring_series' }],
+      });
+      await expect(
+        actualController.deletePostFromPlatforms(
+          { id: 'org-1' } as any,
+          { id: 'user-1' } as any,
+          'group-1'
+        )
+      ).rejects.toMatchObject({ response: { code: 'REMOTE_DELETE_UNSUPPORTED' } });
+      expect(provider.deletePost).not.toHaveBeenCalled();
+      expect(localPostsService.deletePost).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
   });
 
   describe('changeGroupDate', () => {

@@ -6913,6 +6913,7 @@
   "deletion_capabilities_failed": "Не удалось проверить возможность удаления на платформах. Закройте и повторите попытку.",
   "remote_delete_reason_no_releases": "Нет опубликованных постов для удаления",
   "remote_delete_reason_missing_release_id": "У опубликованного поста отсутствует идентификатор платформы",
+  "remote_delete_reason_recurring_series": "Удаление везде недоступно для повторяющихся серий, так как предыдущие публикации могут оставаться онлайн",
   "remote_delete_reason_unsupported_provider": "Удаление на платформе недоступно для этой версии канала",
   "remote_delete_error_reconnect_required": "Переподключите этот канал, затем повторите удаление",
   "remote_delete_error_permission_denied": "Подключённая учётная запись не имеет разрешения на удаление этого контента",
