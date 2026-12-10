@@ -1205,23 +1205,28 @@ describe('AuthService (backend)', () => {
         })
       ).toBe(false);
       expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
     });
 
-    it('updates the password while the token is valid', () => {
+    it('updates the password and revokes every session while the token is valid', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         expires: dayjs().add(10, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
       });
 
-      service.forgotReturn({
-          token: 't',
-          password: 'newpass123',
-          repeatPassword: 'newpass123',
-        });
+      await service.forgotReturn({
+        token: 't',
+        password: 'newpass123',
+        repeatPassword: 'newpass123',
+      });
 
       expect(usersService.updatePassword).toHaveBeenCalledWith(
         'user-1',
         'newpass123'
+      );
+      expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
+      expect(usersService.updatePassword.mock.invocationCallOrder[0]).toBeLessThan(
+        usersService.revokeAllUserSessions.mock.invocationCallOrder[0]
       );
     });
   });

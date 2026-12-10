@@ -63,7 +63,12 @@ export class UsersService {
     return this._usersRepository.changePreferredLanguage(userId, preferredLanguage);
   }
 
-  async changePassword(userId: string, currentPassword: string, newPassword: string) {
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    currentSessionId?: string
+  ) {
     const user = await this._usersRepository.getUserById(userId);
 
     if (!user?.password) {
@@ -74,7 +79,14 @@ export class UsersService {
       throw new HttpException('Current password is incorrect', 400);
     }
 
-    return this._usersRepository.updatePassword(userId, newPassword);
+    const updatedUser = await this._usersRepository.updatePassword(
+      userId,
+      newPassword
+    );
+    await (currentSessionId
+      ? this._usersRepository.revokeAllSessionsExcept(userId, currentSessionId)
+      : this._usersRepository.revokeAllUserSessions(userId));
+    return updatedUser;
   }
 
   // ── Sessions ──
