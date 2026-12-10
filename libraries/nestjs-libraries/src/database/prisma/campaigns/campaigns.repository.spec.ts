@@ -1,0 +1,386 @@
+import { describe, expect, it, vi } from 'vitest';
+import { CampaignsRepository } from './campaigns.repository';
+
+interface Snapshot {
+  shortLinkId: string;
+  clicks: number;
+  date: Date;
+}
+
+interface Link {
+  id: string;
+  postId: string;
+  createdAt: Date;
+}
+
+interface SnapshotFilters {
+  from?: Date;
+  to?: Date;
+  before?: Date;
+}
+
+function pickPerLink(
+  snapshots: Snapshot[],
+  filters: SnapshotFilters,
+  newest: boolean,
+) {
+  const picked = new Map<string, Snapshot>();
+  for (const snapshot of snapshots) {
+    if (filters.from && snapshot.date < filters.from) continue;
+    if (filters.to && snapshot.date > filters.to) continue;
+    if (filters.before && snapshot.date >= filters.before) continue;
+    const current = picked.get(snapshot.shortLinkId);
+    const isNewer = !current || snapshot.date > current.date;
+    const isOlder = !current || snapshot.date < current.date;
+    if ((newest && isNewer) || (!newest && isOlder)) {
+      picked.set(snapshot.shortLinkId, snapshot);
+    }
+  }
+  return Array.from(picked.values()).map(({ shortLinkId, clicks }) => ({
+    shortLinkId,
+    clicks,
+  }));
+}
+
+// Flatten the tagged-template query exactly the way Prisma does, so the fake
+// can see the SQL text and parameters (including nested Prisma.sql fragments).
+function isSqlFragment(
+  value: unknown,
+): value is { strings: ReadonlyArray<string>; values: ReadonlyArray<unknown> } {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    Array.isArray((value as any).strings) &&
+    Array.isArray((value as any).values)
+  );
+}
+
+function flattenSql(
+  strings: ReadonlyArray<string>,
+  values: ReadonlyArray<unknown>,
+): { text: string; params: unknown[] } {
+  let text = '';
+  const params: unknown[] = [];
+  values.forEach((value, index) => {
+    text += strings[index];
+    if (isSqlFragment(value)) {
+      const nested = flattenSql(value.strings, value.values);
+      text += nested.text;
+      params.push(...nested.params);
+    } else {
+      text += '?';
+      params.push(value);
+    }
+  });
+  text += strings[strings.length - 1];
+  return { text, params };
+}
+
+function sqlText(call: unknown[]) {
+  return flattenSql(
+    call[0] as ReadonlyArray<string>,
+    call.slice(1) as ReadonlyArray<unknown>,
+  ).text;
+}
+
+function makeRepository(
+  options: {
+    posts?: string[];
+    links?: Link[];
+    snapshots?: Snapshot[];
+  } = {},
+) {
+  const posts = options.posts ?? ['p1'];
+  const links =
+    options.links ??
+    ([
+      {
+        id: 'l1',
+        postId: 'p1',
+        createdAt: new Date('2023-12-01T00:00:00.000Z'),
+      },
+    ] satisfies Link[]);
+  const snapshots = options.snapshots ?? [];
+
+  const aggregate = vi.fn().mockResolvedValue({
+    _sum: { clicks: snapshots.reduce((total, row) => total + row.clicks, 0) },
+  });
+  const groupBy = vi.fn().mockImplementation(async ({ where }: any) => {
+    const linkIds: string[] = where.shortLinkId.in;
+    return linkIds.map((shortLinkId) => ({
+      shortLinkId,
+      _sum: {
+        clicks: snapshots
+          .filter((row) => row.shortLinkId === shortLinkId)
+          .reduce((total, row) => total + row.clicks, 0),
+      },
+    }));
+  });
+  const queryRaw = vi.fn(
+    async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const { text, params } = flattenSql(strings, values);
+      const dates = params.filter(
+        (value): value is Date => value instanceof Date,
+      );
+      if (text.includes('"date" >=')) {
+        const filters = { from: dates[0], to: dates[1] };
+        return text.includes(' ASC')
+          ? pickPerLink(snapshots, filters, false)
+          : pickPerLink(snapshots, filters, true);
+      }
+      if (text.includes('"date" <')) {
+        return pickPerLink(snapshots, { before: dates[0] }, true);
+      }
+      return pickPerLink(snapshots, {}, true);
+    },
+  );
+
+  const prisma = {
+    post: {
+      findMany: vi.fn().mockResolvedValue(posts.map((id) => ({ id }))),
+    },
+    shortLink: { findMany: vi.fn().mockResolvedValue(links) },
+    shortLinkSnapshot: { aggregate, groupBy },
+    $queryRaw: queryRaw,
+  };
+
+  return {
+    repository: new CampaignsRepository(prisma as any),
+    aggregate,
+    groupBy,
+    queryRaw,
+  };
+}
+
+describe('CampaignsRepository click totals', () => {
+  it('getCampaignClickTotal counts the latest lifetime total per link, not every snapshot', async () => {
+    const { repository, aggregate, queryRaw } = makeRepository({
+      snapshots: [
+        {
+          shortLinkId: 'l1',
+          clicks: 10,
+          date: new Date('2024-01-01T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 12,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 15,
+          date: new Date('2024-01-03T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(repository.getCampaignClickTotal('c1', 'org1')).resolves.toBe(
+      15,
+    );
+
+    expect(aggregate).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(sqlText(queryRaw.mock.calls[0])).toContain(
+      'DISTINCT ON ("shortLinkId")',
+    );
+  });
+
+  it('getCampaignClickTotal uses the gain across the goal window', async () => {
+    const { repository, aggregate, queryRaw } = makeRepository({
+      snapshots: [
+        {
+          shortLinkId: 'l1',
+          clicks: 10,
+          date: new Date('2023-12-30T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 11,
+          date: new Date('2024-01-01T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 13,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 16,
+          date: new Date('2024-01-05T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(
+      repository.getCampaignClickTotal(
+        'c1',
+        'org1',
+        new Date('2024-01-01T00:00:00.000Z'),
+        new Date('2024-01-07T23:59:59.999Z'),
+      ),
+    ).resolves.toBe(6);
+
+    expect(aggregate).not.toHaveBeenCalled();
+    // Latest in-window, first in-window, and the pre-window baseline.
+    expect(queryRaw).toHaveBeenCalledTimes(3);
+    for (const call of queryRaw.mock.calls) {
+      expect(sqlText(call)).toContain('DISTINCT ON ("shortLinkId")');
+    }
+  });
+
+  it('getCampaignClickTotal counts a link created inside the window from zero', async () => {
+    const { repository } = makeRepository({
+      links: [
+        {
+          id: 'l1',
+          postId: 'p1',
+          createdAt: new Date('2024-01-02T00:00:00.000Z'),
+        },
+      ],
+      snapshots: [
+        {
+          shortLinkId: 'l1',
+          clicks: 5,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 8,
+          date: new Date('2024-01-03T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(
+      repository.getCampaignClickTotal(
+        'c1',
+        'org1',
+        new Date('2024-01-01T00:00:00.000Z'),
+        new Date('2024-01-07T23:59:59.999Z'),
+      ),
+    ).resolves.toBe(8);
+  });
+
+  it('getCampaignClickTotal does not attribute pruned pre-window clicks to the window', async () => {
+    const { repository } = makeRepository({
+      links: [
+        {
+          id: 'l1',
+          postId: 'p1',
+          createdAt: new Date('2023-01-01T00:00:00.000Z'),
+        },
+      ],
+      snapshots: [
+        {
+          shortLinkId: 'l1',
+          clicks: 5000,
+          date: new Date('2024-01-01T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 5012,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(
+      repository.getCampaignClickTotal(
+        'c1',
+        'org1',
+        new Date('2024-01-01T00:00:00.000Z'),
+        new Date('2024-01-07T23:59:59.999Z'),
+      ),
+    ).resolves.toBe(12);
+  });
+
+  it('getClickTotalsForPosts counts the latest level per link and groups by post', async () => {
+    const { repository, groupBy, queryRaw } = makeRepository({
+      links: [
+        {
+          id: 'l1',
+          postId: 'p1',
+          createdAt: new Date('2023-12-01T00:00:00.000Z'),
+        },
+        {
+          id: 'l2',
+          postId: 'p1',
+          createdAt: new Date('2023-12-01T00:00:00.000Z'),
+        },
+        {
+          id: 'l3',
+          postId: 'p2',
+          createdAt: new Date('2023-12-01T00:00:00.000Z'),
+        },
+      ],
+      snapshots: [
+        {
+          shortLinkId: 'l1',
+          clicks: 10,
+          date: new Date('2024-01-01T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 12,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l1',
+          clicks: 15,
+          date: new Date('2024-01-03T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l2',
+          clicks: 4,
+          date: new Date('2024-01-01T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l2',
+          clicks: 7,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l3',
+          clicks: 1,
+          date: new Date('2024-01-01T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l3',
+          clicks: 3,
+          date: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          shortLinkId: 'l3',
+          clicks: 9,
+          date: new Date('2024-01-03T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    const result = await repository.getClickTotalsForPosts('org1', [
+      'p1',
+      'p2',
+    ]);
+
+    expect(result).toEqual(
+      new Map([
+        ['p1', 22],
+        ['p2', 9],
+      ]),
+    );
+    expect(groupBy).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(sqlText(queryRaw.mock.calls[0])).toContain(
+      'DISTINCT ON ("shortLinkId")',
+    );
+  });
+
+  it('getClickTotalsForPosts short-circuits without querying for no posts', async () => {
+    const { repository, queryRaw } = makeRepository();
+
+    await expect(
+      repository.getClickTotalsForPosts('org1', []),
+    ).resolves.toEqual(new Map());
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+});
