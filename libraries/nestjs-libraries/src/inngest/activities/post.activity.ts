@@ -134,40 +134,43 @@ export class PostActivity {
     if (!provider?.listPublishedPosts) return empty;
 
     try {
-      let token = integration.token;
-      if (
-        integration.tokenExpiration &&
-        dayjs(integration.tokenExpiration).isBefore(dayjs())
-      ) {
-        const refreshed = await this._refreshIntegrationService.refresh(integration);
-        if (!refreshed) return empty;
-        token = refreshed.accessToken;
-        if (provider.refreshWait) await timer(10000);
-      }
+      const vpnDispatcher = await this._resolveVpnDispatcher(integration);
+      return await runWithVpnDispatcher(vpnDispatcher, async () => {
+        let token = integration.token;
+        if (
+          integration.tokenExpiration &&
+          dayjs(integration.tokenExpiration).isBefore(dayjs())
+        ) {
+          const refreshed = await this._refreshIntegrationService.refresh(integration);
+          if (!refreshed) return empty;
+          token = refreshed.accessToken;
+          if (provider.refreshWait) await timer(10000);
+        }
 
-      const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
-        integration,
-        await this._integrationManager.requireClientInformation(
-          integration.providerIdentifier,
+        const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
+          integration,
+          await this._integrationManager.requireClientInformation(
+            integration.providerIdentifier,
+            integration.organizationId,
+            integration.providerConfigId
+          ).catch(() => undefined)
+        );
+        const posts = await provider.listPublishedPosts(
+          integration.internalId,
+          token,
+          dayjs().subtract(30, 'day').toDate(),
+          50,
+          integration,
+          clientInformation
+        );
+        const result = await this._postsRepository.importPublishedPosts(
           integration.organizationId,
-          integration.providerConfigId
-        ).catch(() => undefined)
-      );
-      const posts = await provider.listPublishedPosts(
-        integration.internalId,
-        token,
-        dayjs().subtract(30, 'day').toDate(),
-        50,
-        integration,
-        clientInformation
-      );
-      const result = await this._postsRepository.importPublishedPosts(
-        integration.organizationId,
-        integration.id,
-        integration.providerIdentifier,
-        posts
-      );
-      return { fetched: posts.length, ...result };
+          integration.id,
+          integration.providerIdentifier,
+          posts
+        );
+        return { fetched: posts.length, ...result };
+      });
     } catch (err) {
       this.logger.error(
         `PostActivity: published-post import failed for integration ${integration.id}:`,
