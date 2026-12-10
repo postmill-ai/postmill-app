@@ -23,6 +23,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 
+const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
+vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
+  useImportStockMedia: () => mediaImportMocks.importStock,
+}));
+
 vi.mock('./use-paint-tools', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./use-paint-tools')>();
   return {
@@ -53,6 +58,7 @@ let offsetWidth: number;
 let offsetHeight: number;
 
 beforeEach(() => {
+  mediaImportMocks.importStock.mockReset();
   frames = new Map();
   resizeCallbacks = [];
   offsetWidth = 500;
@@ -717,7 +723,81 @@ describe('DesignerCanvas stock drops', () => {
       id: 'target-image', src: 'https://cdn.example.test/replacement.png',
       naturalWidth: 1600, naturalHeight: 800,
     });
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
     expect(onInsertMedia).not.toHaveBeenCalled();
+  });
+
+  it('mints a content-pack image before replacing a compatible target', async () => {
+    const store = imageStore();
+    const onInsertMedia = vi.fn().mockResolvedValue(undefined);
+    mediaImportMocks.importStock.mockResolvedValue({
+      source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+      width: 1600, height: 800, type: 'image',
+    });
+    const stage = await renderCanvas(store, onInsertMedia);
+    const node = stage.findOne('#target-image')!;
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
+    const data = new Map<string, string>();
+    writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
+      id: 'vecteezy-1', url: 'https://cdn.example.test/preview.png', width: 1600, height: 800,
+      type: 'image', source: 'vecteezy', stockType: 'photo',
+    });
+
+    await act(async () => {
+      fireEvent.drop(document.querySelector('.designer-canvas-container')!, {
+        clientX: 100,
+        clientY: 100,
+        dataTransfer: {
+          getData: (mime: string) => data.get(mime) || '',
+          files: [],
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'stock', id: 'vecteezy-1', stockSource: 'vecteezy', stockType: 'photo',
+    }));
+    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      id: 'target-image', src: '/uploads/licensed.png', fileId: 'licensed-1',
+      naturalWidth: 1600, naturalHeight: 800,
+    });
+    expect(onInsertMedia).not.toHaveBeenCalled();
+  });
+
+  it('leaves the target untouched when a content-pack replacement import fails', async () => {
+    const store = imageStore();
+    const onInsertMedia = vi.fn().mockResolvedValue(undefined);
+    mediaImportMocks.importStock.mockRejectedValue(new Error('Import unavailable'));
+    const stage = await renderCanvas(store, onInsertMedia);
+    const node = stage.findOne('#target-image')!;
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
+    const data = new Map<string, string>();
+    writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
+      id: 'vecteezy-1', url: 'https://cdn.example.test/preview.png', width: 1600, height: 800,
+      type: 'image', source: 'vecteezy', stockType: 'photo',
+    });
+
+    await act(async () => {
+      fireEvent.drop(document.querySelector('.designer-canvas-container')!, {
+        clientX: 100,
+        clientY: 100,
+        dataTransfer: {
+          getData: (mime: string) => data.get(mime) || '',
+          files: [],
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      id: 'target-image', src: '/old.png', fileId: 'old-file',
+    });
   });
 
   it('Shift-drop inserts a still image over a compatible target', async () => {
