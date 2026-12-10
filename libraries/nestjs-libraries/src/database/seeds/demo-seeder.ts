@@ -1373,7 +1373,7 @@ export class DemoSeeder {
         organizationId: orgId,
         token: this._hex64(orgId, 'analytics-share'),
         enabled: true,
-        config: { rangePreset: 'last30' },
+        config: { rangePreset: '30d' },
       },
       update: { enabled: true },
     });

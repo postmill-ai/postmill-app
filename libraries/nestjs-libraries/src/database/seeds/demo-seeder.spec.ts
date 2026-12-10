@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { validateAnalyticsShareConfig } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics-share-config.dto';
 import { DemoSeeder } from './demo-seeder';
 
 // The cast contract the e2e personas bind to. e2e/tests/auth.setup.ts signs in
@@ -22,6 +23,11 @@ type Prisma = {
   appRole: { findFirst: any };
   userOrganization: { findFirst: any; create: any };
   organization: { updateMany: any };
+  analyticsSnapshot: { deleteMany: any; createMany: any };
+  postAnalyticsSnapshot: { deleteMany: any; createMany: any };
+  analyticsAnomaly: { upsert: any };
+  analyticsAlertRule: { upsert: any };
+  analyticsShare: { upsert: any };
 };
 
 const makePrisma = (): Prisma => {
@@ -49,6 +55,17 @@ const makePrisma = (): Prisma => {
       create: vi.fn().mockResolvedValue(undefined),
     },
     organization: { updateMany: vi.fn().mockResolvedValue(undefined) },
+    analyticsSnapshot: {
+      deleteMany: vi.fn().mockResolvedValue(undefined),
+      createMany: vi.fn().mockResolvedValue(undefined),
+    },
+    postAnalyticsSnapshot: {
+      deleteMany: vi.fn().mockResolvedValue(undefined),
+      createMany: vi.fn().mockResolvedValue(undefined),
+    },
+    analyticsAnomaly: { upsert: vi.fn().mockResolvedValue(undefined) },
+    analyticsAlertRule: { upsert: vi.fn().mockResolvedValue(undefined) },
+    analyticsShare: { upsert: vi.fn().mockResolvedValue(undefined) },
   };
 };
 
@@ -155,6 +172,24 @@ describe('DemoSeeder._seedCast', () => {
       expect(d.roleId).toBe(`role-${CAST[i].roleKey}`);
       expect(d.disabled).toBe(false);
     });
+  });
+});
+
+describe('DemoSeeder._seedAnalytics', () => {
+  it('seeds an analytics share config accepted by the backend', async () => {
+    const prisma = makePrisma();
+    const seeder = makeSeeder(prisma);
+
+    await (seeder as any)._seedAnalytics(
+      ORG_ID,
+      [{ id: 'integration-1', identifier: 'instagram' }],
+      [],
+      () => 0.5,
+    );
+
+    const { config } = prisma.analyticsShare.upsert.mock.calls[0][0].create;
+    expect(validateAnalyticsShareConfig(config)).toEqual(config);
+    expect(config).toEqual({ rangePreset: '30d' });
   });
 });
 
