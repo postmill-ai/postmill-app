@@ -299,6 +299,8 @@ export const CreateThumbnail: FC<{
   );
 };
 
+class MediaSaveError extends Error {}
+
 export const MediaComponentInner: FC<{
   onClose: () => void;
   onSelect: (media: {
@@ -362,7 +364,7 @@ export const MediaComponentInner: FC<{
       if (newThumbnail) {
         const thumbnailResponse = await fetch(newThumbnail);
         if (!thumbnailResponse.ok) {
-          throw new Error(fallbackError);
+          throw new MediaSaveError(fallbackError);
         }
         const blob = await thumbnailResponse.blob();
         const formData = new FormData();
@@ -374,7 +376,7 @@ export const MediaComponentInner: FC<{
         });
         const data = await uploadResponse.json().catch(() => null);
         if (!uploadResponse.ok || !data?.path) {
-          throw new Error(
+          throw new MediaSaveError(
             typeof data?.message === 'string' ? data.message : fallbackError
           );
         }
@@ -392,7 +394,7 @@ export const MediaComponentInner: FC<{
       });
       const savedMedia = await informationResponse.json().catch(() => null);
       if (!informationResponse.ok || !savedMedia) {
-        throw new Error(
+        throw new MediaSaveError(
           typeof savedMedia?.message === 'string'
             ? savedMedia.message
             : fallbackError
@@ -403,7 +405,9 @@ export const MediaComponentInner: FC<{
       onClose();
     } catch (error) {
       setSaveError(
-        error instanceof Error && error.message ? error.message : fallbackError
+        error instanceof MediaSaveError && error.message
+          ? error.message
+          : fallbackError
       );
     } finally {
       setLoading(false);

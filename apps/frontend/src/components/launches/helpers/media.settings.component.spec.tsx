@@ -114,14 +114,14 @@ describe('MediaComponentInner save failures', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('shows a network error and releases the loading state', async () => {
+  it('shows the fallback for a network error and releases the loading state', async () => {
     mocks.fetch.mockRejectedValue(new Error('Network unavailable'));
     const { onSelect, onClose } = renderSettings();
 
     fireEvent.click(saveButton());
 
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Network unavailable'
+      'Failed to save'
     );
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
