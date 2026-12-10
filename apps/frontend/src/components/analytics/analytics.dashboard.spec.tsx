@@ -348,6 +348,21 @@ describe('AnalyticsDashboard', () => {
     expect(url).not.toContain('metric');
   });
 
+  it('clears every active filter with one atomic Clear all update', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&compare=false&integrations=i1&campaigns=c1&page=3'
+    );
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    const url = new URL(mockReplace.mock.calls[0][0], 'http://localhost');
+    for (const key of ['from', 'to', 'compare', 'integrations', 'campaigns', 'page']) {
+      expect(url.searchParams.has(key)).toBe(false);
+    }
+  });
+
   it('shows only the dashboard-level filtered empty block and clears the scope (F9)', () => {
     mockUseOverview.mockReturnValue({
       data: emptyOverviewData,

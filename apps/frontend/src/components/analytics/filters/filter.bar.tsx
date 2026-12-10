@@ -37,6 +37,7 @@ interface AnalyticsFilterBarProps {
   campaigns: { id: string; name: string }[];
   selectedCampaigns: string[];
   onCampaignsChange: (ids: string[]) => void;
+  onClearAll: () => void;
   /** Rendered inline next to the Filter button (e.g. the Export control). */
   exportSlot?: ReactNode;
 }
@@ -106,6 +107,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   campaigns,
   selectedCampaigns,
   onCampaignsChange,
+  onClearAll,
   exportSlot,
 }) => {
   const t = useT();
@@ -168,13 +170,6 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   );
 
   // --- Applied filters (chips) ----------------------------------------------
-  const resetDate = useCallback(() => {
-    const d = defaultRange();
-    setWin(inferWindow(d.from, d.to));
-    setCustomOpen(false);
-    onRangeChange({ from: d.from, to: d.to, compare });
-  }, [compare, onRangeChange]);
-
   const chips = useMemo<Chip[]>(() => {
     const list: Chip[] = [];
     if (selectedChannels.length) {
@@ -223,10 +218,11 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   const appliedCount = chips.length + (dateApplied ? 1 : 0);
 
   const clearAll = useCallback(() => {
-    resetDate();
-    onChannelsChange([]);
-    onCampaignsChange([]);
-  }, [resetDate, onChannelsChange, onCampaignsChange]);
+    const d = defaultRange();
+    setWin(inferWindow(d.from, d.to));
+    setCustomOpen(false);
+    onClearAll();
+  }, [onClearAll]);
 
   const navBtn =
     'cursor-pointer text-textColor px-[10px] bg-newBgColorInner h-full flex items-center justify-center hover:text-textColor hover:bg-designerAccent/15 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-designerAccent/60';
