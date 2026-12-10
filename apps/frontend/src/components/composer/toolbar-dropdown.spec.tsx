@@ -43,7 +43,7 @@ describe('ToolbarDropdown', () => {
     );
 
     fireEvent.click(screen.getByText('AI'));
-    const item = screen.getByRole('button', {
+    const item = screen.getByRole('menuitem', {
       name: 'Open Content Tools',
     });
 
@@ -51,8 +51,86 @@ describe('ToolbarDropdown', () => {
 
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(
-      screen.queryByRole('button', { name: 'Open Content Tools' })
+      screen.queryByRole('menuitem', { name: 'Open Content Tools' })
     ).toBeNull();
+  });
+
+  it('moves focus into the menu and supports roving keyboard navigation', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem label="First">
+          <button type="button">First action</button>
+        </MenuItem>
+        <MenuItem label="Second">
+          <button type="button">Second action</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    const trigger = screen.getByRole('button', { name: 'AI' });
+    fireEvent.click(trigger);
+    const first = screen.getByRole('menuitem', { name: 'First action' });
+    const second = screen.getByRole('menuitem', { name: 'Second action' });
+    expect(document.activeElement).toBe(first);
+    expect(first.tabIndex).toBe(0);
+    expect(second.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(second);
+    expect(first.tabIndex).toBe(-1);
+    expect(second.tabIndex).toBe(0);
+    fireEvent.keyDown(second, { key: 'Home' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'End' });
+    expect(document.activeElement).toBe(second);
+
+    fireEvent.keyDown(second, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('does not steal focus back to a persistent menu on outside scroll', () => {
+    render(
+      <>
+        <textarea aria-label="Composer" />
+        <ToolbarDropdown label="Text style" icon={<span />} closeOnSelect={false}>
+          <MenuItem label="Normal text">
+            <button type="button">Normal text</button>
+          </MenuItem>
+        </ToolbarDropdown>
+      </>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text style' }));
+    const editor = screen.getByRole('textbox', { name: 'Composer' });
+    editor.focus();
+    fireEvent.scroll(document);
+
+    expect(screen.getByRole('menu', { name: 'Text style' })).toBeTruthy();
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it('preserves the roving menu position on outside scroll', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem label="First">
+          <button type="button">First action</button>
+        </MenuItem>
+        <MenuItem label="Second">
+          <button type="button">Second action</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    const first = screen.getByRole('menuitem', { name: 'First action' });
+    const second = screen.getByRole('menuitem', { name: 'Second action' });
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    fireEvent.scroll(document);
+
+    expect(document.activeElement).toBe(second);
+    expect(first.tabIndex).toBe(-1);
+    expect(second.tabIndex).toBe(0);
   });
 
   it('keeps the Prompt Library inline panel open inside the menu', () => {

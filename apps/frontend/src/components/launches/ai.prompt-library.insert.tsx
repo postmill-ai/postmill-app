@@ -249,19 +249,21 @@ export const AiPromptLibraryInsert: FC<{
       className="relative"
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape') {
+        if (open && event.key !== 'Escape') {
           event.stopPropagation();
         }
       }}
     >
-      <div
+      <button
+        type="button"
+        aria-expanded={open}
         onClick={() => setOpen(!open)}
         className={clsx(
           'cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]'
         )}
       >
-        <div className="flex gap-[5px] items-center">
-          <div>
+        <span className="flex gap-[5px] items-center">
+          <span>
             <svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"
@@ -287,12 +289,12 @@ export const AiPromptLibraryInsert: FC<{
                 strokeLinecap="round"
               />
             </svg>
-          </div>
-          <div className="text-[10px] font-[600] iconBreak:hidden block">
+          </span>
+          <span className="text-[10px] font-[600] iconBreak:hidden block">
             {t('prompts', 'Prompts')}
-          </div>
-        </div>
-      </div>
+          </span>
+        </span>
+      </button>
       {open && (
         <PromptLibraryDropdown
           close={() => setOpen(false)}
