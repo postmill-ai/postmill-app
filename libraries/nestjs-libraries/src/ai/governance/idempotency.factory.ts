@@ -20,12 +20,33 @@ export class IdempotencyFactory implements OnModuleInit {
     try {
       const adapter = new RedisAdapter(ioRedis);
       await adapter.connect();
-      this._middleware = idempotentExpress(adapter, {
+      // Only successful responses are replayed. A throttled (429), refused or
+      // failed response must not answer every retry with the same key for the
+      // whole TTL. The library's shouldCache sees only the body, so the body of
+      // each failed response is recorded when it is written.
+      const failedBodies = new WeakSet<object>();
+      const middleware = idempotentExpress(adapter, {
         ttl: IDEMPOTENCY_TTL_MS,
+        shouldCache: (body) =>
+          !(typeof body === 'object' && body !== null && failedBodies.has(body)),
         errorHandler: (_err, _req, res, _next) => {
           res.status(409).json({ error: 'Idempotency conflict' });
         },
       });
+      this._middleware = (req, res, next) => {
+        const json = res.json.bind(res);
+        res.json = (body?: any) => {
+          if (
+            res.statusCode >= 400 &&
+            typeof body === 'object' &&
+            body !== null
+          ) {
+            failedBodies.add(body);
+          }
+          return json(body);
+        };
+        return middleware(req, res, next);
+      };
     } catch (err) {
       this._logger.error(
         `IDEMPOTENCY DISABLED — Redis unavailable (${(err as Error).message}). Idempotency middleware is null; duplicate requests will NOT be deduplicated. This is acceptable in dev but should be fixed in production.`,

@@ -76,6 +76,7 @@ describe('IdempotencyFactory', () => {
       expect(adapterArg).toBeDefined();
       expect(optionsArg).toEqual({
         ttl: 86_400_000,
+        shouldCache: expect.any(Function),
         errorHandler: expect.any(Function),
       });
     });
@@ -95,7 +96,37 @@ describe('IdempotencyFactory', () => {
       const factory = freshFactory();
       await factory.onModuleInit();
 
-      expect(factory.getMiddleware()).toBe(mockIdempotentMiddlewareFn);
+      const req = {} as any;
+      const res = { json: vi.fn() } as any;
+      const next = vi.fn();
+      await factory.getMiddleware()!(req, res, next);
+
+      expect(mockIdempotentMiddlewareFn).toHaveBeenCalledWith(req, res, next);
+    });
+
+    it('replays successful responses but not failed ones', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const [, optionsArg] = mockIdempotentExpress.mock.calls[0];
+      const req = {} as any;
+      const res = { statusCode: 201, json: vi.fn() } as any;
+      const next = vi.fn();
+      await factory.getMiddleware()!(req, res, next);
+
+      const created = { id: 'post_1' };
+      res.json(created);
+      expect(optionsArg.shouldCache(created)).toBe(true);
+
+      res.statusCode = 429;
+      const throttled = { error: 'Too Many Requests' };
+      res.json(throttled);
+      expect(optionsArg.shouldCache(throttled)).toBe(false);
+
+      res.statusCode = 500;
+      const failed = { error: 'Internal Server Error' };
+      res.json(failed);
+      expect(optionsArg.shouldCache(failed)).toBe(false);
     });
 
     it('returns null from getMiddleware() before initialization', () => {
