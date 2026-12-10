@@ -148,6 +148,12 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
     expect(safeFetch).toHaveBeenCalledWith('https://cdn.example.com/thumb.jpg');
     expect(mockInsert).toHaveBeenCalledTimes(1);
     expect(mockSet).toHaveBeenCalledTimes(1);
+    expect(mockInsert).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 300_000,
+    });
+    expect(mockSet).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 300_000,
+    });
 
     const insertMediaBody = mockInsert.mock.calls[0][0].media.body;
     expect(insertMediaBody).toBeDefined();
@@ -310,6 +316,26 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
         headers: { Accept: 'application/json' },
         body: undefined,
         signal: undefined,
+      },
+      'youtube'
+    );
+
+    await apiClients[0].options.transporterOptions.fetchImplementation(
+      'https://www.googleapis.com/upload/youtube/v3/videos',
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        timeout: 300_000,
+      }
+    );
+    expect(raw).toHaveBeenCalledWith(
+      'https://www.googleapis.com/upload/youtube/v3/videos',
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: undefined,
+        signal: undefined,
+        timeoutMs: 300_000,
       },
       'youtube'
     );
