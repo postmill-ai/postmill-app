@@ -505,7 +505,7 @@ test.describe('composer — full UI walkthrough', () => {
     await page.waitForLoadState('networkidle');
     await page.locator('a[href^="/campaigns/"]').first().click();
     await page.waitForLoadState('networkidle');
-    await page.getByRole('button', { name: /new draft/i }).click();
+    await page.getByRole('button', { name: /new post/i }).click();
 
     for (const viewport of [{ width: 1366, height: 768 }, { width: 1280, height: 720 }]) {
       await page.setViewportSize(viewport);
