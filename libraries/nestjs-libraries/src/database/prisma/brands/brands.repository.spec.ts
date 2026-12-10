@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BrandsRepository } from './brands.repository';
+import { MAX_HASHTAG_SETS_PER_BRAND } from '@postmill-ai/helpers/utils/hashtags';
 
 function makeModel() {
   return {
@@ -25,9 +26,13 @@ function makeModel() {
 }
 
 function makeRepo(model = makeModel()) {
+  const transaction = {
+    model: { $transaction: vi.fn(async (callback) => callback(model)) },
+  };
   return {
-    repo: new BrandsRepository({ model } as any, { model } as any),
+    repo: new BrandsRepository({ model } as any, { model } as any, transaction as any),
     model,
+    transaction,
   };
 }
 
@@ -199,6 +204,38 @@ describe('BrandsRepository — tenant isolation', () => {
       expect(model.brandHashtagSet.create).toHaveBeenCalledWith({
         data: { organizationId: 'org-1', brandProfileId: 'brand-1', ...data },
       });
+    });
+
+    it('checks the cap and inserts in one serializable transaction', async () => {
+      const { repo, model, transaction } = makeRepo();
+      model.brandHashtagSet.count.mockResolvedValue(MAX_HASHTAG_SETS_PER_BRAND);
+
+      await expect(repo.createHashtagSet('org-1', 'brand-1', {
+        name: 'Too many',
+        hashtags: ['one'],
+      })).rejects.toMatchObject({ status: 400 });
+
+      expect(transaction.model.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'Serializable',
+      });
+      expect(model.brandHashtagSet.create).not.toHaveBeenCalled();
+    });
+
+    it('retries serialization failures and re-checks the cap', async () => {
+      const { repo, model, transaction } = makeRepo();
+      transaction.model.$transaction
+        .mockRejectedValueOnce({ code: 'P2034' })
+        .mockImplementation(async (callback) => callback(model));
+      model.brandHashtagSet.count.mockResolvedValue(MAX_HASHTAG_SETS_PER_BRAND);
+
+      await expect(repo.createHashtagSet('org-1', 'brand-1', {
+        name: 'Too many',
+        hashtags: ['one'],
+      })).rejects.toMatchObject({ status: 400 });
+
+      expect(transaction.model.$transaction).toHaveBeenCalledTimes(2);
+      expect(model.brandHashtagSet.count).toHaveBeenCalledTimes(1);
+      expect(model.brandHashtagSet.create).not.toHaveBeenCalled();
     });
 
     it('does not update or delete a set outside the org and brand', async () => {
