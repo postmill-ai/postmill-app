@@ -5,6 +5,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
+import { isContentPackSource } from '@postmill-ai/frontend/components/media-tools/content-pack-sources';
 import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 import { addImageClipToTimeline, addMediaToTimeline, timelineMediaTypeForPick } from './add-media-to-timeline';
@@ -28,8 +29,29 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
   const importStockMedia = useImportStockMedia();
 
   return useCallback(async (kind, item, at) => {
+    // Premium content packs return preview URLs from search; mint the licensed
+    // asset before it reaches the canvas/timeline. Vectors have always been
+    // imported (editable assets need a real file), so keep that path too.
+    const contentPack = item.source === 'stock' && isContentPackSource(item.stockSource);
+    // Reject a pick the current document can't hold before minting a licensed
+    // download: importing first would spend a provider download and add a file
+    // to Files only to discard it. Free stock keeps its post-import check and
+    // thumbnail fallback below.
+    const pickedTimelineType = timelineMediaTypeForPick(kind, item.type);
+    if (
+      contentPack &&
+      store.getState().doc.mode !== 'video' &&
+      (pickedTimelineType === 'video' || pickedTimelineType === 'audio')
+    ) {
+      toaster.show(
+        t('designer_media_requires_video_design', 'This media requires a video design. Your image design has not been changed.'),
+        'warning'
+      );
+      return false;
+    }
+
     let resolved = item;
-    if (kind === 'vector' && item.source === 'stock') {
+    if (item.source === 'stock' && (kind === 'vector' || contentPack)) {
       try {
         resolved = await importStockMedia(item);
       } catch (error) {
@@ -106,6 +128,14 @@ export const useDesignerMediaInsertion = (store: Store): InsertDesignerMedia => 
             .catch(() => null)
         : null;
       if (!icon?.body) {
+        // Content-pack icons are rasterized to PNG by the licensed download, so
+        // they cannot become editable Iconify bodies; place the licensed file
+        // as an image instead of rejecting the pick.
+        if (contentPack) {
+          addImageElementFromMedia(store, { ...resolved, at });
+          await recordUsage();
+          return true;
+        }
         toaster.show(t('couldnt_add_icon', "Couldn't add that icon"), 'warning');
         return false;
       }
