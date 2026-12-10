@@ -116,6 +116,12 @@ describe('campaign Settings sections', () => {
     expect(screen.getByText('Brand')).toBeTruthy();
   });
 
+  it('offers Add channel to a role with channels:create but not posts:update', () => {
+    permissionMap = { 'channels:create': true, 'posts:update': false };
+    render(<CampaignChannelsSection campaignId="c1" channels={[]} onMutate={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Add channel' })).toBeTruthy();
+  });
+
   it('separates template creation from tagged-item update permission', () => {
     permissionMap = { 'posts:create': true, 'posts:update': false };
     const templates = [{ id: 'set1', name: 'Launch template', entityType: 'set' as const }];

@@ -24,9 +24,7 @@ export const CampaignChannelsSection: FC<{
   const t = useT();
   const permissions = usePermissions();
   const canAddChannels =
-    !permissions.isResolved ||
-    (permissions.hasPermission('channels', 'create') &&
-      permissions.hasPermission('posts', 'update'));
+    !permissions.isResolved || permissions.hasPermission('channels', 'create');
   const addChannel = useAddProvider(onMutate, false, campaignId);
   const inviteClient = useAddProvider(onMutate, true, campaignId);
 
