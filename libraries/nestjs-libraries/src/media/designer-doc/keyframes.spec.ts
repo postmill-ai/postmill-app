@@ -6,6 +6,7 @@ import {
   hasVolumeKeyframes,
   interpolateClipKeyframes,
   keyframesSource,
+  splitKeyframes,
   volumeAtClipTime,
   DEFAULT_IN_HANDLE,
   DEFAULT_OUT_HANDLE,
@@ -388,6 +389,72 @@ describe('keyframesSource', () => {
       for (const prop of Object.keys(expected) as (keyof typeof expected)[]) {
         expect(actual[prop]).toBeCloseTo(expected[prop], 6);
       }
+    }
+  });
+});
+
+describe('splitKeyframes', () => {
+  const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
+
+  it('splits and rebases each group, carrying only the props that group animates', () => {
+    const clip = {
+      x: 10, y: 20, width: 640, height: 360, rotation: 0, opacity: 1,
+      fontSize: 16, volume: 0.5,
+      keyframes: [
+        { tMs: 0, props: { x: 0 }, ease: 'linear' as const },
+        { tMs: 4000, props: { x: 400 }, ease: 'linear' as const },
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut' as const, animationPreset: { name: 'Fade In', category: 'entrance' as const, base } },
+        { tMs: 400, props: { opacity: 1 }, ease: 'easeOut' as const, animationPreset: { name: 'Fade In', category: 'entrance' as const, base } },
+        { tMs: 3500, props: { opacity: 1 }, ease: 'easeIn' as const, animationPreset: { name: 'Fade Out', category: 'exit' as const, base } },
+        { tMs: 4000, props: { opacity: 0 }, ease: 'easeIn' as const, animationPreset: { name: 'Fade Out', category: 'exit' as const, base } },
+      ],
+    } as Parameters<typeof splitKeyframes>[0];
+
+    const { first, second } = splitKeyframes(clip, 1500);
+
+    const manualFirst = first.filter((frame) => !frame.animationPreset);
+    expect(manualFirst.map((frame) => frame.tMs)).toEqual([0, 1500]);
+    expect(manualFirst[1].props).toEqual({ x: 150 });
+    // A group that has not started yet must not contribute a boundary frame.
+    expect(first.some((frame) => frame.animationPreset?.category === 'exit')).toBe(false);
+    // An entrance that finished before the cut must not replay on the resume.
+    expect(second.some((frame) => frame.animationPreset?.category === 'entrance')).toBe(false);
+
+    const manualSecond = second.filter((frame) => !frame.animationPreset);
+    expect(manualSecond.map((frame) => frame.tMs)).toEqual([0, 2500]);
+    expect(manualSecond[0].props).toEqual({ x: 150 });
+    expect(
+      second
+        .filter((frame) => frame.animationPreset?.category === 'exit')
+        .map((frame) => frame.tMs)
+    ).toEqual([2000, 2500]);
+  });
+
+  it('subdivides custom bezier handles without changing the curve', () => {
+    const clip = {
+      x: 0, y: 0, width: 1, height: 1, rotation: 0, opacity: 1, fontSize: 16,
+      keyframes: [
+        { tMs: 0, props: { x: 0 }, ease: { out: [0.2, 0.8] as [number, number] } },
+        { tMs: 1000, props: { x: 100 }, ease: { in: [0.7, 0.1] as [number, number] } },
+      ],
+    } as Parameters<typeof splitKeyframes>[0];
+
+    const { first, second } = splitKeyframes(clip, 400);
+    const firstClip = { ...clip, keyframes: first };
+    const secondClip = { ...clip, keyframes: second };
+    // Steep custom handles amplify the evaluator's own 1e-6 bezier inversion,
+    // so compare at the precision the shared evaluator can actually resolve.
+    for (const tMs of [0, 100, 200, 300, 399]) {
+      expect(interpolateClipKeyframes(firstClip, tMs).x).toBeCloseTo(
+        interpolateClipKeyframes(clip, tMs).x,
+        3
+      );
+    }
+    for (const tMs of [400, 500, 750, 1000]) {
+      expect(interpolateClipKeyframes(secondClip, tMs - 400).x).toBeCloseTo(
+        interpolateClipKeyframes(clip, tMs).x,
+        3
+      );
     }
   });
 });

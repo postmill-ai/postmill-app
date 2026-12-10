@@ -8,80 +8,10 @@ import {
   interpolateClipWithMotionPath,
   splitMotionPath,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
-import { interpolateClipKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
+import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
-type FreezeKeyframe = NonNullable<VideoClip['keyframes']>[number];
-
-const KEYFRAME_PROPS = [
-  'x', 'y', 'width', 'height', 'rotation', 'opacity', 'fontSize', 'volume',
-] as const;
-
-const splitKeyframeGroup = (
-  clip: VideoClip,
-  frames: FreezeKeyframe[],
-  cutOffsetMs: number,
-  resumed: boolean
-): FreezeKeyframe[] => {
-  const preset = frames[0]?.animationPreset;
-  if (preset?.category === 'emphasis' && preset.loop) {
-    return frames.map((frame) => ({ ...frame, props: { ...frame.props } }));
-  }
-  if (resumed && preset?.category === 'entrance') return [];
-
-  const sorted = frames
-    .map((frame, order) => ({ frame, order }))
-    .sort((a, b) => a.frame.tMs - b.frame.tMs || a.order - b.order)
-    .map(({ frame }) => frame);
-  const exact = sorted.find((frame) => frame.tMs === cutOffsetMs);
-  const previous = sorted.filter((frame) => frame.tMs < cutOffsetMs);
-  const next = sorted.filter((frame) => frame.tMs > cutOffsetMs);
-  const evaluated = interpolateClipKeyframes({
-    ...clip,
-    ...preset?.base,
-    keyframes: frames,
-  }, cutOffsetMs);
-  const props = Object.fromEntries(
-    KEYFRAME_PROPS
-      .filter((prop) => !preset || frames.some((frame) => frame.props[prop] !== undefined))
-      .map((prop) => [prop, evaluated[prop]])
-  ) as FreezeKeyframe['props'];
-  const boundary: FreezeKeyframe = {
-    tMs: resumed ? 0 : cutOffsetMs,
-    props,
-    ease: exact?.ease ?? (resumed ? previous.at(-1)?.ease : next[0]?.ease),
-    animationPreset: preset,
-  };
-  const retained = sorted
-    .filter((frame) => resumed ? frame.tMs > cutOffsetMs : frame.tMs < cutOffsetMs)
-    .map((frame) => ({
-      ...frame,
-      tMs: resumed ? frame.tMs - cutOffsetMs : frame.tMs,
-      props: { ...frame.props },
-    }));
-  return [...retained, boundary].sort((a, b) => a.tMs - b.tMs);
-};
-
-const splitFreezeKeyframes = (
-  clip: VideoClip,
-  cutOffsetMs: number
-): { first: FreezeKeyframe[] | undefined; second: FreezeKeyframe[] | undefined } => {
-  const frames = clip.keyframes ?? [];
-  if (!frames.length) return { first: undefined, second: undefined };
-  const groups = [
-    frames.filter((frame) => !frame.animationPreset),
-    ...(['entrance', 'emphasis', 'exit'] as const).map((category) =>
-      frames.filter((frame) => frame.animationPreset?.category === category)
-    ),
-  ].filter((group) => group.length);
-  const first = groups.flatMap((group) => splitKeyframeGroup(clip, group, cutOffsetMs, false));
-  const second = groups.flatMap((group) => splitKeyframeGroup(clip, group, cutOffsetMs, true));
-  return {
-    first: first.length ? first : undefined,
-    second: second.length ? second : undefined,
-  };
-};
 
 export const freezeFrameAt = (
   store: StoreApi,
@@ -112,9 +42,17 @@ export const freezeFrameAt = (
   const counter = (globalThis as any)._clipCounter;
   const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
   const resumeCurveSplit = splitSpeedCurveForClip(original, resumeOffsetMs);
-  const firstKeyframes = splitFreezeKeyframes(original, cutOffsetMs).first;
-  const resumedKeyframes = resumePoint < original.endMs
-    ? splitFreezeKeyframes(original, resumeOffsetMs).second
+  const firstSplit = original.keyframes?.length
+    ? splitKeyframes(original, cutOffsetMs)
+    : undefined;
+  const resumedSplit = resumePoint < original.endMs && original.keyframes?.length
+    ? splitKeyframes(original, resumeOffsetMs)
+    : undefined;
+  const firstKeyframes = firstSplit?.first.length
+    ? firstSplit.first as VideoClip['keyframes']
+    : undefined;
+  const resumedKeyframes = resumedSplit?.second.length
+    ? resumedSplit.second as VideoClip['keyframes']
     : undefined;
   const firstMotionPath = splitMotionPath(original.motionPath, cutOffsetMs, durationMs).first;
   const resumedMotionPath = resumePoint < original.endMs
@@ -163,6 +101,11 @@ export const freezeFrameAt = (
     fadeOutMs: undefined,
     transitionIn: undefined,
     transitionOut: undefined,
+    // A hold that consumes the tail is the last segment, so the original's
+    // outgoing edge still has to play on it.
+    ...(resumePoint >= original.endMs
+      ? { fadeOutMs: original.fadeOutMs, transitionOut: original.transitionOut }
+      : {}),
     speedCurve: undefined,
     freezeAtMs: undefined,
   };
