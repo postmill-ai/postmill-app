@@ -80,17 +80,18 @@ type PostWithConditionals = Post & {
   childrenPost: Post[];
 };
 
-// POST /posts idempotency: one composer submit that is retried after an
+// Post-creation idempotency: one composer submit that is retried after an
 // ambiguous 502/504 must not mint a second group (or publish twice). The
-// completed response is replayed for the same org+key for a bounded day.
-const POST_CREATE_IDEMPOTENCY_TTL_SECONDS = 86400;
+// completed response is replayed for the same route+org+key for a bounded day.
+const CREATE_IDEMPOTENCY_TTL_SECONDS = 86400;
 // An in-flight claim is held for a short time so a process that dies mid-create
 // (or a restart) does not block the key for the full completed-response TTL.
-const POST_CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
-const POST_CREATE_IDEMPOTENCY_MAX_KEY_LENGTH = 200;
-const POST_CREATE_IDEMPOTENCY_PREFIX = 'idem:posts';
+const CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
+const CREATE_IDEMPOTENCY_MAX_KEY_LENGTH = 200;
 
-type PostCreateIdempotencyRecord = {
+type CreateIdempotencyRoute = 'posts' | 'campaign-drafts';
+
+type CreateIdempotencyRecord = {
   status: 'pending' | 'completed';
   fingerprint: string;
   result?: any[];
@@ -1443,6 +1444,7 @@ export class PostsService {
     replaceDraft = false,
     createdById?: string,
     idempotencyKey?: string,
+    idempotencyRoute: CreateIdempotencyRoute = 'posts',
   ): Promise<any[]> {
     if (!idempotencyKey) {
       return this._validateAndCreatePost(
@@ -1454,7 +1456,7 @@ export class PostsService {
       );
     }
 
-    return this._withCreateIdempotency(orgId, idempotencyKey, rawBody, () =>
+    return this._withCreateIdempotency(idempotencyRoute, orgId, idempotencyKey, rawBody, () =>
       this._validateAndCreatePost(
         orgId,
         rawBody,
@@ -1466,24 +1468,25 @@ export class PostsService {
   }
 
   /**
-   * Redis-backed replay guard for POST /posts. The first request claims the key
-   * with a `pending` record (short TTL, so a crashed create stays retryable),
-   * then stores the completed result for the full TTL; a concurrent duplicate
-   * gets 409 and a later retry gets the stored result. The key is released when
-   * the create throws, so a definite failure stays retryable. Redis outages fail
-   * open (no dedup) rather than blocking post creation.
+   * Redis-backed replay guard for post-creation routes. The first request claims
+   * the route-scoped key with a `pending` record (short TTL, so a crashed create
+   * stays retryable), then stores the completed result for the full TTL; a
+   * concurrent duplicate gets 409 and a later retry gets the stored result. The
+   * key is released when the create throws, so a definite failure stays
+   * retryable. Redis outages fail open rather than blocking creation.
    */
   private async _withCreateIdempotency(
+    route: CreateIdempotencyRoute,
     orgId: string,
     idempotencyKey: string,
     rawBody: any,
     create: () => Promise<any[]>
   ): Promise<any[]> {
-    if (idempotencyKey.length > POST_CREATE_IDEMPOTENCY_MAX_KEY_LENGTH) {
+    if (idempotencyKey.length > CREATE_IDEMPOTENCY_MAX_KEY_LENGTH) {
       throw new BadRequestException('Idempotency key is too long');
     }
 
-    const key = `${POST_CREATE_IDEMPOTENCY_PREFIX}:${orgId}:${idempotencyKey}`;
+    const key = `idem:${route}:${orgId}:${idempotencyKey}`;
     // Bind the key to the payload: reusing it for a different submit must not
     // replay an unrelated group.
     const fingerprint = createHash('sha256')
@@ -1497,7 +1500,7 @@ export class PostsService {
           key,
           JSON.stringify({ status: 'pending', fingerprint }),
           'EX',
-          POST_CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS,
+          CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS,
           'NX'
         )) === 'OK';
     } catch {
@@ -1505,7 +1508,7 @@ export class PostsService {
     }
 
     if (!claimed) {
-      let existing: PostCreateIdempotencyRecord | null = null;
+      let existing: CreateIdempotencyRecord | null = null;
       try {
         existing = JSON.parse((await ioRedis.get(key)) || 'null');
       } catch {
@@ -1531,7 +1534,7 @@ export class PostsService {
           key,
           JSON.stringify({ status: 'completed', fingerprint, result }),
           'EX',
-          POST_CREATE_IDEMPOTENCY_TTL_SECONDS
+          CREATE_IDEMPOTENCY_TTL_SECONDS
         );
       } catch {
         // best-effort — the create succeeded; only the replay is lost

@@ -61,7 +61,7 @@ in the permission catalog.
 | `GET /:id/analytics` | Read | Composes `CampaignsService.get` (ownership) + `AnalyticsService.getOverview({campaignIds:[id]})`; default window = last 90 days; `validateDateRange`/`validateToGteFrom`/`validateWindowCap` from `analytics/date-range.validation.ts` |
 | `GET /:id/report?format=json\|csv\|pdf` | Read | `CampaignReportService.dispatchReport` |
 | `POST /:id/copy` | `posts:create` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token |
-| `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')` |
+| `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')`. Optional `x-idempotency-key` uses the shared Redis replay guard (`idem:campaign-drafts:<org>:<key>`; 24h replay of the completed result, 15m in-flight claim, 409 for pending or different-body reuse) |
 | `POST /:id/drafts/:postId/approve` · `/reject` · `POST /:id/promote` | `posts:update` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
 | `POST /:id/share` · `DELETE /:id/share` | `posts:update` | Mint/revoke the campaign analytics-report `shareToken` |
 | `GET`/`PUT`/`DELETE /calendar-share` | `posts:update` + Update, `CAMPAIGNS` | Client calendar management; `?scope=CAMPAIGN|BRAND|ALL` with the matching target id; see `calendar-share.controller.ts` |
