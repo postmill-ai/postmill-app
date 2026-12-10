@@ -492,7 +492,11 @@ export class NoAuthIntegrationsController {
       organizationId,
       integrationId
     );
-    if (!integration || integration.internalId !== internalId) {
+    if (
+      !integration ||
+      integration.deletedAt ||
+      integration.internalId !== internalId
+    ) {
       throw new HttpException('Integration not found', 404);
     }
 

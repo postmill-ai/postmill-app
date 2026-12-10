@@ -749,4 +749,26 @@ describe('NoAuthIntegrationsController channel egress', () => {
       verifyJWT.mockRestore();
     }
   });
+
+  it('returns 404 for a soft-deleted channel instead of restoring it', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const { controller } = build(false, provider);
+    // getIntegrationById does not filter soft deletes, and the credential
+    // upsert clears deletedAt, so a refresh must not reach the write path.
+    getIntegrationById.mockResolvedValue({
+      ...integration,
+      deletedAt: new Date(),
+    });
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(extensionRefreshBody)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(provider.authenticate).not.toHaveBeenCalled();
+      expect(createOrUpdateIntegration).not.toHaveBeenCalled();
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
 });
