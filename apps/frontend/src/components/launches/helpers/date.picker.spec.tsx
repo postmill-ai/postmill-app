@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
+import { useHotkeys } from 'react-hotkeys-hook';
 import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -35,6 +36,28 @@ Object.defineProperty(window, 'matchMedia', {
 });
 
 import { DatePicker } from './date.picker';
+
+const ModalEscapeHarness = () => {
+  const [modalOpen, setModalOpen] = React.useState(true);
+  useHotkeys(
+    'Escape',
+    (event) => {
+      if (!event.defaultPrevented) setModalOpen(false);
+    },
+    { enableOnFormTags: true }
+  );
+
+  return modalOpen ? (
+    <div role="dialog" aria-label="Scheduling">
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        showTime={false}
+        showTimezone={false}
+      />
+    </div>
+  ) : null;
+};
 
 describe('DatePicker (composer/calendar date editor)', () => {
   beforeEach(() => {
@@ -73,6 +96,48 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(view.container.querySelector('table')).toBeTruthy();
     expect(view.container.querySelector('input[type="time"]')).toBeTruthy();
     expect(view.getByText('Close')).toBeTruthy();
+  });
+
+  it('exposes a native trigger and restores focus after Escape', () => {
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        showTime={false}
+        showTimezone={false}
+      />
+    );
+
+    const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
+    expect(trigger.tabIndex).toBe(0);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    trigger.focus();
+    fireEvent.click(trigger);
+    const popover = document.getElementById(trigger.getAttribute('aria-controls')!);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(popover).toBeTruthy();
+    expect(popover!.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(popover!, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('keeps Escape in the picker from closing the surrounding modal', () => {
+    const view = render(<ModalEscapeHarness />);
+    const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
+
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
+
+    expect(view.getByRole('dialog', { name: 'Scheduling' })).toBeTruthy();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Escape', code: 'Escape' });
+    expect(view.queryByRole('dialog', { name: 'Scheduling' })).toBeNull();
   });
 
   it('uses the shared month-first date and US time display by default', () => {
