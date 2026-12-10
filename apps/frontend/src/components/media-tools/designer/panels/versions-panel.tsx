@@ -77,12 +77,15 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         });
         if (!res.ok) throw new Error('restore failed');
         const updated = await res.json();
+        const hasPendingRename = store.getState().designName !== updated.name;
         // New history entry (undoable in-session), NOT loadDesign: a store
         // reset would wipe the undo stack and bypass the collab Yjs sync,
         // which watches store doc changes.
         store.getState().replaceDocTrusted(updated.doc);
         store.getState().pushHistory('restore_version');
-        store.getState().markSaved();
+        // Restore persists only the doc; leave a differing local name dirty so
+        // the autosave triggered above still writes it.
+        if (!hasPendingRename) store.getState().markSaved();
         toaster.show(t('designer_version_restored', 'Version restored'), 'success');
         mutate();
         return true;
