@@ -322,8 +322,53 @@ describe('LayoutComponent header', () => {
     expect(separator.nextElementSibling).toBe(items[3]);
   });
 
-  it('create menu hides only the channel action for non-admins', () => {
+  it.each([
+    {
+      resource: 'posts',
+      expected: ['New post', 'New campaign', 'Bulk import posts'],
+    },
+    { resource: 'media', expected: ['New design'] },
+    { resource: 'channels', expected: ['Connect a channel'] },
+  ])(
+    'create menu shows only actions allowed by $resource:create',
+    ({ resource, expected }) => {
+      mockPermissions.isAdmin = false;
+      mockPermissions.role = 'custom';
+      mockPermissions.hasPermission = (candidate, action) =>
+        candidate === resource && action === 'create';
+      render(
+        <LayoutComponent>
+          <div>Child Content</div>
+        </LayoutComponent>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+      const menu = screen.getByRole('menu');
+      const items = within(menu).queryAllByRole('menuitem');
+
+      expect(items.map((item) => item.textContent)).toEqual(expected);
+      expect(within(menu).queryByRole('separator')).toBeNull();
+    }
+  );
+
+  it('hides the create trigger for a read-only role', () => {
     mockPermissions.isAdmin = false;
+    mockPermissions.role = 'viewer';
+    mockPermissions.hasPermission = () => false;
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.queryByRole('button', { name: 'Create new' })).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('create menu keeps every action visible while permissions resolve', () => {
+    mockPermissions.isResolved = false;
+    mockPermissions.isAdmin = false;
+    mockPermissions.hasPermission = () => false;
     render(
       <LayoutComponent>
         <div>Child Content</div>
@@ -331,19 +376,15 @@ describe('LayoutComponent header', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
-    const menu = screen.getByRole('menu');
-    const items = within(menu).getAllByRole('menuitem');
+    const items = within(screen.getByRole('menu')).getAllByRole('menuitem');
 
     expect(items.map((item) => item.textContent)).toEqual([
       'New post',
       'New design',
       'New campaign',
       'Bulk import posts',
+      'Connect a channel',
     ]);
-    const separator = within(menu).getByRole('separator');
-    expect(separator.previousElementSibling).toBe(items[2]);
-    expect(separator.nextElementSibling).toBe(items[3]);
-    expect(menu.lastElementChild).toBe(items[3]);
   });
 
   it('create menu preserves every navigation and action', () => {
