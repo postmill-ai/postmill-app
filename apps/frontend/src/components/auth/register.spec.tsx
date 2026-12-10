@@ -28,7 +28,8 @@ vi.mock('@postmill-ai/react/helpers/use.track', () => ({
 }));
 vi.mock('react-use-cookie', () => ({ default: () => [undefined] }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (_key: string, fallback: string, params?: { error?: string }) =>
+    fallback.replace('{{error}}', String(params?.error)),
 }));
 vi.mock('i18next', () => ({
   default: {
@@ -93,5 +94,29 @@ describe('RegisterAfter', () => {
     });
     expect(container.querySelector('form')?.getAttribute('action') || '').not.toContain('password');
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/auth/login'));
+  });
+
+  it('allows retry after a network failure', async () => {
+    mocks.fetch.mockRejectedValue(new Error('offline'));
+    render(<RegisterAfter token="" provider="LOCAL" />);
+
+    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+      target: { value: 'person@example.test' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Password'), {
+      target: { value: 'local-password' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Name'), {
+      target: { value: 'Local Person' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Company'), {
+      target: { value: 'Local Org' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
+
+    await screen.findByText(/General error: Error: offline/);
+    expect(
+      screen.getByRole('button', { name: 'Create Account' }).getAttribute('aria-busy')
+    ).not.toBe('true');
   });
 });

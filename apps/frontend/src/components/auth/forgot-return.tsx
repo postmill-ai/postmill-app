@@ -30,23 +30,34 @@ export function ForgotReturn({ token }: { token: string }) {
   const fetchData = useFetch();
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
-    const { reset } = await (
-      await fetchData('/auth/forgot-return', {
+    try {
+      const response = await fetchData('/auth/forgot-return', {
         method: 'POST',
         body: JSON.stringify({
           ...data,
         }),
-      })
-    ).json();
-    setState(true);
-    if (!reset) {
+      });
+      const result = response.ok
+        ? await response.json().catch(() => null)
+        : null;
+      if (result?.reset === true) {
+        setState(true);
+      } else {
+        form.setError('password', {
+          type: 'manual',
+          message: response.ok
+            ? t('password_reset_link_expired', 'Your password reset link has expired. Please try again.')
+            : t('error_occurred', 'An error occurred. Please try again.'),
+        });
+      }
+    } catch {
       form.setError('password', {
         type: 'manual',
-        message: t('password_reset_link_expired', 'Your password reset link has expired. Please try again.'),
+        message: t('error_occurred', 'An error occurred. Please try again.'),
       });
-      return false;
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
   return (
     <FormProvider {...form}>
