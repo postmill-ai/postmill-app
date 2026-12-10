@@ -328,12 +328,18 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsByIds(org, ids);
   }
 
-  async refreshToken(provider: SocialProvider, refresh: string, orgId?: string) {
+  async refreshToken(
+    provider: SocialProvider,
+    refresh: string,
+    orgId?: string,
+    providerConfigId?: string | null
+  ) {
     try {
       const clientInformation = orgId
         ? await this._integrationManager.requireClientInformation(
             provider.identifier,
-            orgId
+            orgId,
+            providerConfigId
           ).catch(() => undefined)
         : undefined;
       const { refreshToken, accessToken, expiresIn, name } =
@@ -400,7 +406,12 @@ export class IntegrationService {
         continue;
       }
 
-      const data = await this.refreshToken(provider, integration.refreshToken!, integration.organizationId);
+      const data = await this.refreshToken(
+        provider,
+        integration.refreshToken!,
+        integration.organizationId,
+        integration.providerConfigId
+      );
 
       if (!data) {
         await this.informAboutRefreshError(
