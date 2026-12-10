@@ -7,6 +7,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { CustomVariables } from '@postmill-ai/frontend/components/launches/add.provider.component';
+import { buildReconnectUrl } from '@postmill-ai/frontend/components/launches/helpers/reconnect-url';
 
 export interface ReconnectField {
   key: string;
@@ -19,12 +20,14 @@ export interface ReconnectField {
 interface ReconnectButtonProps {
   integrationId: string;
   identifier: string;
+  providerConfigId?: string | null;
   customFields?: ReconnectField[];
 }
 
 export const ReconnectButton: FC<ReconnectButtonProps> = ({
   integrationId,
   identifier,
+  providerConfigId,
   customFields,
 }) => {
   const t = useT();
@@ -52,7 +55,11 @@ export const ReconnectButton: FC<ReconnectButtonProps> = ({
     setBusy(true);
     try {
       const res = await fetch(
-        `/integrations/social/${encodeURIComponent(identifier)}?refresh=${encodeURIComponent(integrationId)}`
+        buildReconnectUrl({
+          providerIdentifier: identifier,
+          integrationId,
+          providerConfigId,
+        })
       );
       const data = (await res.json().catch(() => null)) as
         | { url?: string; err?: boolean }
