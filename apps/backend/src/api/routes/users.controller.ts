@@ -23,7 +23,6 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { PaymentsService } from '@postmill-ai/nestjs-libraries/payments/payments.service';
 import { Response, Request } from 'express';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
-import { AuthService as JwtService } from '@postmill-ai/helpers/auth/auth.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import {
@@ -49,15 +48,6 @@ import { TrackService } from '@postmill-ai/nestjs-libraries/track/track.service'
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
-const getSessionId = (req: Request) => {
-  const token = req.headers.auth || req.cookies?.auth;
-  if (!token) return undefined;
-  const payload = JwtService.verifyJWT(token as string) as {
-    sid?: string;
-  } | null;
-  return payload?.sid;
-};
-
 @ApiTags('User')
 @Controller('/user')
 export class UsersController {
@@ -74,6 +64,14 @@ export class UsersController {
     private _deletionService: DeletionService,
     private _dataExportService: DataExportService
   ) {}
+
+  private _currentSessionId(req: Request) {
+    return this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies?.auth) as string | undefined,
+      req.cookies?.refresh_token
+    );
+  }
+
   @Get('/agent-media-sso')
   async getAgentMediaSsoUrl(
     @GetUserFromRequest() user: User,
@@ -419,7 +417,10 @@ export class UsersController {
 
   @Get('/sessions')
   async getSessions(@GetUserFromRequest() user: User, @Req() req: Request) {
-    return this._authService.getUserSessions(user.id, getSessionId(req));
+    return this._authService.getUserSessions(
+      user.id,
+      await this._currentSessionId(req)
+    );
   }
 
   @Post('/sessions/:id/revoke')
@@ -436,7 +437,10 @@ export class UsersController {
     @GetUserFromRequest() user: User,
     @Req() req: Request
   ) {
-    await this._authService.revokeAllSessions(user.id, getSessionId(req));
+    await this._authService.revokeAllSessions(
+      user.id,
+      await this._currentSessionId(req)
+    );
     return { success: true };
   }
 

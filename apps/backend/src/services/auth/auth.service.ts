@@ -640,6 +640,20 @@ export class AuthService {
     return this._userService.revokeAllUserSessions(userId);
   }
 
+  async getCurrentSessionId(jwt?: string, refreshToken?: string) {
+    if (!jwt) return undefined;
+    const payload = AuthChecker.verifyJWT(jwt) as { id: string; sid?: string };
+    if (payload.sid) return payload.sid;
+    if (!refreshToken) return undefined;
+    const session = await this._userService.findSessionByTokenHash(
+      this.hashToken(refreshToken)
+    );
+    if (!session || session.userId !== payload.id || session.revokedAt) {
+      return undefined;
+    }
+    return session.id;
+  }
+
   async revokeCurrentSession(jwt: string, refreshToken?: string) {
     const payload = AuthChecker.verifyJWT(jwt) as { id: string; sid?: string };
     if (payload.sid) {

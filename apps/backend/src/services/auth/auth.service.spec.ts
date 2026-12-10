@@ -388,6 +388,81 @@ describe('AuthService (backend)', () => {
     });
   });
 
+  describe('getCurrentSessionId', () => {
+    it('prefers the sid-bound token and ignores the refresh cookie', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        sid: 'session-bound',
+      });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'cookie-session',
+        userId: 'user-1',
+        revokedAt: null,
+      });
+
+      await expect(
+        service.getCurrentSessionId('bound-jwt', 'refresh-cookie')
+      ).resolves.toBe('session-bound');
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the refresh-cookie session for a legacy JWT', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'legacy-session',
+        userId: 'user-1',
+        revokedAt: null,
+      });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt', 'refresh-cookie')
+      ).resolves.toBe('legacy-session');
+      expect(usersService.findSessionByTokenHash).toHaveBeenCalledWith(
+        sha256('refresh-cookie')
+      );
+    });
+
+    it("does not use another user's refresh-cookie session", async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'other-session',
+        userId: 'user-2',
+        revokedAt: null,
+      });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt', 'refresh-cookie')
+      ).resolves.toBeUndefined();
+    });
+
+    it('does not use a revoked refresh-cookie session', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'revoked-session',
+        userId: 'user-1',
+        revokedAt: new Date(),
+      });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt', 'refresh-cookie')
+      ).resolves.toBeUndefined();
+    });
+
+    it('returns undefined for a legacy JWT without a refresh cookie', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt')
+      ).resolves.toBeUndefined();
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+    });
+
+    it('returns undefined without a JWT', async () => {
+      await expect(service.getCurrentSessionId()).resolves.toBeUndefined();
+      expect(authCheckerMock.verifyJWT).not.toHaveBeenCalled();
+    });
+  });
+
   describe('revokeCurrentSession', () => {
     it('revokes only the session bound to the JWT', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
