@@ -10,6 +10,8 @@ export interface CalendarShareTarget {
   brandId: string | null;
 }
 
+export const PUBLIC_POST_PAGE_SIZE = 1000;
+
 const shareInclude = {
   campaign: { select: { id: true, name: true, deletedAt: true } },
   brand: { select: { id: true, name: true } },
@@ -101,16 +103,49 @@ export class CalendarShareRepository {
     };
   }
 
-  listPublicPosts(target: CalendarShareTarget, startDate: Date, endDate: Date) {
+  private _publicPostsPage(
+    target: CalendarShareTarget,
+    startDate: Date,
+    endDate: Date,
+    cursor?: string,
+  ) {
     return this._prisma.model.post.findMany({
       where: {
         ...this._postScope(target),
         publishDate: { gte: startDate, lte: endDate },
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       select: postSelect,
-      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
-      take: 1000,
+      // Page by the primary key: ids are unique, so every matching row is
+      // visited exactly once regardless of how its publish date sorts. The
+      // publish-date order is restored on the complete result below.
+      orderBy: { id: 'asc' },
+      take: PUBLIC_POST_PAGE_SIZE,
     });
+  }
+
+  /**
+   * Every post in the share's window, not just the first page. A whole-org or
+   * brand share can exceed one page, and silently returning 1,000 rows hides
+   * posts from the client calendar. Keyset pagination keeps each query bounded
+   * while the caller receives the complete window.
+   */
+  async listPublicPosts(target: CalendarShareTarget, startDate: Date, endDate: Date) {
+    let page = await this._publicPostsPage(target, startDate, endDate);
+    const posts = [...page];
+    while (page.length === PUBLIC_POST_PAGE_SIZE) {
+      page = await this._publicPostsPage(
+        target,
+        startDate,
+        endDate,
+        page[page.length - 1].id,
+      );
+      posts.push(...page);
+    }
+    return posts.sort((a, b) =>
+      (a.publishDate?.getTime() ?? 0) - (b.publishDate?.getTime() ?? 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    );
   }
 
   listPendingReviewPosts(target: CalendarShareTarget) {
