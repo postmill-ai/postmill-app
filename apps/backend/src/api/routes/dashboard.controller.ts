@@ -203,6 +203,22 @@ export class DashboardController {
     );
   }
 
+  private async _getBriefAccess(org: Organization, user: User) {
+    const effective = await this._rolesService.getEffectivePermissions(org.id, user.id);
+    const permissions = new Set(effective?.permissions ?? []);
+    const permittedKinds = (Object.keys(KIND_PERMISSION_MAP) as AttentionKind[]).filter(
+      (kind) => {
+        const [resource, action] = KIND_PERMISSION_MAP[kind].split(':');
+        return hasPermission(user, permissions, resource, action);
+      },
+    );
+
+    return {
+      permittedKinds,
+      canReadPosts: hasPermission(user, permissions, 'posts', 'read'),
+    };
+  }
+
   @Get('/brief')
   @RequirePermission('analytics', 'read')
   async getBrief(
@@ -212,7 +228,8 @@ export class DashboardController {
     if (!org?.id || !user?.id) {
       throw new UnauthorizedException();
     }
-    return this._briefService.getCachedBrief(org, user);
+    const access = await this._getBriefAccess(org, user);
+    return this._briefService.getCachedBrief(org, user, access);
   }
 
   @Post('/brief')
@@ -225,25 +242,15 @@ export class DashboardController {
       throw new UnauthorizedException();
     }
 
-    const effective = await this._rolesService.getEffectivePermissions(
-      org.id,
-      user.id,
-    );
-    const permissions = new Set(effective?.permissions ?? []);
-    const permittedKinds = (Object.keys(KIND_PERMISSION_MAP) as AttentionKind[]).filter(
-      (kind) => {
-        const [resource, action] = KIND_PERMISSION_MAP[kind].split(':');
-        return hasPermission(user, permissions, resource, action);
-      },
-    );
+    const access = await this._getBriefAccess(org, user);
 
     let planUsage: PlanUsageSnapshot | undefined;
-    if (hasPermission(user, permissions, 'billing', 'read')) {
+    if (access.permittedKinds.includes('budget')) {
       const { subscription, options } =
         await this._permissionsService.getPackageOptions(org.id);
       planUsage = await this._dashboardService.buildPlanUsage(org, subscription, options);
     }
 
-    return this._briefService.generateBrief(org, user, permittedKinds, planUsage);
+    return this._briefService.generateBrief(org, user, access, planUsage);
   }
 }

@@ -6,6 +6,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
+import { createHash } from 'crypto';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -34,6 +35,11 @@ export interface DashboardBriefCached {
   cached: false;
 }
 
+export interface DashboardBriefAccess {
+  permittedKinds: AttentionKind[];
+  canReadPosts: boolean;
+}
+
 @Injectable()
 export class DashboardBriefService {
   private readonly _logger = new Logger(DashboardBriefService.name);
@@ -47,8 +53,16 @@ export class DashboardBriefService {
     private _redisService: RedisService
   ) {}
 
-  private _cacheKey(orgId: string, date: string) {
-    return `dashboard:brief:${orgId}:${date}`;
+  private _cacheKey(orgId: string, date: string, access: DashboardBriefAccess) {
+    const permissionHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          permittedKinds: [...access.permittedKinds].sort(),
+          canReadPosts: access.canReadPosts,
+        }),
+      )
+      .digest('hex');
+    return `dashboard:brief:${orgId}:${date}:${permissionHash}`;
   }
 
   private _userTimezone(user: User) {
@@ -69,10 +83,11 @@ export class DashboardBriefService {
 
   async getCachedBrief(
     org: Organization,
-    user: User
+    user: User,
+    access: DashboardBriefAccess,
   ): Promise<DashboardBriefResponse | DashboardBriefCached> {
     const day = this._orgDay(user);
-    const key = this._cacheKey(org.id, day);
+    const key = this._cacheKey(org.id, day, access);
     try {
       const cached = await this._redisService.get(key);
       if (cached) {
@@ -87,8 +102,8 @@ export class DashboardBriefService {
   async generateBrief(
     org: Organization,
     user: User,
-    permittedKinds: AttentionKind[],
-    planUsage?: PlanUsageSnapshot
+    access: DashboardBriefAccess,
+    planUsage?: PlanUsageSnapshot,
   ): Promise<DashboardBriefResponse> {
     const budget = await this._budgetService.checkBudget('utility', org.id);
     if (!budget.allowed) {
@@ -104,7 +119,7 @@ export class DashboardBriefService {
     }
 
     const day = this._orgDay(user);
-    const key = this._cacheKey(org.id, day);
+    const key = this._cacheKey(org.id, day, access);
     const timezone = this._userTimezone(user);
 
     return singleFlight(key, async () => {
@@ -123,10 +138,20 @@ export class DashboardBriefService {
       const since7d = dayjs.utc().subtract(7, 'days').toDate();
 
       const [attention, overview, topPosts, schedule] = await Promise.all([
-        this._dashboardService.getAttention(org.id, user.id, permittedKinds, planUsage, timezone),
+        this._dashboardService.getAttention(
+          org.id,
+          user.id,
+          access.permittedKinds,
+          planUsage,
+          timezone,
+        ),
         this._analyticsService.getOverview(org, from, to, [], false).catch(() => null),
-        this._postsService.getTopPosts(org.id, since7d, 3).catch(() => []),
-        this._dashboardService.getSchedule(org.id, 7, tz).catch(() => ({ days: [], gaps: [] })),
+        access.canReadPosts
+          ? this._postsService.getTopPosts(org.id, since7d, 3).catch(() => [])
+          : Promise.resolve([]),
+        access.canReadPosts
+          ? this._dashboardService.getSchedule(org.id, 7, tz).catch(() => ({ days: [], gaps: [] }))
+          : Promise.resolve({ days: [], gaps: [] }),
       ]);
 
       const context = {
