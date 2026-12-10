@@ -11,7 +11,13 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 // LineChart is chart.js-backed; stub so the growth overlay branch renders.
 vi.mock('../charts/line.chart', () => ({
-  LineChart: () => <div data-testid="line-chart" />,
+  LineChart: (props: any) => (
+    <div
+      data-testid="line-chart"
+      data-series-label={props.seriesLabel}
+      data-comparison-label={props.comparisonLabel}
+    />
+  ),
 }));
 
 const mockFetch = vi.fn();
@@ -293,6 +299,22 @@ describe('WatchlistTab', () => {
     fireEvent.click(growth);
     expect(growth.getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByTestId('line-chart')).toBeNull();
+  });
+
+  it('passes account labels to the growth chart tooltip datasets', () => {
+    stubAccounts({ data: [account()] });
+    stubSeries({
+      data: {
+        own: [{ date: '2026-06-01', value: 1 }],
+        watched: [{ date: '2026-06-01', value: 2 }],
+      },
+    });
+    render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    const chart = screen.getByTestId('line-chart');
+    expect(chart.getAttribute('data-series-label')).toBe('You');
+    expect(chart.getAttribute('data-comparison-label')).toBe('Rival Co');
   });
 
   it('shows the growth loading skeleton while the series loads', () => {
