@@ -448,6 +448,7 @@ export function preservedVideoElementUnsupportedReason(
     return null;
   }
   if (el.type === 'text') {
+    if (el.autoFit) return 'auto-fit text';
     if (el.richText) return 'rich-text runs';
     if (el.verticalAlign) return 'vertical text alignment';
     if (el.lineHeight !== undefined) return 'custom line height';
@@ -551,6 +552,7 @@ const preservedClipForElement = (
     clip: {
       ...base,
       text: el.text,
+      ...(el.textOrientation ? { textOrientation: el.textOrientation } : {}),
       ...(el.fontFamily ? { fontFamily: el.fontFamily } : {}),
       ...(el.fontSize ? { fontSize: el.fontSize } : {}),
       ...(el.fontWeight ? { fontWeight: el.fontWeight } : {}),

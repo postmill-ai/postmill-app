@@ -739,6 +739,35 @@ describe('Edit as Video content preservation', () => {
     expect(StrictVideoOutputSchema.safeParse(output).success).toBe(true);
   });
 
+  it('preserves vertical text as an editable vertical video clip', () => {
+    const output = imageOutputToVideo(
+      makeOutput({
+        children: [layer('vertical', 'text', {
+          text: 'Vertical', textOrientation: 'vertical',
+        })],
+      }),
+      { preserveContent: true, pageDurationMs: 5000 },
+    );
+
+    expect(output.tracks[0].type).toBe('text');
+    expect(output.tracks[0].clips[0]).toMatchObject({
+      text: 'Vertical', textOrientation: 'vertical',
+    });
+    expect(StrictVideoOutputSchema.safeParse(output).success).toBe(true);
+  });
+
+  it('requires a raster fallback only for active auto-fit text', () => {
+    const autoFit = layer('auto-fit', 'text', { text: 'Fit me', autoFit: true });
+    expect(preservedVideoElementUnsupportedReason(autoFit)).toBe('auto-fit text');
+    expect(() => imageOutputToVideo(makeOutput({ children: [autoFit] }), {
+      preserveContent: true,
+      pageDurationMs: 5000,
+    })).toThrow(/requires raster fallback: auto-fit text/);
+
+    const fixedSize = layer('fixed-size', 'text', { text: 'Fixed', autoFit: false });
+    expect(preservedVideoElementUnsupportedReason(fixedSize)).toBeNull();
+  });
+
   it('keeps zero and missing stroke widths explicit without inventing an outline', () => {
     const output = imageOutputToVideo(
       makeOutput({
