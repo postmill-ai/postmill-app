@@ -778,7 +778,9 @@ export class PostsRepository {
       where: {
         organizationId: orgId,
         state: 'PUBLISHED',
-        intervalInDays: { not: null },
+        // KAN-635: legacy rows may hold zero or negative intervals; only a
+        // positive interval is a recurring series.
+        intervalInDays: { gt: 0 },
         deletedAt: null,
         parentPostId: null,
       },

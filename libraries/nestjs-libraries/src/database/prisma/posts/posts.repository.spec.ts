@@ -761,6 +761,26 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     });
   });
 
+  describe('getRecurringPublishedPosts (KAN-635)', () => {
+    it('selects only published rows with a positive interval', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getRecurringPublishedPosts('org-1');
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organizationId: 'org-1',
+            state: 'PUBLISHED',
+            intervalInDays: { gt: 0 },
+          }),
+        })
+      );
+    });
+  });
+
   describe('updateReleaseId', () => {
     it('returns a 400 when the release id is already linked to another post', async () => {
       const duplicateError = new Prisma.PrismaClientKnownRequestError(

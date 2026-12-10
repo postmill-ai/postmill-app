@@ -1579,6 +1579,29 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('KAN-635 — a held post with a negative interval is not a recurring series', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: -3,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+    const repeatSpy = vi
+      .spyOn(service, 'startRepeatWorkflow')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Published posts cannot be rescheduled; duplicate the post instead');
+
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(repeatSpy).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('carries the resumed schedule as the occurrence cursor', async () => {
     const { service } = makePostsService();
     const scheduledAt = '2030-01-08T00:00:00.000Z';

@@ -465,16 +465,21 @@ const runPostPublish = (postActivity: PostActivity) =>
       postActivity.globalPlugs(post.integration)
     );
 
-    const repeatPost = !post.intervalInDays
-      ? []
-      : [
-          {
-            type: 'repeat-post' as const,
-            delay:
-              post.intervalInDays * 24 * 60 * 60 * 1000 -
-              (new Date().getTime() - startTime.getTime()),
-          },
-        ];
+    // A stored interval is recurring only when it is a positive number of days.
+    // Legacy rows may hold zero or negative values; those publish once and stop,
+    // the same as null (KAN-635).
+    const intervalInDays = post.intervalInDays ?? 0;
+    const repeatPost =
+      intervalInDays > 0
+        ? [
+            {
+              type: 'repeat-post' as const,
+              delay:
+                intervalInDays * 24 * 60 * 60 * 1000 -
+                (new Date().getTime() - startTime.getTime()),
+            },
+          ]
+        : [];
 
     let list = sortBy(
       [
@@ -573,7 +578,7 @@ const runPostPublish = (postActivity: PostActivity) =>
 
       if (todo.type === 'repeat-post') {
         const nextOccurrence = dayjs(currentOccurrenceDate).add(
-          post.intervalInDays,
+          intervalInDays,
           'day'
         );
         const nextOccurrenceDate = nextOccurrence.toISOString();

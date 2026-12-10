@@ -58,7 +58,7 @@ export class PostPauseService {
         publishDate: post.publishDate,
         pausedAt: post.pausedAt,
         intervalInDays: post.intervalInDays,
-        kind: post.intervalInDays ? 'repeat' : 'post',
+        kind: (post.intervalInDays ?? 0) > 0 ? 'repeat' : 'post',
         integration: post.integration,
       })),
     };

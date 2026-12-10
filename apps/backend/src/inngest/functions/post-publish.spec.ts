@@ -470,6 +470,61 @@ describe('runPostPublish handler', () => {
     expect(payload.data.occurrenceDate).toBe(nextOccurrence.toISOString());
   });
 
+  it('KAN-635 — a stored negative repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: -3 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublished).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(0);
+  });
+
+  it('KAN-635 — a stored zero repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 0 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('KAN-635 — a positive repeat interval still sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 7 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(repeatSends[0][1].data).toEqual(
+      expect.objectContaining({ repeat: true, postNow: true })
+    );
+  });
+
   it('resumed repeat-post advances from the scheduled occurrence cursor', async () => {
     const post = rootPost({
       publishDate: '2026-07-01T00:00:00.000Z',
