@@ -1153,10 +1153,15 @@ export class PostsService {
           );
         }
 
-        const provider = await this._integrationManager.getSocialIntegration(
+        const provider = this._integrationManager.getSocialIntegrationUnchecked(
           integration.providerIdentifier,
-          integration.organizationId
+          integration.providerVersion ?? undefined
         );
+        if (!provider) {
+          throw new NotFoundException(
+            `Unknown integration: ${integration.providerIdentifier}`
+          );
+        }
 
         let additionalSettings: any[] = [];
         try {
@@ -1326,10 +1331,12 @@ export class PostsService {
       const providerIdentifier = (post.settings as any)?.__type;
       const provider = channellessDraft
         ? undefined
-        : await this._integrationManager.getSocialIntegration(
-            providerIdentifier,
-            orgId
-          );
+        : body.type === 'draft'
+          ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
+          : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
+      if (!channellessDraft && !provider) {
+        throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
+      }
       const removeLinks = !!provider?.stripLinks?.();
 
       let messages = (post.value || []).map((p) => p.content);
