@@ -82,3 +82,49 @@ describe('MastodonProvider.listPublishedPosts', () => {
     });
   });
 });
+
+describe('MastodonProvider.fetchComments', () => {
+  it('treats a direct reply to the post as top-level and keeps reply-to-reply nesting', async () => {
+    const provider = new MastodonProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ancestors: [],
+          descendants: [
+            {
+              id: 'c1',
+              in_reply_to_id: 'post-id',
+              account: { id: 'a1', display_name: 'Ada', acct: 'ada' },
+              content: '<p>direct reply</p>',
+              created_at: '2026-01-01T00:00:00.000Z',
+              favourites_count: 0,
+              replies_count: 1,
+            },
+            {
+              id: 'c2',
+              in_reply_to_id: 'c1',
+              account: { id: 'a2', display_name: 'Linus', acct: 'linus' },
+              content: '<p>nested reply</p>',
+              created_at: '2026-01-01T00:01:00.000Z',
+              favourites_count: 0,
+              replies_count: 0,
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any,
+    );
+
+    expect(result.comments).toHaveLength(2);
+    expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
+    expect(result.comments[1].parentPlatformCommentId).toBe('c1');
+  });
+});

@@ -462,7 +462,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           const msg = u.message || u.channel_post!;
           return {
             platformCommentId: String(msg.message_id),
-            parentPlatformCommentId: String(postId),
+            // Every accumulated message here replies directly to the post (the
+            // filter above requires reply_to_message.message_id === postId),
+            // so it is top-level and has no parent comment.
+            parentPlatformCommentId: undefined,
             author: {
               id: String(msg.from?.id || ''),
               name: msg.from?.first_name || '',

@@ -328,7 +328,10 @@ export const CommentThread: FC<CommentThreadProps> = ({
     const topLevel: SocialComment[] = [];
     const childrenMap: Record<string, SocialComment[]> = {};
     for (const c of allComments) {
-      if (!c.parentPlatformCommentId) {
+      // Replies synced before KAN-805 store the post's own platform id as their
+      // parent. No comment row owns that id, so treating it as a real parent
+      // would hide them — render those direct replies at top level.
+      if (!c.parentPlatformCommentId || c.parentPlatformCommentId === releaseId) {
         topLevel.push(c);
       } else {
         if (!childrenMap[c.parentPlatformCommentId]) {
@@ -338,7 +341,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
       }
     }
     return { topLevel, childrenMap };
-  }, [allComments]);
+  }, [allComments, releaseId]);
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;

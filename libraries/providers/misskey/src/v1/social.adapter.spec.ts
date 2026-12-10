@@ -319,6 +319,14 @@ describe('MisskeyProvider comments + analytics mapping', () => {
           repliesCount: 3,
           myReaction: '❤',
         },
+        {
+          id: 'c2',
+          replyId: 'c1',
+          user: { id: 'u1', name: 'Alice', username: 'alice' },
+          text: 'nested note',
+          createdAt: '2026-01-01T00:01:00.000Z',
+          reactions: {},
+        },
       ])
     );
 
@@ -337,13 +345,15 @@ describe('MisskeyProvider comments + analytics mapping', () => {
     );
     expect(comments[0]).toMatchObject({
       platformCommentId: 'c1',
-      parentPlatformCommentId: 'n1',
+      // A direct reply to the post is top-level (the post is not a comment).
+      parentPlatformCommentId: undefined,
       content: 'nice note',
       likeCount: 3,
       replyCount: 3,
       likedByMe: true,
     });
     expect(comments[0].author.username).toBe('@alice@remote.example');
+    expect(comments[1].parentPlatformCommentId).toBe('c1');
   });
 
   it('analytics maps users/show followersCount', async () => {
