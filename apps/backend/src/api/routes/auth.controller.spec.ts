@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import jwt from 'jsonwebtoken';
+import dayjs from 'dayjs';
 
 import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
@@ -255,6 +256,48 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.clearCookie).toHaveBeenCalledWith('org', expect.objectContaining({ path: '/' }));
       expect(res.json).toHaveBeenCalledWith({ login: true });
     });
+
+    it.each([
+      'invitation_already_used',
+      'workspace_plan_requires_upgrade',
+    ] as const)(
+      'still logs in and returns the skipped-invite reason (%s) so the login page can explain it',
+      async (inviteError) => {
+        const invite = {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER' as const,
+          roleId: 'role-member',
+        };
+        const { controller } = makeController({
+          authService: {
+            getOrgFromCookie: vi.fn().mockReturnValue(invite),
+            routeAuth: vi.fn().mockResolvedValue({
+              jwt: 'jwt-token',
+              refreshToken: 'refresh-token',
+              addedOrg: false,
+              inviteError,
+            }),
+          } as any,
+        });
+        const res = mockResponse();
+
+        await controller.login(
+          { cookies: { org: 'used-invite' } } as any,
+          { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        );
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+        expect(res.json).toHaveBeenCalledWith({ login: true, inviteError });
+        // No reload header: the login page must render the reason instead of
+        // navigating away (which would drop the response).
+        expect(res.header).not.toHaveBeenCalledWith('reload', 'true');
+      }
+    );
   });
 
   describe('GET /providers', () => {
@@ -286,6 +329,7 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.oauthExists(
+        { cookies: {} } as any,
         'code-1',
         'https://app.example.com/integrations/social/x',
         'login.nonce-123',
@@ -299,9 +343,224 @@ describe('AuthController — F1 behavioural tests', () => {
         'X',
         'code-1',
         'https://app.example.com/integrations/social/x',
-        'login.nonce-123'
+        'login.nonce-123',
+        false
       );
       expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
+    });
+
+    it('oauthExists honours a valid org cookie for an existing account', async () => {
+      const usersService = {
+        getUserByProvider: vi
+          .fn()
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+        createSession: vi.fn().mockResolvedValue(undefined),
+      };
+      const organizationService = {
+        addUserToOrg: vi
+          .fn()
+          .mockResolvedValue({ organizationId: 'org-inviting' }),
+      };
+      const providerManager = {
+        getProvider: vi.fn().mockReturnValue({
+          getToken: vi.fn().mockResolvedValue('provider-token'),
+          getUser: vi
+            .fn()
+            .mockResolvedValue({ id: 'google-1', email: 'invitee@example.com' }),
+        }),
+      };
+      // Real AuthService: the cookie is verified and the join runs through the
+      // same addUserToOrg arguments as the LOCAL login path.
+      const service = new AuthService(
+        usersService as any,
+        organizationService as any,
+        {} as any,
+        providerManager as any
+      );
+      const controller = new AuthController(
+        service,
+        { hasProvider: vi.fn().mockReturnValue(false) } as any,
+        { getProviders: vi.fn() } as any
+      );
+      const invite = AuthChecker.signJWT({
+        email: 'invitee@example.com',
+        role: 'USER',
+        orgId: 'org-inviting',
+        id: 'invite-1',
+        timeLimit: dayjs().add(1, 'hour').format('YYYY-MM-DD HH:mm:ss'),
+      });
+      const res = mockResponse();
+
+      await controller.oauthExists(
+        { cookies: { org: invite } } as any,
+        'code-1',
+        '',
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-inviting',
+        'USER',
+        undefined
+      );
+      expect(res.cookie).toHaveBeenCalledWith(
+        'showorg',
+        'org-inviting',
+        expect.any(Object)
+      );
+      expect(res.clearCookie).toHaveBeenCalledWith(
+        'org',
+        expect.objectContaining({ path: '/' })
+      );
+      expect(res.header).toHaveBeenCalledWith('reload', 'true');
+    });
+
+    it('oauthExists still signs in when a stale invite cannot be joined', async () => {
+      const usersService = {
+        getUserByProvider: vi
+          .fn()
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+        createSession: vi.fn().mockResolvedValue(undefined),
+      };
+      const organizationService = {
+        addUserToOrg: vi
+          .fn()
+          .mockRejectedValue(
+            new BadRequestException('Role not found in organization')
+          ),
+      };
+      const providerManager = {
+        getProvider: vi.fn().mockReturnValue({
+          getToken: vi.fn().mockResolvedValue('provider-token'),
+          getUser: vi
+            .fn()
+            .mockResolvedValue({ id: 'google-1', email: 'invitee@example.com' }),
+        }),
+      };
+      const service = new AuthService(
+        usersService as any,
+        organizationService as any,
+        {} as any,
+        providerManager as any
+      );
+      const controller = new AuthController(
+        service,
+        { hasProvider: vi.fn().mockReturnValue(false) } as any,
+        { getProviders: vi.fn() } as any
+      );
+      const invite = AuthChecker.signJWT({
+        email: 'invitee@example.com',
+        role: 'USER',
+        orgId: 'org-inviting',
+        id: 'invite-1',
+        timeLimit: dayjs().add(1, 'hour').format('YYYY-MM-DD HH:mm:ss'),
+      });
+      const res = mockResponse();
+
+      await controller.oauthExists(
+        { cookies: { org: invite } } as any,
+        'code-1',
+        '',
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(organizationService.addUserToOrg).toHaveBeenCalled();
+      expect(res.cookie).toHaveBeenCalledWith(
+        'auth',
+        expect.any(String),
+        expect.any(Object)
+      );
+      expect(res.cookie).not.toHaveBeenCalledWith(
+        'showorg',
+        expect.anything(),
+        expect.any(Object)
+      );
+      expect(res.clearCookie).toHaveBeenCalledWith(
+        'org',
+        expect.objectContaining({ path: '/' })
+      );
+      expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
+
+    it('oauthExists returns the skipped-invite reason without reload', async () => {
+      const usersService = {
+        getUserByProvider: vi
+          .fn()
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+        createSession: vi.fn().mockResolvedValue(undefined),
+      };
+      const organizationService = {
+        addUserToOrg: vi.fn().mockResolvedValue(false),
+        getInviteJoinFailureReason: vi
+          .fn()
+          .mockResolvedValue('invitation_already_used'),
+      };
+      const providerManager = {
+        getProvider: vi.fn().mockReturnValue({
+          getToken: vi.fn().mockResolvedValue('provider-token'),
+          getUser: vi
+            .fn()
+            .mockResolvedValue({ id: 'google-1', email: 'invitee@example.com' }),
+        }),
+      };
+      const service = new AuthService(
+        usersService as any,
+        organizationService as any,
+        {} as any,
+        providerManager as any
+      );
+      const controller = new AuthController(
+        service,
+        { hasProvider: vi.fn().mockReturnValue(false) } as any,
+        { getProviders: vi.fn() } as any
+      );
+      const invite = AuthChecker.signJWT({
+        email: 'invitee@example.com',
+        role: 'USER',
+        orgId: 'org-inviting',
+        id: 'invite-1',
+        timeLimit: dayjs().add(1, 'hour').format('YYYY-MM-DD HH:mm:ss'),
+      });
+      const res = mockResponse();
+
+      await controller.oauthExists(
+        { cookies: { org: invite } } as any,
+        'code-1',
+        '',
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      // Still signed in, but the reason must reach the callback page so it can
+      // explain why the join was skipped.
+      expect(res.cookie).toHaveBeenCalledWith(
+        'auth',
+        expect.any(String),
+        expect.any(Object)
+      );
+      expect(res.cookie).not.toHaveBeenCalledWith(
+        'showorg',
+        expect.anything(),
+        expect.any(Object)
+      );
+      expect(res.json).toHaveBeenCalledWith({
+        login: true,
+        inviteError: 'invitation_already_used',
+      });
+      expect(res.header).not.toHaveBeenCalledWith('reload', 'true');
     });
 
     it('does not issue auth cookies when the provider rejects the authorization code', async () => {
@@ -315,7 +574,16 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await expect(
-        controller.oauthExists('expired-code', '', undefined, 'GOOGLE', res, '1.2.3.4', 'agent')
+        controller.oauthExists(
+          { cookies: {} } as any,
+          'expired-code',
+          '',
+          undefined,
+          'GOOGLE',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(res.cookie).not.toHaveBeenCalled();
       expect(res.status).not.toHaveBeenCalled();

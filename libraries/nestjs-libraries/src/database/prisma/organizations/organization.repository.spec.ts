@@ -203,6 +203,43 @@ describe('OrganizationRepository', () => {
     });
   });
 
+  describe('getInviteJoinFailureReason', () => {
+    it('reports a consumed invite', async () => {
+      userModel.findFirst.mockResolvedValue({ id: 'someone-else' });
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBe('invitation_already_used');
+    });
+
+    it('reports the STARTER seat limit when billing is enabled', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      try {
+        userModel.findFirst.mockResolvedValue(null);
+        orgModel.findFirst.mockResolvedValue({
+          subscription: { subscriptionTier: 'STARTER' },
+        });
+
+        await expect(
+          repository.getInviteJoinFailureReason('invite-1', 'org-1')
+        ).resolves.toBe('workspace_plan_requires_upgrade');
+      } finally {
+        delete process.env.STRIPE_PUBLISHABLE_KEY;
+      }
+    });
+
+    it('returns null when the invite is still usable on a paid plan', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+      });
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBeNull();
+    });
+  });
+
   describe('createInvitedUser', () => {
     const body = {
       company: 'Unused personal org',

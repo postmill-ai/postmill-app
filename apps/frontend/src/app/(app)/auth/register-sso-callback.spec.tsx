@@ -1,8 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
-import { Register } from '@postmill-ai/frontend/components/auth/register';
+import {
+  Register,
+  RegisterAfter,
+} from '@postmill-ai/frontend/components/auth/register';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   isSsoPopupCallback,
@@ -193,5 +196,95 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     expect(screen.getByText('Back to login')).toBeTruthy();
     expect(close).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('posts the skipped-invite reason to the opener and closes', async () => {
+    mockFetch({
+      ok: true,
+      json: async () => ({ login: true, inviteError: 'invitation_already_used' }),
+    });
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() =>
+      expect(
+        JSON.parse(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)!)
+      ).toMatchObject({ action: 'reload', inviteError: 'invitation_already_used' })
+    );
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('shows the skipped-invite notice in the user\'s own tab', async () => {
+    markSsoFullPage();
+    mockFetch({
+      ok: true,
+      json: async () => ({
+        login: true,
+        inviteError: 'workspace_plan_requires_upgrade',
+      }),
+    });
+
+    renderRegister();
+    await act(async () => {});
+
+    expect(
+      await screen.findByText(
+        "This workspace can't add members on its current plan."
+      )
+    ).toBeTruthy();
+    expect(screen.getByText('Continue to dashboard')).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe('Register — social sign-in from the register page', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows the reason an SSO sign-in did not join the invited workspace', async () => {
+    searchParams = new URLSearchParams();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/auth/providers') {
+        return { ok: true, json: async () => ({ providers: [{ provider: 'GOOGLE' }] }) };
+      }
+      if (url === '/auth/oauth/GOOGLE') {
+        return { ok: true, text: async () => 'https://accounts.google.com/o/oauth2/auth' };
+      }
+      return { ok: true, json: async () => ({}), text: async () => '' };
+    });
+    mockedUseFetch.mockReturnValue(fetchMock);
+    const open = vi
+      .spyOn(window, 'open')
+      .mockReturnValue({ closed: false } as unknown as Window);
+
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <RegisterAfter token="" provider="LOCAL" />
+      </SWRConfig>
+    );
+
+    fireEvent.click(await screen.findByText('Google'));
+    await waitFor(() => expect(open).toHaveBeenCalled());
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: SSO_COMPLETE_STORAGE_KEY,
+          newValue: JSON.stringify({
+            action: 'reload',
+            inviteError: 'invitation_already_used',
+            ts: Date.now() + 1000,
+          }),
+        })
+      );
+    });
+
+    expect(
+      await screen.findByText('This invitation has already been used.')
+    ).toBeTruthy();
+    expect(screen.getByText('Continue to dashboard')).toBeTruthy();
   });
 });

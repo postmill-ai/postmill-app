@@ -3,7 +3,10 @@ import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
-import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import {
+  InviteJoinFailureReason,
+  OrganizationService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
@@ -135,6 +138,7 @@ export class AuthService {
   ) {
     let user: User;
     let addedOrg: UserOrganization | false = false;
+    let inviteError: InviteJoinFailureReason | undefined;
 
     if (provider === Provider.LOCAL) {
       if (process.env.DISALLOW_PLUS && body.email.includes('+')) {
@@ -214,19 +218,24 @@ export class AuthService {
         addToOrg.role,
         addToOrg.roleId,
       );
-    }
 
-    if (addToOrg && typeof addToOrg !== 'boolean' && !addedOrg) {
-      Logger.warn(
-        `Invite join skipped at login: user=${user.id} org=${addToOrg.orgId}`,
-        AuthService.name
-      );
+      if (!addedOrg) {
+        inviteError =
+          (await this._organizationService.getInviteJoinFailureReason(
+            addToOrg.id,
+            addToOrg.orgId,
+          )) ?? undefined;
+        Logger.warn(
+          `Invite join skipped at login: user=${user.id} org=${addToOrg.orgId} reason=${inviteError ?? 'unknown'}`,
+          AuthService.name
+        );
+      }
     }
 
     const jwt = await this.jwt(user);
     const refreshToken = await this.createSession(user.id, ip, userAgent);
 
-    return { addedOrg, jwt, refreshToken };
+    return { addedOrg, jwt, refreshToken, inviteError };
   }
 
   public getOrgFromCookie(cookie?: string) {
@@ -484,7 +493,8 @@ export class AuthService {
     provider: string,
     code: string,
     redirectUri?: string,
-    state?: string
+    state?: string,
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
@@ -512,8 +522,47 @@ export class AuthService {
       provider as Provider
     );
     if (checkExists) {
+      let addedOrg: UserOrganization | false = false;
+      let inviteError: InviteJoinFailureReason | undefined;
+      if (addToOrg && typeof addToOrg !== 'boolean') {
+        // A stale invite (deleted role or org) must not block a normal sign-in.
+        // addUserToOrg throws in those cases; treat it as a skipped join.
+        let joinThrew = false;
+        try {
+          addedOrg = await this._organizationService.addUserToOrg(
+            checkExists.id,
+            addToOrg.id,
+            addToOrg.orgId,
+            addToOrg.role,
+            addToOrg.roleId,
+          );
+        } catch (err) {
+          Logger.warn(
+            `Invite join failed at OAuth sign-in: ${(err as Error)?.message ?? String(err)}`,
+            AuthService.name
+          );
+          addedOrg = false;
+          joinThrew = true;
+        }
+        if (!addedOrg) {
+          // A refused join (already-used invite / STARTER org) carries a reason
+          // the login page can explain. An exception has no stable reason here.
+          if (!joinThrew) {
+            inviteError =
+              (await this._organizationService.getInviteJoinFailureReason(
+                addToOrg.id,
+                addToOrg.orgId,
+              )) ?? undefined;
+          }
+          Logger.warn(
+            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId} reason=${inviteError ?? 'unknown'}`,
+            AuthService.name
+          );
+        }
+      }
+
       const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id };
+      return { jwt, userId: checkExists.id, addedOrg, inviteError };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -526,10 +575,15 @@ export class AuthService {
         token,
         userId: undefined as string | undefined,
         emailRequired: true as const,
+        addedOrg: false as const,
       };
     }
 
-    return { token, userId: undefined as string | undefined };
+    return {
+      token,
+      userId: undefined as string | undefined,
+      addedOrg: false as const,
+    };
   }
 
   async refreshAccessToken(refreshToken: string, ip: string, userAgent: string) {

@@ -30,6 +30,7 @@ import {
   SsoStatus,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
 // Nest wraps thrown errors as {statusCode, message} (uncaught ones as
 // "Internal server error") — show the message, not the JSON, since it ends
 // up verbatim on the opener's status line.
@@ -71,6 +72,10 @@ export function Register() {
   // Exchange failure (expired code, provider rejected, PKCE slot gone…).
   // Without this the page sat on the spinner forever.
   const [error, setError] = useState<{ message: string; popup: boolean } | null>(null);
+  // A successful sign-in whose invite could not be joined (already used, or a
+  // STARTER workspace). The response carries no `reload` header then, so this
+  // full-page callback shows the same notice the login page does.
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const load = useCallback(() => {
     // Decide once whether this callback runs inside the sign-in popup — the
     // `reload` / `onboarding` response headers are then handed to the opener
@@ -92,13 +97,33 @@ export function Register() {
         }
         return response.json();
       })
-      .then(({ token, emailRequired }: { token: string; emailRequired?: boolean }) => {
-        if (token) {
-          setCode(token);
-          setEmailRequired(!!emailRequired);
-          setShow(true);
+      .then(
+        ({
+          token,
+          emailRequired,
+          inviteError,
+        }: {
+          token?: string;
+          emailRequired?: boolean;
+          inviteError?: string;
+        }) => {
+          if (inviteError) {
+            setInviteError(inviteError);
+            if (popup) {
+              // Hand the reason to the opener; the login page shows the
+              // notice (with its returnUrl-aware dashboard link). The inline
+              // notice above is the fallback when close() is ignored.
+              completeSsoPopup({ action: 'reload', inviteError });
+            }
+            return;
+          }
+          if (token) {
+            setCode(token);
+            setEmailRequired(!!emailRequired);
+            setShow(true);
+          }
         }
-      })
+      )
       .catch((e: unknown) => {
         // A fetch aborted because the popup is already closing (success
         // signalled by afterRequest) is not a failure to report.
@@ -144,6 +169,15 @@ export function Register() {
             </Link>
           )}
         </p>
+      </div>
+    );
+  }
+  if (inviteError) {
+    // Signed in, but the invite was refused — explain it and let the user
+    // continue into their own workspace.
+    return (
+      <div className="flex flex-col gap-[16px] flex-1">
+        <InviteNotice inviteError={inviteError} />
       </div>
     );
   }
@@ -244,6 +278,7 @@ export function RegisterAfter({
             })}
           </div>
           <SsoStatusLine status={ssoStatus} />
+          <InviteNotice inviteError={ssoStatus.inviteError} />
         </SsoStatusContext.Provider>
       );
     }

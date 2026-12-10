@@ -47,6 +47,9 @@ export type SsoAction = 'reload' | 'onboarding' | 'error';
 export interface SsoSignal {
   action: SsoAction;
   message?: string;
+  // Why a successful sign-in could not join an invited workspace; the opener
+  // shows the translated notice instead of navigating.
+  inviteError?: string;
   ts: number;
 }
 
@@ -174,6 +177,9 @@ export function completeSsoPopup(signal: Omit<SsoSignal, 'ts'>) {
 export interface SsoStatus {
   waiting: boolean;
   error: string | null;
+  // Set when the completed sign-in could not join the invited workspace; the
+  // login page renders the notice instead of navigating away.
+  inviteError?: string | null;
 }
 
 // The provider buttons are independent components; the page renders one
@@ -244,6 +250,12 @@ export function useSsoPopup() {
           });
           return;
         }
+        if (signal.inviteError) {
+          // Signed in, but the invite could not be joined: stay on the login
+          // page so it can explain why (and offer the dashboard link).
+          setStatus({ waiting: false, error: null, inviteError: signal.inviteError });
+          return;
+        }
         navigateAfterAuth(signal.action, getAndClear);
       };
       const poll = window.setInterval(() => {
@@ -275,7 +287,12 @@ export function useSsoPopup() {
         if (event.origin !== window.location.origin) return;
         const data = event.data as Partial<SsoSignal> & { type?: string };
         if (data?.type !== SSO_COMPLETE_MESSAGE_TYPE || !data.action) return;
-        finish({ action: data.action, message: data.message, ts: data.ts ?? Date.now() });
+        finish({
+          action: data.action,
+          message: data.message,
+          inviteError: data.inviteError,
+          ts: data.ts ?? Date.now(),
+        });
       };
       const cleanup = () => {
         window.removeEventListener('message', onMessage);
@@ -290,5 +307,10 @@ export function useSsoPopup() {
     [fetch, t, getAndClear, setStatus]
   );
 
-  return { start, waiting: status.waiting, error: status.error };
+  return {
+    start,
+    waiting: status.waiting,
+    error: status.error,
+    inviteError: status.inviteError ?? null,
+  };
 }

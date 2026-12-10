@@ -21,8 +21,12 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import useSWR from 'swr';
 import dynamic from 'next/dynamic';
 import { WalletUiProvider } from '@postmill-ai/frontend/components/auth/providers/placeholder/wallet.ui.provider';
-import { SsoStatusContext, SsoStatus } from '@postmill-ai/frontend/components/auth/sso-popup';
+import {
+  SsoStatusContext,
+  SsoStatus,
+} from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -69,6 +73,7 @@ export function Login() {
   const t = useT();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
+  const [loginInviteError, setLoginInviteError] = useState<string | null>(null);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -90,6 +95,7 @@ export function Login() {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
+    setLoginInviteError(null);
     const login = await fetchData('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -109,8 +115,20 @@ export function Login() {
       setLoading(false);
     } else {
       storageSet('local', 'lastLogin', new Date().toISOString());
+      // Login still succeeded (the auth cookie is set), but a skipped invite
+      // join carries the reason so we can explain why the user is not in the
+      // invited workspace. The backend suppresses `reload` in that case.
+      const body = await login.json().catch(() => null);
+      if (body?.inviteError) {
+        setLoginInviteError(body.inviteError);
+        setLoading(false);
+      }
     }
   };
+
+  // A skipped invite is reported either by this page's own login response or,
+  // for social sign-in, by the popup completion signal (ssoStatus).
+  const inviteError = loginInviteError ?? ssoStatus.inviteError ?? null;
 
   const renderProviders = () => {
     if (visibleProviders.length > 0) {
@@ -188,6 +206,7 @@ export function Login() {
                   placeholder={t('label_password', 'Password')}
                 />
               </div>
+              <InviteNotice inviteError={inviteError} />
               {notActivated && (
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4">
                   <p className="text-amber-400 text-sm mb-2">
