@@ -1646,4 +1646,58 @@ describe('ManageModal', () => {
     expect(settingsPanel.className).not.toContain('hidden');
   });
 
+  const saveComposerTemplate = async () => {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More save options', exact: true })
+    );
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Save as Template', exact: true })
+    );
+    await waitFor(() => expect(h.openModal).toHaveBeenCalled());
+
+    const modal = h.openModal.mock.calls.at(-1)![0];
+    render(modal.children);
+
+    fireEvent.change(
+      screen.getByPlaceholderText('e.g. Product launch boilerplate'),
+      { target: { value: 'Weekly template' } }
+    );
+    fireEvent.submit(
+      screen
+        .getByPlaceholderText('e.g. Product launch boilerplate')
+        .closest('form')!
+    );
+
+    await waitFor(() =>
+      expect(
+        (h.fetchImpl as any).mock.calls.some(
+          (call: any[]) => call[0] === '/sets'
+        )
+      ).toBe(true)
+    );
+    const setCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/sets'
+    );
+    return JSON.parse(JSON.parse(setCall[1].body).content);
+  };
+
+  // Regression (KAN-833): the composer's Save as Template omitted the repeat
+  // interval, so a template saved from a repeating post could never restore it
+  // when applied or opened (KAN-803).
+  it('saves the composer repeat interval in the template content', async () => {
+    h.state.repeater = 7;
+    renderModal();
+
+    const content = await saveComposerTemplate();
+
+    expect(content.inter).toBe(7);
+  });
+
+  it('omits the repeat interval from the template when there is no repeat', async () => {
+    renderModal();
+
+    const content = await saveComposerTemplate();
+
+    expect(content).not.toHaveProperty('inter');
+  });
 });
