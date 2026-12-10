@@ -327,7 +327,9 @@ export class CampaignsService {
         : [];
       const integrationIds = [
         ...new Set([
-          ...campaignPosts.map((post) => post.integrationId),
+          ...campaignPosts
+            .map((post) => post.integrationId)
+            .filter((id): id is string => typeof id === 'string'),
           ...taggedItems
             .filter((item) => item.entityType === 'INTEGRATION')
             .map((item) => item.entityId),
