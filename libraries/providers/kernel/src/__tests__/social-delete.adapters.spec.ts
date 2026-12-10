@@ -219,6 +219,39 @@ describe('social deletePost REST adapters', () => {
     expect(result).toEqual({ status: 'already_deleted' });
   });
 
+  it.each([15, 100, 200, 211, 212])(
+    'preserves VK post deletion error %s',
+    async (errorCode) => {
+      const provider = new VkProvider() as any;
+      provider.fetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: { error_code: errorCode } }), {
+          status: 200,
+        })
+      );
+
+      await expect(
+        provider.deletePost('account', 'token', details(), integration, credentials)
+      ).rejects.toThrow('VK deletion failed');
+    }
+  );
+
+  it('preserves VK comment deletion access errors', async () => {
+    const provider = new VkProvider() as any;
+    provider.fetch = vi.fn().mockResolvedValue(
+      new Response('{"error":{"error_code":211}}', { status: 200 })
+    );
+
+    await expect(
+      provider.deletePost(
+        'account',
+        'token',
+        details({ parentReleaseId: 'root-release' }),
+        integration,
+        credentials
+      )
+    ).rejects.toThrow('VK deletion failed');
+  });
+
   it('maps Slack message_not_found to already_deleted', async () => {
     const provider = new SlackProvider() as any;
     provider.fetch = vi.fn().mockResolvedValue(
