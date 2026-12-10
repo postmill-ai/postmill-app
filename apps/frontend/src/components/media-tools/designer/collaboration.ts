@@ -350,7 +350,10 @@ function syncClipMap(
   for (const key of CLIP_SCALAR_KEYS) {
     const val = clip[key];
     if (val !== undefined) {
-      if (m.get(key) !== val) {
+      // `filters` (a string array) and a tuple `borderRadius` must compare by
+      // value: an identity check rewrites them on every resync, and Yjs then
+      // keeps the higher client id's copy, clobbering a concurrent peer edit.
+      if (!deepEqual(m.get(key), val)) {
         m.set(key, val);
       }
     } else if (m.has(key)) {

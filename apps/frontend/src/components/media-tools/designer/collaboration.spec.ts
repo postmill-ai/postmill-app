@@ -327,6 +327,43 @@ describe('collaboration Yjs contract', () => {
     }
   });
 
+  it('keeps a concurrent corner-radius and filter edit when a peer edits another field', () => {
+    const author = new Y.Doc();
+    const peer = new Y.Doc();
+    author.clientID = 1;
+    peer.clientID = 2;
+
+    const baseDoc = makeVideoDoc();
+    const baseClip = (baseDoc.outputs[0] as VideoOutput).tracks[0].clips[0];
+    baseClip.borderRadius = [1, 2, 3, 4];
+    baseClip.filters = ['blur(1px)'];
+    baseClip.x = 0;
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+    Y.applyUpdate(peer, sendUpdate(author, baseDoc, lastAuthor));
+
+    // Author changes only the tuple radius and the filter stack.
+    const authorDoc = deepClone(baseDoc);
+    const authorClip = (authorDoc.outputs[0] as VideoOutput).tracks[0].clips[0];
+    authorClip.borderRadius = [9, 9, 9, 9];
+    authorClip.filters = ['blur(4px)'];
+    const authorUpdate = sendUpdate(author, authorDoc, lastAuthor);
+
+    // Peer changes only the position, starting from the shared base.
+    const peerDoc = deepClone(baseDoc);
+    (peerDoc.outputs[0] as VideoOutput).tracks[0].clips[0].x = 50;
+    const lastPeer: { current: DesignerDoc | null } = { current: deepClone(baseDoc) };
+    const peerUpdate = sendUpdate(peer, peerDoc, lastPeer);
+
+    Y.applyUpdate(peer, authorUpdate);
+    Y.applyUpdate(author, peerUpdate);
+
+    const merged = (rebuildDocFromY(author.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips[0];
+    expect(merged.x).toBe(50);
+    expect(merged.borderRadius).toEqual([9, 9, 9, 9]);
+    expect(merged.filters).toEqual(['blur(4px)']);
+  });
+
   it('synchronizes timed text changes and removals while keeping legacy maps fieldless', () => {
     const ydoc = new Y.Doc();
     const doc = makeVideoDoc();
