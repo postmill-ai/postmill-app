@@ -102,24 +102,29 @@ export class CalendarShareRepository {
     };
   }
 
-  listPublicPosts(target: CalendarShareTarget, startDate: Date, endDate: Date) {
-    return this._prisma.model.post.findMany({
-      where: {
-        ...this._postScope(target),
-        publishDate: { not: null },
-        AND: [
-          {
-            OR: [
-              { publishDate: { gte: startDate, lte: endDate } },
-              { intervalInDays: { gt: 0 } },
-            ],
-          },
-        ],
-      },
-      select: postSelect,
-      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
-      take: 1000,
-    });
+  async listPublicPosts(target: CalendarShareTarget, startDate: Date, endDate: Date) {
+    const [posts, recurringPosts] = await Promise.all([
+      this._prisma.model.post.findMany({
+        where: {
+          ...this._postScope(target),
+          publishDate: { gte: startDate, lte: endDate },
+        },
+        select: postSelect,
+        orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+        take: 1000,
+      }),
+      this._prisma.model.post.findMany({
+        where: {
+          ...this._postScope(target),
+          publishDate: { not: null, lte: endDate },
+          intervalInDays: { gt: 0 },
+        },
+        select: postSelect,
+        orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+    const postIds = new Set(posts.map((post) => post.id));
+    return posts.concat(recurringPosts.filter((post) => !postIds.has(post.id)));
   }
 
   listPendingReviewPosts(target: CalendarShareTarget) {

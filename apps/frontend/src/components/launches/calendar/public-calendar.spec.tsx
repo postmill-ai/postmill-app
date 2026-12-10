@@ -33,6 +33,7 @@ vi.mock('./calendar-sharing', async (importOriginal) => ({
 }));
 
 import { PublicCalendar } from './public-calendar';
+import { formatCalendarShareDate } from './calendar-sharing';
 
 const post = (overrides: Record<string, unknown> = {}) => ({
   reference: 'opaque-reference',
@@ -87,6 +88,29 @@ describe('PublicCalendar', () => {
     expect(screen.queryByRole('button', { name: 'Edit Post' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Delete Post' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Schedule' })).toBeNull();
+  });
+
+  it('selects only the clicked occurrence of a recurring post', () => {
+    const monday = dayjs().startOf('isoWeek');
+    const thursday = monday.add(3, 'day');
+    calendarData = data([
+      post({ publishDate: monday.toISOString() }),
+      post({ publishDate: thursday.toISOString() }),
+    ]);
+    render(<PublicCalendar token="token" />);
+
+    const cards = screen.getAllByText('Hello client').map((content) => content.closest('button')!);
+    fireEvent.click(cards[1]);
+
+    expect(cards.map((card) => card.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'true',
+      'false',
+      'true',
+    ]);
+    expect(screen.getByLabelText('Post preview and review').textContent).toContain(
+      formatCalendarShareDate(thursday.toISOString()),
+    );
   });
 
   it('requires a typed name and submits an approval without scheduling', async () => {

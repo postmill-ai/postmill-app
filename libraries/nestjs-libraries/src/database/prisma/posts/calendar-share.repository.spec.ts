@@ -64,15 +64,46 @@ describe('CalendarShareRepository', () => {
 
     await repository.listPublicPosts(target('ALL'), startDate, endDate);
 
-    const query = post.findMany.mock.calls[0][0];
-    expect(query.where.publishDate).toEqual({ not: null });
-    expect(query.where.AND).toContainEqual({
-      OR: [
-        { publishDate: { gte: startDate, lte: endDate } },
-        { intervalInDays: { gt: 0 } },
-      ],
-    });
-    expect(query.select.intervalInDays).toBe(true);
+    const windowQuery = post.findMany.mock.calls[0][0];
+    const recurringQuery = post.findMany.mock.calls[1][0];
+    expect(windowQuery.where.publishDate).toEqual({ gte: startDate, lte: endDate });
+    expect(windowQuery.where).not.toHaveProperty('intervalInDays');
+    expect(recurringQuery.where.publishDate).toEqual({ not: null, lte: endDate });
+    expect(recurringQuery.where.intervalInDays).toEqual({ gt: 0 });
+    expect(recurringQuery.select.intervalInDays).toBe(true);
+  });
+
+  it('returns an in-window recurring root only once', async () => {
+    post.findMany
+      .mockResolvedValueOnce([{ id: 'recurring-root' }])
+      .mockResolvedValueOnce([{ id: 'recurring-root' }]);
+
+    const result = await repository.listPublicPosts(
+      target('ALL'),
+      new Date('2026-12-07T00:00:00.000Z'),
+      new Date('2026-12-14T00:00:00.000Z'),
+    );
+
+    expect(result).toEqual([{ id: 'recurring-root' }]);
+  });
+
+  it('keeps recurring roots separate from the in-window result cap', async () => {
+    const windowPosts = Array.from({ length: 1000 }, (_, index) => ({ id: `window-${index}` }));
+    post.findMany
+      .mockResolvedValueOnce(windowPosts)
+      .mockResolvedValueOnce([{ id: 'recurring-root' }]);
+
+    const result = await repository.listPublicPosts(
+      target('ALL'),
+      new Date('2026-12-07T00:00:00.000Z'),
+      new Date('2026-12-14T00:00:00.000Z'),
+    );
+
+    expect(post.findMany).toHaveBeenCalledTimes(2);
+    expect(post.findMany.mock.calls[0][0].take).toBe(1000);
+    expect(post.findMany.mock.calls[0][0].where).not.toHaveProperty('intervalInDays');
+    expect(result).toHaveLength(1001);
+    expect(result.at(-1)).toEqual({ id: 'recurring-root' });
   });
 
   it('limits review candidates to pending campaign drafts', async () => {
