@@ -355,6 +355,19 @@ describe('NewBrandDialog', () => {
     expect(toasterShow).toHaveBeenCalledWith('Brand created', 'success');
   });
 
+  it('preserves creation success when the brand list refresh fails', async () => {
+    const onCreated = vi.fn().mockRejectedValue(new Error('Refresh failed'));
+    const { close } = renderDialog(vi.fn(), onCreated);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Brand name (required)' }), { target: { value: 'Created brand' } });
+    fireEvent.click(createButton());
+
+    await waitFor(() => expect(close).toHaveBeenCalled());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(toasterShow).toHaveBeenCalledWith('Brand created', 'success');
+    expect(toasterShow).toHaveBeenCalledWith('Some brand details could not be refreshed.', 'warning');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('sends an optional main logo, palette, and instructions with preview and replace', async () => {
     const { close } = renderDialog();
     fireEvent.change(screen.getByRole('textbox', { name: 'Brand name (required)' }), { target: { value: 'Rich brand' } });
