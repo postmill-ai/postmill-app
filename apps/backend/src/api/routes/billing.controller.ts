@@ -65,7 +65,9 @@ export class BillingController {
 
   @Post('/apply-discount')
   async applyDiscount(@GetOrgFromRequest() org: Organization) {
-    await this._payments.applyDiscount(org);
+    if (!(await this._payments.applyDiscount(org))) {
+      throw new BadRequestException('Discount is not available for this subscription');
+    }
   }
 
   @Post('/finish-trial')
