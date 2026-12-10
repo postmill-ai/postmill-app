@@ -128,7 +128,6 @@ export class OrgShortLinkSettingsService {
           customDomain: data.customDomain,
           extraConfig: data.extraConfig,
           name: data.name,
-          accountFingerprint,
           version: data.version,
         },
         identifier,
@@ -175,11 +174,6 @@ export class OrgShortLinkSettingsService {
         customDomain: data.customDomain,
         extraConfig: data.extraConfig,
         name: data.name,
-        accountFingerprint: this.computeAccountFingerprint(
-          identifier,
-          data.credentials,
-          data.customDomain,
-        ),
         version: data.version,
       },
       identifier,
@@ -315,7 +309,6 @@ export class OrgShortLinkSettingsService {
       customDomain?: string;
       extraConfig?: Record<string, string>;
       name?: string;
-      accountFingerprint?: string;
       version?: string;
     },
     identifier?: string,
@@ -346,7 +339,7 @@ export class OrgShortLinkSettingsService {
               ? data.customDomain
               : existing.customDomain ?? undefined,
           )
-        : data.accountFingerprint;
+        : undefined;
 
     let version = existing.version ?? undefined;
     if (data.version && data.version !== existing.version) {
