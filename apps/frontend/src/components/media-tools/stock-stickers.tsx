@@ -6,6 +6,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { StockPreviewModal } from './stock-preview-modal';
 import { StockMediaSelection, StockStickerItem, stockSourceLabel } from './stock.types';
 import { useStockSearch } from './use-stock-search';
+import { useCanImportStockMedia } from './use-can-import-stock-media';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const SUGGESTED_SEARCHES = ['Happy', 'Cat', 'Reaction', 'Celebration', 'Meme'];
@@ -20,7 +21,8 @@ interface StockStickersProps {
   canImport?: boolean;
 }
 
-export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport = true }) => {
+export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport: canImportProp }) => {
+  const canImport = useCanImportStockMedia(canImportProp);
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
