@@ -246,6 +246,38 @@ describe('OverflowTabs', () => {
     expect(document.activeElement).toBe(tab6);
   });
 
+  it('does not restore focus after a no-op keyboard selection', () => {
+    function StatefulTabs() {
+      const [activeKey, setActiveKey] = React.useState('k0');
+      const [value, setValue] = React.useState('');
+      return (
+        <>
+          <OverflowTabs
+            items={items(7)}
+            activeKey={activeKey}
+            onSelect={setActiveKey}
+            ariaLabel="More tabs"
+          />
+          <input
+            aria-label="Panel field"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+          />
+        </>
+      );
+    }
+
+    render(<StatefulTabs />);
+    const tab0 = screen.getByRole('tab', { name: 'Tab 0' });
+    const field = screen.getByRole('textbox', { name: 'Panel field' });
+    tab0.focus();
+    fireEvent.keyDown(tab0, { key: 'Home' });
+    field.focus();
+    fireEvent.change(field, { target: { value: 'a' } });
+
+    expect(document.activeElement).toBe(field);
+  });
+
   it('scrolls the selected tab fully into the visible track', () => {
     const { rerender } = render(
       <OverflowTabs items={items(7)} activeKey="k5" ariaLabel="More tabs" />

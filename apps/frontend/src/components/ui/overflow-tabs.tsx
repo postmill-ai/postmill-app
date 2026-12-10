@@ -205,10 +205,11 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
   };
 
   useLayoutEffect(() => {
-    if (!pendingFocusKey.current) return;
-    tabRefs.current.get(pendingFocusKey.current)?.focus();
+    const key = pendingFocusKey.current;
+    if (!key) return;
     pendingFocusKey.current = null;
-  });
+    if (key === activeKey) tabRefs.current.get(key)?.focus();
+  }, [activeKey]);
 
   useEffect(() => {
     if (!activeKey) return;
