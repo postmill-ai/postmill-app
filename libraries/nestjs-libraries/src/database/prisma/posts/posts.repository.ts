@@ -837,6 +837,45 @@ export class PostsRepository {
     return count;
   }
 
+  async claimForRepeat(
+    id: string,
+    orgId: string,
+    repeatGeneration: number,
+    occurrenceDate: Date
+  ): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        organization: { pausedAt: null },
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        repeatGeneration,
+        deletedAt: null,
+        OR: [
+          { lastRepeatOccurrence: null },
+          { lastRepeatOccurrence: { lt: occurrenceDate } },
+        ],
+      },
+      data: { lastRepeatOccurrence: occurrenceDate },
+    });
+    return count;
+  }
+
+  startRepeatGeneration(id: string, orgId: string) {
+    return this._post.model.post.update({
+      where: {
+        id,
+        organizationId: orgId,
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        deletedAt: null,
+      },
+      data: { repeatGeneration: { increment: 1 }, lastRepeatOccurrence: null },
+      select: { repeatGeneration: true },
+    });
+  }
+
   // KAN-442: live claim re-read for resume redispatch. A post due right at
   // resume may be claimed (QUEUE -> PUBLISHING) by its original run between the
   // pause transition and the resume redispatch; the redispatch must leave it to

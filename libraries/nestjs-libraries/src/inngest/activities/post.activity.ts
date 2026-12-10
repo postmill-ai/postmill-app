@@ -100,6 +100,20 @@ export class PostActivity {
     return this._postsRepository.claimForPublish(id, orgId);
   }
 
+  async claimForRepeat(
+    id: string,
+    orgId: string,
+    repeatGeneration: number,
+    occurrenceDate: Date
+  ) {
+    return this._postsRepository.claimForRepeat(
+      id,
+      orgId,
+      repeatGeneration,
+      occurrenceDate
+    );
+  }
+
   async isOrganizationPaused(orgId: string) {
     const organization = await this._organizationService.getPauseState(orgId);
     return !!organization?.pausedAt;
