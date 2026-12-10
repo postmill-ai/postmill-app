@@ -401,14 +401,16 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      lastPostId,
-      integration.token,
-      commentPayload,
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        lastPostId,
+        integration.token,
+        commentPayload,
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -433,31 +435,33 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      undefined,
-      integration.token,
-      [
-        {
-          id: makeId(10),
-          message: stripHtmlValidation(
-            getIntegration.editor,
-            firstComment,
-            true,
-            false,
-            !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-            getIntegration.mentionFormat
-          ),
-          // Providers whose comments need the original post's targeting (e.g.
-          // Discord's settings.channel for the thread's parent channel) must
-          // see it — an empty settings object 404s the thread creation.
-          settings: originalSettings || {},
-          media: [],
-        },
-      ],
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        undefined,
+        integration.token,
+        [
+          {
+            id: makeId(10),
+            message: stripHtmlValidation(
+              getIntegration.editor,
+              firstComment,
+              true,
+              false,
+              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+              getIntegration.mentionFormat
+            ),
+            // Providers whose comments need the original post's targeting (e.g.
+            // Discord's settings.channel for the thread's parent channel) must
+            // see it — an empty settings object 404s the thread creation.
+            settings: originalSettings || {},
+            media: [],
+          },
+        ],
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -868,9 +872,8 @@ export class PostActivity {
     );
 
     try {
-      const refresh = await this._refreshIntegrationService.refresh(
-        integration,
-        cause
+      const refresh = await this._channelEgressService.run(integration, () =>
+        this._refreshIntegrationService.refresh(integration, cause)
       );
       if (!refresh) {
         return false;

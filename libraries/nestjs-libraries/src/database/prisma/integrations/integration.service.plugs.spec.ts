@@ -14,6 +14,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service',
 
 import { IntegrationService } from './integration.service';
 import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import {
   clearAllCredentials,
   getOrgCredential,
   setCredentials,
@@ -44,12 +48,16 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
   let integrationManager: any;
   let callOrder: string[];
   let observedAppKey: string | undefined;
+  let observedDispatcher: any;
+  let channelEgressService: any;
+  const dispatcher = { id: 'vpn-dispatcher' };
 
   // The plug method a provider would expose — reads its app key from the org credential cache,
   // exactly like x.provider's autoRepostPost / repostPostUsers do.
   const plugMethod = vi.fn(() => {
     callOrder.push('plug');
     observedAppKey = getOrgCredential(ORG_ID, PROVIDER, 'clientId');
+    observedDispatcher = getVpnDispatcher();
     return true;
   });
 
@@ -63,7 +71,13 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
     clearAllCredentials(); // cold cache: nothing seeded for any org
     callOrder = [];
     observedAppKey = undefined;
+    observedDispatcher = undefined;
     plugMethod.mockClear();
+    channelEgressService = {
+      run: vi.fn(async (_integration: any, operation: () => any) =>
+        runWithVpnDispatcher(dispatcher, operation)
+      ),
+    };
 
     integrationManager = {
       getSocialIntegration: vi.fn().mockReturnValue(mockProvider),
@@ -105,7 +119,9 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
       integrationManager as any,
       {} as any, // NotificationService (unused here)
       {} as any, // RefreshIntegrationService (unused here)
-      {} as any, // (placeholder — unused in spec)
+      {} as any, // StorageService (unused here)
+      {} as any, // AuditService (unused here)
+      channelEgressService as any,
     );
   });
 
@@ -125,6 +141,11 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
       expect(callOrder).toEqual(['warm', 'plug']);
       // The plug saw the DB-backed app key, not an empty string from a cold cache.
       expect(observedAppKey).toBe(REAL_APP_KEY);
+      expect(channelEgressService.run).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'integration-1' }),
+        expect.any(Function)
+      );
+      expect(observedDispatcher).toBe(dispatcher);
     });
   });
 
@@ -143,6 +164,11 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
       expect(integrationManager.getClientInformation).toHaveBeenCalledWith(PROVIDER, ORG_ID);
       expect(callOrder).toEqual(['warm', 'plug']);
       expect(observedAppKey).toBe(REAL_APP_KEY);
+      expect(channelEgressService.run).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'integration-1' }),
+        expect.any(Function)
+      );
+      expect(observedDispatcher).toBe(dispatcher);
     });
   });
 });
