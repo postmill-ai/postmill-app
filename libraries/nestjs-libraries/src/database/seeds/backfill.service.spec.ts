@@ -461,6 +461,47 @@ describe('BackfillService — AI/media default models', () => {
     expect(mockSeedUnset).not.toHaveBeenCalled();
   });
 
+  it('seeds organizations outside any interactive transaction', async () => {
+    let inTransaction = false;
+    const prisma = {
+      ...tx,
+      organization: {
+        ...tx.organization,
+        findMany: vi.fn().mockResolvedValue([{ id: 'org-1' }]),
+      },
+      $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => {
+        inTransaction = true;
+        try {
+          return await fn(tx);
+        } finally {
+          inTransaction = false;
+        }
+      }),
+    };
+    mockSeedUnset.mockImplementation(async () => {
+      expect(inTransaction).toBe(false);
+    });
+    const ledger = {
+      wasApplied: mockWasApplied,
+      markApplied: mockMarkApplied,
+    };
+    const seedService = {
+      seedUnset: mockSeedUnset,
+      seedAllOrgs: vi.fn(),
+    };
+
+    await new BackfillService(
+      prisma as never,
+      ledger as never,
+      seedService as never,
+    ).backfill();
+
+    expect(mockSeedUnset).toHaveBeenCalledWith('org-1');
+    expect(mockMarkApplied).toHaveBeenCalledWith(
+      'backfill:AI/media default models',
+    );
+  });
+
   it('marks the step applied after success', async () => {
     await makeServiceWithSeed().backfill();
 

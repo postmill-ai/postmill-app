@@ -64,10 +64,13 @@ export class BackfillService {
       (tx) => this.migrateRagSettingsMediaProviders(tx),
       true,
     );
-    await this._runStep(
+    // Per-org seeding runs 21 category resolutions/upserts per org — far more
+    // than Prisma's 5 s interactive-transaction budget on a multi-org instance,
+    // even though it uses the base client. Run it outside the transaction so a
+    // large deployment can finish and be ledger-marked applied.
+    await this._runOneTimeStepOutsideTransaction(
       'AI/media default models',
       () => this.backfillDefaultModels(),
-      true,
     );
     await this._runStep(
       'fal Kling default models',
