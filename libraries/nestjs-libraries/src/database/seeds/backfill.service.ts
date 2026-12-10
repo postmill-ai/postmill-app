@@ -156,6 +156,7 @@ export class BackfillService {
       });
 
     let rewritten = 0;
+    let skipped = 0;
     let undecryptable = 0;
     for (const row of rows) {
       const value = row[column];
@@ -178,16 +179,22 @@ export class BackfillService {
       }
       // updateMany: the row may be gone by the time we write it, and a one-time
       // step must never throw P2025 and roll the whole transaction back.
-      await delegate.updateMany({
-        where: { id: row.id },
+      // Compare-and-set on the value we read: a concurrent writer (e.g. a token
+      // refresh during a rolling upgrade) may have already replaced the legacy
+      // value with a `v2:` one. In that case the predicate matches nothing and
+      // the newer value is kept instead of being overwritten with stale data.
+      const { count } = await delegate.updateMany({
+        where: { id: row.id, [column]: value },
         data: { [column]: AuthService.fixedEncryption(plaintext) },
       });
-      rewritten++;
+      if (count > 0) rewritten++;
+      else skipped++;
     }
 
     this._logger.log(
       `legacy secret re-encryption: ${model}.${column} — ${rewritten} rewritten, ` +
-        `${undecryptable} undecryptable (${rows.length} non-v2: rows scanned)`,
+        `${skipped} changed since read, ${undecryptable} undecryptable ` +
+        `(${rows.length} non-v2: rows scanned)`,
     );
   }
 
@@ -257,8 +264,10 @@ export class BackfillService {
         if (m.roleId) continue;
 
         const roleId = m.id === earliestId ? ownerRoleId : memberRoleId;
+        // Compare-and-set: only fill the role while the membership is still
+        // unassigned, so a concurrent invite/role change is never overwritten.
         await tx.userOrganization.updateMany({
-          where: { id: m.id },
+          where: { id: m.id, roleId: null },
           data: { roleId },
         });
       }
@@ -286,8 +295,11 @@ export class BackfillService {
         config.credentials,
       ]);
 
+      // Compare-and-set: only derive the fingerprint from the values we read
+      // while the column is still null; a concurrent config save may have
+      // written a fresh fingerprint already.
       await tx.storageProviderConfig.updateMany({
-        where: { id: config.id },
+        where: { id: config.id, accountFingerprint: null },
         data: { accountFingerprint: fp },
       });
     }
@@ -313,8 +325,16 @@ export class BackfillService {
       }
 
       if (Object.keys(updates).length > 0) {
+        // Compare-and-set per field we are filling: only write a field while it
+        // is still null, so a concurrent config save is never overwritten.
         await tx.orgShortLinkConfig.updateMany({
-          where: { id: config.id },
+          where: {
+            id: config.id,
+            ...(updates.name !== undefined ? { name: null } : {}),
+            ...(updates.accountFingerprint !== undefined
+              ? { accountFingerprint: null }
+              : {}),
+          },
           data: updates,
         });
       }
