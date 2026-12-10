@@ -552,7 +552,7 @@ export class FilesController {
         // Attribution disclosed by the provider on the download response (e.g.
         // Vecteezy's requires_attribution/required_attribution_url) is persisted
         // on the imported file and overrides any client-supplied value.
-        return this._fileService.importFromUrl(org.id, {
+        return await this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
           ...(attribution ? { attribution: { ...body.attribution, ...attribution } } : {}),
