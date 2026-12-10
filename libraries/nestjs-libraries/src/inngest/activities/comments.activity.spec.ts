@@ -53,7 +53,10 @@ describe('CommentsActivity', () => {
       getPostsForCommentDigest: vi.fn().mockResolvedValue([]),
     };
     webhooksService = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
-    notificationService = { notifyCommentDigest: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      notifyCommentDigest: vi.fn().mockResolvedValue(undefined),
+      getCommentDigestLastNotifiedAt: vi.fn().mockResolvedValue(null),
+    };
 
     activity = new CommentsActivity(
       organizationService as any,
@@ -176,7 +179,8 @@ describe('CommentsActivity', () => {
         {
           id: 'post-1',
           content: 'Published post',
-          socialComments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }, { id: 'c5' }, { id: 'c6' }],
+          socialComments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }, { id: 'c5' }],
+          _count: { socialComments: 6 },
           integration: { name: 'Mastodon' },
         },
       ]);
@@ -186,8 +190,20 @@ describe('CommentsActivity', () => {
       expect(notificationService.notifyCommentDigest).toHaveBeenCalledWith(
         'org-1',
         6,
-        expect.any(Array)
+        expect.any(Array),
+        expect.any(Date)
       );
+    });
+
+    it('starts after the last successful notification to avoid repeating comments', async () => {
+      const lastNotifiedAt = new Date('2099-01-01T00:00:00.000Z');
+      notificationService.getCommentDigestLastNotifiedAt.mockResolvedValue(lastNotifiedAt);
+      socialCommentsService.getPostsForCommentDigest.mockResolvedValue([]);
+
+      await activity.notifyNewComments('org-1');
+
+      expect(socialCommentsService.getPostsForCommentDigest).toHaveBeenCalledWith('org-1', lastNotifiedAt);
+      expect(notificationService.notifyCommentDigest).not.toHaveBeenCalled();
     });
   });
 });

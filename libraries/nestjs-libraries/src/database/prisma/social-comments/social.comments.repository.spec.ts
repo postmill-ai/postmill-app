@@ -926,6 +926,29 @@ describe('SocialCommentsRepository', () => {
     );
   });
 
+  it('counts the full unhandled digest backlog beyond the display cap', async () => {
+    const cutoff = new Date('2024-01-01');
+
+    await repository.getPostsForCommentDigest('org1', cutoff);
+
+    const query = mockPost.findMany.mock.calls[0][0];
+    const commentWhere = {
+      createdAt: { gt: cutoff },
+      isOwn: false,
+      status: 'needs_reply',
+      deletedAt: null,
+    };
+    expect(query.where.socialComments.some).toEqual(commentWhere);
+    expect(query.include.socialComments).toEqual({
+      where: commentWhere,
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+    });
+    expect(query.include._count).toEqual({
+      select: { socialComments: { where: commentWhere } },
+    });
+  });
+
   it('excludes soft-deleted posts from provider sync selection', async () => {
     await repository.getPublishedPostsForSync('org1', new Date('2024-01-01'));
 

@@ -525,24 +525,28 @@ export class SocialCommentsRepository {
   }
 
   // Posts with their newest non-own comments since `cutoff`, for the digest notification.
-  getPostsForCommentDigest(orgId: string, cutoff: Date, take = 10) {
+  getPostsForCommentDigest(orgId: string, cutoff: Date) {
+    const commentWhere = {
+      createdAt: { gt: cutoff },
+      isOwn: false,
+      status: 'needs_reply',
+      deletedAt: null,
+    };
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         deletedAt: null,
-        socialComments: {
-          some: { createdAt: { gte: cutoff }, isOwn: false, deletedAt: null },
-        },
+        socialComments: { some: commentWhere },
       },
       include: {
         socialComments: {
-          where: { createdAt: { gte: cutoff }, isOwn: false, deletedAt: null },
+          where: commentWhere,
           orderBy: { createdAt: 'desc' },
           take: 5,
         },
+        _count: { select: { socialComments: { where: commentWhere } } },
         integration: true,
       },
-      take,
     });
   }
 }
