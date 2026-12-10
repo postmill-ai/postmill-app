@@ -343,11 +343,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## Channel credentials — org config wins, env fallback is channels-only
 
 - Resolution funnels through `IntegrationManager.getClientInformation(integration,
-  orgId, configId?)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts:345-380`):
-  1. per-org `OrgProviderConfiguration` (encrypted at rest) always wins (:359-367);
+  orgId, configId?, requireEnabledConfig = false)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts`):
+  1. per-org `OrgProviderConfiguration` (encrypted at rest) always wins;
   2. platform OAuth app from deployment env via `getEnvClientInfo`
-     (`libraries/nestjs-libraries/src/integrations/channel-env-credentials.ts`, called
-     at :370) powers click-connect when the org brought no keys.
+     (`libraries/nestjs-libraries/src/integrations/channel-env-credentials.ts`) powers
+     click-connect when the org brought no keys.
+- New connections opt into `requireEnabledConfig`: an explicitly selected config must
+  exist in the org, match the provider, and be enabled before any env fallback.
+  Reconnect and maintenance callers retain the default disabled-config exception.
 - The env path is **live, per-request, presence-based, never persisted** to a tenant
   row — and **channels only**. AI, short-link, and other provider domains get NO env
   fallback (their creds come from encrypted org config rows via the kernel).

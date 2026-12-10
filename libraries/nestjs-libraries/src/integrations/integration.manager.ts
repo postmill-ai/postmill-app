@@ -376,7 +376,21 @@ export class IntegrationManager {
   // credential set has its own auth) — the by-identifier "primary config"
   // fallback for unbound integrations is gone. Without a configId the order is:
   // platform env app, then undefined.
-  async getClientInformation(integration: string, orgId?: string, configId?: string | null) {
+  async getClientInformation(
+    integration: string,
+    orgId?: string,
+    configId?: string | null,
+    requireEnabledConfig = false
+  ) {
+    if (requireEnabledConfig && configId) {
+      const config = orgId
+        ? await this._orgProviderConfigManager.getConfigById(orgId, configId)
+        : undefined;
+      if (!config?.enabled || config.identifier !== integration) {
+        throw new ProviderNotConfiguredError(integration, orgId);
+      }
+    }
+
     // Resolve the pinned version from the org's bound channel config (the global
     // default when there is no org context or no bound config). This version is
     // returned with the credentials so callers can resolve the exact provider
@@ -445,16 +459,12 @@ export class IntegrationManager {
     configId?: string | null,
     requireEnabledConfig = false
   ) {
-    if (requireEnabledConfig && configId) {
-      const config = orgId
-        ? await this._orgProviderConfigManager.getConfigById(orgId, configId)
-        : undefined;
-      if (!config?.enabled || config.identifier !== integration) {
-        throw new ProviderNotConfiguredError(integration, orgId);
-      }
-    }
-
-    const info = await this.getClientInformation(integration, orgId, configId);
+    const info = await this.getClientInformation(
+      integration,
+      orgId,
+      configId,
+      requireEnabledConfig
+    );
     if (!info?.client_id && !info?.token) {
       throw new ProviderNotConfiguredError(integration, orgId);
     }

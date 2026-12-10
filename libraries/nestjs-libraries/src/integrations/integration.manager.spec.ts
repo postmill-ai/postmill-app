@@ -1180,6 +1180,20 @@ describe('IntegrationManager', () => {
       });
     });
 
+    it('rejects a disabled selected config when required for a new connection', async () => {
+      stubEnvApp('x');
+      mockOrgPcm.getConfigById.mockResolvedValue({
+        enabled: false,
+        identifier: 'x',
+        version: 'v1',
+      });
+
+      await expect(
+        manager.getClientInformation('x', 'org-1', 'cfg-1', true)
+      ).rejects.toMatchObject({ name: 'ProviderNotConfiguredError' });
+      expect(mockOrgPcm.getClientInfoById).not.toHaveBeenCalled();
+    });
+
     it('resolves a token-only env app (telegram) without an orgId', async () => {
       stubEnvApp('telegram');
 
