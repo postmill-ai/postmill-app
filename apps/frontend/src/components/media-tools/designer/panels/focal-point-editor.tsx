@@ -53,6 +53,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   const [view, setView] = useState<PreviewView>(DEFAULT_VIEW);
   const [dragging, setDragging] = useState(false);
   const [detecting, setDetecting] = useState(false);
+  const detectionGeneration = useRef(0);
 
   const source = useMemo(() => {
     const width = loaded?.naturalWidth || element.naturalWidth || 0;
@@ -77,6 +78,8 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   }, []);
 
   useEffect(() => {
+    detectionGeneration.current += 1;
+    setDetecting(false);
     setView(DEFAULT_VIEW);
     pointerIdRef.current = null;
     setDragging(false);
@@ -204,15 +207,26 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   ));
 
   const detect = async () => {
-    if (!element.src) return;
+    const requestedSrc = element.src;
+    if (!requestedSrc) return;
+    const generation = ++detectionGeneration.current;
     setDetecting(true);
     try {
-      const next = await detectFocalPoint(element.src, fetch);
+      const next = await detectFocalPoint(requestedSrc, fetch);
+      if (detectionGeneration.current !== generation) return;
+      const state = store.getState();
+      const output = state.doc.outputs[state.currentOutput];
+      const current = output && 'children' in output
+        ? pageChildren(output, state.currentPage).find((child) => child.id === element.id)
+        : undefined;
+      if (current?.src !== requestedSrc) return;
       applyFocal(next, { sourcePoint: !!element.crop, targetIds: [element.id] });
     } catch {
-      toaster.show(t('designer_subject_detection_failed', 'Subject detection failed; using center fallback'), 'warning');
+      if (detectionGeneration.current === generation) {
+        toaster.show(t('designer_subject_detection_failed', 'Subject detection failed; using center fallback'), 'warning');
+      }
     } finally {
-      setDetecting(false);
+      if (detectionGeneration.current === generation) setDetecting(false);
     }
   };
 
