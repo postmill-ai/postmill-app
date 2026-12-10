@@ -375,17 +375,38 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
   }
 
-  private async _activeSubscriptions(customer: string, expandPrice = false) {
+  private async _listSubscriptions(customer: string, expandPrice = false) {
     const list = await this.stripe.subscriptions.list({
       customer,
       status: 'all',
       ...(expandPrice ? { expand: ['data.items.data.price'] } : {}),
     });
-    return list.data.filter((f) => f.status === 'active' || f.status === 'trialing');
+    return list.data;
+  }
+
+  private async _activeSubscriptions(customer: string, expandPrice = false) {
+    return (await this._listSubscriptions(customer, expandPrice)).filter(
+      (f) => f.status === 'active' || f.status === 'trialing'
+    );
   }
 
   private async _getBaseSubscription(customer: string) {
     return (await this._activeSubscriptions(customer, true)).find((s) => !s.metadata?.addon);
+  }
+
+  // Cancellation must also accept `past_due`: the org is still in its dunning
+  // grace window, so it has a live base subscription that must be cancellable
+  // (KAN-650). Active/trialing still wins when both exist. `unpaid` is
+  // deliberately absent — this adapter maps it to `canceled` in _toStatus, so
+  // it is not treated as live anywhere else.
+  private async _getCancellableBaseSubscription(customer: string) {
+    const baseSubs = (await this._listSubscriptions(customer, true)).filter(
+      (s) => !s.metadata?.addon
+    );
+    return (
+      baseSubs.find((s) => s.status === 'active' || s.status === 'trialing') ||
+      baseSubs.find((s) => s.status === 'past_due')
+    );
   }
 
   private async _getAddonSubscriptions(customer: string) {
@@ -588,7 +609,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
-    const baseSub = await this._getBaseSubscription(customerRef);
+    const baseSub = await this._getCancellableBaseSubscription(customerRef);
     const addonSubs = await this._getAddonSubscriptions(customerRef);
     if (!baseSub) {
       throw new Error('No active subscription found');
