@@ -177,9 +177,10 @@ export class CampaignsController {
   @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
   async getDashboard(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Param('id') id: string,
   ) {
-    return this._campaignsService.getDashboard(id, org.id);
+    return this._campaignsService.getDashboard(id, org.id, user);
   }
 
   // Campaign-hub analytics (1.5): real post-snapshot analytics for the campaign

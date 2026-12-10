@@ -67,6 +67,11 @@ function makeService(overrides: any = {}) {
       .mockResolvedValue(
         new Map([['u1', { id: 'u1', name: 'Maya Chen', email: 'm@a.test', avatarUrl: null }]])
       ),
+    ...overrides.usersService,
+  };
+  const rolesService = {
+    canReadTeam: vi.fn().mockResolvedValue(false),
+    ...overrides.rolesService,
   };
   const socialCommentsService = { countCampaignComments: vi.fn().mockResolvedValue(0) };
   const fileService = { getByIds: vi.fn().mockResolvedValue([]) };
@@ -95,9 +100,10 @@ function makeService(overrides: any = {}) {
     socialCommentsService as any,
     fileService as any,
     analyticsService as any,
-    brandsService as any
+    brandsService as any,
+    rolesService as any
   );
-  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, audit, analyticsService, brandsService };
+  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, rolesService, audit, analyticsService, brandsService };
 }
 
 describe('CampaignsService', () => {
@@ -302,16 +308,41 @@ describe('CampaignsService', () => {
     ]);
   });
 
-  it('resolves createdBy into a linkable profile object', async () => {
+  it('omits creator email for callers without team-read permission', async () => {
     const { service, usersService } = makeService();
-    const dash = await service.getDashboard('c1', 'org1');
-    expect(usersService.getPublicProfilesByIds).toHaveBeenCalledWith(['u1']);
+    const dash = await service.getDashboard('c1', 'org1', { id: 'member-1' });
+    expect(usersService.getPublicProfilesByIds).toHaveBeenCalledWith(['u1'], false);
     expect(dash.campaign.createdBy).toEqual({
       id: 'u1',
       name: 'Maya Chen',
-      email: 'm@a.test',
       avatarUrl: null,
     });
+    expect(dash.campaign.createdBy).not.toHaveProperty('email');
+  });
+
+  it('retains creator email for callers with team-read permission', async () => {
+    const { service, usersService } = makeService({
+      rolesService: { canReadTeam: vi.fn().mockResolvedValue(true) },
+    });
+    const dash = await service.getDashboard('c1', 'org1', { id: 'admin-1' });
+    expect(usersService.getPublicProfilesByIds).toHaveBeenCalledWith(['u1'], true);
+    expect(dash.campaign.createdBy).toHaveProperty('email', 'm@a.test');
+  });
+
+  it('never uses an email as a changelog user name', async () => {
+    const { service } = makeService({
+      usersService: {
+        getNamesByIds: vi.fn().mockResolvedValue(new Map([['u1', null]])),
+      },
+    });
+    (service as any)._audit.findByEntity.mockResolvedValue([
+      { id: 'log-1', userId: 'u1', action: 'campaign.copy', user: { email: 'private@example.com' } },
+    ]);
+
+    const dash = await service.getDashboard('c1', 'org1', { id: 'member-1' });
+
+    expect(dash.recentChangelog[0].user).toEqual({ name: null });
+    expect(JSON.stringify(dash.recentChangelog)).not.toContain('private@example.com');
   });
 
   it('returns batched active campaign summaries with post counts and goals', async () => {

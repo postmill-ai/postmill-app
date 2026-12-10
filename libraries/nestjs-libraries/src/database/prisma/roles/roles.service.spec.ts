@@ -135,6 +135,31 @@ describe('RolesService', () => {
     });
   });
 
+  describe('canReadTeam', () => {
+    it.each(['settings:read', 'settings:manage'])('allows %s', async (permission) => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleRef: { key: 'admin', permissions: [perm('settings', permission.split(':')[1])] },
+      });
+
+      await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(true);
+    });
+
+    it('denies members without settings read access', async () => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleRef: { key: 'member', permissions: [perm('comments', 'read')] },
+      });
+
+      await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(false);
+    });
+
+    it('preserves the platform super-admin RBAC bypass', async () => {
+      await expect(service.canReadTeam('o1', 'u1', true)).resolves.toBe(true);
+      expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createRole', () => {
     it('rejects an empty permission set', async () => {
       await expect(

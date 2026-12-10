@@ -112,7 +112,7 @@ export const CampaignOverview: FC<{
                 className="text-[13px] text-textColor line-clamp-4"
               />
               <span className="text-[12px] text-newTableText">
-                {latestNote.author?.name || t('unknown', 'Unknown')}
+                {latestNote.author?.name || t('team_member_fallback', 'Team member')}
                 {' · '}
                 {dayjs(latestNote.createdAt).format(
                   t('campaign_date_format', 'MMM D, YYYY')

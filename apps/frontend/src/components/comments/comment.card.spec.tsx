@@ -84,6 +84,24 @@ describe('CommentCard', () => {
     expect(screen.queryByText(/low/i)).toBeNull();
   });
 
+  it('uses the translated teammate fallback instead of handler email', () => {
+    const comment: InboxComment = {
+      ...baseComment,
+      status: 'handled',
+      handledAt: new Date().toISOString(),
+      handledBy: {
+        id: 'u2',
+        email: 'private@example.com',
+        profile: { name: null },
+      },
+    };
+
+    render(<CommentCard comment={comment} onChanged={vi.fn()} />);
+
+    expect(screen.getByText(/Handled by Team member/)).toBeTruthy();
+    expect(screen.queryByText(/private@example.com/)).toBeNull();
+  });
+
   it('renders negative/high priority with distinct colors', () => {
     const comment: InboxComment = {
       ...baseComment,

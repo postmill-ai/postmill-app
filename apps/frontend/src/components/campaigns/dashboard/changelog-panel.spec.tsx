@@ -28,6 +28,17 @@ const log = (overrides: Record<string, any>) => ({
 });
 
 describe('ChangelogPanel', () => {
+  it('uses the translated teammate fallback instead of an email or user id', () => {
+    render(
+      <ChangelogPanel
+        logs={[log({ user: { name: null, email: 'private@example.com' }, userId: 'user-1' })]}
+      />
+    );
+
+    expect(screen.getByText('Team member added this campaign to Spring/Summer')).toBeTruthy();
+    expect(screen.queryByText(/private@example.com|user-1/)).toBeNull();
+  });
+
   it('renders interpolated user and item text literally instead of HTML entities', () => {
     render(<ChangelogPanel logs={[log({})]} />);
 
