@@ -44,9 +44,15 @@ function mockRes() {
   } as unknown as MockResponse;
 }
 
-function mockReq(authorization?: string, method = 'GET', cookies?: Record<string, string>) {
+function mockReq(
+  authorization?: string,
+  method = 'GET',
+  cookies?: Record<string, string>,
+  path = '/public/v1/posts'
+) {
   return {
     method,
+    path,
     headers: authorization ? { authorization } : {},
     cookies: cookies || {},
   } as unknown as PublicRequest;
@@ -363,6 +369,107 @@ describe('PublicAuthMiddleware', () => {
     expect(req.org.users[0].users.role).toBe('admin');
     expect((req as any).oauthScopes).toEqual(['mcp:read', 'mcp:posts:write']);
     expect(next).toHaveBeenCalled();
+  });
+
+  // Some public GETs are writes: they start a flow or persist state. The HTTP
+  // verb alone is not the privilege boundary for a pos_ OAuth token.
+  describe('write-like public GET routes', () => {
+    const oauthToken = (scope: string) => ({
+      organizationId: 'org-1',
+      scope,
+      organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+      user: {
+        id: 'user-1',
+        organizations: [
+          {
+            organizationId: 'org-1',
+            roleId: 'role-admin',
+            roleRef: { id: 'role-admin', key: 'admin' },
+          },
+        ],
+      },
+    });
+
+    it('rejects a read-only pos_ token on GET /public/v1/social/:integration with 403', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'GET',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(res.json).toHaveBeenCalledWith({
+        msg: 'Insufficient OAuth scope: mcp:posts:write required',
+      });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('treats HEAD on the channel-connect route as a write', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'HEAD',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('allows a pos_ token with mcp:posts:write on the channel-connect route', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(
+        oauthToken('mcp:read mcp:posts:write')
+      );
+      const req = mockReq(
+        'pos_writer',
+        'GET',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('keeps read-only GETs open to a read-only pos_ token', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq('pos_readonly', 'GET', undefined, '/public/v1/posts');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('leaves API-key callers unchanged on the channel-connect route', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(makeApiKey());
+      const req = mockReq(
+        'pm_live_goodkey',
+        'GET',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect((req as any).authSource).toBe('api-key');
+      expect(next).toHaveBeenCalled();
+    });
   });
 
   it('returns 401 for an invalid pos_ token', async () => {
