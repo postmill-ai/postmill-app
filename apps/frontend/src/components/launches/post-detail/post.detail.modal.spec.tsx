@@ -598,6 +598,38 @@ describe('PostDetailModal', () => {
     expect(onDuplicate).toHaveBeenCalledTimes(1);
   });
 
+  it('hides the published metadata editor without posts:update permission', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.queryByTestId('post-metadata-editor')).toBeNull();
+    expect(screen.getByTestId('post-notes')).toBeTruthy();
+    expect(screen.getByText('Post ID')).toBeTruthy();
+  });
+
+  it('shows the published metadata editor with posts:update permission', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'editor',
+        permissions: ['posts:update'],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.getByTestId('post-metadata-editor')).toBeTruthy();
+  });
+
   it('removes full editing and uses Postmill-only removal wording for published posts', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(
