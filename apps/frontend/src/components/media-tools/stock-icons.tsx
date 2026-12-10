@@ -236,8 +236,8 @@ export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onS
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={icon.description || t('open_preview', 'Open preview')}
                   className="block w-full relative overflow-hidden p-[16px] flex items-center justify-center aspect-square cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                 >

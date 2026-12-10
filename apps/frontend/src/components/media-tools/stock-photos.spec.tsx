@@ -103,6 +103,18 @@ describe('StockPhotos in Elements mode', () => {
     expect(modalOpen).toHaveBeenCalled();
   });
 
+  it('does not offer a drag import without media:create', () => {
+    mockMediaCreateAllowed = false;
+    const onDragStart = vi.fn();
+    render(<StockPhotos mode="select" compact onSelectFull={vi.fn()} onDragStart={onDragStart} />);
+
+    const tile = screen.getByRole('button', { name: 'QA mountain photo' });
+    expect(tile).toHaveProperty('draggable', false);
+    fireEvent.dragStart(tile);
+
+    expect(onDragStart).not.toHaveBeenCalled();
+  });
+
   it('does not HTML-escape the query in the empty-search message', async () => {
     search.result = { ...search.result, items: [] };
     render(<StockPhotos mode="select" compact onSelectFull={vi.fn()} onDragStart={vi.fn()} />);

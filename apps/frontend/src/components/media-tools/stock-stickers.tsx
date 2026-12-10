@@ -228,8 +228,8 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={sticker.description || t('open_preview', 'Open preview')}
                   className="block w-full aspect-square relative overflow-hidden bg-transparent cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2B5CD3]"
                 >

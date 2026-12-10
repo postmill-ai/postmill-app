@@ -267,8 +267,8 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={video.description || t('open_preview', 'Open preview')}
                   className="block w-full aspect-video relative overflow-hidden bg-black cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                 >

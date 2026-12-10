@@ -330,8 +330,8 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={photo.description || t('open_preview', 'Open preview')}
                   className="block w-full relative overflow-hidden cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                   style={{ aspectRatio: photo.width && photo.height ? `${photo.width} / ${photo.height}` : '4 / 3' }}

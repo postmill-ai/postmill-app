@@ -218,8 +218,8 @@ export const StockAudio: FC<StockAudioProps> = ({
                 {canImport && (
                   <button
                     type="button"
-                    draggable={!!onDragStart}
-                    onDragStart={(event) => onDragStart?.({
+                    draggable={canImport && !!onDragStart}
+                    onDragStart={canImport ? (event) => onDragStart?.({
                       url: item.downloadUrl || item.url,
                       width: 0,
                       height: 0,
@@ -227,7 +227,7 @@ export const StockAudio: FC<StockAudioProps> = ({
                       name: decodeEntities(item.name),
                       source: item.source || 'jamendo',
                       attribution: item.attribution as Record<string, unknown> | undefined,
-                    }, event)}
+                    }, event) : undefined}
                     onClick={() => {
                       if (mode !== 'select' || (!onSelect && !onSelectFull)) {
                         saveToFiles(item);

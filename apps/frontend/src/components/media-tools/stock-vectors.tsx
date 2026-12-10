@@ -320,8 +320,8 @@ export const StockVectors: FC<StockVectorsProps> = ({ mode = 'browse', onSelect,
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={vector.description || t('open_preview', 'Open preview')}
                   className="block w-full relative overflow-hidden cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                   style={{ aspectRatio: vector.width && vector.height ? `${vector.width} / ${vector.height}` : '4 / 3' }}
