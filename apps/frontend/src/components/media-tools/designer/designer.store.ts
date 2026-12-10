@@ -39,12 +39,9 @@ import { withLoopAnimationVersion, withMotionPathVersion, withTextStrokeVersion 
 import { rescaleMotionPathTimes, splitMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import {
   smartReflow,
-  computeContainerBoxes,
-  computeGroupBoxes,
-  computeTextStackBoxes,
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
-import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
+import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -2127,39 +2124,7 @@ export const createDesignerStore = (
         }
         if (isVideoMode()) return;
         const imgOut = out as DesignerOutput;
-        const resized: DesignerOutput = { ...imgOut, width, height, formatId: formatId ?? imgOut.formatId, name: resolvedName ?? imgOut.name };
-        const groupBoxes = computeGroupBoxes(imgOut.children, imgOut);
-        const stackBoxes = computeTextStackBoxes(imgOut.children, imgOut);
-        const containerBoxes = computeContainerBoxes(imgOut.children);
-        resized.children = imgOut.children.map((el) =>
-          seedCopy(
-            el,
-            imgOut,
-            resized,
-            el.originId || el.id,
-            stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
-            containerBoxes.get(el)
-          )
-        );
-        // Pages 2+ carry elements in the OLD canvas coordinates — reflow them
-        // too, or a resize leaves every extra page laid out for the old size.
-        resized.pages = imgOut.pages?.map((page) => {
-          const pageBoxes = computeGroupBoxes(page.children, imgOut);
-          const pageStacks = computeTextStackBoxes(page.children, imgOut);
-          const pageContainers = computeContainerBoxes(page.children);
-          return {
-            ...page,
-            children: page.children.map((el) =>
-              seedCopy(
-                el,
-                imgOut,
-                resized,
-                el.originId || el.id,
-                pageStacks.get(el) ?? (el.groupId ? pageBoxes.get(el.groupId) : undefined),
-                pageContainers.get(el)
-              )),
-          };
-        });
+        const resized = resizeImageOutput(imgOut, width, height, formatId, resolvedName);
         const outs = [...doc.outputs]; outs[index] = resized;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
         get().pushHistory();

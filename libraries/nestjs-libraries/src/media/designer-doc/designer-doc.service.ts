@@ -26,7 +26,7 @@ import {
 } from './designer-doc-ops.schema';
 import { DesignerDocOpError } from './designer-doc.errors';
 import { MAX_OPS_PER_REQUEST } from './designer-doc.limits';
-import { seedCopy, seedChildren } from './seed-copy';
+import { resizeImageOutput, seedChildren } from './seed-copy';
 import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
@@ -47,6 +47,18 @@ const isImageOutput = (
 const isVideoOutput = (
   out: DesignerOutput | VideoOutput
 ): out is VideoOutput => 'tracks' in out;
+
+const preserveElementIdentity = (
+  before: DesignerElement[],
+  after: DesignerElement[]
+): DesignerElement[] =>
+  after.map((element, index) => {
+    const source = before[index];
+    const next = { ...element, id: source.id };
+    if (source.originId !== undefined) next.originId = source.originId;
+    else delete next.originId;
+    return next;
+  });
 
 @Injectable()
 export class DesignerDocService {
@@ -384,14 +396,15 @@ export class DesignerDocService {
         }
         const outputs = doc.outputs.map((out, i) => {
           if (i !== op.outputIndex || !isImageOutput(out)) return out;
-          const updated: DesignerOutput = {
-            ...out,
-            width: op.width,
-            height: op.height,
-          };
-          if (op.formatId !== undefined) updated.formatId = op.formatId;
-          if (op.name !== undefined) updated.name = op.name;
-          return updated;
+          const resized = resizeImageOutput(out, op.width, op.height, op.formatId, op.name);
+          resized.children = preserveElementIdentity(out.children, resized.children);
+          if (out.pages && resized.pages) {
+            resized.pages = resized.pages.map((page, pageIndex) => ({
+              ...page,
+              children: preserveElementIdentity(out.pages![pageIndex].children, page.children),
+            }));
+          }
+          return resized;
         });
         return { ...doc, outputs } as DesignerDoc;
       }
