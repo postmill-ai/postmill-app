@@ -537,6 +537,13 @@ const DesignerContent: FC<
   );
 
   const [collabEnabled, setCollabEnabled] = useState(false);
+  // Read the live collaboration flag through a ref: putting it in the autosave
+  // `useMemo` deps would rebuild the instance on toggle, and its subscription
+  // cleanup drops a pending debounce while the new instance starts empty.
+  const collabEnabledRef = useRef(collabEnabled);
+  useEffect(() => {
+    collabEnabledRef.current = collabEnabled;
+  }, [collabEnabled]);
   const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
@@ -724,9 +731,9 @@ const DesignerContent: FC<
       fetchFn: fetch,
       uploadPreview,
       resolveConflict: resolveSaveConflict,
-      collabEnabled,
+      isCollabEnabled: () => collabEnabledRef.current,
     }),
-    [store, fetch, uploadPreview, resolveSaveConflict, collabEnabled]
+    [store, fetch, uploadPreview, resolveSaveConflict]
   );
 
   // Autosave runs on a store subscription, not on render (see

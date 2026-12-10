@@ -33,12 +33,15 @@ export interface DesignAutosaveDeps {
     latest: DesignConflictVersion
   ) => Promise<'reload' | 'keep' | DesignConflictResolution>;
   /**
-   * A collaboration peer's save is not a conflict: the Yjs room already
-   * carries the same edits, so retry against the server revision without
-   * interrupting the user. Writes from outside the room still conflict for
-   * writers that hold their own revision, and #940 snapshots agent overwrites.
+   * While collaboration is on, any 409 retries against the fetched revision
+   * silently: the Yjs room already carries the peers' shared edits, so the
+   * dialog would only interrupt the user. This also hides a conflict caused by
+   * a writer outside the room (the `designerDesign` agent tool, another tab),
+   * but that writer keeps its own revision and gets the dialog on its next
+   * save; #940 snapshots agent overwrites in the meantime. Read through a
+   * function so toggling collaboration does not rebuild the autosave.
    */
-  collabEnabled?: boolean;
+  isCollabEnabled?: () => boolean;
 }
 
 export type SaveResult = 'persisted' | 'skipped' | 'failed';
@@ -199,7 +202,7 @@ export const createDesignAutosave = ({
   fetchFn,
   uploadPreview,
   resolveConflict,
-  collabEnabled = false,
+  isCollabEnabled = () => false,
 }: DesignAutosaveDeps): DesignAutosave => {
   type SaveRequest = {
     designId: string | null;
@@ -726,7 +729,7 @@ export const createDesignAutosave = ({
     // Peers in a shared Yjs room all send a revision, but a peer's save is
     // already in every local doc. Retrying silently keeps them from seeing a
     // conflict dialog for their own shared edits.
-    if (collabEnabled) {
+    if (isCollabEnabled()) {
       try {
         const response = await fetchFn(`/media/designs/${request.designId}`);
         if (!response.ok) throw await autosaveError(response, 'Design conflict reload failed');

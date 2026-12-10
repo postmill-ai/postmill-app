@@ -1616,13 +1616,13 @@ describe('createDesignAutosave optimistic concurrency', () => {
       store: storeA,
       fetchFn: fetchMock,
       uploadPreview: vi.fn().mockResolvedValue({}),
-      collabEnabled: true,
+      isCollabEnabled: () => true,
     });
     const autosaveB = createDesignAutosave({
       store: storeB,
       fetchFn: fetchMock,
       uploadPreview: vi.fn().mockResolvedValue({}),
-      collabEnabled: true,
+      isCollabEnabled: () => true,
       resolveConflict,
     });
 
@@ -1642,6 +1642,47 @@ describe('createDesignAutosave optimistic concurrency', () => {
     expect(resolveConflict).not.toHaveBeenCalled();
     expect(storeB.getState().isDirty).toBe(false);
     expect(storeB.getState().designUpdatedAt).toBe('2026-12-10T12:02:00.000Z');
+  });
+
+  it('reads the collaboration flag at conflict time so a toggle covers an in-flight save', async () => {
+    const store = loadedDirtyStore();
+    let collabEnabled = false;
+    let putCount = 0;
+    const latest = {
+      id: 'design-1',
+      name: 'Campaign',
+      doc: store.getState().doc,
+      updatedAt: '2026-12-10T12:01:00.000Z',
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        return Promise.resolve(putCount === 1
+          ? conflictJson()
+          : okJson({ doc: store.getState().doc, updatedAt: '2026-12-10T12:02:00.000Z' }));
+      }
+      if (url === '/media/designs/design-1') return Promise.resolve(okJson(latest));
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    });
+    const resolveConflict = vi.fn();
+    const autosave = createDesignAutosave({
+      store,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({}),
+      resolveConflict,
+      isCollabEnabled: () => collabEnabled,
+    });
+
+    // Collaboration is turned on after the instance exists; the 409 resolves
+    // silently rather than opening the dialog.
+    collabEnabled = true;
+    await expect(autosave.saveNow(store.getState().doc)).resolves.toBe('persisted');
+
+    expect(resolveConflict).not.toHaveBeenCalled();
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-1');
+    expect(puts).toHaveLength(2);
+    expect(JSON.parse((puts[1][1] as RequestInit).body as string).updatedAt)
+      .toBe('2026-12-10T12:01:00.000Z');
   });
 
   it('sends the newest observed revision after a version restore', async () => {
