@@ -144,6 +144,55 @@ describe('DashboardController', () => {
     expect(dashboardService.getSummary).toHaveBeenCalledWith(org, user);
   });
 
+  it('removes post data from the summary without posts:read', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'custom',
+      permissions: ['comments:read'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual({
+      ...summaryFixture,
+      totalPosts: 0,
+      scheduledPosts: 0,
+      publishedNext7: 0,
+      drafts: 0,
+      upcomingPosts: [],
+      commentUnreadCount: 4,
+    });
+  });
+
+  it('removes the unread comment count without comments:read', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'custom',
+      permissions: ['posts:read'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual({ ...summaryFixture, commentUnreadCount: 0 });
+  });
+
+  it('removes all governed data without posts:read or comments:read', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'custom',
+      permissions: ['analytics:read'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual({
+      ...summaryFixture,
+      totalPosts: 0,
+      scheduledPosts: 0,
+      publishedNext7: 0,
+      drafts: 0,
+      upcomingPosts: [],
+      commentUnreadCount: 0,
+    });
+  });
+
   it('returns usage numbers when billing is enabled', async () => {
     process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
     const result = await controller.getUsage(org);
