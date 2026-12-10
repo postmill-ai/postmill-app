@@ -1,12 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
   mockToast: vi.fn(),
   mockEvents: vi.fn(),
+  mockOpenModal: vi.fn(),
+  mockCloseAll: vi.fn(),
+  mockBillingConfig: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -20,15 +23,11 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
   useCancellationFeedbackModal: () => mockOpenFeedback,
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
-  useBillingConfig: () => ({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
-    } } },
-  }),
+  useBillingConfig: () => mockBillingConfig(),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
+  useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({ useDubClickId: () => null }));
 vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ useUtmUrl: () => ({}) }));
@@ -58,6 +57,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
+  mockBillingConfig.mockReturnValue({
+    data: { org: { checkoutMode: 'embedded', capabilities: {
+      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+    } } },
+  });
 });
 
 describe('MainBillingComponent cancellation actions', () => {
@@ -94,5 +98,31 @@ describe('MainBillingComponent cancellation actions', () => {
 
     await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalled());
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('continues to cancellation feedback when the discount offer is dismissed', async () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'embedded', capabilities: {
+        periodEndCancel: true, promoCodes: true, planChange: true, portal: true,
+      } } },
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ offerCoupon: true }),
+    });
+    mockOpenFeedback.mockResolvedValue(null);
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel subscription' }));
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+
+    const { onClose } = mockOpenModal.mock.calls[0][0];
+    expect(onClose).toBeTypeOf('function');
+    onClose();
+
+    await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalledWith('cancel'));
+    expect(mockCloseAll).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith('/billing/check-discount');
   });
 });

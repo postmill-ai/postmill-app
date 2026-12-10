@@ -404,6 +404,7 @@ export const MainBillingComponent: FC<{
             modal.openModal({
               title: t('billing_before_you_cancel', 'Before you cancel'),
               withCloseButton: true,
+              onClose: () => res(false),
               classNames: {
                 modal: 'bg-transparent text-textColor',
               },
