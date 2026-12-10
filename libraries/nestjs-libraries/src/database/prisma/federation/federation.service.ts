@@ -433,10 +433,10 @@ export class FederationService {
    * template file into the granting org as a new design.
    *
    * The grant's persisted scope string is the authorization record —
-   * findByAccessToken already fails closed on expiry/revocation, and the
-   * capability check below runs on every call, so an identity-only grant
-   * (or one predating the scope) can never install. 401 unknown/expired
-   * token, 403 insufficient_scope when the user never consented to it.
+   * findByAccessToken already fails closed on expiry, revocation, and granting-member
+   * status, and the capability check below runs on every call, so an identity-only grant
+   * (or one predating the scope) can never install. 401 rejected token,
+   * 403 insufficient_scope when the user never consented to it.
    */
   async installTemplate(
     accessToken: string,
