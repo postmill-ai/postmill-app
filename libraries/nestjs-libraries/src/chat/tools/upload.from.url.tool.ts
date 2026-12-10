@@ -89,6 +89,10 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
           throw new Error('Unsupported file type.');
         }
 
+        // Count the incoming bytes against the org's hosted storage quota before
+        // writing: saveFile's own check only sees the (omitted) size and would
+        // otherwise accept an over-quota import and leave an orphaned object.
+        await this._storageService.assertWithinQuota(org.id, buffer.length);
         const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
         const getFile = await adapter.uploadFile({
           buffer,
@@ -106,7 +110,12 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
         return this._fileService.saveFile(
           org.id,
           getFile.originalname,
-          getFile.path
+          getFile.path,
+          undefined,
+          undefined,
+          // Object storage returns a URL, so saveFile cannot stat the path;
+          // pass the byte length or the row is metered as 0 bytes.
+          buffer.length
         );
       },
     });
