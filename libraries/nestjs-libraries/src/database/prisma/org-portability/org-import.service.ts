@@ -778,6 +778,7 @@ export class OrgImportService {
       if (target) row.entityId = maps.ids[target]?.get(row.entityId) ?? null;
     }
     if (model === 'FileFolder') row.storageProviderId = null;
+    if (model === 'CalendarShare') row.scope = source.scope;
     if (model === 'AIPromptTemplate') row.globalKey = null;
     if (model === 'AIBrandProfile' && Array.isArray(row.customFonts)) {
       const stagedPaths = new Set(maps.paths.values());
@@ -799,7 +800,7 @@ export class OrgImportService {
     }
     for (const field of ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS[model] || []) {
       if (model === 'CommsProviderConfig') row[field] = randomBytes(24).toString('base64url');
-      else if (model === 'AnalyticsShare' || model === 'DesignShare') row[field] = randomBytes(32).toString('hex');
+      else if (model === 'AnalyticsShare' || model === 'CalendarShare' || model === 'DesignShare') row[field] = randomBytes(32).toString('hex');
       else row[field] = null;
     }
     if (model === 'Integration') Object.assign(row, { disabled: true, inBetweenSteps: false, refreshNeeded: false });
@@ -812,7 +813,7 @@ export class OrgImportService {
         ? `campaign:${row.campaignId}`
         : source.scope === 'BRAND' ? `brand:${row.brandId}` : 'all';
     }
-    if (model === 'AnalyticsShare' || model === 'DesignShare') row.enabled = false;
+    if (model === 'AnalyticsShare' || model === 'CalendarShare' || model === 'DesignShare') row.enabled = false;
     if (PROVIDER_CONFIGS.has(model)) {
       if ('enabled' in row) row.enabled = false;
       if ('isActive' in row) row.isActive = false;

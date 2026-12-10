@@ -236,6 +236,28 @@ describe('organization portability across two deployments', () => {
           },
         },
       });
+      const sourceCalendarShare = await source.calendarShare.create({
+        data: {
+          organizationId: sourceOrg.id,
+          scope: 'ALL',
+          scopeKey: 'all',
+          token: 'source-calendar-share-token',
+          approvalsEnabled: true,
+          expiresAt: new Date('2027-01-01T00:00:00.000Z'),
+        },
+      });
+      const existingShareOrg = await destination.organization.create({
+        data: { name: 'Existing Share Owner', setupCompletedAt: new Date() },
+      });
+      const existingCalendarShare = await destination.calendarShare.create({
+        data: {
+          organizationId: existingShareOrg.id,
+          scope: 'ALL',
+          scopeKey: 'all',
+          token: sourceCalendarShare.token,
+          expiresAt: new Date('2027-01-01T00:00:00.000Z'),
+        },
+      });
       await source.userProfile.update({
         where: { userId: sourceMember.id },
         data: { pictureId: missingFile.id, avatarUrl: missingAsset },
@@ -394,6 +416,16 @@ describe('organization portability across two deployments', () => {
       expect(importedShare.approvedBy).toBe('Portable Client');
       expect(importedShare.comments).toHaveLength(1);
       expect(importedShare.comments[0]).toMatchObject({ authorName: 'Portable Client', content: 'Portable feedback' });
+      const importedCalendarShare = await destination.calendarShare.findUnique({
+        where: { organizationId_scopeKey: { organizationId: destinationOrg.id, scopeKey: 'all' } },
+      });
+      expect(importedCalendarShare.token).not.toBe(sourceCalendarShare.token);
+      expect(importedCalendarShare.token).toMatch(/^[0-9a-f]{64}$/);
+      expect(importedCalendarShare.enabled).toBe(false);
+      expect(importedCalendarShare.scope).toBe('ALL');
+      expect(importedCalendarShare.approvalsEnabled).toBe(true);
+      expect(await destination.calendarShare.findUnique({ where: { id: existingCalendarShare.id } }))
+        .toMatchObject({ token: sourceCalendarShare.token, enabled: true });
       const importedJob = await destinationRepository.getJob(upload.id);
       expect(importedJob.status).toBe('completed');
       expect(importedJob.archiveKeyCiphertext).toBeNull();
