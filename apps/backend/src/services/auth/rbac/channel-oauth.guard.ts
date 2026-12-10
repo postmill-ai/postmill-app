@@ -44,7 +44,8 @@ export class ChannelOAuthGuard implements CanActivate {
 
     if (
       refresh &&
-      !(await this._integrationService.getIntegrationById(orgId, refresh))
+      !(await this._integrationService.getIntegrationById(orgId, refresh)) &&
+      !(await this._integrationService.existsByInternalId(orgId, refresh))
     ) {
       throw new BadRequestException('Invalid integration');
     }
