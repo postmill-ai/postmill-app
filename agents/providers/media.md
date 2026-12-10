@@ -105,7 +105,7 @@ Boot path: `ProvidersBootstrap` (`apps/backend/src/providers.bootstrap.ts`) regi
 
 Key resolution inside adapters: `resolveApiKey(options)` (media.ts:58) tolerates `apiKey` / `credentials.apiKey` / `credentials.key` / `credentials.token`.
 
-Note: the kernel `ProviderManifest` type has an optional `universalCredentialFrom?: string` field (`kernel/src/manifest.ts:31`), set only by OpenAI in `libraries/providers/openai/src/v1/media.manifest.ts`. `openaiMediaModule` registers that shared manifest in `media.adapter.ts`, so its universal-credential metadata and docs link reach the provider catalog. Nothing in nestjs-libraries consumes `universalCredentialFrom` — the runtime fallback is the `UNIVERSAL_AI_CREDENTIAL` set above (OpenAI additionally write-mirrors credentials via `ProviderCredentialLinkService`). For a new shared-key provider, the set is the mechanism that works today.
+Note: the kernel `ProviderManifest` type has an optional `universalCredentialFrom?: string` field (`kernel/src/manifest.ts:31`), set only by OpenAI, on both its AI manifest (`libraries/providers/openai/src/v1/manifest.ts`) and its media manifest (`media.manifest.ts`). `openaiMediaModule` registers the shared media manifest in `media.adapter.ts`, so its docs link and credential fields reach the provider catalog; the catalog does not project `universalCredentialFrom`. Nothing in nestjs-libraries consumes `universalCredentialFrom` — the runtime fallback is the `UNIVERSAL_AI_CREDENTIAL` set above (OpenAI additionally write-mirrors credentials via `ProviderCredentialLinkService`). For a new shared-key provider, the set is the mechanism that works today.
 
 ## 5. Studio frontend (required to expose a studio)
 
