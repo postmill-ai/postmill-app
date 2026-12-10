@@ -126,6 +126,7 @@ export default defineConfig({
       'src/components/composer/select.current.spec.{ts,tsx}',
       'src/components/composer/channel-localization.spec.{ts,tsx}',
       'src/components/composer/delay.component.spec.{ts,tsx}',
+      'src/components/composer/dummy.code.component.spec.{ts,tsx}',
       'src/components/composer/translation-catalogs.spec.{ts,tsx}',
       'src/components/composer/manage.modal.spec.{ts,tsx}',
       'src/components/composer/modal.wrapper.component.spec.{ts,tsx}',
