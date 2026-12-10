@@ -94,6 +94,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     !!existingData?.posts?.[0]?.state &&
     existingData.posts[0].state !== 'DRAFT';
   const [loading, setLoading] = useState(false);
+  const saveSent = useRef(false);
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
@@ -971,6 +972,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             campaignId && type === 'draft'
               ? `/campaigns/${campaignId}/drafts`
               : '/posts';
+          saveSent.current = true;
           const res = await fetch(url, {
             method: 'POST',
             body: JSON.stringify(data),
@@ -1042,14 +1044,26 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+      saveSent.current = false;
       try {
         await submit(type)();
       } catch {
+        if (saveSent.current) {
+          mutate();
+          toaster.show(
+            t(
+              'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+              'We are experiencing some difficulty, try to refresh the page'
+            ),
+            'warning'
+          );
+          return;
+        }
         toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
         setLoading(false);
       }
     },
-    [submit, t, toaster]
+    [mutate, submit, t, toaster]
   );
 
   const renderTags = useCallback(
