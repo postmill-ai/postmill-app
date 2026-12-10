@@ -118,6 +118,19 @@ describe('EditorWrapper inherited channel content', () => {
     useLaunchStore.getState().reset();
   });
 
+  it('keeps the editor column shrinkable inside the fixed composer viewport', () => {
+    const { container } = render(<EditorWrapper totalPosts={1} value="" />);
+    const editorColumns = Array.from(container.querySelectorAll('div')).filter(
+      (element) =>
+        element.className.includes('gap-[20px]') &&
+        element.className.includes('flex-1')
+    );
+
+    expect(
+      editorColumns.some((element) => element.className.includes('min-h-0'))
+    ).toBe(true);
+  });
+
   it('keeps shared text visible and read-only until Customize forks it', async () => {
     render(<EditorWrapper totalPosts={1} value="" />);
 

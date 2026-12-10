@@ -887,15 +887,15 @@ export const Editor: FC<{
 
   return (
     <Fragment key={editorType}>
-      <div className="flex flex-col gap-[20px] flex-1 min-w-0">
+      <div className="flex flex-col gap-[20px] flex-1 min-w-0 min-h-0">
         <div
           className={clsx(
-            'relative flex-1 min-w-0 px-[12px] pt-[12px] pb-[12px] flex flex-col',
+            'relative flex-1 min-w-0 min-h-0 px-[12px] pt-[12px] pb-[12px] flex flex-col',
             num > 0 && 'rounded-bs-[0]!'
           )}
           id={id}
         >
-        <div className="relative cursor-text flex flex-1 flex-col">
+        <div className="relative cursor-text flex flex-1 flex-col min-h-0">
           <div {...getRootProps()} className="flex flex-1 flex-col">
             <div
               className={clsx(
