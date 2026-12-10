@@ -1430,6 +1430,7 @@ model TemplateStoreSubmission {
   listingEnrichedAt     DateTime?
   renders               Json         @default("[]")
   errorCode             String?
+  cleanupErrorCode      String?
   errorMessage          String?
   attempts              Int          @default(0)
   nextAttemptAt         DateTime?
