@@ -11,7 +11,6 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
-import { useCalendar } from './context';
 import {
   calendarShareTargetQuery,
   clientCalendarShareUrl,
@@ -20,12 +19,15 @@ import {
   type CalendarShareScope,
 } from './calendar-sharing';
 
-export const CalendarShareDialog = () => {
+export const CalendarShareDialog = ({
+  campaigns,
+}: {
+  campaigns: { id: string; name: string; color: string | null }[];
+}) => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
   const decision = useDecisionModal();
-  const { campaigns } = useCalendar();
   const { data: brands } = useBrands();
   const [scope, setScope] = useState<CalendarShareScope>('ALL');
   const [targetId, setTargetId] = useState('');

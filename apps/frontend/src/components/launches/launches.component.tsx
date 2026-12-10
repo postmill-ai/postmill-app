@@ -20,6 +20,8 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { PauseBanner } from '@postmill-ai/frontend/components/launches/post-pause';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { POSTS_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 
 // Kept as a shared export — imported by agents/agent.tsx.
 export const SVGLine = () => {
@@ -101,27 +103,39 @@ const PostDeepLink: FC = () => {
   const search = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const modal = useModals();
+  const { openModal } = useModals();
+  const fetch = useFetch();
+  const { data: brands, isLoading: brandsLoading } = useBrands();
   const postId = search.get('post');
   const openedFor = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!postId || openedFor.current === postId) return;
-    openedFor.current = postId;
+    if (!postId || openedFor.current === postId || brandsLoading) return;
     let cancelled = false;
     (async () => {
       const { PostDetailModal } = await import(
         '@postmill-ai/frontend/components/launches/post-detail/post.detail.modal'
       );
-      if (cancelled) return;
-      modal.openModal({
+      let timezone: string | undefined;
+      try {
+        const response = await fetch(`/posts/${postId}`);
+        const linkedPost = response.ok ? await response.json() : null;
+        timezone = brands?.find(
+          (brand) => brand.id === linkedPost?.posts?.[0]?.brandId
+        )?.timezone || undefined;
+      } catch {
+        timezone = undefined;
+      }
+      if (cancelled || openedFor.current === postId) return;
+      openedFor.current = postId;
+      openModal({
         title: '',
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: false,
         flush: true,
         classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
-        children: <PostDetailModal postId={postId} />,
+        children: <PostDetailModal postId={postId} timezone={timezone} />,
         size: '80%',
       });
       router.replace(pathname, { scroll: false });
@@ -129,7 +143,7 @@ const PostDeepLink: FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [postId, modal, router, pathname]);
+  }, [postId, openModal, router, pathname, fetch, brands, brandsLoading]);
 
   return null;
 };
