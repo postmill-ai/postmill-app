@@ -9,6 +9,11 @@ import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/l
 import { stat } from 'node:fs/promises';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
+// Rows are read in bounded pages so a large pre-v1.0 deployment does not load
+// every candidate into memory at once. Each row's write is its own short
+// statement, so work completed before a crash/boot timeout is never redone.
+const BACKFILL_BATCH_SIZE = 100;
+
 function deriveFingerprint(data: (string | null | undefined)[]): string {
   const hash = createHash('sha1');
   for (const part of data) {
@@ -74,10 +79,14 @@ export class BackfillService {
       (tx) => this.backfillFileMetadataJson(tx),
       true,
     );
-    await this._runStep(
-      'file size zero rows',
-      (tx) => this.backfillFileSize(tx),
-      true,
+    // These two steps do per-row FS/network (file size) and crypto work (secret
+    // re-encryption). Running them inside Prisma's interactive transaction would
+    // hit its 5 s default timeout on any non-trivial deployment, so they run
+    // outside one: values are gathered first and each row is written through a
+    // short updateMany. Rows already rewritten no longer match the step's query,
+    // so a crash/restart resumes where the previous boot stopped.
+    await this._runOneTimeStepOutsideTransaction('file size zero rows', () =>
+      this.backfillFileSize(),
     );
     await this._runStep(
       'org AI budget caps',
@@ -86,10 +95,9 @@ export class BackfillService {
     );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
-    await this._runStep(
+    await this._runOneTimeStepOutsideTransaction(
       'legacy secret re-encryption',
-      (tx) => this.reencryptLegacySecrets(tx),
-      true,
+      () => this.reencryptLegacySecrets(),
     );
   }
 
@@ -102,8 +110,8 @@ export class BackfillService {
   // Ledger-gated one-time: post-cut-over writes are always v2:, so a re-run
   // would find nothing. Delete this step (and legacy-cbc.crypto.ts) once every
   // supported deployment has booted v1.0.0.
-  private async reencryptLegacySecrets(tx: Prisma.TransactionClient) {
-    // [tx delegate, column, plaintextFallback]
+  private async reencryptLegacySecrets(db: PrismaService = this.prisma) {
+    // [model delegate, column, plaintextFallback]
     // plaintextFallback: a value that fails CBC decryption is legacy PLAINTEXT
     // (the old read path passed it through raw) — encrypt it as-is. For every
     // other column an undecryptable value is logged and left untouched.
@@ -130,62 +138,79 @@ export class BackfillService {
     ];
 
     for (const [model, column, plaintextFallback] of targets) {
-      await this._reencryptColumn(tx, model, column, plaintextFallback);
+      await this._reencryptColumn(db, model, column, plaintextFallback);
     }
   }
 
   private async _reencryptColumn(
-    tx: Prisma.TransactionClient,
+    db: PrismaService,
     model: string,
     column: string,
     plaintextFallback: boolean,
   ) {
-    const delegate = (tx as any)[model];
+    const delegate = (db as any)[model];
     // NOTE: no `{ [column]: { not: null } }` clause — Prisma rejects `not: null`
     // on NON-nullable String fields (Integration.token, UsedCodes.code), and the
     // typeof guard below already skips null values for the nullable columns.
-    const rows: Array<{ id: string; [key: string]: unknown }> =
-      await delegate.findMany({
-        where: {
-          AND: [
-            { [column]: { not: '' } },
-            { NOT: { [column]: { startsWith: 'v2:' } } },
-          ],
-        },
-        select: { id: true, [column]: true },
-      });
-
+    let cursor: string | undefined;
     let rewritten = 0;
     let undecryptable = 0;
-    for (const row of rows) {
-      const value = row[column];
-      if (typeof value !== 'string' || !value) continue;
-      let plaintext: string | null = null;
-      try {
-        plaintext = decryptLegacyCbc(value);
-      } catch {
-        if (plaintextFallback) {
-          plaintext = value;
+    let scanned = 0;
+
+    for (;;) {
+      const rows: Array<{ id: string; [key: string]: unknown }> =
+        await delegate.findMany({
+          where: {
+            AND: [
+              { [column]: { not: '' } },
+              { NOT: { [column]: { startsWith: 'v2:' } } },
+              ...(cursor ? [{ id: { gt: cursor } }] : []),
+            ],
+          },
+          select: { id: true, [column]: true },
+          orderBy: { id: 'asc' },
+          take: BACKFILL_BATCH_SIZE,
+        });
+      if (rows.length === 0) break;
+      scanned += rows.length;
+
+      for (const row of rows) {
+        const value = row[column];
+        if (typeof value !== 'string' || !value) continue;
+        // Decrypt/encrypt outside any transaction: crypto is CPU-bound and can
+        // exceed Prisma's interactive-transaction timeout on large deployments.
+        let plaintext: string | null = null;
+        try {
+          plaintext = decryptLegacyCbc(value);
+        } catch {
+          if (plaintextFallback) {
+            plaintext = value;
+          }
         }
+        if (plaintext == null) {
+          undecryptable++;
+          this._logger.warn(
+            `legacy secret re-encryption: ${model}.${column} row ${row.id} is not ` +
+              `CBC-decryptable — left untouched (manual fix required)`,
+          );
+          continue;
+        }
+        // updateMany, not update: a vanished row must not throw P2025 and abort
+        // the rest of the step. A row already rewritten no longer matches the
+        // next boot's query, so completed work is never redone.
+        await delegate.updateMany({
+          where: { id: row.id },
+          data: { [column]: AuthService.fixedEncryption(plaintext) },
+        });
+        rewritten++;
       }
-      if (plaintext == null) {
-        undecryptable++;
-        this._logger.warn(
-          `legacy secret re-encryption: ${model}.${column} row ${row.id} is not ` +
-            `CBC-decryptable — left untouched (manual fix required)`,
-        );
-        continue;
-      }
-      await delegate.update({
-        where: { id: row.id },
-        data: { [column]: AuthService.fixedEncryption(plaintext) },
-      });
-      rewritten++;
+
+      cursor = rows[rows.length - 1].id;
     }
 
     this._logger.log(
       `legacy secret re-encryption: ${model}.${column} — ${rewritten} rewritten, ` +
-        `${undecryptable} undecryptable (${rows.length} non-v2: rows scanned)`,
+        `${undecryptable} undecryptable (${scanned} non-v2: rows scanned)`,
     );
   }
 
@@ -195,35 +220,63 @@ export class BackfillService {
     oneTime = false,
   ): Promise<void> {
     const key = `backfill:${label}`;
-    if (oneTime) {
-      let applied = false;
-      try {
-        applied = await this._ledger.wasApplied(key);
-      } catch {
-        // MigrationLedger table may not exist yet — treat as "not applied, proceed".
-        // Never let a missing ledger table silently skip a backfill.
-        applied = false;
-      }
-      if (applied) return;
-    }
+    if (oneTime && (await this._wasApplied(key))) return;
     try {
       await this.prisma.$transaction(fn);
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
-      if (oneTime) {
-        try {
-          await this._ledger.markApplied(key);
-        } catch {
-          // Ledger write failure must not fail the boot; the step simply re-runs next time.
-        }
-      }
+      if (oneTime) await this._markApplied(key);
     } catch (e) {
-      this._logger.warn(
-        `Backfill step "${label}" skipped: ${
-          (e as Error).message.split('\n')[0]
-        }`,
-      );
+      this._logSkipped(label, e);
     }
+  }
+
+  /**
+   * One-time steps that perform slow per-row work (FS/network, crypto) must not
+   * run inside Prisma's interactive transaction: its default 5 s timeout would
+   * abort the step with P2028 and it would rerun from scratch on every boot.
+   * The callback gathers values and writes each row with its own short statement;
+   * because it writes only rows still in the legacy state, a partial run resumes
+   * rather than redoing completed work.
+   */
+  private async _runOneTimeStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const key = `backfill:${label}`;
+    if (await this._wasApplied(key)) return;
+    try {
+      await fn();
+      await this._markApplied(key);
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  private async _wasApplied(key: string): Promise<boolean> {
+    try {
+      return await this._ledger.wasApplied(key);
+    } catch {
+      // MigrationLedger table may not exist yet — treat as "not applied, proceed".
+      // Never let a missing ledger table silently skip a backfill.
+      return false;
+    }
+  }
+
+  private async _markApplied(key: string): Promise<void> {
+    try {
+      await this._ledger.markApplied(key);
+    } catch {
+      // Ledger write failure must not fail the boot; the step simply re-runs next time.
+    }
+  }
+
+  private _logSkipped(label: string, e: unknown): void {
+    this._logger.warn(
+      `Backfill step "${label}" skipped: ${
+        (e as Error).message.split('\n')[0]
+      }`,
+    );
   }
 
   private async backfillUserOrganizationRoles(tx: Prisma.TransactionClient) {
@@ -511,41 +564,73 @@ export class BackfillService {
    * Backfill File rows with fileSize = 0. For local absolute paths, stat the
    * file. For cloud (https://) paths, issue a HEAD request to read the
    * Content-Length. Skips rows where the size cannot be determined.
+   *
+   * Runs OUTSIDE an interactive transaction: a single slow HEAD (up to 30 s)
+   * would blow Prisma's 5 s transaction limit. Rows are read in pages; each
+   * resolved row is written immediately, so a timeout/crash resumes from the
+   * rows still at fileSize = 0 instead of redoing completed ones.
    */
-  private async backfillFileSize(tx: Prisma.TransactionClient) {
-    const rows = await tx.file.findMany({
-      where: { fileSize: 0, deletedAt: null },
-      select: { id: true, path: true, metadata: true },
-    });
+  private async backfillFileSize(db: PrismaService = this.prisma) {
+    let cursor: string | undefined;
 
-    for (const row of rows) {
-      let size = 0;
-      try {
-        if (row.path.startsWith('/')) {
-          const s = await stat(row.path);
-          size = s.size;
-        } else if (row.path.startsWith('http://') || row.path.startsWith('https://')) {
-          const res = await safeFetch(row.path, { method: 'HEAD' });
-          const len = res.headers.get('content-length');
-          if (len) size = parseInt(len, 10);
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          fileSize: 0,
+          deletedAt: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: { id: true, path: true },
+        orderBy: { id: 'asc' },
+        take: BACKFILL_BATCH_SIZE,
+      });
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
+        let size = 0;
+        try {
+          if (row.path.startsWith('/')) {
+            const s = await stat(row.path);
+            size = s.size;
+          } else if (row.path.startsWith('http://') || row.path.startsWith('https://')) {
+            const res = await safeFetch(row.path, { method: 'HEAD' });
+            // safeFetch does not throw on 4xx/5xx: an error page's length is not
+            // the file size, and the ledger gate would never revisit it.
+            const len = res.ok ? res.headers.get('content-length') : null;
+            if (len) size = parseInt(len, 10);
+          }
+        } catch (err) {
+          this._logger.warn(
+            `Could not resolve size for file ${row.id}: ${(err as Error).message}`,
+          );
+          continue;
         }
-      } catch (err) {
-        this._logger.warn(
-          `Could not resolve size for file ${row.id}: ${(err as Error).message}`,
-        );
-        continue;
+
+        if (size > 0) {
+          // The page was read before up to BACKFILL_BATCH_SIZE slow stat/HEAD
+          // calls. Re-read the row right before writing so a concurrent metadata
+          // save is merged instead of overwritten. If the row is no longer a
+          // zero-size live file, someone else already handled it: skip.
+          const current = await db.file.findFirst({
+            where: { id: row.id, fileSize: 0, deletedAt: null },
+            select: { metadata: true },
+          });
+          if (!current) continue;
+
+          const metadata =
+            typeof current.metadata === 'object' && current.metadata !== null
+              ? { ...(current.metadata as Record<string, unknown>), fileSize: size }
+              : { fileSize: size };
+          // The `fileSize: 0` predicate keeps the write compare-and-set: a row
+          // rewritten since the page was read is not clobbered.
+          await db.file.updateMany({
+            where: { id: row.id, fileSize: 0, deletedAt: null },
+            data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
+          });
+        }
       }
 
-      if (size > 0) {
-        const metadata =
-          typeof row.metadata === 'object' && row.metadata !== null
-            ? { ...(row.metadata as Record<string, unknown>), fileSize: size }
-            : { fileSize: size };
-        await tx.file.update({
-          where: { id: row.id },
-          data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
-        });
-      }
+      cursor = rows[rows.length - 1].id;
     }
   }
 }
