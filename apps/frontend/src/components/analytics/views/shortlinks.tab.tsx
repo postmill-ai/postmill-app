@@ -143,7 +143,7 @@ export const ShortlinksTab = ({ from, to, filtered, onClearFilters }: Shortlinks
         {timeseriesError ? (
           <ErrorState
             title={t('short_links_timeseries_fetch_failed', 'Failed to load short link timeseries')}
-            onRetry={retryTimeseries}
+            onRetry={() => retryTimeseries()}
           />
         ) : (
           <StatTile

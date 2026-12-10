@@ -182,5 +182,6 @@ describe('PostAnalyticsDrawer', () => {
     expect(screen.getByText('Failed to fetch short-link statistics')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith();
   });
 });

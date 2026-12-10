@@ -165,7 +165,7 @@ export const PostAnalyticsDrawer: FC<PostAnalyticsDrawerProps> = ({
       {shortlinkError && (
         <ErrorState
           title={t('post_shortlink_stats_fetch_failed', 'Failed to fetch short-link statistics')}
-          onRetry={retryShortlinkStats}
+          onRetry={() => retryShortlinkStats()}
         />
       )}
       {clicks && clicks.length > 0 && (

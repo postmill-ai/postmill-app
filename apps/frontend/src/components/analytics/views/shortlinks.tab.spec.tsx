@@ -262,6 +262,7 @@ describe('Analytics ShortlinksTab', () => {
       expect(screen.queryByText('Total Clicks')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       expect(mockTimeseriesRetry).toHaveBeenCalledTimes(1);
+      expect(mockTimeseriesRetry).toHaveBeenCalledWith();
     });
   });
 
