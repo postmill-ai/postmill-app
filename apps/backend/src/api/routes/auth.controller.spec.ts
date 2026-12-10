@@ -352,7 +352,7 @@ describe('AuthController — F1 behavioural tests', () => {
         findSessionByTokenHash: vi
           .fn()
           .mockResolvedValue({ id: 'sess-1', userId: 'u1', tokenHash: 'old-hash', revokedAt: null, expiresAt: new Date(Date.now() + 86400000) }),
-        rotateSessionToken: vi.fn().mockResolvedValue(undefined),
+        rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
         getUserById: vi.fn().mockResolvedValue({ id: 'u1', email: 'a@b.com' }),
       };
       const service = makeAuthServiceWithUsers(users);
