@@ -133,6 +133,24 @@ describe('ToolbarDropdown', () => {
     expect(second.tabIndex).toBe(0);
   });
 
+  it('names the Prompt Library trigger inside the AI menu', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem nested label="Prompt Library">
+          <AiPromptLibraryInsert />
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+
+    // The toolbar menu promotes its nested actions to `menuitem`, so the
+    // trigger is no longer exposed with the button role once the menu opens.
+    expect(
+      screen.getByRole('menuitem', { name: /prompt library/i })
+    ).toBeTruthy();
+  });
+
   it('keeps the Prompt Library inline panel open inside the menu', () => {
     render(
       <ToolbarDropdown label="AI" icon={<span />}>
