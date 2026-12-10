@@ -6,7 +6,7 @@ import { type ShortLinkContext } from '@postmill-ai/nestjs-libraries/short-linki
 import { uniq } from 'lodash';
 import striptags from 'striptags';
 
-const URL_REGEX = /https?:\/\/[^\s<]+/g;
+const URL_REGEX = /https?:\/\/[^\s<>"']+/g;
 const TRAILING_URL_PUNCTUATION = /[)\].,!?'"<]+$/;
 
 const trimTrailingPunctuation = (url: string) => url.replace(TRAILING_URL_PUNCTUATION, '');

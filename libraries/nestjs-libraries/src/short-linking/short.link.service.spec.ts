@@ -203,6 +203,28 @@ describe('ShortLinkService', () => {
       );
     });
 
+    it('shortens an autolinked anchor without corrupting it', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        '<p>Visit <a target="_blank" rel="noopener noreferrer nofollow" href="https://example.com/long">https://example.com/long</a></p>',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledTimes(1);
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.com/long',
+      );
+      expect(result).toEqual([
+        '<p>Visit <a target="_blank" rel="noopener noreferrer nofollow" href="https://bit.ly/short1">https://bit.ly/short1</a></p>',
+      ]);
+    });
+
     it('preserves query parameters while trimming trailing punctuation', async () => {
       const adapter = createMockAdapter('bitly', {
         domain: 'bit.ly',
