@@ -79,15 +79,40 @@ describe('OrgRbacGuard', () => {
   });
 
   it.each(['api-key', 'oauth'])(
-    'bypasses RBAC for public-API integrator auth (%s)',
+    'enforces the granting user\'s current RBAC for public-API integrator auth (%s)',
     async (authSource) => {
-      // Stamped by PublicAuthMiddleware — the credential IS the authorization,
-      // no role lookup even with @RequirePermission metadata and no req.user.
+      rolesService.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['posts:read'],
+      });
+      await expect(
+        guard.canActivate(
+          buildContext({
+            authSource,
+            user: { id: 'u1' },
+            org: { id: 'o1' },
+          })
+        )
+      ).rejects.toThrow('Insufficient permissions');
+      expect(rolesService.getEffectivePermissions).toHaveBeenCalledWith('o1', 'u1');
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'allows public-API integrator auth with the required permission (%s)',
+    async (authSource) => {
+      rolesService.getEffectivePermissions.mockResolvedValue({
+        role: 'admin',
+        permissions: ['settings:read'],
+      });
       const result = await guard.canActivate(
-        buildContext({ authSource, org: { id: 'o1' } })
+        buildContext({
+          authSource,
+          user: { id: 'u1' },
+          org: { id: 'o1' },
+        })
       );
       expect(result).toBe(true);
-      expect(rolesService.getEffectivePermissions).not.toHaveBeenCalled();
     }
   );
 
