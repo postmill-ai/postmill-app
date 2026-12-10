@@ -40,11 +40,14 @@ jobs:
           cache: 'pnpm'
 
       # The tag is the release contract; apps/sdk/package.json is the canonical version.
-      # Refuse when they disagree. A version npm already has is an error on a fresh run
-      # (forgot to bump) but expected on a re-run after a partial failure — then the npm
-      # step is skipped so the remaining steps can finish.
+      # Refuse when they disagree. A version either registry already has is an error on a
+      # fresh run (forgot to bump) but expected on a re-run after a partial failure — then
+      # that registry's step is skipped so the remaining steps can finish.
       - name: Resolve and gate the version
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gh-packages.npmrc
         run: |
+          echo "//npm.pkg.github.com/:_authToken=${{ github.token }}" > "$NPM_CONFIG_USERCONFIG"
           VER=$(node -p "require('./apps/sdk/package.json').version")
           if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             TAG="${GITHUB_REF_NAME#sdk-v}"
@@ -59,6 +62,15 @@ jobs:
               echo "SKIP_NPM=1" >> "$GITHUB_ENV"
             else
               echo "::error::${PKG}@${VER} is already on npm. Bump apps/sdk/package.json."
+              exit 1
+            fi
+          fi
+          if [ -n "$(npm view "${PKG}@${VER}" version --registry https://npm.pkg.github.com 2>/dev/null)" ]; then
+            if [ "${{ github.run_attempt }}" -gt 1 ]; then
+              echo "::warning::${PKG}@${VER} is already on GitHub Packages (re-run); skipping that publish."
+              echo "SKIP_GITHUB_PACKAGES=1" >> "$GITHUB_ENV"
+            else
+              echo "::error::${PKG}@${VER} is already on GitHub Packages. Bump apps/sdk/package.json."
               exit 1
             fi
           fi
@@ -85,6 +97,7 @@ jobs:
           npm publish --access public --provenance ${DRY_RUN}
 
       - name: Publish to GitHub Packages
+        if: env.SKIP_GITHUB_PACKAGES != '1'
         working-directory: apps/sdk
         env:
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gh-packages.npmrc
