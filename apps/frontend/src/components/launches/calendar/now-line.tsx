@@ -1,13 +1,13 @@
 'use client';
 
-import { FC, useEffect, useState } from 'react';
+import { FC, useEffect, useMemo, useState } from 'react';
 import type dayjs from 'dayjs';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 export const getNowLinePercentage = (now: dayjs.Dayjs) =>
   (now.minute() / 60) * 100;
 
-export const useCurrentMinute = () => {
+export const useCurrentMinute = (timezone?: string) => {
   const [now, setNow] = useState(() => newDayjs());
 
   useEffect(() => {
@@ -15,7 +15,7 @@ export const useCurrentMinute = () => {
     return () => clearInterval(interval);
   }, []);
 
-  return now;
+  return useMemo(() => newDayjs(now, timezone), [now, timezone]);
 };
 
 export const NowLine: FC<{ now: dayjs.Dayjs }> = ({ now }) => (
