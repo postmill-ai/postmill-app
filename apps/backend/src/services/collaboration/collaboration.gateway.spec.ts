@@ -219,6 +219,214 @@ describe('CollaborationGateway socket auth', () => {
     socket.close();
   });
 
+  it('applies and broadcasts an update sent before authentication completes', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const peer = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    await peer.firstMessage;
+    const early = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    await new Promise<void>((resolve) => early.socket.once('open', resolve));
+
+    const earlyDoc = new Y.Doc();
+    earlyDoc.getText('content').insert(0, 'offline edit');
+    const update = Y.encodeStateAsUpdate(earlyDoc);
+    earlyDoc.destroy();
+    const peerReceived = new Promise<Buffer>((resolve) =>
+      peer.socket.once('message', (data) =>
+        resolve(Buffer.from(data as Buffer))
+      )
+    );
+    early.socket.send(update);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    resolveDelayedUser(makeUser({ id: 'user-editor' }));
+    await early.firstMessage;
+
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('offline edit');
+    await expect(peerReceived).resolves.toEqual(Buffer.from(update));
+    early.socket.close();
+    peer.socket.close();
+  });
+
+  it('stops replaying buffered updates once a document size check closes the socket', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const peer = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    await peer.firstMessage;
+
+    const existing = new Y.Doc();
+    existing.getText('content').insert(0, 'x'.repeat(5_000_000));
+    const existingUpdate = Y.encodeStateAsUpdate(existing);
+    existing.destroy();
+    expect(existingUpdate.byteLength).toBeLessThan(MAX_PAYLOAD_BYTES);
+    peer.socket.send(existingUpdate);
+    await vi.waitFor(() => {
+      const room = (gateway as any).rooms.get('org-1:design_design-1');
+      expect(room.ydoc.getText('content').length).toBe(5_000_000);
+    });
+
+    const early = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    await new Promise<void>((resolve) => early.socket.once('open', resolve));
+
+    const tooLarge = new Y.Doc();
+    tooLarge.getText('content').insert(0, 'y'.repeat(3_500_000));
+    const tooLargeUpdate = Y.encodeStateAsUpdate(tooLarge);
+    tooLarge.destroy();
+    expect(tooLargeUpdate.byteLength).toBeLessThan(4 * 1024 * 1024);
+    const trailing = new Y.Doc();
+    trailing.getText('marker').insert(0, 'after-close');
+    const trailingUpdate = Y.encodeStateAsUpdate(trailing);
+    trailing.destroy();
+    early.socket.send(tooLargeUpdate);
+    early.socket.send(trailingUpdate);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    resolveDelayedUser(makeUser({ id: 'user-editor' }));
+
+    await expect(early.closed).resolves.toMatchObject({ code: 1009 });
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').length).toBe(5_000_000);
+    expect(room.ydoc.getText('marker').toString()).toBe('');
+    peer.socket.close();
+  });
+
+  it('discards an update sent before authentication is refused', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const peer = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    await peer.firstMessage;
+    const refused = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    await new Promise<void>((resolve) => refused.socket.once('open', resolve));
+
+    const refusedDoc = new Y.Doc();
+    refusedDoc.getText('content').insert(0, 'unauthorized edit');
+    refused.socket.send(Y.encodeStateAsUpdate(refusedDoc));
+    refusedDoc.destroy();
+    resolveDelayedUser(makeUser({ id: 'user-editor', activated: false }));
+
+    await expect(refused.closed).resolves.toMatchObject({ code: 4002 });
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('');
+    peer.socket.close();
+  });
+
+  it('closes a connection that exceeds the pre-authentication buffer cap', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const { socket, closed } = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await new Promise<void>((resolve) => socket.once('open', resolve));
+
+    // Four full megabytes fit; the fifth crosses MAX_PENDING_BYTES.
+    for (let i = 0; i < 5; i += 1) {
+      socket.send(Buffer.alloc(1024 * 1024));
+    }
+
+    await expect(closed).resolves.toMatchObject({ code: 1009 });
+    resolveDelayedUser(makeUser({ id: 'user-editor' }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((gateway as any).rooms.has('org-1:design_design-1')).toBe(false);
+  });
+
+  it('discards buffered frames when the client disconnects during authentication', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const { socket, closed } = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await new Promise<void>((resolve) => socket.once('open', resolve));
+
+    const earlyDoc = new Y.Doc();
+    earlyDoc.getText('content').insert(0, 'ghost edit');
+    socket.send(Y.encodeStateAsUpdate(earlyDoc));
+    earlyDoc.destroy();
+    socket.close();
+    await closed;
+
+    resolveDelayedUser(makeUser({ id: 'user-editor' }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((gateway as any).rooms.has('org-1:design_design-1')).toBe(false);
+  });
+
   it('honours the requested org cookie like HTTP requests', async () => {
     users.getUserById.mockResolvedValue(makeUser());
     orgs.getOrgsByUserId.mockResolvedValue([
