@@ -66,6 +66,27 @@ export class AuthService {
     return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
   }
 
+  static verifyEnterpriseProvisioningJWT(token: string) {
+    const secret = process.env.ENTERPRISE_PROVISIONING_SECRET;
+    if (!secret || secret.length < 32 || secret === process.env.JWT_SECRET) {
+      throw new Error('Enterprise provisioning is not configured');
+    }
+
+    const payload = verify(token, secret, { algorithms: ['HS256'] });
+    if (
+      typeof payload === 'string' ||
+      payload.purpose !== 'enterprise-provision' ||
+      typeof payload.iat !== 'number' ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= payload.iat ||
+      payload.exp - payload.iat > 5 * 60
+    ) {
+      throw new Error('Invalid enterprise provisioning token');
+    }
+
+    return payload;
+  }
+
   static fixedEncryption(value: string) {
     return encryptGcm(value);
   }
