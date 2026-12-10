@@ -2,6 +2,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiPromptLibraryInsert } from '../launches/ai.prompt-library.insert';
+import { Component as ModalComponent } from '../layout/new-modal';
 import { MenuItem, ToolbarDropdown } from './toolbar-dropdown';
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -87,6 +88,81 @@ describe('ToolbarDropdown', () => {
     fireEvent.keyDown(second, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('prevents default when Escape closes the menu from a menu item', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem label="First">
+          <button type="button">First action</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    const trigger = screen.getByRole('button', { name: 'AI' });
+    fireEvent.click(trigger);
+    const item = screen.getByRole('menuitem', { name: 'First action' });
+
+    expect(fireEvent.keyDown(item, { key: 'Escape', code: 'Escape' })).toBe(
+      false
+    );
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('prevents default when the document handler closes an open menu', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem label="First">
+          <button type="button">First action</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    const trigger = screen.getByRole('button', { name: 'AI' });
+    fireEvent.click(trigger);
+
+    expect(
+      fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    ).toBe(false);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes only the menu on the first Escape and the modal on the second', () => {
+    const closeModal = vi.fn();
+    render(
+      <ModalComponent
+        closeModal={closeModal}
+        zIndex={200}
+        isLast={true}
+        modal={{
+          id: 'composer',
+          title: 'Composer',
+          children: (
+            <ToolbarDropdown label="AI" icon={<span />}>
+              <MenuItem label="First">
+                <button type="button">First action</button>
+              </MenuItem>
+            </ToolbarDropdown>
+          ),
+        }}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'AI' });
+    fireEvent.click(trigger);
+    const item = screen.getByRole('menuitem', { name: 'First action' });
+    fireEvent.keyDown(item, { key: 'Escape', code: 'Escape' });
+
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Composer' })).toBeTruthy();
+    expect(document.activeElement).toBe(trigger);
+    expect(closeModal).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(trigger, { key: 'Escape', code: 'Escape' });
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(closeModal).toHaveBeenCalledWith('composer');
   });
 
   it('does not steal focus back to a persistent menu on outside scroll', () => {

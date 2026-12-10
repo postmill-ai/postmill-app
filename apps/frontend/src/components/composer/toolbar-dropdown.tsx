@@ -130,7 +130,10 @@ export const ToolbarDropdown: FC<{
       place();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKeyDown);
@@ -172,6 +175,12 @@ export const ToolbarDropdown: FC<{
             tabIndex={-1}
             onClick={closeOnSelect ? close : undefined}
             onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+                return;
+              }
               const items = getMenuItems();
               const current = items.indexOf(document.activeElement as HTMLElement);
               let next: number | undefined;
