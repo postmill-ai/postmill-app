@@ -16,7 +16,6 @@ describe('PROVIDER_CAPABILITIES', () => {
       'reddit',
       'instagram',
       'instagram-standalone',
-      'facebook',
       'lemmy',
       'vk',
       'moltbook',
@@ -27,6 +26,11 @@ describe('PROVIDER_CAPABILITIES', () => {
     expect(PROVIDER_CAPABILITIES['x'].threadChildrenAreComments).toBeUndefined();
     expect(
       PROVIDER_CAPABILITIES['threads'].threadChildrenAreComments
+    ).toBeUndefined();
+    // Facebook comment ids are pollable: GET /{comment-id}/comments returns
+    // the replies to a scheduled comment, so its thread children must sync.
+    expect(
+      PROVIDER_CAPABILITIES['facebook'].threadChildrenAreComments
     ).toBeUndefined();
   });
 

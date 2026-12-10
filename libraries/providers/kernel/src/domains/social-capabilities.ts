@@ -11,8 +11,10 @@ export interface ProviderCapability {
   refreshToken: boolean;
   watchlist: boolean;
   deletePost?: boolean;
-  // Scheduled children are comment objects attached to the root, not standalone
-  // posts whose own IDs can be used by comment-sync and analytics polling.
+  // Set when a scheduled child's stored ID cannot be polled as a post by
+  // comment sync or post analytics (LinkedIn comments hang off the root post).
+  // Providers whose comment IDs can still be polled (e.g. Facebook replies)
+  // leave this unset so their children keep syncing.
   threadChildrenAreComments?: boolean;
   // Whether the provider's markdown/html editor supports rich-text block/link
   // constructs (links, bullets, headings). Optional: absent means supported —
@@ -150,7 +152,6 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'facebook': {
-    threadChildrenAreComments: true,
     deletePost: true,
     analytics: true,
     comments: true,
