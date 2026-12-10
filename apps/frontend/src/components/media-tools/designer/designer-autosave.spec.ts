@@ -1393,6 +1393,27 @@ describe('createAutosaveSubscription', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('persists a guide-only edit', async () => {
+    const store = createDesignerStore(1080, 1080);
+    store.getState().setDesignId('design-guides');
+    const fetchMock = vi.fn(() => Promise.resolve(okJson({})));
+    const autosave = createDesignAutosave({
+      store,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({}),
+    });
+    const unsubscribe = createAutosaveSubscription(store, autosave, 5);
+
+    store.getState().addGuide('x', 120);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    unsubscribe();
+
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-guides');
+    expect(puts).toHaveLength(1);
+    const payload = JSON.parse((puts[0][1] as RequestInit).body as string);
+    expect(payload.doc.outputs[0].guides).toEqual({ x: [120], y: [] });
+  });
+
   it('saves the dirty base document during preview and re-arms on preview end', async () => {
     const store = createDesignerStore(1080, 1080);
     const save = vi.fn();

@@ -2246,7 +2246,7 @@ export const createDesignerStore = (
           if (!out) return {};
           const guides = out.guides || { x: [], y: [] };
           out.guides = { ...guides, [axis]: [...guides[axis], position] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       moveGuide: (axis, index, position) =>
@@ -2262,7 +2262,7 @@ export const createDesignerStore = (
                 ? guides[axis].filter((_: number, i: number) => i !== index)
                 : guides[axis].map((g: number, i: number) => (i === index ? position : g)),
           };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       clearGuides: () =>
@@ -2271,7 +2271,7 @@ export const createDesignerStore = (
           const out = doc.outputs[state.currentOutput] as any;
           if (!out) return {};
           out.guides = { x: [], y: [] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
