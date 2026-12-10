@@ -196,6 +196,52 @@ describe('CommonInspector group geometry', () => {
 });
 
 describe('CommonInspector geometry history', () => {
+  it('does not dirty or add history when distribution leaves a group and its members in place', () => {
+    const store = createDesignerStore();
+    for (const [id, position] of [['a', 100], ['b', 300]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x: position, y: position,
+      });
+    }
+    store.getState().groupSelection(['a', 'b']);
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute vertically' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('commits one Undo entry when distribution moves a layer', () => {
+    const store = createDesignerStore();
+    for (const [id, position] of [['a', 0], ['b', 10], ['c', 300]] as const) {
+      store.getState().addElement({ ...element('shape'), id, x: position });
+    }
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+
+    expect(children(store).map((el) => el.x)).toEqual([0, 150, 300]);
+    expect(store.getState().history).toHaveLength(before.history.length + 1);
+    expect(store.getState().isDirty).toBe(true);
+    act(() => store.getState().undo());
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('commits a typed width once on blur so one Undo restores the original width', () => {
     const store = createDesignerStore();
     store.getState().addElement({ ...element('image'), width: 486, height: 864 });
