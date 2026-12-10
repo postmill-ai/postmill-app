@@ -320,6 +320,28 @@ describe('PostDeletionService', () => {
     expect(postsService.deletePost).not.toHaveBeenCalled();
   });
 
+  it('does not refresh a Telegram SDK auth failure without a refresh token', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'telegram', refreshToken: '' }),
+      }),
+    ]);
+    provider.deletePost.mockRejectedValue(
+      Object.assign(new Error('unauthorized'), {
+        code: 'ETELEGRAM',
+        response: { statusCode: 401 },
+      })
+    );
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
+    expect(integrationService.disconnectChannel).not.toHaveBeenCalled();
+    expect(provider.deletePost).toHaveBeenCalledTimes(1);
+    expect(result.channels[0].releases[0].code).toBe('reconnect_required');
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
   it('refreshes once after an auth failure and retries with the new token', async () => {
     provider.deletePost
       .mockRejectedValueOnce(new RefreshTokenError('x', '{}', '{}', 'expired'))

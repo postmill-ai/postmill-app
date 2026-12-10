@@ -331,8 +331,9 @@ export class PostDeletionService {
       return { postId: post.id, status: result.status };
     } catch (error) {
       if (
-        (error instanceof RefreshTokenError || this._errorStatus(error) === 401) &&
-        !hasRefreshed
+        !hasRefreshed &&
+        (error instanceof RefreshTokenError ||
+          (this._errorStatus(error) === 401 && !!post.integration.refreshToken))
       ) {
         return this._deleteRelease(post, posts, provider, dispatcher, true);
       }
