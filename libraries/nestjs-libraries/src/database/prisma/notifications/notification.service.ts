@@ -471,6 +471,7 @@ export class NotificationService {
     const owners = (team?.users ?? []).filter(
       (member) =>
         member.roleRef?.key === 'owner' &&
+        member.roleRef.isSystem &&
         !member.disabled &&
         member.user.activated !== false
     );
@@ -518,6 +519,7 @@ export class NotificationService {
       .filter(
         (member) =>
           member.roleRef?.key === 'owner' &&
+          member.roleRef.isSystem &&
           !member.disabled &&
           member.user.activated !== false
       )

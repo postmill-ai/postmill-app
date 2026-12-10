@@ -302,6 +302,19 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
 
+## System role keys and custom roles
+
+- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
+  Custom-role create requests and setup imports reject them with a bad-request error before any role
+  rows are written; role updates cannot change a key. Role-key privilege checks must also require
+  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
+  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
+  closed for custom roles.
+- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
+  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
+  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
+  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
+
 ## Two orthogonal access gates
 
 - **Billing gate** — `@CheckPolicies(...)`
@@ -410,9 +423,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   falls back to the destination organization owner (not the importing admin). Every imported custom
   role is checked against the importer's own permission ceiling before any role rows are written; a
   role above that ceiling fails the import job (status `failed`, nothing written, the archive must be
-  uploaded again) with an error naming the role. Owners retain their full grant ceiling, and super
-  admins retain the shared check's bypass, but super admins still need an owner/admin membership to
-  import.
+  uploaded again) with an error naming the role. Reserved system role keys are rejected the same way.
+  Owners retain their full grant ceiling, and super admins retain the shared check's bypass, but super
+  admins still need an owner/admin membership to import.
   An archive role above the importer's own assignment ceiling is not invited; it is listed as a
   skipped invitation in the job result and audit metadata so the owner can send it.
 

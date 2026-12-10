@@ -244,6 +244,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - Setup import is now open to an organization's actual owners and admins. The upload routes require
     `organization:update` and the service requires a system `owner` or `admin` membership, so a
     platform super admin without one is rejected. Export stays owner-only.
+  - `owner`, `admin`, `editor`, `member` and `viewer` are reserved for the seeded system roles.
+    Creating a custom role or importing a setup archive with one of those keys is now rejected. The
+    upgrade migration renames any existing custom role with such a key to `custom-<key>` (adding a
+    numeric suffix on a per-organization collision); role IDs, memberships, names, permission grants
+    and assignments are unchanged, and the new key appears in role management and audits. Owner/admin
+    checks now require the system role, so a custom role keyed `admin` no longer receives owner/admin
+    privileges such as org API-key MCP write scopes.
   - The new pause controls (`POST /posts/pause`, `POST /posts/resume`) require `posts:manage`, which
     the owner, admin and editor system roles hold. Deleting published posts from platforms
     (`DELETE /posts/:group/remote`) requires `posts:delete`.

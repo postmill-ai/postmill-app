@@ -519,9 +519,9 @@ describe('NotificationService', () => {
       process.env.FRONTEND_URL = 'https://app.test';
       mockGetTeam.mockResolvedValue({
         users: [
-          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner' } },
-          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner' } },
-          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner', isSystem: true } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner', isSystem: true } },
           { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
         ],
       });
@@ -569,10 +569,10 @@ describe('NotificationService', () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
       mockGetTeam.mockResolvedValue({
         users: [
-          { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner' } },
-          { user: { id: 'owner-2', email: 'two@b.com' }, roleRef: { key: 'owner' } },
-          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
-          { user: { id: 'inactive', email: 'inactive@b.com', activated: false }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'owner-2', email: 'two@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'inactive', email: 'inactive@b.com', activated: false }, roleRef: { key: 'owner', isSystem: true } },
           { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
         ],
       });
