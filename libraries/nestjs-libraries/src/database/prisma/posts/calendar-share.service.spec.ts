@@ -147,6 +147,39 @@ describe('CalendarShareService', () => {
     expect(serialized).not.toContain('campaign-1');
   });
 
+  it('expands recurring occurrences into the requested public range in date order', async () => {
+    repository.listPublicPosts.mockResolvedValue([
+      post({
+        publishDate: new Date('2026-12-01T12:00:00.000Z'),
+        intervalInDays: 7,
+      }),
+      post({
+        id: 'post-2',
+        publishDate: new Date('2026-12-10T12:00:00.000Z'),
+        intervalInDays: null,
+      }),
+    ]);
+
+    const result = await service.getPublicCalendar(
+      'secret-token',
+      '2026-12-07T00:00:00.000Z',
+      '2026-12-21T00:00:00.000Z',
+    );
+
+    expect(result.posts[0]).not.toHaveProperty('id');
+    expect(result.posts.map((item) => item.publishDate.toISOString())).toEqual([
+      '2026-12-08T12:00:00.000Z',
+      '2026-12-10T12:00:00.000Z',
+      '2026-12-15T12:00:00.000Z',
+    ]);
+    expect(result.posts.map((item) => item.reference)).toEqual([
+      postReference(),
+      createHmac('sha256', 'secret-token').update('post-2').digest('base64url'),
+      postReference(),
+    ]);
+    expect(JSON.stringify(result)).not.toContain('intervalInDays');
+  });
+
   it('fails closed for missing links and deleted campaign targets', async () => {
     repository.findActiveByToken.mockResolvedValue(null);
     await expect(service.getPublicCalendar('bad', '2026-12-07', '2026-12-08')).rejects.toBeInstanceOf(NotFoundException);
