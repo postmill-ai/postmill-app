@@ -141,8 +141,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      `keyframesSource`). The Typewriter preset (`text-animation-presets.ts`) writes
      it at ~80 ms/char and replaces only the current entrance, leaving emphasis/exit keyframes intact.
      Presets are grouped into entrance, emphasis and exit, with one independently replaceable preset
-     per category. Generated keyframes carry optional `animationPreset` metadata; untagged-only clips
-     keep legacy interpolation, while tagged groups interpolate per property and compose x/y/rotation
+     per category. Generated keyframes carry optional `animationPreset` metadata; collaboration Y maps
+     write, synchronize and read that metadata, while older shared keyframes without it remain valid.
+     Untagged-only clips keep legacy interpolation, while tagged groups interpolate per property and compose x/y/rotation
      offsets additively, scale factors multiplicatively, and shared opacity multiplicatively. Untagged
      manual frames retain legacy whole-frame interpolation and override composed values for their animated
      properties. All edit paths match timestamp plus preset identity; canvas gestures convert category-local

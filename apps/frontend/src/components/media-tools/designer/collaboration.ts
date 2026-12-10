@@ -378,6 +378,9 @@ function createKeyframeMap(kf: VideoClip['keyframes'][number]): Y.Map<any> {
   m.set('tMs', kf.tMs);
   m.set('ease', kf.ease ?? 'linear');
   m.set('props', JSON.stringify(kf.props));
+  if (kf.animationPreset) {
+    m.set('animationPreset', JSON.stringify(kf.animationPreset));
+  }
   return m;
 }
 
@@ -389,6 +392,11 @@ function syncKeyframeMap(
   setIfChanged(m, 'ease', kf.ease ?? 'linear');
   const propsStr = JSON.stringify(kf.props);
   setIfChanged(m, 'props', propsStr);
+  if (kf.animationPreset) {
+    setIfChanged(m, 'animationPreset', JSON.stringify(kf.animationPreset));
+  } else {
+    deleteIfPresent(m, 'animationPreset');
+  }
 }
 
 function syncKeyframes(
@@ -524,11 +532,17 @@ function yToVideoClip(m: Y.Map<any>): VideoClip {
 }
 
 function yToKeyframe(m: Y.Map<any>): VideoClip['keyframes'][number] {
-  return {
+  const keyframe: VideoClip['keyframes'][number] = {
     tMs: m.get('tMs'),
     ease: m.get('ease'),
     props: JSON.parse(m.get('props')),
   };
+  if (m.has('animationPreset')) {
+    try {
+      keyframe.animationPreset = JSON.parse(m.get('animationPreset'));
+    } catch {}
+  }
+  return keyframe;
 }
 
 export function rebuildDocFromY(docMap: Y.Map<any>): DesignerDoc | null {

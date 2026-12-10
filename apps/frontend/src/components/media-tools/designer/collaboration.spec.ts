@@ -172,6 +172,73 @@ describe('collaboration Yjs contract', () => {
     expect(clip.keyframes?.[1].props).toEqual({ x: 100, opacity: 0.5 });
   });
 
+  it('round-trips keyframe animation presets to peers and reloads', () => {
+    const author = new Y.Doc();
+    const peer = new Y.Doc();
+    const doc = makeVideoDoc();
+    const animationPreset = {
+      name: 'Pulse',
+      category: 'emphasis' as const,
+      loop: true,
+      base: { x: 0, y: 0, width: 400, height: 300, rotation: 0 },
+    };
+    (doc.outputs[0] as VideoOutput).tracks[0].clips[0].keyframes = [
+      { tMs: 0, props: { width: 400 }, animationPreset },
+      { tMs: 300, props: { width: 440 }, animationPreset },
+      { tMs: 600, props: { width: 400 }, animationPreset },
+    ];
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+
+    Y.applyUpdate(peer, sendUpdate(author, doc, lastAuthor));
+    const peerClip = (rebuildDocFromY(peer.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips[0];
+    expect(peerClip.keyframes?.map((frame) => frame.animationPreset)).toEqual([
+      animationPreset,
+      animationPreset,
+      animationPreset,
+    ]);
+
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(peer));
+    const reloadedClip = (rebuildDocFromY(reloaded.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips[0];
+    expect(reloadedClip.keyframes).toEqual(peerClip.keyframes);
+  });
+
+  it('synchronizes animation preset changes and removals on existing keyframes', () => {
+    const ydoc = new Y.Doc();
+    const doc = makeVideoDoc();
+    const clip = (doc.outputs[0] as VideoOutput).tracks[0].clips[0];
+    clip.keyframes = [{ tMs: 0, props: { opacity: 1 } }];
+    const last: { current: DesignerDoc | null } = { current: null };
+    sendUpdate(ydoc, doc, last);
+
+    const docMap = ydoc.getMap(Y_DOC);
+    const yKeyframe = () => docMap
+      .get('outputs')
+      ?.toArray()[0]
+      ?.get('tracks')
+      ?.toArray()[0]
+      ?.get('clips')
+      ?.toArray()[0]
+      ?.get('keyframes')
+      ?.get(0) as Y.Map<any>;
+    expect(yKeyframe().has('animationPreset')).toBe(false);
+    expect((rebuildDocFromY(docMap)!.outputs[0] as VideoOutput).tracks[0].clips[0]
+      .keyframes?.[0].animationPreset).toBeUndefined();
+
+    clip.keyframes[0].animationPreset = { name: 'Pulse', category: 'emphasis', loop: true };
+    sendUpdate(ydoc, doc, last);
+    expect((rebuildDocFromY(docMap)!.outputs[0] as VideoOutput).tracks[0].clips[0]
+      .keyframes?.[0].animationPreset).toEqual({ name: 'Pulse', category: 'emphasis', loop: true });
+
+    clip.keyframes[0].animationPreset = undefined;
+    sendUpdate(ydoc, doc, last);
+    expect(yKeyframe().has('animationPreset')).toBe(false);
+    expect((rebuildDocFromY(docMap)!.outputs[0] as VideoOutput).tracks[0].clips[0]
+      .keyframes?.[0].animationPreset).toBeUndefined();
+  });
+
   it('preserves active static geometry while reconciling a remote document on release', () => {
     const store = createDesignerStore();
     const shape = (id: string, x: number) => ({
