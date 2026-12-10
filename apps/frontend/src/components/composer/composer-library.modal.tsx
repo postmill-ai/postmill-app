@@ -16,7 +16,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Button } from '@postmill-ai/react/form/button';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
@@ -414,7 +414,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                       </span>
                       <span className="text-[12px] text-newTableText">
                         · {draft.publishDate
-                          ? dayjs(draft.publishDate).format('MMM D, YYYY')
+                          ? formatDateForLanguage(draft.publishDate, 'MMM D, YYYY')
                           : t('no_date', 'No date')}
                       </span>
                     </div>

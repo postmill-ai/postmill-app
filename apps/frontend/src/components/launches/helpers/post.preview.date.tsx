@@ -2,6 +2,7 @@
 
 import type { Post } from '@prisma/client';
 import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { FC } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
@@ -26,7 +27,7 @@ export const PostPreviewDate: FC<{
     <>
       {t('preview_post_status_date', '{{status}} · {{date}} at {{time}}', {
         status,
-        date: date.format(isUS ? 'MMM D' : 'D MMM'),
+        date: formatDateForLanguage(date, isUS ? 'MMM D' : 'D MMM'),
         time: date.format(isUS ? 'hh:mm A' : 'HH:mm'),
       })}
     </>

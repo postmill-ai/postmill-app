@@ -2,6 +2,8 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 
 const fetchMock = vi.fn();
 const mutateMock = vi.fn();
@@ -172,6 +174,22 @@ describe('PublicCalendar', () => {
     expect(weekHeading?.textContent).toContain(`(${browserAbbr})`);
     selectPost();
     expect(document.body.textContent).toContain(`(${browserAbbr})`);
+  });
+
+  it('renders weekdays in the selected UI language, not the global dayjs locale', () => {
+    const originalLanguage = i18next.resolvedLanguage;
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    try {
+      render(<PublicCalendar token="token" />);
+
+      expect(screen.getByText('Mo.')).toBeTruthy();
+      expect(screen.queryByText('Mon')).toBeNull();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      dayjs.locale('en');
+      i18next.resolvedLanguage = originalLanguage;
+    }
   });
 
   it('uses a generic unavailable state for a disabled or expired link', () => {

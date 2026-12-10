@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { CampaignSelector } from '@postmill-ai/frontend/components/campaigns/selector/campaign-selector';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -297,7 +297,7 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
           {editProvider?.updatedAt && (
             <span className="text-newTableText">
               {translate('config_last_updated', 'Last updated {{date}}', {
-                date: dayjs(editProvider.updatedAt).format('MMM D, YYYY h:mm A'),
+                date: formatDateForLanguage(editProvider.updatedAt, 'MMM D, YYYY h:mm A'),
               })}
             </span>
           )}

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { dayjsForLanguage } from './dayjs-locale';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
+import { afterEach, describe, expect, it } from 'vitest';
+import { dayjsForLanguage, formatDateForLanguage } from './dayjs-locale';
 
 describe('dayjsForLanguage', () => {
   it('formats German weekday and month names', () => {
@@ -24,5 +27,27 @@ describe('dayjsForLanguage', () => {
     expect(dayjsForLanguage('2026-11-17', 'xx').format('MMMM D')).toBe(
       'November 17'
     );
+  });
+});
+
+describe('formatDateForLanguage', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  afterEach(() => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('uses the resolved UI language instead of the global dayjs locale', () => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+
+    expect(formatDateForLanguage('2026-03-09T12:00:00Z', 'lll')).toBe(
+      '9. März 2026 12:00'
+    );
+    expect(formatDateForLanguage('2026-03-09T12:00:00Z', 'L')).toBe(
+      '09.03.2026'
+    );
+    expect(dayjs.locale()).toBe('en');
   });
 });

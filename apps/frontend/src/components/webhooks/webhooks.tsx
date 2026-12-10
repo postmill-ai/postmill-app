@@ -15,7 +15,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
 
@@ -317,7 +317,7 @@ export const Webhooks: FC = () => {
                       {w.active !== false ? t('active', 'Active') : t('disabled', 'Disabled')}
                     </span>
                   </div>
-                  <div className="text-newTableText text-[12px]">{dayjs(w.createdAt).format(t('webhook_date_format', 'MMM D, YYYY'))}</div>
+                  <div className="text-newTableText text-[12px]">{formatDateForLanguage(w.createdAt, t('webhook_date_format', 'MMM D, YYYY'))}</div>
                   <div className="flex justify-end gap-[8px]">
                     <button onClick={() => testPing(w)} className="text-[12px] text-textColor hover:underline">{t('test', 'Test')}</button>
                     <button onClick={addWebhook(w)} className="text-[12px] text-textColor hover:underline">{t('edit', 'Edit')}</button>

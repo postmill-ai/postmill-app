@@ -1,7 +1,7 @@
 'use client';
 
 import { FC, useEffect, useMemo, useState } from 'react';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
@@ -126,7 +126,7 @@ export const CampaignPostsSection: FC<{
         width: '140px',
         render: (post: CampaignPost) => (
           <span className="text-[13px] text-textColor">
-            {post.publishDate ? dayjs(post.publishDate).format(t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}
+            {post.publishDate ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}
           </span>
         ),
       },
@@ -316,7 +316,7 @@ export const CampaignPostsSection: FC<{
                 </div>
                 <div className="text-[13px] text-textColor line-clamp-2">{post.title || post.content?.replace(/<[^>]+>/g, ' ') || '—'}</div>
                 <div className="flex items-center justify-between gap-[8px] flex-wrap text-[12px] text-newTableText">
-                  <span>{post.publishDate ? dayjs(post.publishDate).format(t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}</span>
+                  <span>{post.publishDate ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}</span>
                   <div className="flex items-center gap-[10px]">
                     <span>{Math.round(post.lastViews || 0).toLocaleString()} {t('views', 'Views')}</span>
                     <span>{Math.round(post.lastLikes || 0).toLocaleString()} {t('likes', 'Likes')}</span>

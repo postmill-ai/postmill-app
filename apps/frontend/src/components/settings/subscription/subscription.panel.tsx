@@ -14,6 +14,7 @@ import {
   type PlanInterface,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -142,7 +143,7 @@ const tierRank = (tier?: string | null) =>
 
 const formatDate = (value: string | Date | null | undefined) => {
   if (!value) return '';
-  return newDayjs(value).format('D MMM, YYYY');
+  return formatDateForLanguage(newDayjs(value), 'D MMM, YYYY');
 };
 
 const bytesToGb = (bytes: number) => bytes / 1024 / 1024 / 1024;

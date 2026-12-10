@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { Button } from '@postmill-ai/react/form/button';
 import { Input } from '@postmill-ai/react/form/input';
@@ -179,7 +180,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
       <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-[16px] p-[16px] lg:grid-cols-[minmax(0,1fr)_360px] lg:p-[24px]">
         <section className="min-w-0" aria-label={t('shared_calendar', 'Shared calendar')}>
           <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
-            <h2 className="text-[15px] font-[600]">{startDate.format('MMM D')} – {endDate.format('MMM D, YYYY')} ({browserTimezoneAbbr(startDate)})</h2>
+            <h2 className="text-[15px] font-[600]">{formatDateForLanguage(startDate, 'MMM D')} – {formatDateForLanguage(endDate, 'MMM D, YYYY')} ({browserTimezoneAbbr(startDate)})</h2>
             <div className="flex gap-[6px]">
               <Button secondary onClick={() => setReferenceDate(referenceDate.subtract(1, 'week'))}>{t('previous', 'Previous')}</Button>
               <Button secondary onClick={() => setReferenceDate(dayjs())}>{t('today', 'Today')}</Button>
@@ -200,7 +201,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   return (
                     <div key={day.toISOString()} className="min-w-0">
                       <div className="mb-[6px] rounded-[8px] bg-newTableHeader px-[6px] py-[10px] text-center">
-                        <div className="text-[11px] text-newTableText">{day.format('ddd')}</div>
+                        <div className="text-[11px] text-newTableText">{formatDateForLanguage(day, 'ddd')}</div>
                         <div className="text-[14px] font-[600]">{day.format('D')}</div>
                       </div>
                       <div className="flex flex-col gap-[6px]">
@@ -223,7 +224,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   if (!posts.length) return null;
                   return (
                     <section key={day.toISOString()} className="flex flex-col gap-[6px]">
-                      <h3 className="text-[13px] font-[600]">{day.format('dddd, MMM D')}</h3>
+                      <h3 className="text-[13px] font-[600]">{formatDateForLanguage(day, 'dddd, MMM D')}</h3>
                       {posts.map((post) => (
                         <PublicPostCard
                           key={post.reference}
