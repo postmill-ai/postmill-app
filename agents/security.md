@@ -486,6 +486,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   require `channels:create`, reconnects require `channels:update`, and the reconnect row ID or
   provider `internalId` must resolve in the current org before Redis state is minted. This guard
   applies to both dashboard and public-credential callers.
+- **Teammate email is behind team-read access.** Campaign creator and inbox `handledBy` payloads
+  include email only when `RolesService.canReadTeam` confirms `settings:read`/`settings:manage`
+  (or the platform super-admin bypass). Campaign notes and changelog payloads never include it.
+  Public display names never fall back to email: they use `name: null`, and the frontend renders
+  `team_member_fallback`.
 
 ## Brand Kits and Knowledge isolation
 
