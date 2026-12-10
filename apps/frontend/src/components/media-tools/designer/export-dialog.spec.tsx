@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   toast: vi.fn(),
   picks: vi.fn(),
+  permissions: { isAdmin: true },
+  brandViolations: [] as Array<{ key: string; text: string }>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -29,8 +31,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
     );
   return { useT: () => translate };
 });
-vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => null,
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin }),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   const state: any = {
@@ -79,7 +81,7 @@ vi.mock('./export-format', async (importOriginal) => ({
 }));
 vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
 vi.mock('./panels/use-brand-fonts', () => ({ useBrandFonts: () => [] }));
-vi.mock('./brand-compliance', () => ({ getBrandViolations: () => [] }));
+vi.mock('./brand-compliance', () => ({ getBrandViolations: () => mocks.brandViolations }));
 vi.mock('./design-preflight', () => ({
   analyzeDesignerPreflight: () => ({ findings: [], unassessed: { contrast: 0, text: 0, geometry: 0 } }),
 }));
@@ -138,6 +140,8 @@ const makeSingleOutputStore = () => {
 };
 
 beforeEach(() => {
+  mocks.permissions.isAdmin = true;
+  mocks.brandViolations = [];
   mocks.fetch.mockReset().mockImplementation(async () => ({ ok: true, json: async () => [] }));
   mocks.render.mockReset().mockImplementation(async (_doc, output, format, quality, scale) => ({
     blob: new Blob([output.id]),
@@ -179,6 +183,43 @@ describe('ExportDialog previews', () => {
 
     rerender(dialog());
     await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('ExportDialog brand override permissions', () => {
+  beforeEach(() => {
+    mocks.brandViolations = [{ key: 'off_brand', text: 'Off-brand element' }];
+  });
+
+  const renderBrandOverrideDialog = async () => {
+    const store = makeSingleOutputStore();
+    store.getState().setBrandEnforcement(true);
+    await act(async () => {
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+        </SWRConfig>,
+      );
+    });
+    return store;
+  };
+
+  it.each(['owner', 'admin'])('shows the override to an %s with admin permission', async () => {
+    const store = await renderBrandOverrideDialog();
+
+    const override = screen.getByRole('checkbox', { name: 'Admin override — allow export' });
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', true);
+    fireEvent.click(override);
+    expect(store.getState().brandAdminOverride).toBe(true);
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', false);
+  });
+
+  it('hides the override from an editor without admin permission', async () => {
+    mocks.permissions.isAdmin = false;
+    await renderBrandOverrideDialog();
+
+    expect(screen.queryByRole('checkbox', { name: 'Admin override — allow export' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', true);
   });
 });
 
