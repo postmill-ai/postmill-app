@@ -473,7 +473,7 @@ test.describe('composer — full UI walkthrough', () => {
       element.scrollTop = 0;
     });
 
-    await page.getByRole('button', { name: 'More channels', exact: true }).click();
+    await page.getByRole('button', { name: 'More channels', exact: true }).first().click();
     const channelMenu = page.getByRole('menu');
     await expect(channelMenu.getByRole('menuitem')).toHaveCount(6);
     await channelMenu.getByRole('menuitem', { name: 'X · Channel 11', exact: true }).click();
