@@ -427,8 +427,11 @@ test.describe('composer — full UI walkthrough', () => {
     await mediaDialog.locator('input[type="file"]').first().setInputFiles(
       'fixtures/transparent-2x2.png',
     );
-    await mediaDialog.getByText('transparent-2x2.png', { exact: true }).first().click();
-    await mediaDialog.getByRole('button', { name: 'Add to post', exact: true }).click();
+    await mediaDialog
+      .getByRole('button', { name: /transparent-2x2\.png/ })
+      .first()
+      .click();
+    await mediaDialog.getByRole('button', { name: /^Add 1 to post$/ }).click();
     const mediaList = page.locator('[data-composer-media-list]').first();
     await expect(mediaList.locator('[data-composer-media-remove]')).toBeVisible();
 
