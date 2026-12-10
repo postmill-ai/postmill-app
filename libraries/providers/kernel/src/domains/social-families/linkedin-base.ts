@@ -796,18 +796,22 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   }
 
   async deletePost(
-    _id: string,
+    id: string,
     accessToken: string,
     postDetails: DeletePostDetails,
     _integration: Integration
   ) {
-    const endpoint = postDetails.parentReleaseId
+    const actorQuery =
+      postDetails.parentReleaseId && this.isCompanyContext
+        ? `?actor=${encodeURIComponent(this.actorUrn(id))}`
+        : '';
+    const endpoint = (postDetails.parentReleaseId
       ? `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
           postDetails.parentReleaseId
         )}/comments/${encodeURIComponent(postDetails.releaseId)}`
       : `https://api.linkedin.com/rest/posts/${encodeURIComponent(
           postDetails.releaseId
-        )}`;
+        )}`) + actorQuery;
     return runSocialDelete(() =>
       this.fetch(endpoint, {
         method: 'DELETE',
