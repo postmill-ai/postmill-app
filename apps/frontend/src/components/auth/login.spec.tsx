@@ -11,6 +11,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   fetchData: vi.fn(),
+  navigateAfterAuth: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -32,6 +33,13 @@ vi.mock('next/link', () => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
+vi.mock(
+  '@postmill-ai/frontend/components/auth/sso-popup',
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    navigateAfterAuth: mocks.navigateAfterAuth,
+  })
+);
 // Plain DTO stand-ins: the real ones pull @prisma/client into jsdom.
 vi.mock('@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto', () => ({
   LoginUserDto: class LoginUserDto {},
@@ -45,6 +53,8 @@ import { Login } from './login';
 afterEach(() => {
   cleanup();
   mocks.fetchData.mockReset();
+  mocks.navigateAfterAuth.mockReset();
+  window.localStorage.clear();
 });
 
 function mockLoginResponse(body: unknown) {
@@ -98,6 +108,24 @@ describe('Login', () => {
       );
     }
   );
+
+  it('sends "Continue to dashboard" through the stored returnUrl', async () => {
+    window.localStorage.setItem('returnUrl', '/oauth/authorize?client_id=x');
+    mockLoginResponse({
+      login: true,
+      inviteError: 'invitation_already_used',
+    });
+
+    await submitLogin();
+    fireEvent.click(await screen.findByText('Continue to dashboard'));
+
+    expect(mocks.navigateAfterAuth).toHaveBeenCalledWith(
+      'reload',
+      expect.any(Function)
+    );
+    const getAndClearReturnUrl = mocks.navigateAfterAuth.mock.calls[0][1];
+    expect(getAndClearReturnUrl()).toBe('/oauth/authorize?client_id=x');
+  });
 
   it('does not show an invite notice on a normal login', async () => {
     mockLoginResponse({ login: true });

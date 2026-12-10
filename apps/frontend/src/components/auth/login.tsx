@@ -21,8 +21,13 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import useSWR from 'swr';
 import dynamic from 'next/dynamic';
 import { WalletUiProvider } from '@postmill-ai/frontend/components/auth/providers/placeholder/wallet.ui.provider';
-import { SsoStatusContext, SsoStatus } from '@postmill-ai/frontend/components/auth/sso-popup';
+import {
+  SsoStatusContext,
+  SsoStatus,
+  navigateAfterAuth,
+} from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -67,6 +72,7 @@ type Inputs = {
 };
 export function Login() {
   const t = useT();
+  const { getAndClear: getAndClearReturnUrl } = useReturnUrl();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -223,6 +229,14 @@ export function Login() {
                   </p>
                   <Link
                     href="/dashboard"
+                    onClick={(e) => {
+                      // The backend suppresses the generic `reload` header when
+                      // an invite reason is present, so this link has to land
+                      // the same way that reload would: honour the stored
+                      // returnUrl (e.g. /oauth/authorize) before /dashboard.
+                      e.preventDefault();
+                      navigateAfterAuth('reload', getAndClearReturnUrl);
+                    }}
                     className="text-amber-400 underline hover:font-bold text-sm"
                   >
                     {t('continue_to_dashboard', 'Continue to dashboard')}
