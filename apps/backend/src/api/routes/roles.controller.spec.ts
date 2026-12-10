@@ -116,31 +116,37 @@ describe('RolesController', () => {
       expect(await controller.get(org, 'r1')).toEqual({ id: 'r1' });
     });
 
-    it('creates a custom role', async () => {
+    it('creates a custom role, passing the acting user through', async () => {
+      const user = { id: 'user-1', isSuperAdmin: false } as never;
       service.createRole.mockResolvedValue({ id: 'r2' });
       const body = {
         key: 'custom',
         name: 'Custom',
         permissionIds: ['p1'],
       };
-      expect(await controller.create(org, body as never)).toEqual({
+      expect(await controller.create(org, user, body as never)).toEqual({
         id: 'r2',
       });
-      expect(service.createRole).toHaveBeenCalledWith('org-1', body);
+      expect(service.createRole).toHaveBeenCalledWith('org-1', user, body);
     });
 
     it('404s when updating an unknown role', async () => {
+      const user = { id: 'user-1', isSuperAdmin: false } as never;
       service.updateRole.mockResolvedValue(null);
       await expect(
-        controller.update(org, 'missing', { name: 'x' } as never)
+        controller.update(org, user, 'missing', { name: 'x' } as never)
       ).rejects.toThrow(HttpException);
     });
 
-    it('updates a custom role', async () => {
+    it('updates a custom role, passing the acting user through', async () => {
+      const user = { id: 'user-1', isSuperAdmin: false } as never;
       service.updateRole.mockResolvedValue({ id: 'r2', name: 'x' });
       expect(
-        await controller.update(org, 'r2', { name: 'x' } as never)
+        await controller.update(org, user, 'r2', { name: 'x' } as never)
       ).toEqual({ id: 'r2', name: 'x' });
+      expect(service.updateRole).toHaveBeenCalledWith('org-1', user, 'r2', {
+        name: 'x',
+      });
     });
 
     it('404s when deleting an unknown role', async () => {

@@ -61,7 +61,15 @@ const customBillingRole = {
   key: 'billing-admin',
   name: 'Billing Admin',
   isSystem: false,
-  permissions: [perm('billing', 'manage')],
+  permissions: [
+    {
+      permission: {
+        id: 'p-billing-manage',
+        resource: 'billing',
+        action: 'manage',
+      },
+    },
+  ],
 };
 
 const OWNER_EFF = {
@@ -138,7 +146,7 @@ describe('RolesService', () => {
   describe('createRole', () => {
     it('rejects an empty permission set', async () => {
       await expect(
-        service.createRole('o1', {
+        service.createRole('o1', ownerActor, {
           key: 'k',
           name: 'n',
           permissionIds: [],
@@ -149,7 +157,7 @@ describe('RolesService', () => {
     it('rejects unknown permission ids', async () => {
       repository.getPermissions.mockResolvedValue([{ id: 'p1' }]);
       await expect(
-        service.createRole('o1', {
+        service.createRole('o1', ownerActor, {
           key: 'k',
           name: 'n',
           permissionIds: ['p1', 'bogus'],
@@ -157,48 +165,200 @@ describe('RolesService', () => {
       ).rejects.toThrow('Invalid permission IDs: bogus');
     });
 
-    it('creates a role with valid permissions', async () => {
-      repository.getPermissions.mockResolvedValue([{ id: 'p1' }]);
+    it('creates a role with permissions covered by an owner manage grant', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
       repository.createRole.mockResolvedValue({ id: 'r1' });
       expect(
-        await service.createRole('o1', {
+        await service.createRole('o1', ownerActor, {
           key: 'k',
           name: 'n',
           permissionIds: ['p1'],
         })
       ).toEqual({ id: 'r1' });
     });
+
+    it('rejects permissions beyond the actor ceiling', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+        { id: 'p2', resource: 'billing', action: 'manage' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+
+      await expect(
+        service.createRole('o1', adminActor, {
+          key: 'k',
+          name: 'n',
+          permissionIds: ['p1', 'p2'],
+        })
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(repository.createRole).not.toHaveBeenCalled();
+    });
+
+    it('lets a superadmin create any valid role without an actor permission lookup', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p2', resource: 'billing', action: 'manage' },
+      ]);
+      repository.createRole.mockResolvedValue({ id: 'r1' });
+
+      await expect(
+        service.createRole('o1', superAdminActor, {
+          key: 'k',
+          name: 'n',
+          permissionIds: ['p2'],
+        })
+      ).resolves.toEqual({ id: 'r1' });
+      expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
+    });
   });
 
   describe('updateRole', () => {
     it('returns null for an unknown role', async () => {
       repository.getRole.mockResolvedValue(null);
-      expect(await service.updateRole('o1', 'r1', { name: 'x' })).toBeNull();
+      expect(
+        await service.updateRole('o1', ownerActor, 'r1', { name: 'x' })
+      ).toBeNull();
     });
 
     it('refuses to modify system roles', async () => {
       repository.getRole.mockResolvedValue({ id: 'r1', isSystem: true });
       await expect(
-        service.updateRole('o1', 'r1', { name: 'x' })
+        service.updateRole('o1', ownerActor, 'r1', { name: 'x' })
       ).rejects.toThrow('Cannot modify system roles');
     });
 
     it('rejects clearing all permissions', async () => {
       await expect(
-        service.updateRole('o1', 'r1', { permissionIds: [] })
+        service.updateRole('o1', ownerActor, 'r1', { permissionIds: [] })
       ).rejects.toThrow(HttpException);
     });
 
-    it('updates a custom role', async () => {
-      repository.getPermissions.mockResolvedValue([{ id: 'p1' }]);
-      repository.getRole.mockResolvedValue({ id: 'r1', isSystem: false });
+    it('updates a custom role with permissions within the actor ceiling', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getRole.mockResolvedValue({
+        id: 'r1',
+        isSystem: false,
+        permissions: [],
+      });
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
       repository.updateRole.mockResolvedValue({ id: 'r1', name: 'x' });
       expect(
-        await service.updateRole('o1', 'r1', {
+        await service.updateRole('o1', ownerActor, 'r1', {
           name: 'x',
           permissionIds: ['p1'],
         })
       ).toEqual({ id: 'r1', name: 'x' });
+    });
+
+    it('rejects adding permissions beyond the actor to an assigned custom role', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+        { id: 'p2', resource: 'organization', action: 'manage' },
+      ]);
+      repository.getRole.mockResolvedValue({
+        id: 'r1',
+        key: 'limited',
+        name: 'Limited',
+        isSystem: false,
+        permissions: [
+          {
+            permission: { id: 'p1', resource: 'posts', action: 'read' },
+          },
+        ],
+      });
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+
+      await expect(
+        service.updateRole('o1', adminActor, 'r1', {
+          permissionIds: ['p1', 'p2'],
+        })
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(repository.updateRole).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin rename an owner-made role while retaining its permissions', async () => {
+      repository.getPermissions.mockResolvedValue([
+        {
+          id: 'p-billing-manage',
+          resource: 'billing',
+          action: 'manage',
+        },
+      ]);
+      repository.getRole.mockResolvedValue(customBillingRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+      repository.updateRole.mockResolvedValue({
+        ...customBillingRole,
+        name: 'Renamed Billing Admin',
+      });
+
+      await expect(
+        service.updateRole('o1', adminActor, customBillingRole.id, {
+          name: 'Renamed Billing Admin',
+          permissionIds: ['p-billing-manage'],
+        })
+      ).resolves.toEqual({
+        ...customBillingRole,
+        name: 'Renamed Billing Admin',
+      });
+      expect(repository.updateRole).toHaveBeenCalledWith(
+        'o1',
+        customBillingRole.id,
+        {
+          name: 'Renamed Billing Admin',
+          permissionIds: ['p-billing-manage'],
+        }
+      );
+    });
+
+    it('rejects adding organization:delete to an owner-made role', async () => {
+      repository.getPermissions.mockResolvedValue([
+        {
+          id: 'p-billing-manage',
+          resource: 'billing',
+          action: 'manage',
+        },
+        {
+          id: 'p-organization-delete',
+          resource: 'organization',
+          action: 'delete',
+        },
+      ]);
+      repository.getRole.mockResolvedValue(customBillingRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+
+      await expect(
+        service.updateRole('o1', adminActor, customBillingRole.id, {
+          name: 'Renamed Billing Admin',
+          permissionIds: ['p-billing-manage', 'p-organization-delete'],
+        })
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(repository.updateRole).not.toHaveBeenCalled();
+    });
+
+    it('updates role metadata without resolving actor permissions', async () => {
+      repository.getRole.mockResolvedValue({ id: 'r1', isSystem: false });
+      repository.updateRole.mockResolvedValue({ id: 'r1', name: 'x' });
+
+      await expect(
+        service.updateRole('o1', adminActor, 'r1', { name: 'x' })
+      ).resolves.toEqual({ id: 'r1', name: 'x' });
+      expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
     });
   });
 

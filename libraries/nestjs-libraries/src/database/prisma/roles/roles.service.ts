@@ -3,11 +3,11 @@ import { User } from '@prisma/client';
 import { RolesRepository } from './roles.repository';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 
-type RolePermissionRow = { permission: { resource: string; action: string } };
+type RolePermissionRow = {
+  permission: { id?: string; resource: string; action: string };
+};
 type AssignableRole = {
-  id: string;
   key: string;
-  name: string;
   isSystem: boolean;
   permissions: RolePermissionRow[];
 };
@@ -46,6 +46,7 @@ export class RolesService {
 
   async createRole(
     orgId: string,
+    actor: User,
     data: { key: string; name: string; description?: string; permissionIds: string[] },
   ) {
     if (!data.permissionIds || data.permissionIds.length === 0) {
@@ -62,6 +63,14 @@ export class RolesService {
       );
     }
 
+    await this._assertCanGrantPermissions(
+      orgId,
+      actor,
+      permissions
+        .filter((permission) => data.permissionIds.includes(permission.id))
+        .map((permission) => ({ permission })),
+    );
+
     const created = await this._repository.createRole(orgId, data);
     await this._audited({
       organizationId: orgId,
@@ -76,9 +85,12 @@ export class RolesService {
 
   async updateRole(
     orgId: string,
+    actor: User,
     roleId: string,
     data: { name?: string; description?: string; permissionIds?: string[] },
   ) {
+    let role: Awaited<ReturnType<RolesRepository['getRole']>> | undefined;
+
     if (data.permissionIds !== undefined) {
       if (data.permissionIds.length === 0) {
         throw new HttpException('At least one permission is required', HttpStatus.BAD_REQUEST);
@@ -93,9 +105,30 @@ export class RolesService {
           HttpStatus.BAD_REQUEST,
         );
       }
+
+      role = await this._repository.getRole(orgId, roleId);
+      if (!role) return null;
+      if (role.isSystem) {
+        throw new HttpException('Cannot modify system roles', HttpStatus.FORBIDDEN);
+      }
+
+      const currentPermissionIds = new Set(
+        role.permissions.map((rolePermission) => rolePermission.permission.id),
+      );
+      await this._assertCanGrantPermissions(
+        orgId,
+        actor,
+        permissions
+          .filter(
+            (permission) =>
+              data.permissionIds!.includes(permission.id) &&
+              !currentPermissionIds.has(permission.id),
+          )
+          .map((permission) => ({ permission })),
+      );
     }
 
-    const role = await this._repository.getRole(orgId, roleId);
+    role ??= await this._repository.getRole(orgId, roleId);
     if (!role) return null;
     if (role.isSystem) {
       throw new HttpException('Cannot modify system roles', HttpStatus.FORBIDDEN);
@@ -217,6 +250,27 @@ export class RolesService {
       }
     }
     return expanded;
+  }
+
+  private async _assertCanGrantPermissions(
+    orgId: string,
+    actor: User,
+    permissions: RolePermissionRow[],
+  ) {
+    if (actor.isSuperAdmin) {
+      return;
+    }
+    const actorEff = await this.getEffectivePermissions(orgId, actor.id);
+    if (!actorEff) {
+      throw new HttpException(
+        'Not a member of this organization',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    this._assertAssignableRole(
+      { key: 'custom', isSystem: false, permissions },
+      actorEff,
+    );
   }
 
   private _assertAssignableRole(
