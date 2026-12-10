@@ -92,7 +92,8 @@ export const CalendarItem: FC<{
   const platformName = (identifier: string) =>
     props.platformNames?.[identifier] || identifier;
   const isPaused =
-    state === 'QUEUE' && (!!pauseStatus?.paused || !!post.pausedAt);
+    calendarPostStatus(post) === 'SCHEDULED' &&
+    (!!pauseStatus?.paused || !!post.pausedAt);
   // Post colour wins, then campaign colour, then the first tag colour.
   const headerColor = post.color || post.campaignColor || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,

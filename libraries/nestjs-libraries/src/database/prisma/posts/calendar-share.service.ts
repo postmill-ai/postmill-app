@@ -41,6 +41,7 @@ interface ShareRecord extends CalendarShareTarget {
   expiresAt: Date;
   campaign: { id: string; name: string; deletedAt: Date | null } | null;
   brand: { id: string; name: string | null } | null;
+  organization: { pausedAt: Date | null };
 }
 
 interface PostRecord {
@@ -52,6 +53,7 @@ interface PostRecord {
   intervalInDays: number | null;
   state: State;
   approvalStatus: string | null;
+  pausedAt: Date | null;
   clientApprovedBy: string | null;
   clientApprovedAt: Date | null;
   clientChangesRequestedBy: string | null;
@@ -219,6 +221,13 @@ export class CalendarShareService {
   }
 
   private _publicPost(share: ShareRecord, post: PostRecord) {
+    const state =
+      post.state === 'PUBLISHED' &&
+      !!post.intervalInDays &&
+      post.intervalInDays > 0 &&
+      post.publishDate.getTime() > Date.now()
+        ? 'QUEUE'
+        : post.state;
     return {
       reference: this._reference(share.token, post.id),
       content: sanitizePostContent(post.content),
@@ -229,8 +238,9 @@ export class CalendarShareService {
         picture: this._assetPath(post.integration.picture),
       } : null,
       publishDate: post.publishDate,
-      state: post.state,
+      state,
       approvalStatus: post.approvalStatus,
+      paused: state === 'QUEUE' && !!(post.pausedAt || share.organization.pausedAt),
       reviewable: post.state === 'DRAFT' && post.approvalStatus === 'pending' && !!post.campaignId,
       clientApprovedBy: post.clientApprovedBy,
       clientApprovedAt: post.clientApprovedAt,

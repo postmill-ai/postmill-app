@@ -13,6 +13,7 @@ export interface CalendarShareTarget {
 const shareInclude = {
   campaign: { select: { id: true, name: true, deletedAt: true } },
   brand: { select: { id: true, name: true } },
+  organization: { select: { pausedAt: true } },
 } satisfies Prisma.CalendarShareInclude;
 
 const postSelect = {
@@ -24,6 +25,7 @@ const postSelect = {
   intervalInDays: true,
   state: true,
   approvalStatus: true,
+  pausedAt: true,
   clientApprovedBy: true,
   clientApprovedAt: true,
   clientChangesRequestedBy: true,

@@ -718,6 +718,22 @@ describe('CalendarItem card layout (C2)', () => {
 
       expect(screen.getByText('Paused')).toBeTruthy();
     });
+
+    it('keeps a future repeat paused after the original publishes', () => {
+      calendarState.pauseStatus = { paused: true };
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            publishDate: new Date(Date.now() + 7 * 86400000),
+            intervalInDays: 7,
+          })}
+        />
+      );
+
+      expect(screen.getByText('Scheduled')).toBeTruthy();
+      expect(screen.getByText('Paused')).toBeTruthy();
+    });
   });
 
   describe('heading colour precedence', () => {
