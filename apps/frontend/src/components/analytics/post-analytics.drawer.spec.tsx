@@ -1,4 +1,5 @@
 import React from 'react';
+import i18next from 'i18next';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PostDetailBody, PostAnalyticsDrawer } from './post-analytics.drawer';
@@ -41,7 +42,10 @@ const postDetail: PostDetail = {
 };
 
 describe('PostDetailBody', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    localStorage.removeItem('timezone');
+    vi.clearAllMocks();
+  });
 
   it('renders the loading header and skeleton', () => {
     const { container } = render(
@@ -76,6 +80,39 @@ describe('PostDetailBody', () => {
     expect(screen.getByText('comments')).toBeTruthy();
     expect(screen.getByText('5')).toBeTruthy();
     expect(screen.getByTestId('post-detail-chart')).toBeTruthy();
+  });
+
+  it('renders the publication instant in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostDetailBody
+        isLoading={false}
+        postDetail={{ ...postDetail, publishedAt: '2026-01-02T01:00:00.000Z' }}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026 5:00 PM')).toBeTruthy();
+  });
+
+  it('renders the publication instant in the UI language and configured timezone', () => {
+    const previousLanguage = i18next.resolvedLanguage;
+    i18next.resolvedLanguage = 'de';
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+
+    try {
+      render(
+        <PostDetailBody
+          isLoading={false}
+          postDetail={{ ...postDetail, publishedAt: '2026-01-02T01:00:00.000Z' }}
+          onClose={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('01.01.2026 17:00')).toBeTruthy();
+    } finally {
+      i18next.resolvedLanguage = previousLanguage;
+    }
   });
 
   it('falls back to "Post Detail" header when content is empty', () => {
