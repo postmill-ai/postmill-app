@@ -1027,10 +1027,11 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
       const result = await service.activate('code', 'visitor-1');
 
+      expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
       expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
       expect(result).toBe('jwt:user-1');
       // The session JWT must be signed from the fresh DB row — never the
@@ -1045,10 +1046,23 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ activated: true });
+      usersService.getUserById.mockResolvedValue({ activated: true });
 
       expect(await service.activate('code', 'visitor-1')).toBe(false);
       expect(usersService.activateUser).not.toHaveBeenCalled();
+    });
+
+    it('returns the invalid-link result when the user was deleted after the link was sent', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'deleted-user',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue(null);
+
+      expect(await service.activate('code', 'visitor-1')).toBeNull();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
 
     it('distinguishes a malformed code from an already-active account', async () => {
@@ -1067,7 +1081,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
       await service.activate('code', 'visitor-1');
 
@@ -1090,7 +1104,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
       await service.activate('code', 'visitor-1');
 
@@ -1119,7 +1133,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       notificationService.sendEmail.mockRejectedValue(new Error('smtp down'));
 
       const result = await service.activate('code', 'visitor-1');
