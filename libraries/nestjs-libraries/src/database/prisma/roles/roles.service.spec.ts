@@ -198,6 +198,27 @@ describe('RolesService', () => {
       });
     });
 
+    it('creates each repeated permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.createRole.mockResolvedValue({ id: 'r1' });
+
+      await service.createRole('o1', ownerActor, {
+        key: 'content-lead',
+        name: 'Content Lead',
+        permissionIds: ['p1', 'p1'],
+      });
+
+      expect(repository.createRole).toHaveBeenCalledWith(
+        'o1',
+        expect.objectContaining({ permissionIds: ['p1'] })
+      );
+    });
+
     it('rejects unknown permission ids', async () => {
       repository.getPermissions.mockResolvedValue([{ id: 'p1' }]);
       await expect(

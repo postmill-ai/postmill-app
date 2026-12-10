@@ -87,14 +87,17 @@ export class RolesService {
         .map((permission) => ({ permission })),
     );
 
-    const created = await this._repository.createRole(orgId, data).catch(
-      (error: unknown) => {
+    const created = await this._repository
+      .createRole(orgId, {
+        ...data,
+        permissionIds: [...new Set(data.permissionIds)],
+      })
+      .catch((error: unknown) => {
         if ((error as { code?: string })?.code === 'P2002') {
           throw new ConflictException('A role with this name already exists');
         }
         throw error;
-      },
-    );
+      });
     await this._audited({
       organizationId: orgId,
       action: 'role.create',
