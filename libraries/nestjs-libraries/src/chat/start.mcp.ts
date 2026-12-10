@@ -10,7 +10,6 @@ import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/ap
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
-import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
 import { runWithContext } from './async.storage';
@@ -138,9 +137,18 @@ async function checkRateLimit(key: string): Promise<boolean> {
 export const mcpRateLimitKey = (prefix: string, req: Request): string =>
   `${prefix}:${resolveClientIp(req.headers['x-forwarded-for'], req.ip ?? 'unknown')}`;
 
-// ── In-memory idempotency cache (24h TTL) — fallback when IdempotencyFactory is unavailable ──
+// ── In-memory idempotency cache (24h TTL) — fallback when Redis is unavailable ──
 const idempotencyCache = new Map<string, { expiresAt: number }>();
-const IDEMPOTENCY_TTL_MS = 86_400_000;
+
+// MCP answers a repeated x-idempotency-key with 409 instead of replaying the
+// first response. The MCP transport writes its response with writeHead/end,
+// which a res.json/res.send replay middleware can't capture, so a replay would
+// be an empty 200. The claim is held for 15 minutes while the request runs
+// (a crash frees it), kept for 24h once the request succeeds, and released
+// when the request fails so a retry with the same key runs again.
+const IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
+const IDEMPOTENCY_TTL_SECONDS = 86_400;
+const IDEMPOTENCY_TTL_MS = IDEMPOTENCY_TTL_SECONDS * 1000;
 
 function checkIdempotencyFallback(key: string): boolean {
   const now = Date.now();
@@ -151,17 +159,12 @@ function checkIdempotencyFallback(key: string): boolean {
   return true;
 }
 
-type McpIdempotencyMiddleware = NonNullable<
-  ReturnType<IdempotencyFactory['getMiddleware']>
->;
-
 type McpCaller = {
   org: { id: string };
   userId?: string;
 };
 
 async function runMcpIdempotency(
-  idempotencyMiddleware: McpIdempotencyMiddleware | null,
   req: Request,
   res: Response,
   entrypoint: string,
@@ -172,49 +175,42 @@ async function runMcpIdempotency(
   const idempotencyKey = Array.isArray(header) ? header[0] : header;
   if (!idempotencyKey) return true;
 
-  const scopedKey = createHash('sha256')
+  const scopedKey = `mcp:idempotency:${createHash('sha256')
     .update(
       [entrypoint, caller.org.id, caller.userId ?? credential, idempotencyKey].join('\0'),
     )
-    .digest('hex');
+    .digest('hex')}`;
 
-  if (!idempotencyMiddleware) {
-    if (checkIdempotencyFallback(scopedKey)) return true;
+  let release: () => unknown;
+  let complete: () => unknown;
+  let claimed: boolean;
+  try {
+    claimed =
+      (await ioRedis.set(scopedKey, 'pending', 'EX', IDEMPOTENCY_PENDING_TTL_SECONDS, 'NX')) !==
+      null;
+    release = () => ioRedis.del(scopedKey);
+    complete = () => ioRedis.set(scopedKey, 'done', 'EX', IDEMPOTENCY_TTL_SECONDS);
+  } catch (err) {
+    noteRedisFallback(err);
+    claimed = checkIdempotencyFallback(scopedKey);
+    release = () => idempotencyCache.delete(scopedKey);
+    complete = () => undefined;
+  }
+
+  if (!claimed) {
     res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
     return false;
   }
 
-  req.headers['idempotency-key'] = `mcp:${scopedKey}`;
-  return new Promise<boolean>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => res.off('finish', onFinish);
-    const settle = (proceed: boolean) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(proceed);
-    };
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-    // Cache hits and idempotency errors send a response without calling next().
-    const onFinish = () => settle(false);
-    const next = (err?: any) => {
-      if (err) fail(err);
-      else settle(true);
-    };
-
-    res.once('finish', onFinish);
-    try {
-      Promise.resolve(idempotencyMiddleware(req, res, next)).catch(fail);
-    } catch (err) {
-      fail(err);
-    }
+  res.once('finish', () => {
+    Promise.resolve()
+      .then(() => (res.statusCode >= 400 ? release() : complete()))
+      // A failed write leaves the pending claim, which expires after 15 minutes.
+      .catch(() => undefined);
   });
+  return true;
 }
+
 
 // ── CORS helper ──
 // Restricts Access-Control-Allow-Origin to the configured frontend URL.
@@ -349,16 +345,6 @@ export const startMcp = async (app: INestApplication) => {
   const apiKeysService = app.get(ApiKeysService, { strict: false });
   const aiSettingsManager = app.get(AiSettingsManager, { strict: false });
 
-  // IdempotencyFactory is not registered in every Nest context. app.get() throws
-  // UnknownElementException (even with strict:false) when a provider is absent, so
-  // resolve it defensively and let runMcpIdempotency use the in-memory cache.
-  let idempotencyFactory: IdempotencyFactory | null = null;
-  try {
-    idempotencyFactory = app.get(IdempotencyFactory, { strict: false });
-  } catch {
-    idempotencyFactory = null;
-  }
-  const idempotencyMiddleware = idempotencyFactory?.getMiddleware() ?? null;
   const subscriptionService = app.get(SubscriptionService, { strict: false });
 
   let mcpSettings: McpSettings | null = null;
@@ -586,7 +572,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp-oauth', auth, token))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp-oauth', auth, token))) {
       return;
     }
 
@@ -679,7 +665,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp', req.auth, token))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp', req.auth, token))) {
       return;
     }
 
@@ -771,7 +757,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp-id', req.auth, id))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp-id', req.auth, id))) {
       return;
     }
 
@@ -862,7 +848,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp-sse', req.auth, id))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp-sse', req.auth, id))) {
       return;
     }
 

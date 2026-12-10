@@ -35,10 +35,6 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/ai-settings.manager', () => ({
   AiSettingsManager: class MockAiSettingsManager {},
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory', () => ({
-  IdempotencyFactory: class MockIdempotencyFactory {},
-}));
-
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
   BudgetService: class MockBudgetService {},
 }));
