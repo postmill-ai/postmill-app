@@ -667,6 +667,17 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getKnownCommentIds', () => {
+    it('includes soft-deleted rows when taking the webhook novelty snapshot', async () => {
+      await repository.getKnownCommentIds('p1', 'org1');
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: { postId: 'p1', post: { organizationId: 'org1', deletedAt: null } },
+        select: { platformCommentId: true },
+      });
+    });
+  });
+
   describe('getActiveCommentIds', () => {
     it('returns id + platformCommentId for active comments of a post scoped to org', async () => {
       mockSocialComment.findMany.mockResolvedValue([
@@ -908,16 +919,8 @@ describe('SocialCommentsRepository', () => {
     );
   });
 
-  it('excludes soft-deleted posts from recent-comment webhooks and digests', async () => {
+  it('excludes soft-deleted posts from comment digests', async () => {
     const since = new Date('2024-01-01');
-    await repository.getPostsWithRecentComments('org1', since);
-    expect(mockPost.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ deletedAt: null }),
-      })
-    );
-
-    mockPost.findMany.mockClear();
     await repository.getPostsForCommentDigest('org1', since);
     expect(mockPost.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -65,17 +65,19 @@ export const createCommentsSyncOrg = (commentsActivity: CommentsActivity) =>
       // I-04: checkpoint each comment-sync page in its own durable step so a
       // retry/resume resumes from the last completed page instead of restarting
       // the entire org sweep.
+      const newCommentIds: string[] = [];
       let cursor: string | undefined;
       do {
         const result = await step.run(
           `sync-comments-page-${cursor ?? 'start'}`,
           () => commentsActivity.syncPostCommentsPage(organizationId, daysBack, cursor)
         );
+        newCommentIds.push(...(result.newCommentIds ?? []));
         cursor = result.nextCursor;
       } while (cursor);
       await step
         .run('dispatch-webhook', () =>
-          commentsActivity.dispatchWebhookForComments(organizationId, daysBack)
+          commentsActivity.dispatchWebhookForComments(organizationId, newCommentIds)
         )
         .catch(() => {});
       await step

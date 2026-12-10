@@ -31,7 +31,7 @@ const makeActivity = (): CommentsActivityMock => ({
   getDaysBack: vi.fn().mockResolvedValue(7),
   getSweepIntervalMinutes: vi.fn().mockReturnValue(5),
   syncPostComments: vi.fn().mockResolvedValue(undefined),
-  syncPostCommentsPage: vi.fn().mockResolvedValue({ processed: 0 }),
+  syncPostCommentsPage: vi.fn().mockResolvedValue({ processed: 0, newCommentIds: [] }),
   dispatchWebhookForComments: vi.fn().mockResolvedValue(undefined),
   pruneComments: vi.fn().mockResolvedValue(undefined),
   notifyNewComments: vi.fn().mockResolvedValue(undefined),
@@ -148,15 +148,29 @@ describe('createCommentsSyncOrg (per-org event handler)', () => {
     expect(step.run).toHaveBeenCalledWith('notify-comments', expect.any(Function));
 
     expect(commentsActivity.syncPostCommentsPage).toHaveBeenCalledWith('org-9', 7, undefined);
-    expect(commentsActivity.dispatchWebhookForComments).toHaveBeenCalledWith('org-9', 7);
+    expect(commentsActivity.dispatchWebhookForComments).toHaveBeenCalledWith('org-9', []);
+    expect(commentsActivity.pruneComments).toHaveBeenCalledWith('org-9');
+    expect(commentsActivity.notifyNewComments).toHaveBeenCalledWith('org-9');
+  });
+
+  it('treats legacy memoized pages without newCommentIds as empty', async () => {
+    commentsActivity.syncPostCommentsPage.mockResolvedValue({ processed: 0 });
+    const step = createMockStep();
+
+    await expect(getHandler()({
+      step,
+      event: { data: { organizationId: 'org-9', daysBack: 7 } },
+    })).resolves.toBeUndefined();
+
+    expect(commentsActivity.dispatchWebhookForComments).toHaveBeenCalledWith('org-9', []);
     expect(commentsActivity.pruneComments).toHaveBeenCalledWith('org-9');
     expect(commentsActivity.notifyNewComments).toHaveBeenCalledWith('org-9');
   });
 
   it('checkpoints pagination across durable steps when there are more pages', async () => {
     commentsActivity.syncPostCommentsPage
-      .mockResolvedValueOnce({ processed: 50, nextCursor: 'cursor-1' })
-      .mockResolvedValueOnce({ processed: 10 });
+      .mockResolvedValueOnce({ processed: 50, nextCursor: 'cursor-1', newCommentIds: ['new-1'] })
+      .mockResolvedValueOnce({ processed: 10, newCommentIds: ['new-2'] });
 
     const step = createMockStep();
 
@@ -170,5 +184,6 @@ describe('createCommentsSyncOrg (per-org event handler)', () => {
     expect(commentsActivity.syncPostCommentsPage).toHaveBeenCalledTimes(2);
     expect(commentsActivity.syncPostCommentsPage).toHaveBeenNthCalledWith(1, 'org-9', 7, undefined);
     expect(commentsActivity.syncPostCommentsPage).toHaveBeenNthCalledWith(2, 'org-9', 7, 'cursor-1');
+    expect(commentsActivity.dispatchWebhookForComments).toHaveBeenCalledWith('org-9', ['new-1', 'new-2']);
   });
 });

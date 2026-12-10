@@ -44,10 +44,9 @@ describe('CommentsActivity', () => {
     };
     providerConfigManager = { ensureFresh: vi.fn().mockResolvedValue(undefined) };
     socialCommentsService = {
-      syncComments: vi.fn().mockResolvedValue(undefined),
+      syncComments: vi.fn().mockResolvedValue([]),
       classifyPostComments: vi.fn().mockResolvedValue(undefined),
       getPublishedPostsForSync: vi.fn().mockResolvedValue([]),
-      getPostsWithRecentComments: vi.fn().mockResolvedValue([]),
       findCommentsToPrune: vi.fn().mockResolvedValue([]),
       softDeleteCommentsByIds: vi.fn().mockResolvedValue(undefined),
       getPostsForCommentDigest: vi.fn().mockResolvedValue([]),
@@ -167,6 +166,35 @@ describe('CommentsActivity', () => {
       );
       // Activity must not throw even though classification failed.
       expect(Logger.prototype.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('comment.new webhooks', () => {
+    it('returns new IDs produced by each synced post', async () => {
+      socialCommentsService.getPublishedPostsForSync.mockResolvedValue([makePost()]);
+      socialCommentsService.syncComments.mockResolvedValue(['new-1', 'new-2']);
+
+      await expect(activity.syncPostCommentsPage('org-1', 30)).resolves.toEqual({
+        processed: 1,
+        nextCursor: undefined,
+        newCommentIds: ['new-1', 'new-2'],
+      });
+    });
+
+    it('dispatches one batch for exactly the new IDs', async () => {
+      await activity.dispatchWebhookForComments('org-1', ['new-1', 'new-2']);
+
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledWith('org-1', 'comment.new', {
+        batchSize: 2,
+        commentIds: ['new-1', 'new-2'],
+        timeframe: 'last_sync',
+      });
+    });
+
+    it('does not dispatch a batch when no comments were inserted', async () => {
+      await activity.dispatchWebhookForComments('org-1', []);
+
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
   });
 

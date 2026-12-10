@@ -532,15 +532,20 @@ export class SocialCommentsService {
     return this._socialCommentsRepository.assignComment(commentId, orgId, assigneeId);
   }
 
-  async syncComments(orgId: string, post: Post & { integration: Integration }) {
-    if (!post.releaseId || post.releaseId === 'missing') return;
+  async syncComments(orgId: string, post: Post & { integration: Integration }): Promise<string[]> {
+    if (!post.releaseId || post.releaseId === 'missing') return [];
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return;
+    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return [];
 
+    const knownCommentIds = new Set(
+      (await this._socialCommentsRepository.getKnownCommentIds(post.id, orgId))
+        .map((comment) => comment.platformCommentId)
+    );
+    const newCommentIds: string[] = [];
     let token = post.integration.token;
     if (
       post.integration.tokenExpiration &&
@@ -550,14 +555,14 @@ export class SocialCommentsService {
         const refreshed = await this._refreshIntegrationService.refresh(post.integration);
         if (!refreshed || !refreshed.accessToken) {
           await this._integrationService.disconnectChannel(orgId, post.integration);
-          return;
+          return newCommentIds;
         }
         token = refreshed.accessToken;
         if (provider.refreshWait) {
           await timer(10000);
         }
       } catch {
-        return;
+        return newCommentIds;
       }
     }
 
@@ -615,16 +620,20 @@ export class SocialCommentsService {
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
-          try {
-            await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-              postId: post.id,
-              commentId: comment.platformCommentId,
-              content: comment.content,
-              authorName: comment.author.name,
-              integrationId: post.integrationId,
-            });
-          } catch {
-            // best-effort webhook dispatch
+          if (!knownCommentIds.has(comment.platformCommentId)) {
+            newCommentIds.push(comment.platformCommentId);
+            knownCommentIds.add(comment.platformCommentId);
+            try {
+              await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
+                postId: post.id,
+                commentId: comment.platformCommentId,
+                content: comment.content,
+                authorName: comment.author.name,
+                integrationId: post.integrationId,
+              });
+            } catch {
+              // best-effort webhook dispatch
+            }
           }
         }
 
@@ -665,6 +674,7 @@ export class SocialCommentsService {
 
     const count = await this._socialCommentsRepository.countComments(post.id, orgId);
     await this._postsService.updateCommentCount(post.id, count, orgId);
+    return newCommentIds;
   }
 
   private readonly _classificationSchema = z.object({
@@ -915,14 +925,6 @@ Return valid JSON matching the requested schema.`,
       orgId,
       since,
       cursor,
-    );
-  }
-
-  getPostsWithRecentComments(orgId: string, since: Date, take = 50) {
-    return this._socialCommentsRepository.getPostsWithRecentComments(
-      orgId,
-      since,
-      take,
     );
   }
 
