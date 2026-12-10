@@ -131,6 +131,7 @@ export type SocialDeletePostDetails = {
   id: string;
   releaseId: string;
   parentReleaseId?: string;
+  rootReleaseId?: string;
   settings?: any;
   releaseURL?: string | null;
 };

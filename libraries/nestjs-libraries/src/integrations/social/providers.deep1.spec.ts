@@ -102,13 +102,13 @@ import { RedditProvider } from './reddit.provider';
 import { PinterestProvider } from './pinterest.provider';
 import { ThreadsProvider } from './threads.provider';
 
-function resp(data: any) {
+function resp(data: any, headerId = 'urn:li:post:abc') {
   return {
     status: 200, ok: true,
     json: vi.fn().mockResolvedValue(data),
     text: vi.fn().mockResolvedValue(JSON.stringify(data)),
     blob: vi.fn().mockResolvedValue(new Blob([JSON.stringify(data)])),
-    headers: new Map([['x-restli-id', 'urn:li:post:abc'], ['get', (k: string) => k === 'x-restli-id' ? 'urn:li:post:abc' : undefined]]),
+    headers: new Map([['x-restli-id', headerId], ['get', (k: string) => k === 'x-restli-id' ? headerId : undefined]]),
   };
 }
 
@@ -1258,7 +1258,7 @@ describe('linkedin deep', () => {
 
   it('comment replies to post', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:comment-123' })));
+      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:abc' }, 'urn:li:post:comment-123')));
     const r = await provider.comment('person-123', 'urn:li:post:abc', undefined, 'tok', [{ id: 'c1', message: 'Nice!', media: [], settings: {} }], {} as any);
     expect(r[0].postId).toBe('urn:li:post:comment-123');
   });
@@ -1321,7 +1321,7 @@ describe('linkedin-page deep', () => {
 
   it('comment delegates to super with company type', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:comment-456' })));
+      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:abc' }, 'urn:li:post:comment-456')));
     const r = await provider.comment('org-123', 'urn:li:post:abc', undefined, 'tok', [{ id: 'c1', message: 'Nice!', media: [], settings: {} }], {} as any);
     expect(r[0].postId).toBe('urn:li:post:comment-456');
   });

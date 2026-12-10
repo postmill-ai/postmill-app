@@ -121,6 +121,7 @@ export type DeletePostDetails = {
   id: string;
   releaseId: string;
   parentReleaseId?: string;
+  rootReleaseId?: string;
   settings?: any;
   releaseURL?: string | null;
 };
