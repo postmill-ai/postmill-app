@@ -4303,16 +4303,14 @@ test('Start-screen Templates keep compact cards without a bulk card menu', async
   await expect(card.getByRole('button', { name: 'More actions for Christmas party invitation', exact: true })).toHaveCount(0);
 });
 
-test('Template card actions remain visible without hover on touch devices', async ({ browser }) => {
-  const context = await browser.newContext({
-    baseURL: process.env.E2E_BASE || 'http://localhost:4201',
-    ignoreHTTPSErrors: true,
+test.describe('touch devices', () => {
+  test.use({
     hasTouch: true,
     isMobile: true,
     viewport: { width: 1200, height: 900 },
   });
-  try {
-    const page = await context.newPage();
+
+  test('Template card actions remain visible without hover on touch devices', async ({ page }) => {
     await installMocks(page);
     await page.goto('/media/designer');
     const dialog = page.getByRole('dialog');
@@ -4323,9 +4321,7 @@ test('Template card actions remain visible without hover on touch devices', asyn
     await expect(preview.locator('..')).toHaveCSS('opacity', '1');
     await preview.tap();
     await expect(page.getByRole('dialog', { name: 'Christmas party invitation', exact: true })).toBeVisible();
-  } finally {
-    await context.close();
-  }
+  });
 });
 
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {
