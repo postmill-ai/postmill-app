@@ -8,6 +8,7 @@ const mockRepo = {
   deleteTeamMember: vi.fn(),
   changeTeamMemberRole: vi.fn(),
   createTeamUser: vi.fn(),
+  assertInviteUsable: vi.fn(),
 };
 
 const mockOrgAiSettingsService = {
@@ -55,6 +56,21 @@ describe('OrganizationService', () => {
       mockOrgAiSettingsService as any,
       mockRolesService as any
     );
+  });
+
+  describe('assertInviteUsable', () => {
+    it('delegates the read-only invite check to the repository', async () => {
+      const invite = {
+        orgId: 'org-1',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-editor',
+      };
+      mockRepo.assertInviteUsable.mockResolvedValue(undefined);
+
+      await expect(service.assertInviteUsable(invite)).resolves.toBeUndefined();
+      expect(mockRepo.assertInviteUsable).toHaveBeenCalledWith(invite);
+    });
   });
 
   describe('completeSetup', () => {

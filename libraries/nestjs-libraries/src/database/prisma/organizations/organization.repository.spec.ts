@@ -275,6 +275,70 @@ describe('OrganizationRepository', () => {
     });
   });
 
+  describe('assertInviteUsable', () => {
+    const invite = {
+      orgId: 'org-1',
+      role: 'USER' as const,
+      id: 'invite-1',
+      roleId: 'role-editor',
+    };
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+      });
+    });
+
+    it('resolves an open invite without opening a transaction or writing', async () => {
+      await expect(repository.assertInviteUsable(invite)).resolves.toBeUndefined();
+
+      expect(appRoleModel.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'role-editor',
+          OR: [
+            { organizationId: null, isSystem: true },
+            { organizationId: 'org-1' },
+          ],
+        },
+      });
+      expect(orgModel.$transaction).not.toHaveBeenCalled();
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a consumed invite with the same error createInvitedUser gives', async () => {
+      userModel.findFirst.mockResolvedValue({ id: 'someone-else' });
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Invitation has already been used'
+      );
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a missing organization with the same error createInvitedUser gives', async () => {
+      orgModel.findFirst.mockResolvedValue(null);
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Organization not found'
+      );
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a foreign role before reading the invite', async () => {
+      appRoleModel.findFirst.mockResolvedValue(null);
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Role not found in organization'
+      );
+      expect(userModel.findFirst).not.toHaveBeenCalled();
+      expect(userModel.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createTeamUser role resolution', () => {
     it('400s on a foreign-org roleId before creating the user', async () => {
       appRoleModel.findFirst.mockResolvedValue(null);

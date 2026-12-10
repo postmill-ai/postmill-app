@@ -138,7 +138,8 @@ export class AuthService {
     body: CreateOrgUserDto | LoginUserDto,
     ip: string,
     userAgent: string,
-    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
+    inviteToken?: string
   ) {
     let user: User;
     let addedOrg: UserOrganization | false = false;
@@ -152,12 +153,46 @@ export class AuthService {
       }
       const existingUser = await this._userService.getUserByEmail(body.email);
       if (body instanceof CreateOrgUserDto) {
-        if (existingUser) {
-          throw new Error('Email already exists');
-        }
-
         if (!(await this.canRegister(provider))) {
           throw new Error('Registration is disabled');
+        }
+
+        if (existingUser) {
+          // A self-hosted instance with no email provider signs a new user in
+          // immediately, so there is no generic "check your email" answer:
+          // keep the explicit error that the ticket allows as an exception.
+          if (!this._notificationService.hasEmailProvider()) {
+            throw new Error('Email already exists');
+          }
+
+          // A consumed or otherwise unusable invite must answer the same for
+          // an existing email as it does for a new one. Read-only: this never
+          // joins, creates or attaches anything.
+          if (addToOrg && typeof addToOrg !== 'boolean') {
+            await this._organizationService.assertInviteUsable(addToOrg);
+          }
+
+          // Match the new-account bcrypt cost and never await mail enqueue:
+          // either would let anonymous callers distinguish account existence.
+          AuthChecker.hashPassword(body.password);
+
+          const signInLink =
+            addToOrg && typeof addToOrg !== 'boolean' && inviteToken
+              ? `<a href="${process.env.FRONTEND_URL}/?org=${inviteToken}">Sign in to accept the invitation</a>`
+              : `<a href="${process.env.FRONTEND_URL}/auth/login">Sign in to your account</a>`;
+
+          void this._notificationService.sendEmail(
+            existingUser.email,
+            'You already have a Postmill account',
+            `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
+             <p>${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
+          ).catch((err) => {
+            Logger.warn(
+              `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`
+            );
+          });
+
+          return { addedOrg, jwt: '', refreshToken: '', existingAccount: true };
         }
 
         if (addToOrg && typeof addToOrg !== 'boolean') {
@@ -184,12 +219,18 @@ export class AuthService {
         const jwt = await this.jwt(user);
         const refreshToken = await this.createSession(user.id, ip, userAgent);
 
-        await this._notificationService.sendEmail(
+        // Keep the email round-trip off the response path so its timing does
+        // not distinguish a new account from an existing-account notice.
+        void this._notificationService.sendEmail(
           body.email,
           'Activate your account',
           `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
-        );
-        return { addedOrg, jwt, refreshToken };
+        ).catch((err) => {
+          Logger.warn(
+            `Activation email failed: ${(err as Error)?.message ?? String(err)}`
+          );
+        });
+        return { addedOrg, jwt, refreshToken, existingAccount: false };
       }
 
       if (!existingUser) {
@@ -241,7 +282,7 @@ export class AuthService {
     const jwt = await this.jwt(user);
     const refreshToken = await this.createSession(user.id, ip, userAgent);
 
-    return { addedOrg, jwt, refreshToken };
+    return { addedOrg, jwt, refreshToken, existingAccount: false };
   }
 
   public getOrgFromCookie(cookie?: string) {

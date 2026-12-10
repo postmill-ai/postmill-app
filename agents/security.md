@@ -118,6 +118,24 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
+- `POST /auth/register`, including invite acceptance, returns the same status/body
+  for new and existing LOCAL emails when email delivery is configured: both return
+  `{ activate: true }` and the `activate` header. Existing accounts receive an
+  account-exists email notice instead of an error, never receive auth cookies or a
+  new session, and burn equivalent cost-12 password work. The notice links sign-in
+  (or the `/?org=<jwt>` invite URL when an invite cookie is present) and
+  password reset. An invite is read-only pre-checked with
+  `OrganizationService.assertInviteUsable`, which returns the same consumed,
+  missing-org, seat and role errors `createInvitedUser` would, so a used or
+  invalid invite does not reveal whether the address has an account. Registration
+  mail enqueue is not awaited on either path, so delivery latency is not an
+  enumeration signal.
+  **Self-host exception:** with no email provider a new account is signed in at
+  once, so an existing LOCAL email keeps the explicit `400 Registration failed`.
+  Apart from this exception and login's `User is not activated` answer after a
+  matching password, these routes return the same body/status for every case.
+  Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`,
+  `organization.repository.spec.ts`.
 
 ## JWT
 
