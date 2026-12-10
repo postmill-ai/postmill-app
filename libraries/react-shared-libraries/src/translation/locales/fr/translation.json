@@ -973,6 +973,7 @@
   "already_activated": "Déjà activé ?",
   "resend_activation_email": "Renvoyer l'e-mail d'activation",
   "user_already_activated": "Cet utilisateur est déjà activé,",
+  "invalid_activation_link": "Ce lien d’activation est invalide ou a expiré. Veuillez en demander un nouveau.",
   "wallet": "Portefeuille",
   "account_not_activated": "Votre compte n'est pas encore activé. Veuillez consulter votre e-mail pour le lien d'activation.",
   "billing_50_discount_applied_successfully": "Remise de 50 % appliquée avec succès",

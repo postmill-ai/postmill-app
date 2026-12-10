@@ -973,6 +973,7 @@
   "already_activated": "¿Ya está activada?",
   "resend_activation_email": "Reenviar correo de activación",
   "user_already_activated": "Este usuario ya está activado,",
+  "invalid_activation_link": "Este enlace de activación no es válido o ha caducado. Solicita uno nuevo.",
   "wallet": "Cartera",
   "account_not_activated": "Tu cuenta aún no está activada. Revisa tu correo para encontrar el enlace de activación.",
   "billing_50_discount_applied_successfully": "Descuento del 50% aplicado correctamente",

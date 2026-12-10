@@ -970,6 +970,7 @@
   "already_activated": "Sudah diaktifkan?",
   "resend_activation_email": "Kirim ulang email aktivasi",
   "user_already_activated": "Pengguna ini sudah diaktifkan,",
+  "invalid_activation_link": "Tautan aktivasi ini tidak valid atau sudah kedaluwarsa. Silakan minta tautan baru.",
   "wallet": "Wallet",
   "account_not_activated": "Akun Anda belum diaktifkan. Silakan periksa email Anda untuk tautan aktivasi.",
   "billing_50_discount_applied_successfully": "Diskon 50% berhasil diterapkan",

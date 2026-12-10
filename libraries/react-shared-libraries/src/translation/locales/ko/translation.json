@@ -970,6 +970,7 @@
   "already_activated": "이미 활성화되었나요?",
   "resend_activation_email": "활성화 이메일 재전송",
   "user_already_activated": "이 사용자는 이미 활성화되어 있습니다,",
+  "invalid_activation_link": "이 활성화 링크는 유효하지 않거나 만료되었습니다. 새 링크를 요청해 주세요.",
   "wallet": "지갑",
   "account_not_activated": "계정이 아직 활성화되지 않았습니다. 이메일에서 활성화 링크를 확인해 주세요.",
   "billing_50_discount_applied_successfully": "50% 할인이 적용되었습니다",

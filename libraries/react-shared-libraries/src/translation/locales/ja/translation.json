@@ -970,6 +970,7 @@
   "already_activated": "すでにアクティベート済みですか?",
   "resend_activation_email": "アクティベーションメールを再送信",
   "user_already_activated": "このユーザーはすでにアクティベートされています。",
+  "invalid_activation_link": "このアクティベーションリンクは無効または期限切れです。新しいリンクをリクエストしてください。",
   "wallet": "ウォレット",
   "account_not_activated": "アカウントはまだアクティベートされていません。メール内のアクティベーションリンクをご確認ください。",
   "billing_50_discount_applied_successfully": "50%割引が正常に適用されました",

@@ -970,6 +970,7 @@
   "already_activated": "Al geactiveerd?",
   "resend_activation_email": "Activatie-e-mail opnieuw versturen",
   "user_already_activated": "Deze gebruiker is al geactiveerd,",
+  "invalid_activation_link": "Deze activatielink is ongeldig of verlopen. Vraag een nieuwe link aan.",
   "wallet": "Wallet",
   "account_not_activated": "Je account is nog niet geactiveerd. Controleer je e-mail voor de activatielink.",
   "billing_50_discount_applied_successfully": "50% korting toegepast",
