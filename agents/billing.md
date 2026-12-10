@@ -67,9 +67,10 @@ Per-section enforcement inside `check()`:
   in-flight `AIMediaJob` renders** (TOCTOU fix: the credit is recorded only after the
   async render completes, so in-flight jobs count toward the cap).
 
-**Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
+**Dunning/grace:** a past-due base subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+(downgrade to `STARTER`). Failed add-on invoices notify the billing contact without changing the
+organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`.
 
 ## Super-admin scope
 
