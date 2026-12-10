@@ -804,6 +804,48 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
+  it.each([
+    { failureUrl: '/posts/valid', malformed: false, expectedPostCalls: 0 },
+    { failureUrl: '/posts', malformed: false, expectedPostCalls: 1 },
+    { failureUrl: '/posts/valid', malformed: true, expectedPostCalls: 0 },
+  ])(
+    'releases the loading lock when $failureUrl fails (malformed: $malformed)',
+    async ({ failureUrl, malformed, expectedPostCalls }) => {
+      h.fetchImpl = vi.fn(async (url: string) => {
+        if (url === failureUrl) {
+          if (malformed) {
+            return {
+              ok: true,
+              json: async () => {
+                throw new SyntaxError('Invalid JSON');
+              },
+            };
+          }
+          throw new Error('Network unavailable');
+        }
+        if (url === '/posts/valid') return res(true, 200, VALID_OK);
+        return res(true, 200, {});
+      });
+
+      renderModal();
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      await waitFor(() =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          'Failed to save your post',
+          'warning'
+        )
+      );
+      expect(postCalls()).toBe(expectedPostCalls);
+      expect(h.closeAll).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+      );
+    }
+  );
+
   // 3.8 — double-submit window before setLoading(true).
   it('3.8: a second click during preflight does not create a second post', async () => {
     let resolvePreflight!: (v: any) => void;

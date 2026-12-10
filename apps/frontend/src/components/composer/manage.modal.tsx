@@ -737,11 +737,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
-  const schedule = useCallback(
+  const submit = useCallback(
     (type: SubmitType) => async () => {
-      // 3.8: claim the loading lock at the very top so a second click during the
-      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
-      setLoading(true);
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
@@ -1038,6 +1035,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       t,
       toaster,
     ]
+  );
+
+  const schedule = useCallback(
+    (type: SubmitType) => async () => {
+      // 3.8: claim the loading lock at the very top so a second click during the
+      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
+      setLoading(true);
+      try {
+        await submit(type)();
+      } catch {
+        toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
+        setLoading(false);
+      }
+    },
+    [submit, t, toaster]
   );
 
   const renderTags = useCallback(
