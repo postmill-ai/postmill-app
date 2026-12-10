@@ -165,7 +165,7 @@ export class OrgImportRepository {
   }
 
   userById(tx: OrgImportTransaction, id: string) {
-    return tx.user.findUnique({ where: { id }, select: { id: true, email: true } });
+    return tx.user.findUnique({ where: { id }, select: { id: true, email: true, isSuperAdmin: true } });
   }
 
   /** The destination organization's actual owner, used for imported ownership fallbacks. */

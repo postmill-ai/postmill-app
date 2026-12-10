@@ -407,9 +407,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   entries are removed, thumbnails regenerate, and source bucket paths are never retained. Existing
   destination users are never auto-joined: active members receive the standard team invite flow
   issued as the importing owner/admin, disabled memberships are skipped, and historical authorship
-  falls back to the destination organization owner (not the importing admin). An archive role above
-  the importer's own assignment ceiling is not invited; it is listed as a skipped invitation in the
-  job result and audit metadata so the owner can send it.
+  falls back to the destination organization owner (not the importing admin). Every imported custom
+  role is checked against the importer's own permission ceiling before any role rows are written; a
+  role above that ceiling fails the import with a 403 naming the role. Owners retain their full grant
+  ceiling, and super admins retain the shared check's bypass, but super admins still need an
+  owner/admin membership to import.
+  An archive role above the importer's own assignment ceiling is not invited; it is listed as a
+  skipped invitation in the job result and audit metadata so the owner can send it.
 
 ## Checklist
 
