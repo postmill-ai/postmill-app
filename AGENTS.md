@@ -226,7 +226,10 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
 - **JWT** verification pins `algorithms: ['HS256']`; new tokens carry `exp` with sliding renewal;
   session-auth verify sites require `exp` (legacy exp-less session tokens rejected). Invite cookies
   require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
-  rejected. IDs/secrets use CSPRNG.
+  rejected.
+  `POST /enterprise/create-user` uses only a separate `ENTERPRISE_PROVISIONING_SECRET`, requires
+  `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fails closed when unconfigured.
+  IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
   `authenticatedController` array get it automatically). The **global validation pipe rejects unknown
   fields** (`whitelist` + `forbidNonWhitelisted`) — declare new optional fields on their DTO.
