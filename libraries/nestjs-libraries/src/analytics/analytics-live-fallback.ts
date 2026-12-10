@@ -149,11 +149,11 @@ export class AnalyticsLiveFallbackService {
           item.label.toLowerCase().replace(/\s+/g, '_');
 
         for (const dp of item.data || []) {
-          // R4.1(b): normalize to midnight so a refresh persists on the same
+          // R4.1(b): normalize to UTC midnight so a refresh persists on the same
           // (integrationId, metric, date) key the daily sweep uses — otherwise a
           // raw timestamp adds a second same-day row buildFilledDayMap
           // double-counts forever.
-          const dpDate = dayjs(dp.date).startOf('day').toDate();
+          const dpDate = dayjs.utc(dp.date).startOf('day').toDate();
           if (dpDate >= from && dpDate <= to) {
             rows.push({
               organizationId: orgId,
@@ -201,7 +201,7 @@ export class AnalyticsLiveFallbackService {
 
       const merged = new Map<string, SnapshotLike>();
       const keyOf = (row: SnapshotLike) =>
-        `${row.integrationId}:${row.metric}:${dayjs(row.date).startOf('day').toISOString()}`;
+        `${row.integrationId}:${row.metric}:${dayjs.utc(row.date).startOf('day').toISOString()}`;
       for (const row of snapshots) {
         merged.set(keyOf(row), row);
       }

@@ -210,7 +210,7 @@ export class AnalyticsActivity {
             integrationId: integration.id,
             metric: canonical,
             value: val,
-            date: dayjs(point.date).startOf('day').toDate(),
+            date: dayjs.utc(point.date).startOf('day').toDate(),
           });
         }
       }
@@ -318,7 +318,7 @@ export class AnalyticsActivity {
               integrationId: post.integrationId,
               metric: canonical,
               value: val,
-              date: dayjs(point.date).startOf('day').toDate(),
+              date: dayjs.utc(point.date).startOf('day').toDate(),
             });
           }
         }
@@ -667,7 +667,7 @@ export class AnalyticsActivity {
             integrationId: integration.id,
             metric: canonical,
             value: val,
-            date: dayjs(point.date).startOf('day').toDate(),
+            date: dayjs.utc(point.date).startOf('day').toDate(),
           });
         }
       }

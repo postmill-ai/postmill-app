@@ -1274,7 +1274,7 @@ export class DemoSeeder {
         reach: Math.round(3400 * scale),
       };
       for (let d = SNAPSHOT_DAYS - 1; d >= 0; d--) {
-        const date = dayjs().subtract(d, 'day').startOf('day');
+        const date = dayjs.utc().subtract(d, 'day').startOf('day');
         const age = SNAPSHOT_DAYS - 1 - d; // 0 oldest → newest
         const dow = date.day();
         const weekend = dow === 0 || dow === 6 ? 0.93 : 1; // dip, never net-negative WoW
@@ -1315,7 +1315,7 @@ export class DemoSeeder {
       for (let d = daysLive; d >= 0; d--) {
         const t = (daysLive - d + 1) / (daysLive + 1); // 0→1 over the post's life
         const curve = Math.pow(t, 0.55); // fast start, keeps climbing
-        const date = dayjs().subtract(d, 'day').startOf('day');
+        const date = dayjs.utc().subtract(d, 'day').startOf('day');
         postRows.push(
           { organizationId: orgId, postId: p.id, integrationId: p.integrationId, metric: 'views', value: Math.round((p.views ?? 0) * curve), date: date.toDate() },
           { organizationId: orgId, postId: p.id, integrationId: p.integrationId, metric: 'likes', value: Math.round((p.likes ?? 0) * curve), date: date.toDate() },

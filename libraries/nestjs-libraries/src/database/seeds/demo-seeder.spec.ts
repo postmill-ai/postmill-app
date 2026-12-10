@@ -194,3 +194,58 @@ describe('DemoSeeder.seed', () => {
     expect(ledger.markApplied).not.toHaveBeenCalled();
   });
 });
+
+describe('DemoSeeder._seedAnalytics', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2024-01-15T23:30:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stores channel and post snapshots on UTC days', async () => {
+    const prisma = {
+      analyticsSnapshot: {
+        deleteMany: vi.fn().mockResolvedValue(undefined),
+        createMany: vi.fn().mockResolvedValue(undefined),
+      },
+      postAnalyticsSnapshot: {
+        deleteMany: vi.fn().mockResolvedValue(undefined),
+        createMany: vi.fn().mockResolvedValue(undefined),
+      },
+      analyticsAnomaly: { upsert: vi.fn().mockResolvedValue(undefined) },
+      analyticsAlertRule: { upsert: vi.fn().mockResolvedValue(undefined) },
+      analyticsShare: { upsert: vi.fn().mockResolvedValue(undefined) },
+    };
+    const seeder = makeSeeder(prisma as unknown as Prisma);
+    const posts = [
+      {
+        id: 'post-1',
+        integrationId: 'int-1',
+        state: 'PUBLISHED',
+        offset: -1,
+        views: 100,
+        likes: 10,
+        comments: 2,
+        hero: true,
+      },
+    ];
+
+    await (seeder as any)._seedAnalytics(
+      ORG_ID,
+      [{ id: 'int-1', identifier: 'instagram' }],
+      posts,
+      () => 0.5,
+    );
+
+    const channelRows = prisma.analyticsSnapshot.createMany.mock.calls[0][0].data;
+    expect(channelRows[0].date).toEqual(new Date('2023-11-07T00:00:00.000Z'));
+    expect(channelRows.at(-1).date).toEqual(new Date('2024-01-15T00:00:00.000Z'));
+
+    const postRows = prisma.postAnalyticsSnapshot.createMany.mock.calls[0][0].data;
+    expect(postRows[0].date).toEqual(new Date('2024-01-14T00:00:00.000Z'));
+    expect(postRows.at(-1).date).toEqual(new Date('2024-01-15T00:00:00.000Z'));
+  });
+});

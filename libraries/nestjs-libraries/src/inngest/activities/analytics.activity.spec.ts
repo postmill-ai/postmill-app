@@ -488,16 +488,16 @@ describe('AnalyticsActivity', () => {
       expect(timer).not.toHaveBeenCalled();
     });
 
-    it('normalizes metrics and upserts into AnalyticsSnapshot', async () => {
+    it('normalizes metrics and upserts provider dates as UTC days', async () => {
       const integrations = [buildIntegration()];
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
-      const date2 = dayjs().subtract(2, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
+      const date2 = new Date('2024-01-14T00:00:00.000Z');
 
       provider.analytics.mockResolvedValue([
         buildAnalyticsEntry('Page Impressions', [
-          { date: dayjs(date1).toISOString(), total: 500 },
-          { date: dayjs(date2).toISOString(), total: 300 },
+          { date: '2024-01-15', total: 500 },
+          { date: '2024-01-14', total: 300 },
         ]),
         buildAnalyticsEntry('Page followers', [
           { date: dayjs(date1).toISOString(), total: 1200 },
@@ -959,17 +959,17 @@ describe('AnalyticsActivity', () => {
       expect(provider.postAnalytics).not.toHaveBeenCalled();
     });
 
-    it('normalizes metrics and upserts into PostAnalyticsSnapshot', async () => {
+    it('normalizes metrics and upserts provider dates as UTC days', async () => {
       const posts = [buildPost()];
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
 
       provider.postAnalytics.mockResolvedValue([
         buildAnalyticsEntry('Likes', [
-          { date: dayjs(date1).toISOString(), total: 42 },
+          { date: '2024-01-15', total: 42 },
         ]),
         buildAnalyticsEntry('Comments', [
-          { date: dayjs(date1).toISOString(), total: 7 },
+          { date: '2024-01-15', total: 7 },
         ]),
       ]);
 
@@ -1262,14 +1262,14 @@ describe('AnalyticsActivity', () => {
       expect(timer).toHaveBeenCalledWith(10000);
     });
 
-    it('normalizes metrics and upserts into AnalyticsSnapshot', async () => {
+    it('normalizes metrics and backfills provider dates as UTC days', async () => {
       const integration = buildIntegration();
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
 
       provider.analytics.mockResolvedValue([
         buildAnalyticsEntry('Page Impressions', [
-          { date: dayjs(date1).toISOString(), total: 999 },
+          { date: '2024-01-15', total: 999 },
         ]),
       ]);
 
