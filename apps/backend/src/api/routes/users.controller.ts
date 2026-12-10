@@ -233,9 +233,15 @@ export class UsersController {
   @Post('/change-password')
   async changePassword(
     @GetUserFromRequest() user: User,
-    @Body() body: ChangePasswordDto
+    @Body() body: ChangePasswordDto,
+    @Req() req: Request
   ) {
-    await this._userService.changePassword(user.id, body.currentPassword, body.newPassword);
+    await this._userService.changePassword(
+      user.id,
+      body.currentPassword,
+      body.newPassword,
+      await this._currentSessionId(req)
+    );
     return { success: true };
   }
 

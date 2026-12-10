@@ -421,7 +421,12 @@ export class AuthService {
       return false;
     }
 
-    return this._userService.updatePassword(user.id, body.password);
+    return this._userService.updatePassword(user.id, body.password).then(
+      async (updatedUser) => {
+        await this._userService.revokeAllUserSessions(user.id);
+        return updatedUser;
+      }
+    );
   }
 
   async activate(code: string, tracking: string) {

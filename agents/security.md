@@ -120,6 +120,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/services/collaboration/collaboration.auth.ts`) — legacy exp-less
   session tokens are rejected. Non-session flows (invite/reset/activation/webhook/extension)
   verify only tokens they minted via `signJWT`, which always embeds `exp`.
+- Password reset revokes every session belonging to the user. Password change revokes
+  every session except the current one (the JWT `sid`, or, for a token issued before
+  sessions were bound, the live session behind the refresh cookie); when neither
+  identifies a session, all sessions are revoked. Revocation happens only after the
+  password update succeeds.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
