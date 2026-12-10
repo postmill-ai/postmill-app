@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import dayjs from 'dayjs';
 import {
   aggregatePostSnapshotTotal,
   buildPostSnapshotSeries,
@@ -6,6 +7,12 @@ import {
   PostSnapshotLike,
 } from './analytics-aggregation';
 import type { SnapshotLike } from './analytics.types';
+
+// Window boundaries are local calendar days in production (services call
+// `dayjs(date).startOf('day')`), while snapshot rows are UTC days (`@db.Date`).
+function localDay(day: string) {
+  return dayjs(day).startOf('day').toDate();
+}
 
 // Helper: build ascending daily post-snapshot rows for one post/metric from a
 // start date, one level per day.
@@ -136,8 +143,8 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       rows,
       baselines,
       'likes',
-      new Date('2026-01-01T00:00:00.000Z'),
-      new Date('2026-01-04T00:00:00.000Z')
+      localDay('2026-01-01'),
+      localDay('2026-01-04')
     );
     expect(toArr(series)).toEqual([10, 50, 0, 70]);
   });
@@ -148,8 +155,8 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       rows,
       new Map(),
       'likes',
-      new Date('2026-01-01T00:00:00.000Z'),
-      new Date('2026-01-02T00:00:00.000Z')
+      localDay('2026-01-01'),
+      localDay('2026-01-02')
     );
     expect(toArr(series)).toEqual([100, 0]);
   });
@@ -160,8 +167,8 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       rows,
       new Map(),
       'upvote_ratio',
-      new Date('2026-01-01T00:00:00.000Z'),
-      new Date('2026-01-02T00:00:00.000Z')
+      localDay('2026-01-01'),
+      localDay('2026-01-02')
     );
     expect(toArr(series)).toEqual([0.9, 0.97]);
   });
@@ -179,8 +186,8 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       rows,
       baselines,
       'likes',
-      new Date('2026-01-01T00:00:00.000Z'),
-      new Date('2026-01-02T00:00:00.000Z')
+      localDay('2026-01-01'),
+      localDay('2026-01-02')
     );
     // day1: (100-90)+(10-0)=20 ; day2: (150-100)+(40-10)=80
     expect(toArr(series)).toEqual([20, 80]);
@@ -196,8 +203,8 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       rows,
       new Map(),
       'likes',
-      new Date('2026-01-01T00:00:00.000Z'),
-      new Date('2026-01-03T00:00:00.000Z')
+      localDay('2026-01-01'),
+      localDay('2026-01-03')
     );
     // day1: 100-0=100 ; day2: gap → 0 ; day3: 130-100=30
     expect(toArr(series)).toEqual([100, 0, 30]);

@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Analytics snapshot dates:** channel and post analytics now store provider dates as UTC days, including live-fallback and demo snapshots. Historical rows written by self-hosted servers east of UTC remain dated a day early; this change does not rewrite them.
-
 ## [1.7.0] - 2026-12-09
 
 ### Added

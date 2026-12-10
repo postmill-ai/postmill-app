@@ -434,10 +434,11 @@ export class AnalyticsActivity {
       );
 
       // Two non-overlapping 7-day windows: the trailing week vs the week before.
-      const thisFrom = dayjs().subtract(6, 'day').startOf('day').toDate();
-      const thisTo = dayjs().endOf('day').toDate();
-      const lastFrom = dayjs().subtract(13, 'day').startOf('day').toDate();
-      const lastTo = dayjs().subtract(7, 'day').endOf('day').toDate();
+      // Snapshot rows are UTC days, so bound the windows on UTC days too.
+      const thisFrom = dayjs.utc().subtract(6, 'day').startOf('day').toDate();
+      const thisTo = dayjs.utc().endOf('day').toDate();
+      const lastFrom = dayjs.utc().subtract(13, 'day').startOf('day').toDate();
+      const lastTo = dayjs.utc().subtract(7, 'day').endOf('day').toDate();
 
       const [thisWeekRows, lastWeekRows] = await Promise.all([
         this._analyticsService.getSnapshots(

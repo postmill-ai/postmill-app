@@ -133,6 +133,13 @@ export class AnalyticsLiveFallbackService {
       date: Date;
     }[] = [];
 
+    // Callers build `from`/`to` as *local* start and end of day. Provider
+    // datapoints are date-only strings, stamped as UTC midnight below, so the
+    // window must be compared as calendar days — an instant compare drops the
+    // first day west of UTC and adds it east of UTC.
+    const fromDay = dayjs(from).format('YYYY-MM-DD');
+    const toDay = dayjs(to).format('YYYY-MM-DD');
+
     for (const [integrationId, data] of Object.entries(providerData)) {
       if (!data) continue;
       const providerIdentifier = integrationMap[integrationId] || '';
@@ -154,7 +161,8 @@ export class AnalyticsLiveFallbackService {
           // raw timestamp adds a second same-day row buildFilledDayMap
           // double-counts forever.
           const dpDate = dayjs.utc(dp.date).startOf('day').toDate();
-          if (dpDate >= from && dpDate <= to) {
+          const dpDay = dayjs.utc(dp.date).format('YYYY-MM-DD');
+          if (dpDay >= fromDay && dpDay <= toDay) {
             rows.push({
               organizationId: orgId,
               integrationId,

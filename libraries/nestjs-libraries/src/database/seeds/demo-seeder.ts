@@ -1331,7 +1331,7 @@ export class DemoSeeder {
     // One POSITIVE spike anomaly matching the seeded curve, root-caused to the
     // hero post; plus an enabled alert rule so the alerts UI is populated.
     const hero = posts.find((p) => p.hero);
-    const spikeDate = dayjs().subtract(SPIKE_DAYS_AGO, 'day').startOf('day').toDate();
+    const spikeDate = dayjs.utc().subtract(SPIKE_DAYS_AGO, 'day').startOf('day').toDate();
     const anomalyId = `${DEMO_ID_PREFIX}${short}-anomaly-1`;
     await this._prisma.analyticsAnomaly.upsert({
       where: { id: anomalyId },

@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -1452,7 +1455,7 @@ describe('AnalyticsActivity', () => {
       const weekly = weeklyRows[0];
       expect(weekly.metric).toBe('impressions');
       expect(weekly.value).toBe(60); // 10 + 20 + 30
-      expect(dayjs(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      expect(dayjs.utc(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
       expect(weekly.organizationId).toBe('org-1');
     });
 
@@ -1483,6 +1486,23 @@ describe('AnalyticsActivity', () => {
       const data = (analyticsRepository.replaceRolledUpSnapshots as any).mock
         .calls[0][2];
       expect(data).toHaveLength(3);
+    });
+
+    it('buckets snapshot rows into UTC ISO weeks (a Monday row keeps its own week)', async () => {
+      // Snapshot dates are `@db.Date`/UTC days. A Monday row must not fall into
+      // the previous local week on servers west of UTC.
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+        old('2023-01-02', 'impressions', 10), // Monday 00:00Z
+        old('2023-01-04', 'impressions', 20), // same week
+      ]);
+
+      await activity.pruneAndRollupSnapshots('org-1');
+
+      const weeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any).mock
+        .calls[0][2];
+      expect(weeklyRows).toHaveLength(1);
+      expect(dayjs.utc(weeklyRows[0].date).format('YYYY-MM-DD')).toBe('2023-01-02');
+      expect(weeklyRows[0].value).toBe(30);
     });
 
     it('rolls up old post snapshots into one weekly row per (postId, metric): LATEST level for every metric (R1.7)', async () => {
@@ -1516,7 +1536,7 @@ describe('AnalyticsActivity', () => {
       expect(impressions.postId).toBe('p1');
       expect(impressions.integrationId).toBe('int-1');
       expect(impressions.value).toBe(20); // latest in-week level (Jan 6), not 10+20
-      expect(dayjs(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      expect(dayjs.utc(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
 
       const followers = weeklyRows.find((r: any) => r.metric === 'followers');
       expect(followers.value).toBe(540); // latest in-week level (Jan 6)
@@ -1661,13 +1681,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'impressions',
         value: 500,
-        date: dayjs().subtract(28 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(28 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 40,
-        date: dayjs().startOf('day').toDate(), // today — partial
+        date: dayjs.utc().startOf('day').toDate(), // today — partial
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
 
@@ -1682,13 +1702,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'impressions',
         value: 100,
-        date: dayjs().subtract(29 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(29 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 900,
-        date: dayjs().subtract(1, 'day').startOf('day').toDate(), // yesterday — complete
+        date: dayjs.utc().subtract(1, 'day').startOf('day').toDate(), // yesterday — complete
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
 

@@ -611,7 +611,9 @@ export class AnalyticsDetailService {
 
     const dayTotals: Record<string, number> = {};
     for (const row of snapshots) {
-      const key = dayjs(row.date).format('YYYY-MM-DD');
+      // Snapshot rows are UTC days (`@db.Date`); key them in UTC so a
+      // UTC-midnight row never lands on the previous local day.
+      const key = dayjs.utc(row.date).format('YYYY-MM-DD');
       dayTotals[key] = (dayTotals[key] || 0) + row.value;
     }
     const byDay = Object.entries(dayTotals).map(([date, value]) => ({

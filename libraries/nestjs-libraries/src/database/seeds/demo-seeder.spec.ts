@@ -247,5 +247,18 @@ describe('DemoSeeder._seedAnalytics', () => {
     const postRows = prisma.postAnalyticsSnapshot.createMany.mock.calls[0][0].data;
     expect(postRows[0].date).toEqual(new Date('2024-01-14T00:00:00.000Z'));
     expect(postRows.at(-1).date).toEqual(new Date('2024-01-15T00:00:00.000Z'));
+
+    // The anomaly describes the spike row, so both must land on the same UTC
+    // day — never a local day earlier than the row it points at.
+    const anomaly = prisma.analyticsAnomaly.upsert.mock.calls[0][0].create;
+    expect(anomaly.date).toEqual(new Date('2024-01-10T00:00:00.000Z'));
+    expect(
+      channelRows.some(
+        (row: any) =>
+          row.integrationId === 'int-1' &&
+          row.metric === 'views' &&
+          row.date.getTime() === anomaly.date.getTime()
+      )
+    ).toBe(true);
   });
 });

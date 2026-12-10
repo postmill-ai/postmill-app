@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import dayjs from 'dayjs';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
 import { aggregateSnapshots } from './analytics-aggregation';
 
@@ -81,6 +82,40 @@ describe('convertLiveToSnapshots (R4.1)', () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0].date).toEqual(new Date('2026-01-15T00:00:00.000Z'));
+  });
+
+  it('keeps every day of a local-midnight window, including the first (west of UTC)', () => {
+    // Callers pass `from`/`to` as local start/end of day. West of UTC the first
+    // day starts at e.g. 08:00Z, so an instant compare against UTC-midnight rows
+    // would silently drop that day.
+    const localFrom = dayjs('2026-01-01').startOf('day').toDate();
+    const localTo = dayjs('2026-01-03').endOf('day').toDate();
+    const providerData = {
+      int1: [
+        {
+          label: 'Likes',
+          data: [
+            { date: '2026-01-01', total: 1 },
+            { date: '2026-01-02', total: 2 },
+            { date: '2026-01-03', total: 3 },
+          ],
+        },
+      ],
+    } as any;
+
+    const rows = svc.convertLiveToSnapshots(
+      providerData,
+      'org-1',
+      { int1: 'instagram' },
+      localFrom,
+      localTo
+    );
+
+    expect(rows.map((row) => row.date.toISOString())).toEqual([
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-02T00:00:00.000Z',
+      '2026-01-03T00:00:00.000Z',
+    ]);
   });
 });
 
