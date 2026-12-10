@@ -484,7 +484,8 @@ export class AuthService {
     provider: string,
     code: string,
     redirectUri?: string,
-    state?: string
+    state?: string,
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
@@ -512,8 +513,25 @@ export class AuthService {
       provider as Provider
     );
     if (checkExists) {
+      let addedOrg: UserOrganization | false = false;
+      if (addToOrg && typeof addToOrg !== 'boolean') {
+        addedOrg = await this._organizationService.addUserToOrg(
+          checkExists.id,
+          addToOrg.id,
+          addToOrg.orgId,
+          addToOrg.role,
+          addToOrg.roleId,
+        );
+        if (!addedOrg) {
+          Logger.warn(
+            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId}`,
+            AuthService.name
+          );
+        }
+      }
+
       const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id };
+      return { jwt, userId: checkExists.id, addedOrg };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -526,10 +544,15 @@ export class AuthService {
         token,
         userId: undefined as string | undefined,
         emailRequired: true as const,
+        addedOrg: false as const,
       };
     }
 
-    return { token, userId: undefined as string | undefined };
+    return {
+      token,
+      userId: undefined as string | undefined,
+      addedOrg: false as const,
+    };
   }
 
   async refreshAccessToken(refreshToken: string, ip: string, userAgent: string) {
