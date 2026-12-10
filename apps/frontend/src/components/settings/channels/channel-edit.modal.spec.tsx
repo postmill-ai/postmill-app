@@ -442,6 +442,29 @@ describe('ChannelConfigForm token connect', () => {
     expect(screen.getByText('Bot Token')).toBeTruthy();
   });
 
+  it('enables a configured disabled BYO token set before initiating connect', async () => {
+    const { onClose } = renderTokenForm('line', {
+      platformConfigured: false,
+      edit: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect with LINE' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const saveCall = mockFetch.mock.calls.find(
+      ([url, options]) =>
+        url === '/channels/config/cfg-tok' &&
+        options?.method === 'PUT' &&
+        JSON.parse(options.body).name
+    );
+    expect(saveCall).toBeTruthy();
+    expect(JSON.parse(saveCall![1].body)).toMatchObject({ enabled: true });
+    expect(
+      mockFetch.mock.calls.some(
+        ([url]) => url === '/integrations/social/line?config=cfg-tok'
+      )
+    ).toBe(true);
+  });
+
   it('telegram: Connect renders the interactive connect view with the minted nonce', async () => {
     renderTokenForm('telegram');
     fireEvent.change(
@@ -482,15 +505,14 @@ describe('ChannelConfigForm token connect', () => {
       code: 'connect',
       timezone: expect.any(String),
     });
-    // Success: the set is flipped enabled and the modal reports it.
+    // The initial save enables the set; completion sends no redundant update.
+    const createCall = mockFetch.mock.calls.find(([u]) => u === '/channels/config');
+    expect(JSON.parse(createCall![1].body)).toMatchObject({ enabled: true });
     expect(
       mockFetch.mock.calls.some(
-        ([u, o]) =>
-          u === '/channels/config/cfg-tok' &&
-          o?.method === 'PUT' &&
-          JSON.parse(o.body).enabled === true
+        ([u, o]) => u === '/channels/config/cfg-tok' && o?.method === 'PUT'
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(onSaved).toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith('Channel Connected!', 'success');
     expect(screen.queryByTestId('web3-connect')).toBeNull();
