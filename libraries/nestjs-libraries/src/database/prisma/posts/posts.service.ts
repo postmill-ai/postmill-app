@@ -25,6 +25,7 @@ import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   Integration,
@@ -1333,7 +1334,18 @@ export class PostsService {
     createdById?: string
   ): Promise<any[]> {
     if (body.type === 'schedule' || body.type === 'now') {
-      await this._enforcePostsBudget(orgId, body.posts.length);
+      const existingPostIds = billingEnabled()
+        ? body.posts
+            .map((post) => post.value?.[0]?.id)
+            .filter((id): id is string => !!id)
+        : [];
+      const existingPostCount = existingPostIds.length
+        ? await this._postRepository.countExistingPostsByIds(orgId, existingPostIds)
+        : 0;
+      await this._enforcePostsBudget(
+        orgId,
+        body.posts.length - existingPostCount,
+      );
     }
 
     const postList = [];
@@ -1903,8 +1915,8 @@ export class PostsService {
     await this._enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
-    for (const [index, id] of postIds.entries()) {
-      const post = posts[index];
+    for (const id of postIds) {
+      const post = await this._postRepository.getPostById(id, orgId);
       if (!post || post.state !== 'DRAFT' || post.campaignId !== campaignId) {
         results.push({ id, status: 'not_found' });
         continue;
@@ -2465,8 +2477,11 @@ export class PostsService {
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
     const tier = (subscription?.subscriptionTier ||
-      'FREE') as keyof typeof pricing;
-    const options = pricing[tier] || pricing.FREE;
+      'STARTER') as keyof typeof pricing;
+    const options = mergeEffectiveLimits(
+      pricing[tier] ?? pricing.STARTER,
+      subscription,
+    );
 
     const anchor = subscription?.createdAt
       ? dayjs(subscription.createdAt)
