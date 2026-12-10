@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
+import { createHash } from 'crypto';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -168,8 +169,11 @@ export class DashboardService {
     return `dashboard:summary:${orgId}:${userId}`;
   }
 
-  private _attentionCacheKey(orgId: string, userId: string) {
-    return `dashboard:attention:${orgId}:${userId}`;
+  private _attentionCacheKey(orgId: string, userId: string, permittedKinds: AttentionKind[]) {
+    const permissionHash = createHash('sha256')
+      .update(JSON.stringify([...permittedKinds].sort()))
+      .digest('hex');
+    return `dashboard:attention:${orgId}:${userId}:${permissionHash}`;
   }
 
   async getSummary(
@@ -455,7 +459,7 @@ export class DashboardService {
     planUsage?: PlanUsageSnapshot,
     timezone?: string,
   ): Promise<DashboardAttentionResponse> {
-    const cacheKey = this._attentionCacheKey(orgId, userId);
+    const cacheKey = this._attentionCacheKey(orgId, userId, permittedKinds);
 
     try {
       const cached = await this._redisService.get(cacheKey);
