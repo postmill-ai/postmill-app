@@ -43,7 +43,7 @@ describe('ToolbarDropdown', () => {
     );
 
     fireEvent.click(screen.getByText('AI'));
-    const item = screen.getByRole('button', {
+    const item = screen.getByRole('menuitem', {
       name: 'Open Content Tools',
     });
 
@@ -51,8 +51,42 @@ describe('ToolbarDropdown', () => {
 
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(
-      screen.queryByRole('button', { name: 'Open Content Tools' })
+      screen.queryByRole('menuitem', { name: 'Open Content Tools' })
     ).toBeNull();
+  });
+
+  it('moves focus into the menu and supports roving keyboard navigation', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem label="First">
+          <button type="button">First action</button>
+        </MenuItem>
+        <MenuItem label="Second">
+          <button type="button">Second action</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    const trigger = screen.getByRole('button', { name: 'AI' });
+    fireEvent.click(trigger);
+    const first = screen.getByRole('menuitem', { name: 'First action' });
+    const second = screen.getByRole('menuitem', { name: 'Second action' });
+    expect(document.activeElement).toBe(first);
+    expect(first.tabIndex).toBe(0);
+    expect(second.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(second);
+    expect(first.tabIndex).toBe(-1);
+    expect(second.tabIndex).toBe(0);
+    fireEvent.keyDown(second, { key: 'Home' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'End' });
+    expect(document.activeElement).toBe(second);
+
+    fireEvent.keyDown(second, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('keeps the Prompt Library inline panel open inside the menu', () => {

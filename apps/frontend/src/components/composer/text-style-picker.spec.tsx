@@ -60,7 +60,7 @@ describe('TextStylePicker', () => {
   };
 
   const apply = (label: string) => {
-    fireEvent.click(screen.getByRole('button', { name: label }));
+    fireEvent.click(screen.getByRole('menuitem', { name: label }));
   };
 
   it('renders every option in its own style and shows the accessibility note', () => {
@@ -152,15 +152,15 @@ describe('TextStylePicker', () => {
       .mockReturnValue({ left: 40, top: 300 } as DOMRect);
     fireEvent.click(trigger);
     const menu = screen
-      .getByRole('button', { name: 'Bold' })
+      .getByRole('menuitem', { name: 'Bold' })
       .closest('.overflow-y-auto')! as HTMLElement;
     expect(menu.style.maxHeight).toBe('284px');
 
     fireEvent.scroll(menu);
-    expect(screen.getByRole('button', { name: 'Bold' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Bold' })).toBeTruthy();
     fireEvent.scroll(document);
 
-    expect(screen.getByRole('button', { name: 'Bold' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Bold' })).toBeTruthy();
     expect(getBounds.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -172,7 +172,7 @@ describe('TextStylePicker', () => {
     apply('Underline');
     fireEvent.keyDown(document, { key: 'Escape' });
 
-    expect(screen.queryByRole('button', { name: 'Normal text' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Normal text' })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });
