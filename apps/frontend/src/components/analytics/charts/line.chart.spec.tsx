@@ -151,4 +151,13 @@ describe('LineChart', () => {
       'Jun 1, 2026'
     );
   });
+
+  it('keeps the current year in December tooltip dates', () => {
+    render(<LineChart series={[{ date: '2026-12-09', value: 1 }]} />);
+    const config = lastConfig();
+
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe(
+      'Dec 9, 2026'
+    );
+  });
 });
