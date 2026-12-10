@@ -8629,5 +8629,6 @@
   "remote_delete_confirmation_one": "Trwale usunąć {{count}} opublikowaną publikację z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
   "remote_delete_confirmation_few": "Trwale usunąć {{count}} opublikowane publikacje z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
   "remote_delete_confirmation_many": "Trwale usunąć {{count}} opublikowanych publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
-  "remote_delete_confirmation_other": "Trwale usunąć {{count}} opublikowanej publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć."
+  "remote_delete_confirmation_other": "Trwale usunąć {{count}} opublikowanej publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
+  "billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
 }

@@ -118,8 +118,11 @@ super-admin branch to the billing path.
   `POST /subscribe`, `GET /portal`, `POST /cancel`, `POST /resume`, `POST /cancellation-feedback`, `POST /prorate`, `POST /lifetime`,
   `POST /native/verify` (store purchase handover), plan-change/addon endpoints. Operations the
   org's provider cannot do answer **400 `{ code: 'PAYMENTS_UNSUPPORTED', provider, operation }`**
-  (`PaymentsUnsupportedOperationFilter`). See `billing.controller.plan-change.spec.ts` for the
-  deferred-downgrade (`pendingTier`) contract.
+  (`PaymentsUnsupportedOperationFilter`). Every mutation requires `billing:manage`; billing-state
+  reads require `billing:read`, while charge history and the payment portal (`GET /portal`) remain
+  `billing:manage` — the portal session can cancel the plan, change the card, and list invoices. See
+  `billing.controller.plan-change.spec.ts` for the deferred-downgrade (`pendingTier`) contract and
+  `billing.controller.rbac.spec.ts` for route-permission coverage.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by
   `apps/frontend/src/components/settings/subscription/use-subscription.ts`
   (`USAGE_KEY = '/dashboard/usage'`; subscription from `GET /billing/`).
@@ -141,7 +144,9 @@ super-admin branch to the billing path.
   `apps/frontend/src/components/settings/subscription/` (`subscription.panel.tsx`,
   `use-subscription.ts`).
 - Gating UI: `useVariables().billingEnabled`; `top.menu.tsx` hides `requireBilling` items
-  when billing is off. The 402 body `{section, action}` is what upgrade prompts key on.
+  when billing is off. Management controls use `usePermissions()` and hide after permissions resolve
+  without `billing:manage`, while billing-state reads remain visible to `billing:read` roles. The 402
+  body `{section, action}` is what upgrade prompts key on.
 
 ## Key rules
 

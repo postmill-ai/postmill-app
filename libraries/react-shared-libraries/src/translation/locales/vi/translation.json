@@ -8457,5 +8457,6 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Các lượt xóa thành công trên nền tảng không thể hoàn tác. Bài đăng vẫn ở lại Postmill để bạn có thể thử lại các kênh bị lỗi.",
   "remote_delete_confirmation_one": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
-  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác."
+  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
+  "billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
 }

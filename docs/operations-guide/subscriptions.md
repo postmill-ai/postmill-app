@@ -354,7 +354,7 @@ This path is intended for special deals, migration credits, or operator-granted 
   subscription page for app-store providers). Providers without one answer 400
   `PAYMENTS_UNSUPPORTED` and the button is hidden.
 
-Most billing-management routes require the `billing:manage` RBAC permission, but not all — `GET /billing/portal` and `POST /billing/finish-trial` are org-scoped without the `billing:manage` decorator (`billing.controller.ts:71,124`; the `@RequirePermission('billing','manage')` gate begins at line 135).
+Every billing mutation requires the `billing:manage` RBAC permission. Billing-state reads (`GET /billing`, `/config`, `/check/:id`, `/check-discount`, and `/is-trial-finished`) require `billing:read`; charge history and the payment portal (`GET /portal`) remain restricted to `billing:manage`.
 
 ## Related
 

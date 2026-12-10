@@ -14,6 +14,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useRouter } from 'next/navigation';
 import { useFireEvents } from '@postmill-ai/helpers/utils/use.fire.events';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const LIFETIME_PLAN: PlanInterface['current'] = 'AGENCY';
 
@@ -21,6 +22,9 @@ export const LifetimeDeal = () => {
   const t = useT();
   const fetch = useFetch();
   const user = useUser();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const [code, setCode] = useState('');
   const toast = useToaster();
   const { mutate } = useSWRConfig();
@@ -339,24 +343,26 @@ export const LifetimeDeal = () => {
             </div>
           ))}
 
-          <div className="mt-[20px] flex items-center gap-[10px]">
-            <div className="flex-1">
-              <Input
-                label={t('label_code', 'Code')}
-                translationKey="label_code"
-                placeholder={t('billing_enter_your_code', 'Enter your code')}
-                disableForm={true}
-                name="code"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-              />
+          {canManageBilling && (
+            <div className="mt-[20px] flex items-center gap-[10px]">
+              <div className="flex-1">
+                <Input
+                  label={t('label_code', 'Code')}
+                  translationKey="label_code"
+                  placeholder={t('billing_enter_your_code', 'Enter your code')}
+                  disableForm={true}
+                  name="code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              </div>
+              <div>
+                <Button disabled={code.length < 4} onClick={claim}>
+                  {t('claim', 'Claim')}
+                </Button>
+              </div>
             </div>
-            <div>
-              <Button disabled={code.length < 4} onClick={claim}>
-                {t('claim', 'Claim')}
-              </Button>
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

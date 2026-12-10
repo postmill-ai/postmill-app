@@ -130,6 +130,12 @@ describe('settings nav config', () => {
     expect(gate(ctx({ permissions: { hasPermission: () => false } }))).toBe(false);
   });
 
+  it('shows Subscription only to roles with billing:read', () => {
+    const gate = item('subscription').gate!;
+    expect(gate(ctx({ permissions: { hasPermission: (r, a) => r === 'billing' && a === 'read' } }))).toBe(true);
+    expect(gate(ctx({ permissions: { hasPermission: () => false } }))).toBe(false);
+  });
+
   it('data export gate requires the actual owner role', () => {
     const gate = item('data').gate!;
     expect(gate(ctx({ permissions: { role: 'owner', hasPermission: () => true } }))).toBe(true);

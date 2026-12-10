@@ -223,20 +223,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
   // job's org from the Redis payload), writes only an ephemeral progress key.
   'DesignRenderFrameController.renderProgress',
 
-  // Billing self-service endpoints (subscribe, cancel, trial finish, etc.). These are
-  // intentionally open to any authenticated org member managing their own subscription;
-  // privileged billing operations (refunds, charge list, admin cancel) are gated below.
-  'BillingController.applyDiscount',
-  'BillingController.finishTrial',
-  'BillingController.embedded',
-  'BillingController.subscribe',
-  'BillingController.cancel',
-  'BillingController.prorate',
-  'BillingController.lifetime',
-  'BillingController.changePlan',
-  'BillingController.manageAddons',
-  'BillingController.cancelAddon',
-
   // Enterprise onboarding/integration handshake endpoints. Auth is via signed JWT +
   // API-key hash, not org RBAC.
   'EnterpriseController.createUser',
@@ -388,6 +374,7 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
     // Controllers that must not rely on INTENTIONALLY_UNGATED for any mutating route.
     const gatedControllers = [
       'PublicAnalyticsV1Controller',
+      'BillingController',
       'CampaignsController',
       'ChannelConfigPerTenantController',
       'ContentPackController',
