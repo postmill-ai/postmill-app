@@ -132,6 +132,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Both routes return the same body/status for every case, with one exception: login
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
+  `auth.controller.spec.ts`, `auth.service.spec.ts`.
 - `POST /auth/register`, including invite acceptance, returns the same status/body
   for new and existing LOCAL emails when email delivery is configured: both return
   `{ activate: true }` and the `activate` header. Existing accounts receive an
