@@ -57,6 +57,24 @@ describe('CalendarShareRepository', () => {
     expect(query.select).not.toHaveProperty('error');
   });
 
+  it('selects recurring roots whose occurrences intersect the public range', async () => {
+    post.findMany.mockResolvedValue([]);
+    const startDate = new Date('2026-12-07T00:00:00.000Z');
+    const endDate = new Date('2026-12-14T00:00:00.000Z');
+
+    await repository.listPublicPosts(target('ALL'), startDate, endDate);
+
+    const query = post.findMany.mock.calls[0][0];
+    expect(query.where.publishDate).toEqual({ not: null });
+    expect(query.where.AND).toContainEqual({
+      OR: [
+        { publishDate: { gte: startDate, lte: endDate } },
+        { intervalInDays: { gt: 0 } },
+      ],
+    });
+    expect(query.select.intervalInDays).toBe(true);
+  });
+
   it('limits review candidates to pending campaign drafts', async () => {
     post.findMany.mockResolvedValue([]);
     await repository.listPendingReviewPosts(target('ALL'));

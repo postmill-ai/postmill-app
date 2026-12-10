@@ -21,6 +21,7 @@ const postSelect = {
   content: true,
   image: true,
   publishDate: true,
+  intervalInDays: true,
   state: true,
   approvalStatus: true,
   clientApprovedBy: true,
@@ -105,7 +106,15 @@ export class CalendarShareRepository {
     return this._prisma.model.post.findMany({
       where: {
         ...this._postScope(target),
-        publishDate: { gte: startDate, lte: endDate },
+        publishDate: { not: null },
+        AND: [
+          {
+            OR: [
+              { publishDate: { gte: startDate, lte: endDate } },
+              { intervalInDays: { gt: 0 } },
+            ],
+          },
+        ],
       },
       select: postSelect,
       orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
