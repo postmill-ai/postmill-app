@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ProviderNotFoundError, ProviderVersionRetiredError } from '@postmill-ai/provider-kernel';
 import { ShortLinkService } from './short.link.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
@@ -341,6 +342,28 @@ describe('ShortLinkService', () => {
       (settingsService.getActiveProvider as any).mockResolvedValue(null);
       const result = await service.getStatistics(orgId, ['https://bit.ly/a']);
       expect(result).toEqual([]);
+    });
+
+    it('surfaces a retired provider version instead of an empty success', async () => {
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      (resolution.resolveShortLink as any).mockImplementation(() => {
+        throw new ProviderVersionRetiredError({ domain: 'shortlink', providerId: 'bitly', version: 'v1' });
+      });
+
+      await expect(service.getStatistics(orgId, ['https://bit.ly/a'])).rejects.toBeInstanceOf(
+        ProviderVersionRetiredError,
+      );
+    });
+
+    it('surfaces an unregistered provider identifier instead of an empty success', async () => {
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('gone'));
+      (resolution.resolveShortLink as any).mockImplementation(() => {
+        throw new ProviderNotFoundError({ domain: 'shortlink', providerId: 'gone', version: 'v1' });
+      });
+
+      await expect(service.getStatistics(orgId, ['https://gone/a'])).rejects.toBeInstanceOf(
+        ProviderNotFoundError,
+      );
     });
 
     it('returns empty array when adapter has no linkStatistics', async () => {
