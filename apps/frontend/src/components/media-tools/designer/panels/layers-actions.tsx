@@ -119,6 +119,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   const isVideo = store((state) => state.doc.mode === 'video');
   const currentPage = store((state) => state.currentPage);
   const opacityInputRef = useRef<HTMLInputElement>(null);
+  const opacityEdited = useRef(false);
   const elements: DesignerElement[] = output ? pageChildren(output, currentPage) : [];
   const selectedEls = elements.filter((element) => selectedIds.includes(element.id));
   const hasSelection = selectedEls.length > 0;
@@ -173,8 +174,10 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   };
 
   const commitOpacity = () => {
+    const edited = opacityEdited.current;
+    opacityEdited.current = false;
     const raw = (opacityInputRef.current?.value ?? '').trim();
-    if (!raw || selectionReason) return;
+    if (!edited || !raw || selectionReason) return;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return;
     const value = Math.max(0, Math.min(100, parsed)) / 100;
@@ -182,8 +185,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
     const current = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
     const children = current ? pageChildren(current, state.currentPage) : [];
     const selected = children.filter((element) => state.selectedIds.includes(element.id));
-    const first = selected[0];
-    if (!first || Math.abs((first.opacity ?? 1) - value) < 0.005) return;
+    if (!selected.length || selected.every((element) => Math.abs((element.opacity ?? 1) - value) < 0.005)) return;
     state.updateElementsSilent(state.selectedIds, { opacity: value });
     state.pushHistory();
   };
@@ -214,6 +216,9 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
             ref={opacityInputRef}
             defaultValue={Math.round((selectedEl?.opacity ?? 1) * 100)}
             disabled={!!selectionReason}
+            onChange={() => {
+              opacityEdited.current = true;
+            }}
             onBlur={commitOpacity}
             onKeyDown={(event) => {
               if (event.key === 'Enter') commitOpacity();

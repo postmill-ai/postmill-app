@@ -189,6 +189,42 @@ describe('LayersActions', () => {
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toHaveProperty('disabled', true);
   });
 
+  it('normalizes a mixed-opacity selection even when the primary already matches', () => {
+    const store = withLayers(2);
+    const [first, second] = store.getState().doc.outputs[0].children;
+    store.getState().updateElement(first.id, { opacity: 0.5 });
+    store.getState().setSelectedIds([first.id, second.id]);
+    const historyLength = store.getState().history.length;
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' });
+
+    fireEvent.change(opacity, { target: { value: '5' } });
+    fireEvent.change(opacity, { target: { value: '50' } });
+    fireEvent.blur(opacity);
+
+    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 0.5]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    fireEvent.blur(opacity);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('leaves a mixed-opacity selection unchanged when the field is focused and blurred without an edit', () => {
+    const store = withLayers(2);
+    const [first, second] = store.getState().doc.outputs[0].children;
+    store.getState().updateElement(first.id, { opacity: 0.5 });
+    store.getState().setSelectedIds([first.id, second.id]);
+    const historyLength = store.getState().history.length;
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' });
+
+    fireEvent.focus(opacity);
+    fireEvent.blur(opacity);
+    fireEvent.keyDown(opacity, { key: 'Enter' });
+
+    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 1]);
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
   it('commits opacity on blur without stacking no-op history', () => {
     const store = withLayers(1);
     const [element] = store.getState().doc.outputs[0].children;
