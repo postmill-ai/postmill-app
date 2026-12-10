@@ -211,25 +211,21 @@ test('composer CRUD lifecycle', async ({ page }) => {
     }
     step(`draftPersisted: ${findings.draftPersisted}`);
 
-    // ---- 7. Open the draft's actions and delete it ----
+    // ---- 7. Open the undated draft and delete it ----
     if (findings.draftPersisted) {
       try {
-        const target = page.getByText(new RegExp(marker, 'i')).first();
-        const card = target.locator(
-          'xpath=ancestor::div[contains(@class, "group")][1]'
-        );
-        await card
-          .getByRole('button', { name: 'Post actions', exact: true })
-          .click();
-        const menu = page.getByRole('menu');
-        findings.actionMenuOpened = await menu
-          .isVisible({ timeout: 4000 })
-          .catch(() => false);
+        const trayDraft = page
+          .getByRole('button', { name: new RegExp(marker, 'i') })
+          .first();
+        await trayDraft.click({ timeout: 5000 });
+        await page.waitForURL('**/posts/post/**', { timeout: 15000 });
+        findings.actionMenuOpened = page.url().includes('/posts/post/');
         step(`actionMenuOpened: ${findings.actionMenuOpened}`);
 
-        // Delete only the marked test draft through the card's current menu.
-        const delBtn = page.getByRole('menuitem', { name: /delete post/i }).first();
-        if (await delBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
+        await page.mouse.move(640, 600);
+        await page.waitForTimeout(500);
+        const delBtn = page.getByText(/Delete Post/i).first();
+        if (await delBtn.isVisible({ timeout: 15000 }).catch(() => false)) {
           if (await delBtn.isEnabled().catch(() => true)) {
             await delBtn.click({ timeout: 5000 }).catch(() => {});
             await page.waitForTimeout(1200);
