@@ -2785,6 +2785,20 @@ describe('multi-page outputs (doc v8)', () => {
     expect((store.getState().doc.outputs[0] as any).pages[0].name).toHaveLength(200);
   });
 
+  it('renamePage ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = createDesignerStore();
+    store.getState().addPage('Cover variant');
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renamePage(1, '  Cover variant  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('clamps currentPage when outputs change under it', () => {
     const store = createDesignerStore();
     store.getState().addPage();

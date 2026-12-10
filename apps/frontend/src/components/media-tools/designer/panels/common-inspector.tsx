@@ -92,6 +92,24 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
     for (const patch of patches) updateElement(patch.id, patch.updates);
   };
 
+  const distributeGeometryTarget = (target: SelectionGeometryTarget, updates: Partial<DesignerElement>) => {
+    const patches = selectionTargetGeometryPatches(activeChildren, target, updates);
+    let updated = false;
+    for (const patch of patches) {
+      const el = activeChildren.find((candidate) => candidate.id === patch.id);
+      if (
+        el &&
+        Object.entries(patch.updates).every(
+          ([key, value]) => (el as unknown as Record<string, unknown>)[key] === value
+        )
+      ) {
+        continue;
+      }
+      updated = updateElement(patch.id, patch.updates) || updated;
+    }
+    return updated;
+  };
+
   const alignH = (pos: 'left' | 'center' | 'right') => {
     if (isSingleGroup && derivedBounds) {
       const x = pos === 'left'
@@ -152,20 +170,22 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
 
   const distributeHorizontal = () => {
     const moves = distribute(geometryTargets, 'horizontal-gaps');
+    let updated = false;
     for (const target of geometryTargets) {
       const update = moves[target.id];
-      if (update) updateGeometryTarget(target, update);
+      if (update) updated = distributeGeometryTarget(target, update) || updated;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
     const moves = distribute(geometryTargets, 'vertical-gaps');
+    let updated = false;
     for (const target of geometryTargets) {
       const update = moves[target.id];
-      if (update) updateGeometryTarget(target, update);
+      if (update) updated = distributeGeometryTarget(target, update) || updated;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const resetToOriginal = () => {
