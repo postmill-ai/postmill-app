@@ -181,7 +181,9 @@ export class BackfillService {
         );
         continue;
       }
-      await delegate.update({
+      // updateMany: the row may be gone by the time we write it, and a one-time
+      // step must never throw P2025 and roll the whole transaction back.
+      await delegate.updateMany({
         where: { id: row.id },
         data: { [column]: AuthService.fixedEncryption(plaintext) },
       });
@@ -260,7 +262,7 @@ export class BackfillService {
         if (m.roleId) continue;
 
         const roleId = m.id === earliestId ? ownerRoleId : memberRoleId;
-        await tx.userOrganization.update({
+        await tx.userOrganization.updateMany({
           where: { id: m.id },
           data: { roleId },
         });
@@ -289,7 +291,7 @@ export class BackfillService {
         config.credentials,
       ]);
 
-      await tx.storageProviderConfig.update({
+      await tx.storageProviderConfig.updateMany({
         where: { id: config.id },
         data: { accountFingerprint: fp },
       });
@@ -316,7 +318,7 @@ export class BackfillService {
       }
 
       if (Object.keys(updates).length > 0) {
-        await tx.orgShortLinkConfig.update({
+        await tx.orgShortLinkConfig.updateMany({
           where: { id: config.id },
           data: updates,
         });
@@ -518,7 +520,7 @@ export class BackfillService {
       }
 
       if (parsed) {
-        await tx.file.update({
+        await tx.file.updateMany({
           where: { id: row.id },
           data: { metadata: parsed as Prisma.InputJsonValue },
         });
@@ -560,8 +562,8 @@ export class BackfillService {
           typeof row.metadata === 'object' && row.metadata !== null
             ? { ...(row.metadata as Record<string, unknown>), fileSize: size }
             : { fileSize: size };
-        await tx.file.update({
-          where: { id: row.id },
+        await tx.file.updateMany({
+          where: { id: row.id, deletedAt: null },
           data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
         });
       }
