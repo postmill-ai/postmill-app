@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, BadRequestException } from '@nestjs/common';
+import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import dayjs from 'dayjs';
 import {
   CreateSavedReplyDto,
@@ -312,7 +313,7 @@ export class SocialCommentsRepository {
       take: 50,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       orderBy: { id: 'asc' },
-    });
+    }).then((posts) => posts.map(decryptPostIntegrationTokens));
   }
 
   getReadState(userId: string, postId: string) {

@@ -652,6 +652,81 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(getVpnDispatcher()).toBeUndefined();
     });
 
+    it('passes the decrypted access token to fetchComments and persists new comments', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-new',
+            author: {
+              id: 'author-1',
+              name: 'Comment Author',
+              username: 'author',
+              picture: null,
+            },
+            content: 'New platform comment',
+            likeCount: 0,
+            replyCount: 0,
+            likedByMe: false,
+            createdAt: new Date('2026-12-10T12:00:00.000Z'),
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', {
+        ...post,
+        integration: {
+          ...post.integration,
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+        },
+      });
+
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'decrypted-access-token',
+        'release-1',
+        undefined,
+        expect.objectContaining({ token: 'decrypted-access-token' }),
+        undefined,
+      );
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'platform-new',
+          content: 'New platform comment',
+        }),
+      );
+    });
+
+    it('refreshes with the decrypted integration credentials', async () => {
+      syncRefresh.mockResolvedValue({ accessToken: 'refreshed-access-token' });
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+
+      await syncService.syncComments('org-1', {
+        ...post,
+        integration: {
+          ...post.integration,
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+          tokenExpiration: new Date(Date.now() - 60_000),
+        },
+      });
+
+      expect(syncRefresh).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+        }),
+      );
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'refreshed-access-token',
+        'release-1',
+        undefined,
+        expect.objectContaining({ refreshToken: 'decrypted-refresh-token' }),
+        undefined,
+      );
+    });
+
     it('does not reconcile deletions after a transient fetch failure', async () => {
       provider.fetchComments.mockRejectedValue(new Error('provider unavailable'));
 
