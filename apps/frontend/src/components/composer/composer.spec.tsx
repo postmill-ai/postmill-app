@@ -72,6 +72,26 @@ const renderNewComposer = (date?: dayjs.Dayjs) =>
     </ExistingDataContextProvider>
   );
 
+const renderTemplateComposer = (inter?: number) =>
+  render(
+    <ExistingDataContextProvider value={{} as any}>
+      <Composer
+        allIntegrations={[channel]}
+        integrations={[channel]}
+        set={{
+          ...(inter === undefined ? {} : { inter }),
+          posts: [
+            {
+              integration: { id: channel.id },
+              settings: {},
+              value: [{ content: 'Template body' }],
+            },
+          ],
+        }}
+      />
+    </ExistingDataContextProvider>
+  );
+
 const expectLoadedPost = async () => {
   await waitFor(() => {
     expect(useLaunchStore.getState().internal).toEqual([
@@ -151,4 +171,27 @@ describe('Composer existing-data initialization', () => {
     );
     expect(useLaunchStore.getState().repeater).toBeUndefined();
   });
+
+  // Regression (KAN-803): opening a saved template never read its `inter` back,
+  // so a template saved with "Repeat weekly" loaded with no repeat.
+  it('restores a positive repeat interval when opening a template', async () => {
+    renderTemplateComposer(7);
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBe(7);
+  });
+
+  it.each([0, -3])(
+    'loads a template with a nonpositive interval (%i days) as no repeat',
+    async (inter) => {
+      renderTemplateComposer(inter);
+
+      await waitFor(() =>
+        expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+      );
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
 });
