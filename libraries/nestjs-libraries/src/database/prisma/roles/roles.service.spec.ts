@@ -61,7 +61,15 @@ const customBillingRole = {
   key: 'billing-admin',
   name: 'Billing Admin',
   isSystem: false,
-  permissions: [perm('billing', 'manage')],
+  permissions: [
+    {
+      permission: {
+        id: 'p-billing-manage',
+        resource: 'billing',
+        action: 'manage',
+      },
+    },
+  ],
 };
 
 const OWNER_EFF = {
@@ -235,7 +243,11 @@ describe('RolesService', () => {
       repository.getPermissions.mockResolvedValue([
         { id: 'p1', resource: 'posts', action: 'read' },
       ]);
-      repository.getRole.mockResolvedValue({ id: 'r1', isSystem: false });
+      repository.getRole.mockResolvedValue({
+        id: 'r1',
+        isSystem: false,
+        permissions: [],
+      });
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(OWNER_EFF)
       );
@@ -258,7 +270,11 @@ describe('RolesService', () => {
         key: 'limited',
         name: 'Limited',
         isSystem: false,
-        permissions: [perm('posts', 'read')],
+        permissions: [
+          {
+            permission: { id: 'p1', resource: 'posts', action: 'read' },
+          },
+        ],
       });
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(ADMIN_EFF)
@@ -267,6 +283,69 @@ describe('RolesService', () => {
       await expect(
         service.updateRole('o1', adminActor, 'r1', {
           permissionIds: ['p1', 'p2'],
+        })
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(repository.updateRole).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin rename an owner-made role while retaining its permissions', async () => {
+      repository.getPermissions.mockResolvedValue([
+        {
+          id: 'p-billing-manage',
+          resource: 'billing',
+          action: 'manage',
+        },
+      ]);
+      repository.getRole.mockResolvedValue(customBillingRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+      repository.updateRole.mockResolvedValue({
+        ...customBillingRole,
+        name: 'Renamed Billing Admin',
+      });
+
+      await expect(
+        service.updateRole('o1', adminActor, customBillingRole.id, {
+          name: 'Renamed Billing Admin',
+          permissionIds: ['p-billing-manage'],
+        })
+      ).resolves.toEqual({
+        ...customBillingRole,
+        name: 'Renamed Billing Admin',
+      });
+      expect(repository.updateRole).toHaveBeenCalledWith(
+        'o1',
+        customBillingRole.id,
+        {
+          name: 'Renamed Billing Admin',
+          permissionIds: ['p-billing-manage'],
+        }
+      );
+    });
+
+    it('rejects adding organization:delete to an owner-made role', async () => {
+      repository.getPermissions.mockResolvedValue([
+        {
+          id: 'p-billing-manage',
+          resource: 'billing',
+          action: 'manage',
+        },
+        {
+          id: 'p-organization-delete',
+          resource: 'organization',
+          action: 'delete',
+        },
+      ]);
+      repository.getRole.mockResolvedValue(customBillingRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+
+      await expect(
+        service.updateRole('o1', adminActor, customBillingRole.id, {
+          name: 'Renamed Billing Admin',
+          permissionIds: ['p-billing-manage', 'p-organization-delete'],
         })
       ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
       expect(repository.updateRole).not.toHaveBeenCalled();
