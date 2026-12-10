@@ -1156,10 +1156,13 @@ describe('AuthService (backend)', () => {
         email: 'x@example.com',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await service.activate('code', 'visitor-1');
+      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+        'jwt:user-1'
+      );
 
-      expect(service.getOrgFromCookie(undefined)).toBe(false);
+      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
