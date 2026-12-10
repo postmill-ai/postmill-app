@@ -80,6 +80,21 @@ export class OrganizationRepository {
     });
   }
 
+  async getCommentDigestLastNotifiedAt(id: string) {
+    const organization = await this._organization.model.organization.findUnique({
+      where: { id },
+      select: { commentDigestLastNotifiedAt: true },
+    });
+    return organization?.commentDigestLastNotifiedAt ?? null;
+  }
+
+  setCommentDigestLastNotifiedAt(id: string, notifiedAt: Date) {
+    return this._organization.model.organization.update({
+      where: { id },
+      data: { commentDigestLastNotifiedAt: notifiedAt },
+    });
+  }
+
   getUserOrg(id: string) {
     return this._userOrg.model.userOrganization.findFirst({
       where: {

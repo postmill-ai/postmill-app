@@ -146,7 +146,10 @@ export class CommentsActivity {
   }
 
   async notifyNewComments(orgId: string): Promise<void> {
-    const cutoff = dayjs().subtract(6, 'hour').toDate();
+    const notifiedAt = new Date();
+    const recentCutoff = dayjs(notifiedAt).subtract(6, 'hour').toDate();
+    const lastNotifiedAt = await this._notificationService.getCommentDigestLastNotifiedAt(orgId);
+    const cutoff = lastNotifiedAt && lastNotifiedAt > recentCutoff ? lastNotifiedAt : recentCutoff;
 
     const posts = await this._socialCommentsService.getPostsForCommentDigest(
       orgId,
@@ -156,14 +159,15 @@ export class CommentsActivity {
     if (!posts.length) return;
 
     const totalNewComments = posts.reduce(
-      (sum, p) => sum + p.socialComments.length,
+      (sum, p) => sum + (p._count?.socialComments ?? p.socialComments.length),
       0
     );
 
     await this._notificationService.notifyCommentDigest(
       orgId,
       totalNewComments,
-      posts
+      posts,
+      notifiedAt
     );
   }
 }

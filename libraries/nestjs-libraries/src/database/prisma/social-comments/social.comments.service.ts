@@ -934,12 +934,8 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.softDeleteCommentsByIds(ids, orgId);
   }
 
-  getPostsForCommentDigest(orgId: string, cutoff: Date, take = 10) {
-    return this._socialCommentsRepository.getPostsForCommentDigest(
-      orgId,
-      cutoff,
-      take,
-    );
+  getPostsForCommentDigest(orgId: string, cutoff: Date) {
+    return this._socialCommentsRepository.getPostsForCommentDigest(orgId, cutoff);
   }
 
   // Count of synced comments across all posts in a campaign — backs the campaign
