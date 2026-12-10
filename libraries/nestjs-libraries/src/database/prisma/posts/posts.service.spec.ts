@@ -895,6 +895,15 @@ describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
     vi.clearAllMocks();
   });
 
+  it('getPost returns 404 when the org-scoped root does not exist', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue(null);
+
+    await expect(service.getPost('org-1', 'missing')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
   it('getPost result has no token/refreshToken on integration', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPost.mockResolvedValue({

@@ -817,6 +817,10 @@ export class PostsService {
     const posts = this._stripIntegrationSecrets(
       await this.getPostsRecursively(id, true, orgId, true)
     );
+    if (!posts.length) {
+      throw new NotFoundException('Post not found');
+    }
+
     const list = {
       group: posts?.[0]?.group,
       posts: await Promise.all(
