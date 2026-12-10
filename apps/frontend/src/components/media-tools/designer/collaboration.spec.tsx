@@ -39,6 +39,26 @@ describe('useCollaboration (4.4)', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('keeps the backend URL path when building the socket URL', () => {
+    vi.stubEnv('NEXT_PUBLIC_BACKEND_URL', 'http://localhost:4007/api');
+
+    renderHook(() =>
+      useCollaboration({
+        designId: 'd1',
+        enabled: true,
+        onRemoteDoc: vi.fn(),
+        onConnectedChange: vi.fn(),
+        onPeerTimeline: vi.fn(),
+        onPeerImage: vi.fn(),
+      }),
+    );
+
+    expect(MockWS.instances[0].url).toBe(
+      'ws://localhost:4007/api/collaboration?room=design_d1',
+    );
   });
 
   it('does not tear down / rebuild the socket when the parent re-renders with the same callbacks', () => {

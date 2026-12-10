@@ -685,21 +685,23 @@ export function useCollaboration({
 
     // 4.4: dev routing — the collaboration gateway lives on the BACKEND HTTP
     // server, not the Next dev port. Point at NEXT_PUBLIC_BACKEND_URL's origin
-    // when set (dev), else same-origin (prod, where the app and gateway share it).
+    // and path when set, else same-origin /collaboration.
     const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL;
     let wsHost = location.host;
     let wsSecure = location.protocol === 'https:';
+    let wsPath = '/collaboration';
     if (backendBase) {
       try {
         const u = new URL(backendBase);
         wsHost = u.host;
         wsSecure = u.protocol === 'https:';
+        wsPath = `${u.pathname.replace(/\/+$/, '')}/collaboration`;
       } catch {
         // fall back to same-origin
       }
     }
     const protocol = wsSecure ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${wsHost}/collaboration?room=${roomName}`;
+    const wsUrl = `${protocol}//${wsHost}${wsPath}?room=${roomName}`;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
