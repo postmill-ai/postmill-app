@@ -222,6 +222,8 @@ export class OrganizationRepository {
         id: true,
         name: true,
         pausedAt: true,
+        resumeDispatchPausedAt: true,
+        resumeDispatchPendingAt: true,
         pausedById: true,
         pausedBy: {
           select: {
@@ -240,10 +242,34 @@ export class OrganizationRepository {
     return count;
   }
 
-  async resume(id: string) {
+  async resume(id: string, pausedAt: Date) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const { count } = await tx.organization.updateMany({
+        where: { id, pausedAt },
+        data: {
+          pausedAt: null,
+          pausedById: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: pausedAt,
+        },
+      });
+      if (!count) {
+        return { count, pendingAt: null };
+      }
+
+      const pendingAt = new Date();
+      await tx.organization.updateMany({
+        where: { id, resumeDispatchPendingAt: pausedAt },
+        data: { resumeDispatchPendingAt: pendingAt },
+      });
+      return { count, pendingAt };
+    });
+  }
+
+  async completeResumeDispatch(id: string, pendingAt: Date) {
     const { count } = await this._organization.model.organization.updateMany({
-      where: { id, pausedAt: { not: null } },
-      data: { pausedAt: null, pausedById: null },
+      where: { id, resumeDispatchPendingAt: pendingAt },
+      data: { resumeDispatchPausedAt: null, resumeDispatchPendingAt: null },
     });
     return count;
   }

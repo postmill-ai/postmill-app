@@ -88,28 +88,41 @@ export class PostPauseService {
     if (!organization) {
       throw new NotFoundException('Organization not found');
     }
-    if (!organization.pausedAt) {
+    const recovering =
+      !organization.pausedAt &&
+      !!organization.resumeDispatchPausedAt &&
+      !!organization.resumeDispatchPendingAt;
+    if (!organization.pausedAt && !recovering) {
       return this.getStatus(orgId);
     }
 
-    const resumedAt = new Date();
-    await this._postsRepository.markMissedQueuedPosts(
-      orgId,
-      resumedAt,
-      organization.pausedAt
-    );
-
-    const transitioned = await this._organizationService.resume(orgId);
-    if (!transitioned) {
-      return this.getStatus(orgId);
+    const pausedAt = recovering
+      ? organization.resumeDispatchPausedAt!
+      : organization.pausedAt!;
+    const resumedAt = recovering
+      ? organization.resumeDispatchPendingAt!
+      : new Date();
+    if (!recovering) {
+      await this._postsRepository.markMissedQueuedPosts(
+        orgId,
+        resumedAt,
+        pausedAt
+      );
     }
 
-    // KAN-442: a repeat occurrence that landed between `resumedAt` and the
-    // commit above observed the organization as still paused and stopped its
-    // chain. Use the moment the transition committed as the restart cutoff so
-    // those occurrences are recovered, not just ones at/before `resumedAt`.
-    const transitionedAt = new Date();
+    let transitionedAt = resumedAt;
+    if (!recovering) {
+      const transitioned = await this._organizationService.resume(
+        orgId,
+        pausedAt
+      );
+      if (!transitioned.count) {
+        return this.getStatus(orgId);
+      }
+      transitionedAt = transitioned.pendingAt!;
+    }
 
+    let dispatchFailed = false;
     if (isInngestEnabled()) {
       await inngest
         .send({
@@ -118,6 +131,7 @@ export class PostPauseService {
           id: `post_resume_${orgId}_${uuidv4()}`,
         })
         .catch((error) => {
+          dispatchFailed = true;
           this.logger.warn(
             `Failed to send post/resume for organization ${orgId}: ${(error as Error)?.message}`
           );
@@ -156,17 +170,13 @@ export class PostPauseService {
       const firstAfterPause = this._nextOccurrence(
         post.publishDate,
         post.intervalInDays!,
-        new Date(organization.pausedAt.getTime() - 1)
+        new Date(pausedAt.getTime() - 1)
       );
       if (firstAfterPause.isAfter(dayjs(transitionedAt))) {
         continue;
       }
 
-      await this._postsRepository.markPostPaused(
-        post.id,
-        orgId,
-        organization.pausedAt
-      );
+      await this._postsRepository.markPostPaused(post.id, orgId, pausedAt);
       // KAN-442: schedule the restart after the transition commit, not after
       // `resumedAt`. An occurrence in `(resumedAt, transitionedAt]` is already
       // in the past; replaying it would double-publish when its chain did not
@@ -186,19 +196,29 @@ export class PostPauseService {
           post.integration.providerVersion ?? undefined
         )
         .catch((error) => {
+          dispatchFailed = true;
           this.logger.warn(
             `Failed to resume repeat workflow for post ${post.id}: ${(error as Error)?.message}`
           );
         });
     }
 
-    await this._recordTransition(
-      orgId,
-      userId,
-      'resume',
-      organization.name,
-      futurePosts.length
-    );
+    if (!dispatchFailed) {
+      await this._organizationService.completeResumeDispatch(
+        orgId,
+        transitionedAt
+      );
+    }
+
+    if (!recovering) {
+      await this._recordTransition(
+        orgId,
+        userId,
+        'resume',
+        organization.name,
+        futurePosts.length
+      );
+    }
 
     return this.getStatus(orgId);
   }

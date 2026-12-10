@@ -97,8 +97,12 @@ export class OrganizationService {
     return this._organizationRepository.pause(id, userId, pausedAt);
   }
 
-  resume(id: string) {
-    return this._organizationRepository.resume(id);
+  resume(id: string, pausedAt: Date) {
+    return this._organizationRepository.resume(id, pausedAt);
+  }
+
+  completeResumeDispatch(id: string, pendingAt: Date) {
+    return this._organizationRepository.completeResumeDispatch(id, pendingAt);
   }
 
   getUserOrg(id: string) {

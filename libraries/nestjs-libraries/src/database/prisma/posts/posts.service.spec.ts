@@ -1585,20 +1585,24 @@ describe('4.1b — changeDate guards', () => {
 
     await service.startRepeatWorkflow('x', 'p1', 'org-1', scheduledAt, 'v1');
 
-    expect(inngest.send).toHaveBeenNthCalledWith(2, {
-      name: 'post/publish',
-      data: {
-        postId: 'p1',
-        organizationId: 'org-1',
-        taskQueue: 'x',
-        maxConcurrentJob: 1,
-        postNow: true,
-        repeat: true,
-        scheduledAt,
-        occurrenceDate: scheduledAt,
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'post/cancel', data: { postId: 'p1' } },
+      {
+        name: 'post/publish',
+        data: {
+          postId: 'p1',
+          organizationId: 'org-1',
+          taskQueue: 'x',
+          maxConcurrentJob: 1,
+          postNow: true,
+          repeat: true,
+          scheduledAt,
+          occurrenceDate: scheduledAt,
+        },
+        id: expect.stringMatching(/^post_p1_resume_/),
       },
-      id: expect.stringMatching(/^post_p1_resume_/),
-    });
+    ]);
   });
 
   it('allows a draft drop to assign a date without a channel or publish event', async () => {

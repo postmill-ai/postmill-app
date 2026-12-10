@@ -4,6 +4,7 @@ import { BadRequestException } from '@nestjs/common';
 const mockOrganization = {
   organization: {
     update: vi.fn(),
+    updateMany: vi.fn(),
     findFirst: vi.fn(),
     create: vi.fn(),
     $transaction: vi.fn((callback) => callback({
@@ -345,6 +346,43 @@ describe('OrganizationRepository', () => {
         repository.createTeamUser('org-1', 'new@example.com', 'secret123', 'member')
       ).rejects.toThrow('db gone');
       expect(userModel.delete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
+    });
+  });
+
+  describe('resume dispatch persistence', () => {
+    it('atomically replaces the active pause with its dispatch intent', async () => {
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+      const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+
+      await expect(repository.resume('org-1', pausedAt)).resolves.toEqual({
+        count: 1,
+        pendingAt: expect.any(Date),
+      });
+      expect(orgModel.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: 'org-1', pausedAt },
+        data: {
+          pausedAt: null,
+          pausedById: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: pausedAt,
+        },
+      });
+      expect(orgModel.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: 'org-1', resumeDispatchPendingAt: pausedAt },
+        data: { resumeDispatchPendingAt: expect.any(Date) },
+      });
+    });
+
+    it('clears only the matching completed dispatch intent', async () => {
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+      const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+
+      await repository.completeResumeDispatch('org-1', pendingAt);
+
+      expect(orgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: 'org-1', resumeDispatchPendingAt: pendingAt },
+        data: { resumeDispatchPausedAt: null, resumeDispatchPendingAt: null },
+      });
     });
   });
 

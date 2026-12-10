@@ -30,6 +30,8 @@ const build = (overrides: Record<string, any> = {}) => {
     name: 'Sunny Bakery',
     pausedAt: null as Date | null,
     pausedById: null as string | null,
+    resumeDispatchPausedAt: null as Date | null,
+    resumeDispatchPendingAt: null as Date | null,
     pausedBy: {
       profile: { name: 'Joanna', lastName: 'Guzman-Lastimosa' },
     },
@@ -56,10 +58,18 @@ const build = (overrides: Record<string, any> = {}) => {
   const organizationService = {
     getPauseState: vi.fn(async () => ({ ...organization })),
     pause: vi.fn().mockResolvedValue(1),
-    resume: vi.fn().mockImplementation(async () => {
+    resume: vi.fn().mockImplementation(async (_id, pausedAt) => {
+      const pendingAt = new Date();
       organization.pausedAt = null;
       organization.pausedById = null;
-      return 1;
+      organization.resumeDispatchPausedAt = pausedAt;
+      organization.resumeDispatchPendingAt = pendingAt;
+      return { count: 1, pendingAt };
+    }),
+    completeResumeDispatch: vi.fn().mockImplementation(async () => {
+      organization.resumeDispatchPausedAt = null;
+      organization.resumeDispatchPendingAt = null;
+      return { count: 1, pendingAt: new Date() };
     }),
     getTeam: vi.fn().mockResolvedValue({
       users: [
@@ -180,7 +190,7 @@ describe('PostPauseService', () => {
       '2026-06-11T00:00:00.000Z',
       'v1'
     );
-    expect(organizationService.resume).toHaveBeenCalledWith('org-1');
+    expect(organizationService.resume).toHaveBeenCalledWith('org-1', pausedAt);
     expect(sendMock).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'post/resume',
@@ -210,7 +220,7 @@ describe('PostPauseService', () => {
       organization.pausedAt = null;
       organization.pausedById = null;
       vi.setSystemTime(new Date('2026-06-10T12:00:00.050Z'));
-      return 1;
+      return { count: 1, pendingAt: new Date() };
     });
 
     await service.resume('org-1', 'admin');
@@ -247,7 +257,7 @@ describe('PostPauseService', () => {
       organization.pausedAt = null;
       organization.pausedById = null;
       vi.setSystemTime(new Date('2026-06-10T12:00:00.050Z'));
-      return 1;
+      return { count: 1, pendingAt: new Date() };
     });
 
     await service.resume('org-1', 'admin');
@@ -350,7 +360,7 @@ describe('PostPauseService', () => {
       calls.push('resume');
       organization.pausedAt = null;
       organization.pausedById = null;
-      return 1;
+      return { count: 1, pendingAt: new Date() };
     });
     postsService.startWorkflow.mockImplementation(async () => {
       calls.push('dispatch');
@@ -371,11 +381,11 @@ describe('PostPauseService', () => {
       });
     organizationService.resume.mockImplementation(async () => {
       if (!organization.pausedAt) {
-        return 0;
+        return { count: 0, pendingAt: null };
       }
       organization.pausedAt = null;
       organization.pausedById = null;
-      return 1;
+      return { count: 1, pendingAt: new Date() };
     });
 
     await Promise.all([
@@ -389,7 +399,82 @@ describe('PostPauseService', () => {
     expect(auditService.record).toHaveBeenCalledTimes(1);
   });
 
-  it('returns immediately without side effects when the organization is not paused', async () => {
+  it('clears a completed resume dispatch intent', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+    const { service, organizationService } = build({ organization: { pausedAt } });
+
+    await service.resume('org-1', 'admin');
+
+    expect(organizationService.completeResumeDispatch).toHaveBeenCalledWith(
+      'org-1',
+      pendingAt
+    );
+  });
+
+  it('retries a failed wake dispatch while already unpaused without repeating the transition', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const { service, organization, postsRepository, organizationService, auditService } = build({
+      organization: { pausedAt },
+    });
+    sendMock.mockRejectedValueOnce(new Error('inngest down'));
+
+    await service.resume('org-1', 'admin');
+
+    expect(organizationService.completeResumeDispatch).not.toHaveBeenCalled();
+    expect(organization.resumeDispatchPendingAt).toEqual(
+      new Date('2026-06-10T12:00:00.000Z')
+    );
+
+    await service.resume('org-1', 'admin');
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(organizationService.resume).toHaveBeenCalledTimes(1);
+    expect(postsRepository.markMissedQueuedPosts).toHaveBeenCalledTimes(1);
+    expect(auditService.record).toHaveBeenCalledTimes(1);
+    expect(organizationService.completeResumeDispatch).toHaveBeenCalledWith(
+      'org-1',
+      new Date('2026-06-10T12:00:00.000Z')
+    );
+  });
+
+  it('retries a failed recurring restart at the original occurrence cursor', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const recurring = {
+      id: 'repeat-1',
+      publishDate: pausedAt,
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, postsService, organizationService, auditService } = build({
+      organization: { pausedAt },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+    postsService.startRepeatWorkflow.mockRejectedValueOnce(
+      new Error('publish send failed')
+    );
+
+    await service.resume('org-1', 'admin');
+    expect(organizationService.completeResumeDispatch).not.toHaveBeenCalled();
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledTimes(2);
+    expect(postsService.startRepeatWorkflow).toHaveBeenNthCalledWith(
+      2,
+      'x',
+      'repeat-1',
+      'org-1',
+      '2026-06-11T00:00:00.000Z',
+      'v1'
+    );
+    expect(auditService.record).toHaveBeenCalledTimes(1);
+    expect(organizationService.completeResumeDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns immediately without side effects when the organization is not paused and has no pending dispatch', async () => {
     const { service, postsRepository, postsService, organizationService } = build();
 
     await service.resume('org-1', 'admin');
