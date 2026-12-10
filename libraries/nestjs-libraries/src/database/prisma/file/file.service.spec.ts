@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { Readable } from 'stream';
+import { BadRequestException, HttpException } from '@nestjs/common';
+
+const mockSafeFetch = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
+}));
+
 import { FileService } from './file.service';
+import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
@@ -705,6 +713,68 @@ describe('FileService — design metadata backfill', () => {
     expect(result.scanned).toBe(100);
     expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(4);
     expect(repository.updateFileMetadata).toHaveBeenCalledTimes(100);
+  });
+});
+
+describe('FileService — importFromUrl download error mapping', () => {
+  function responseWithBody(chunks: Buffer[], failure?: Error) {
+    const all = Buffer.concat(chunks);
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body: Readable.from(
+        (async function* () {
+          for (const chunk of chunks) yield chunk;
+          if (failure) throw failure;
+        })(),
+      ),
+      arrayBuffer: async () =>
+        all.buffer.slice(all.byteOffset, all.byteOffset + all.byteLength),
+    } as unknown as Response;
+  }
+
+  it('keeps 413 when readResponseCapped hits the byte cap', async () => {
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody(
+        [Buffer.from('partial')],
+        new CappedStreamError('File too large (max 512 MB)'),
+      ),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://example.com/huge.png',
+        name: 'huge.png',
+        type: 'image',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(413);
+    expect((err as HttpException).message).toBe('File too large (max 512 MB)');
+  });
+
+  it('maps a connection dropped mid-download to 502, not 413', async () => {
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody([Buffer.from('partial')], new Error('terminated')),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://example.com/dropped.png',
+        name: 'dropped.png',
+        type: 'image',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(502);
+    expect((err as HttpException).message).toBe('Could not download the file');
   });
 });
 
