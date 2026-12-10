@@ -30,7 +30,9 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
     id: 'user-1',
     email: 'jane@acme.com',
     activated: true,
-    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
+    organizations: [
+      { organizationId: 'org-1', disabled: false, roleRef: { key: 'owner' } },
+    ],
     profile: {
       name: 'Jane',
       lastName: 'Doe',
@@ -323,6 +325,34 @@ describe('FederationService (Postmill ID)', () => {
       });
       expect(repository.markCodeExchanged).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [
+        'a disabled membership',
+        { organizations: [{ organizationId: 'org-1', disabled: true }] },
+      ],
+      ['a removed membership', { organizations: [] }],
+      [
+        'an enabled membership only in another org',
+        { organizations: [{ organizationId: 'org-2', disabled: false }] },
+      ],
+      ['a deactivated user', { activated: false }],
+    ])(
+      'rejects a code whose granting user has %s (400) and signs nothing',
+      async (_name, userOverride) => {
+        repository.findByCode.mockResolvedValue(
+          makeGrant({ user: { ...makeGrant().user, ...userOverride } })
+        );
+
+        await expect(exchange()).rejects.toMatchObject({
+          status: 400,
+          response: { error: 'invalid_grant' },
+        });
+        expect(repository.markCodeExchanged).not.toHaveBeenCalled();
+        // Signing (and therefore the identity keypair) is never reached.
+        expect(repository.getIdentity).not.toHaveBeenCalled();
+      }
+    );
 
     it('returns a posf_ access token and a verifiable RS256 id_token with full claims', async () => {
       const result = await exchange();

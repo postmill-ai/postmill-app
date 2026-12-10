@@ -136,9 +136,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   is persisted on the grant at consent time, and is re-checked from the stored grant
   on every call — a revoked grant or expired token fails closed
   (`FederationRepository.findByAccessToken`).
-- Federation access-token lookup requires an activated granting user with an enabled membership
-  in the grant's own organization. Disabled/removed memberships and user deactivation therefore
-  invalidate existing `posf_` tokens immediately; an enabled membership in another org does not count.
+- Federation access-token lookup **and authorization-code exchange** require an activated granting
+  user with an enabled membership in the grant's own organization. Disabled/removed memberships and
+  user deactivation therefore invalidate existing `posf_` tokens immediately, and a code issued
+  before the change cannot be exchanged (`FederationService.exchangeCode` returns `invalid_grant`
+  and signs nothing). An enabled membership in another org does not count.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
@@ -324,10 +326,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
-- API-key lookup, OAuth access-token authentication, and OAuth refresh-token redemption require
-  an activated granting user with an enabled membership in the credential's own organization.
-  Disabled/removed memberships and activation changes therefore take effect without credential
-  reissue; an enabled membership in another org does not count.
+- API-key lookup, OAuth access-token authentication, OAuth refresh-token redemption, **and OAuth
+  authorization-code exchange** require an activated granting user with an enabled membership in the
+  credential's own organization. Disabled/removed memberships and activation changes therefore take
+  effect without credential reissue, and a code issued before the change cannot be exchanged
+  (`OAuthService.exchangeCodeForToken` returns `invalid_grant`); an enabled membership in another org
+  does not count.
 
 ## Brand Kits and Knowledge isolation
 

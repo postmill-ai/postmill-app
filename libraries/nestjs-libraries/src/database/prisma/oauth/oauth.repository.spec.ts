@@ -140,3 +140,65 @@ describe('OAuthRepository org-scoped mutations (TI-12)', () => {
     expect(await repo.updateApp('org-1', { name: 'Updated' })).toBeNull();
   });
 });
+
+describe('OAuthRepository.findByCode membership checks', () => {
+  const makeRepo = () => {
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const oauthAuth = { model: { oAuthAuthorization: { findFirst } } } as any;
+    const oauthApp = { model: { oAuthApp: {} } } as any;
+    return { repo: new OAuthRepository(oauthApp, oauthAuth), findFirst };
+  };
+
+  const makeAuth = (organizations: unknown[], activated = true) => ({
+    id: 'auth-1',
+    oauthAppId: 'app-1',
+    organizationId: 'org-1',
+    user: {
+      id: 'user-1',
+      activated,
+      organizations,
+    },
+  });
+
+  it('requires an activated user in the query', async () => {
+    const { repo, findFirst } = makeRepo();
+
+    await repo.findByCode('enc-code');
+
+    expect(findFirst.mock.calls[0][0].where.user).toEqual({
+      is: { activated: true },
+    });
+    expect(findFirst.mock.calls[0][0].where.revokedAt).toBeNull();
+  });
+
+  it('returns an authorization with an enabled matching membership', async () => {
+    const auth = makeAuth([{ organizationId: 'org-1', disabled: false }]);
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue(auth);
+
+    await expect(repo.findByCode('enc-code')).resolves.toBe(auth);
+  });
+
+  it.each([
+    ['disabled', [{ organizationId: 'org-1', disabled: true }]],
+    ['removed', []],
+    [
+      'enabled only in another org',
+      [{ organizationId: 'org-2', disabled: false }],
+    ],
+  ])('rejects a %s membership', async (_name, organizations) => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue(makeAuth(organizations));
+
+    await expect(repo.findByCode('enc-code')).resolves.toBeNull();
+  });
+
+  it('rejects a deactivated granting user even with an enabled membership', async () => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue(
+      makeAuth([{ organizationId: 'org-1', disabled: false }], false),
+    );
+
+    await expect(repo.findByCode('enc-code')).resolves.toBeNull();
+  });
+});
