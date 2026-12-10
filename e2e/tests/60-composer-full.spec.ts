@@ -431,7 +431,7 @@ test.describe('composer — full UI walkthrough', () => {
       .getByRole('button', { name: /transparent-2x2\.png/ })
       .first()
       .click();
-    await mediaDialog.getByRole('button', { name: /^Add 1 to post$/ }).click();
+    await mediaDialog.getByRole('button', { name: 'Add 1 to post', exact: true }).click();
     const mediaList = page.locator('[data-composer-media-list]').first();
     await expect(mediaList.locator('[data-composer-media-remove]')).toBeVisible();
 
