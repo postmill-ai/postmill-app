@@ -172,6 +172,7 @@
   "composer_no_channels_title": "Keine Kanäle verbunden",
   "composer_no_channels_desc_drafts": "Verbinde einen Kanal, um zu planen oder zu veröffentlichen. Du kannst diesen Beitrag trotzdem als Entwurf speichern.",
   "composer_no_channels_desc_drafts_no_permission": "Bitte einen Admin, einen Kanal zum Planen oder Veröffentlichen zu verbinden. Du kannst diesen Beitrag trotzdem als Entwurf speichern.",
+  "post_create_permission_denied": "Sie haben keine Berechtigung, Beiträge zu erstellen.",
   "connect_your_accounts": "Verbinde deine sozialen Konten, um mit dem Planen, Veröffentlichen und Analysieren zu beginnen – alles an einem Ort.",
   "notifications": "Benachrichtigungen",
   "no_notifications": "Keine Benachrichtigungen",

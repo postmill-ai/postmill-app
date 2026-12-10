@@ -154,7 +154,9 @@ describe('CreatePostPage', () => {
 
   it('allows draft composition without channels:create and hides Add Channel', () => {
     stubSWR({ data: [] });
-    stubPermissions({ hasPermission: () => false });
+    stubPermissions({
+      hasPermission: (resource: string) => resource === 'posts',
+    });
     render(<CreatePostPage />);
 
     expect(screen.getByTestId('composer')).toBeTruthy();
@@ -164,5 +166,21 @@ describe('CreatePostPage', () => {
       )
     ).toBeTruthy();
     expect(screen.queryByText('Add Channel')).toBeNull();
+  });
+
+  it('denies direct composer access without posts:create', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    stubPermissions({
+      hasPermission: (resource: string, action: string) =>
+        resource !== 'posts' || action !== 'create',
+    });
+    render(<CreatePostPage />);
+
+    expect(screen.getByText('You do not have permission to create posts.')).toBeTruthy();
+    expect(screen.queryByTestId('composer')).toBeNull();
+    expect(mockUseSWR).toHaveBeenCalledWith(null, expect.anything(), expect.anything());
+    expect(mockTourRegistration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false })
+    );
   });
 });

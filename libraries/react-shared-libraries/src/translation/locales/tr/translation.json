@@ -172,6 +172,7 @@
   "composer_no_channels_title": "Bağlı kanal yok",
   "composer_no_channels_desc_drafts": "Zamanlamak veya yayınlamak için bir kanal bağlayın. Bunu taslak olarak kaydetmeye devam edebilirsiniz.",
   "composer_no_channels_desc_drafts_no_permission": "Zamanlamak veya yayınlamak için bir kanal bağlaması için yöneticinize danışın. Bunu taslak olarak kaydetmeye devam edebilirsiniz.",
+  "post_create_permission_denied": "Gönderi oluşturma izniniz yok.",
   "connect_your_accounts": "Zamanlama, paylaşım ve analiz işlemlerine başlamak için sosyal hesaplarınızı bağlayın — hepsi tek bir yerde.",
   "notifications": "Bildirimler",
   "no_notifications": "Bildirim yok",

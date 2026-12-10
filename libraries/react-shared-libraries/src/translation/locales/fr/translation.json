@@ -175,6 +175,7 @@
   "composer_no_channels_title": "Aucun canal connecté",
   "composer_no_channels_desc_drafts": "Connectez un canal pour planifier ou publier. Vous pouvez toujours enregistrer ceci comme brouillon.",
   "composer_no_channels_desc_drafts_no_permission": "Demandez à un administrateur de connecter un canal pour planifier ou publier. Vous pouvez toujours enregistrer ceci comme brouillon.",
+  "post_create_permission_denied": "Vous n’avez pas la permission de créer des publications.",
   "connect_your_accounts": "Connectez vos comptes sociaux pour commencer à planifier, publier et analyser — tout en un seul endroit.",
   "notifications": "Notifications",
   "no_notifications": "Aucune notification",
