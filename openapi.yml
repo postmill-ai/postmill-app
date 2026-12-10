@@ -9962,6 +9962,18 @@ paths:
         - api-key: []
       tags:
         - Public API
+  /public/v1/find-slot:
+    get:
+      operationId: PublicIntegrationsController_findSlot
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      security:
+        - bearer: []
+        - api-key: []
+      tags:
+        - Public API
   /public/v1/find-slot/{id}:
     get:
       operationId: PublicIntegrationsController_findSlotIntegration

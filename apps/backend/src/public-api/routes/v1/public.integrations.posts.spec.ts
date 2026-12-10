@@ -5,10 +5,54 @@ vi.mock('@sentry/nestjs', () => ({ metrics: { count: vi.fn() } }));
 vi.mock('file-type', () => ({ fromBuffer: vi.fn() }));
 
 import { HttpException } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import { PublicIntegrationsController } from './public.integrations.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+
+describe('PublicIntegrationsController.findSlot', () => {
+  const org = { id: 'org-1' } as any;
+  const postsService = {
+    findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
+  };
+  const ctrl = new (PublicIntegrationsController as any)(
+    {},
+    postsService,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {}
+  );
+
+  it('registers an org-wide route for the no-argument SDK call', () => {
+    expect(
+      Reflect.getMetadata(
+        PATH_METADATA,
+        PublicIntegrationsController.prototype.findSlot
+      )
+    ).toBe('/find-slot');
+  });
+
+  it('finds a slot across all integrations when no id is supplied', async () => {
+    await expect(ctrl.findSlot(org)).resolves.toEqual({
+      date: '2026-06-01T01:20:00',
+    });
+    expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+      integrationIds: undefined,
+    });
+  });
+
+  it('keeps the single-integration route and filter', async () => {
+    await ctrl.findSlotIntegration(org, 'int-1');
+    expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+      integrationIds: ['int-1'],
+    });
+  });
+});
 
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
