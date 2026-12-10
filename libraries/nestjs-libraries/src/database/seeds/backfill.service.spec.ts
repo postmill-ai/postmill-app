@@ -501,11 +501,11 @@ describe('BackfillService — agent design preview visibility', () => {
         metadata: null,
       },
       {
-        // A re-upload keeps the user's original name while `name` is rewritten
-        // to a random id by the storage adapter.
+        // A /files/save-media row: the client chose a name in the agent's
+        // format, but originalName differs, so the agent did not write it.
         id: 'file-2',
-        name: 'a1b2c3d4.png',
-        originalName: 'design-preview-3.png',
+        name: 'design-preview-1733000000003.png',
+        originalName: 'my-photo.png',
         metadata: null,
       },
     ]);
