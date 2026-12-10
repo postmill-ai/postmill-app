@@ -14,7 +14,7 @@ import { OverviewTab } from './views/overview.tab';
 import { ChannelsTab } from './views/channels.tab';
 import { PostsTab } from './views/posts.tab';
 import { DrillBreadcrumb } from './drill/drill.breadcrumb';
-import { DrillState, OverviewResponse } from './utils';
+import { createFetchError, DrillState, OverviewResponse } from './utils';
 import { usePosts } from './hooks/usePosts';
 import { ErrorBoundary } from './error.boundary';
 import { ExportButton } from './export.button';
@@ -61,9 +61,11 @@ interface CampaignListItem {
 // for the filter dropdown and the overview chart's campaign bands (6.5).
 const useAnalyticsCampaigns = () => {
   const fetch = useFetch();
-  return useSWR<CampaignListItem[]>('/campaigns', (url: string) =>
-    fetch(url).then((r: Response) => r.json())
-  );
+  return useSWR<CampaignListItem[]>('/campaigns', async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) throw createFetchError('campaigns_fetch_failed', 'Failed to load campaigns');
+    return res.json();
+  });
 };
 
 export const AnalyticsDashboard: FC = () => {
@@ -128,7 +130,10 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const { data: campaignData } = useAnalyticsCampaigns();
-  const campaignList = useMemo(() => campaignData || [], [campaignData]);
+  const campaignList = useMemo(
+    () => (Array.isArray(campaignData) ? campaignData : []),
+    [campaignData]
+  );
   const campaigns = useMemo(
     () => campaignList.map((c) => ({ id: c.id, name: c.name })),
     [campaignList]
