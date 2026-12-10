@@ -492,6 +492,77 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ login: true });
     });
 
+    it('oauthExists returns the skipped-invite reason without reload', async () => {
+      const usersService = {
+        getUserByProvider: vi
+          .fn()
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+        createSession: vi.fn().mockResolvedValue(undefined),
+      };
+      const organizationService = {
+        addUserToOrg: vi.fn().mockResolvedValue(false),
+        getInviteJoinFailureReason: vi
+          .fn()
+          .mockResolvedValue('invitation_already_used'),
+      };
+      const providerManager = {
+        getProvider: vi.fn().mockReturnValue({
+          getToken: vi.fn().mockResolvedValue('provider-token'),
+          getUser: vi
+            .fn()
+            .mockResolvedValue({ id: 'google-1', email: 'invitee@example.com' }),
+        }),
+      };
+      const service = new AuthService(
+        usersService as any,
+        organizationService as any,
+        {} as any,
+        providerManager as any
+      );
+      const controller = new AuthController(
+        service,
+        { hasProvider: vi.fn().mockReturnValue(false) } as any,
+        { getProviders: vi.fn() } as any
+      );
+      const invite = AuthChecker.signJWT({
+        email: 'invitee@example.com',
+        role: 'USER',
+        orgId: 'org-inviting',
+        id: 'invite-1',
+        timeLimit: dayjs().add(1, 'hour').format('YYYY-MM-DD HH:mm:ss'),
+      });
+      const res = mockResponse();
+
+      await controller.oauthExists(
+        { cookies: { org: invite } } as any,
+        'code-1',
+        '',
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      // Still signed in, but the reason must reach the callback page so it can
+      // explain why the join was skipped.
+      expect(res.cookie).toHaveBeenCalledWith(
+        'auth',
+        expect.any(String),
+        expect.any(Object)
+      );
+      expect(res.cookie).not.toHaveBeenCalledWith(
+        'showorg',
+        expect.anything(),
+        expect.any(Object)
+      );
+      expect(res.json).toHaveBeenCalledWith({
+        login: true,
+        inviteError: 'invitation_already_used',
+      });
+      expect(res.header).not.toHaveBeenCalledWith('reload', 'true');
+    });
+
     it('does not issue auth cookies when the provider rejects the authorization code', async () => {
       const { controller } = makeController({
         authService: {

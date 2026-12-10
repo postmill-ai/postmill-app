@@ -24,10 +24,9 @@ import { WalletUiProvider } from '@postmill-ai/frontend/components/auth/provider
 import {
   SsoStatusContext,
   SsoStatus,
-  navigateAfterAuth,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
-import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -72,10 +71,9 @@ type Inputs = {
 };
 export function Login() {
   const t = useT();
-  const { getAndClear: getAndClearReturnUrl } = useReturnUrl();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
-  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [loginInviteError, setLoginInviteError] = useState<string | null>(null);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -97,7 +95,7 @@ export function Login() {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
-    setInviteError(null);
+    setLoginInviteError(null);
     const login = await fetchData('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -122,26 +120,15 @@ export function Login() {
       // invited workspace. The backend suppresses `reload` in that case.
       const body = await login.json().catch(() => null);
       if (body?.inviteError) {
-        setInviteError(body.inviteError);
+        setLoginInviteError(body.inviteError);
         setLoading(false);
       }
     }
   };
 
-  const inviteErrorMessage =
-    inviteError === 'invitation_already_used'
-      ? t('invitation_already_used', 'This invitation has already been used.')
-      : inviteError === 'workspace_plan_requires_upgrade'
-        ? t(
-            'invitation_workspace_plan_requires_upgrade',
-            "This workspace can't add members on its current plan."
-          )
-        : inviteError
-          ? t(
-              'invitation_join_failed',
-              'You signed in, but could not join the invited workspace.'
-            )
-          : null;
+  // A skipped invite is reported either by this page's own login response or,
+  // for social sign-in, by the popup completion signal (ssoStatus).
+  const inviteError = loginInviteError ?? ssoStatus.inviteError ?? null;
 
   const renderProviders = () => {
     if (visibleProviders.length > 0) {
@@ -219,30 +206,7 @@ export function Login() {
                   placeholder={t('label_password', 'Password')}
                 />
               </div>
-              {inviteErrorMessage && (
-                <div
-                  className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4"
-                  role="alert"
-                >
-                  <p className="text-amber-400 text-sm mb-2">
-                    {inviteErrorMessage}
-                  </p>
-                  <Link
-                    href="/dashboard"
-                    onClick={(e) => {
-                      // The backend suppresses the generic `reload` header when
-                      // an invite reason is present, so this link has to land
-                      // the same way that reload would: honour the stored
-                      // returnUrl (e.g. /oauth/authorize) before /dashboard.
-                      e.preventDefault();
-                      navigateAfterAuth('reload', getAndClearReturnUrl);
-                    }}
-                    className="text-amber-400 underline hover:font-bold text-sm"
-                  >
-                    {t('continue_to_dashboard', 'Continue to dashboard')}
-                  </Link>
-                </div>
-              )}
+              <InviteNotice inviteError={inviteError} />
               {notActivated && (
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4">
                   <p className="text-amber-400 text-sm mb-2">

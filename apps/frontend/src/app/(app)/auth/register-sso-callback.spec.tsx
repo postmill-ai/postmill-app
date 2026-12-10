@@ -194,4 +194,44 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     expect(close).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
   });
+
+  it('posts the skipped-invite reason to the opener and closes', async () => {
+    mockFetch({
+      ok: true,
+      json: async () => ({ login: true, inviteError: 'invitation_already_used' }),
+    });
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() =>
+      expect(
+        JSON.parse(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)!)
+      ).toMatchObject({ action: 'reload', inviteError: 'invitation_already_used' })
+    );
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('shows the skipped-invite notice in the user\'s own tab', async () => {
+    markSsoFullPage();
+    mockFetch({
+      ok: true,
+      json: async () => ({
+        login: true,
+        inviteError: 'workspace_plan_requires_upgrade',
+      }),
+    });
+
+    renderRegister();
+    await act(async () => {});
+
+    expect(
+      await screen.findByText(
+        "This workspace can't add members on its current plan."
+      )
+    ).toBeTruthy();
+    expect(screen.getByText('Continue to dashboard')).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
 });

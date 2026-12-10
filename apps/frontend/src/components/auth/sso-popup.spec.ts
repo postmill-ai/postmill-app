@@ -216,6 +216,33 @@ describe('useSsoPopup (opener side)', () => {
     expect(location.reload).not.toHaveBeenCalled();
   });
 
+  it('surfaces an invite reason from the completed sign-in without navigating', async () => {
+    fetchMock.mockResolvedValue(linkResponse('https://provider.example.com/oauth'));
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+    const { result } = renderHook(() => useSsoPopup());
+    await act(() => result.current.start('/auth/oauth/X'));
+
+    act(() => {
+      window.localStorage.setItem(
+        SSO_COMPLETE_STORAGE_KEY,
+        JSON.stringify({
+          action: 'reload',
+          inviteError: 'invitation_already_used',
+          ts: Date.now(),
+        })
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: SSO_COMPLETE_STORAGE_KEY, newValue: 'x' })
+      );
+    });
+
+    expect(result.current.waiting).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.inviteError).toBe('invitation_already_used');
+    // Signed in, but the login page must stay up to explain the skipped join.
+    expect(location.reload).not.toHaveBeenCalled();
+  });
+
   it('gives up waiting after the grace window', async () => {
     fetchMock.mockResolvedValue(linkResponse('https://provider.example.com/oauth'));
     vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
