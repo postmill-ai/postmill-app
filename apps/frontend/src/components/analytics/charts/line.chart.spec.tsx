@@ -79,6 +79,27 @@ describe('LineChart', () => {
     expect(config.options.spanGaps).toBeUndefined();
   });
 
+  it('uses caller-provided account labels in datasets and tooltips', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+        seriesLabel="You"
+        comparisonLabel="Rival Co"
+      />
+    );
+
+    const config = lastConfig();
+    expect(config.data.datasets[0].label).toBe('Rival Co');
+    expect(config.data.datasets[1].label).toBe('You');
+    expect(
+      config.options.plugins.tooltip.callbacks.label({
+        dataset: config.data.datasets[0],
+        parsed: { y: 20 },
+      })
+    ).toBe('Rival Co: 20');
+  });
+
   it('renders the watched line when the own series is empty (watchlist case)', () => {
     render(
       <LineChart

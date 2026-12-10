@@ -20,6 +20,8 @@ export interface CampaignBand {
 interface LineChartProps {
   series: SeriesPoint[];
   comparisonSeries?: SeriesPoint[];
+  seriesLabel?: string;
+  comparisonLabel?: string;
   color?: string;
   comparisonColor?: string;
   height?: number;
@@ -43,6 +45,8 @@ interface LineChartProps {
 export const LineChart: FC<LineChartProps> = ({
   series,
   comparisonSeries,
+  seriesLabel = 'Current period',
+  comparisonLabel = 'Previous period',
   color = 'var(--chart-1, #2b5cd3)',
   comparisonColor = 'var(--chart-muted, #71767b)',
   height = 300,
@@ -101,7 +105,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     if (comparisonSeries && comparisonSeries.length) {
       datasets.push({
-        label: 'Previous period',
+        label: comparisonLabel,
           data: labels.map(d => comparisonSeries.find(p => p.date === d)?.value ?? null),
           borderColor: resolvedComparisonColor,
           backgroundColor: 'transparent',
@@ -115,7 +119,7 @@ export const LineChart: FC<LineChartProps> = ({
       }
 
       datasets.push({
-        label: 'Current period',
+        label: seriesLabel,
         data:
           comparisonSeries && comparisonSeries.length
             ? labels.map(d => series.find(p => p.date === d)?.value ?? null)
@@ -281,7 +285,7 @@ export const LineChart: FC<LineChartProps> = ({
     return () => {
       chartRef.current?.destroy();
     };
-  }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
+  }, [series, comparisonSeries, seriesLabel, comparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
   return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
 };
