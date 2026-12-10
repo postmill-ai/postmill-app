@@ -617,8 +617,12 @@ export class AuthService {
     };
   }
 
-  async getUserSessions(userId: string) {
-    return this._userService.getUserSessions(userId);
+  async getUserSessions(userId: string, currentSessionId?: string) {
+    const sessions = await this._userService.getUserSessions(userId);
+    return sessions.map((session) => ({
+      ...session,
+      current: session.id === currentSessionId,
+    }));
   }
 
   async revokeSession(userId: string, sessionId: string) {
@@ -629,11 +633,25 @@ export class AuthService {
     await this._userService.revokeSession(userId, sessionId);
   }
 
-  async revokeAllSessions(userId: string, currentTokenHash?: string) {
-    if (currentTokenHash) {
-      return this._userService.revokeAllSessionsExcept(userId, currentTokenHash);
+  async revokeAllSessions(userId: string, currentSessionId?: string) {
+    if (currentSessionId) {
+      return this._userService.revokeAllSessionsExcept(userId, currentSessionId);
     }
     return this._userService.revokeAllUserSessions(userId);
+  }
+
+  async getCurrentSessionId(jwt?: string, refreshToken?: string) {
+    if (!jwt) return undefined;
+    const payload = AuthChecker.verifyJWT(jwt) as { id: string; sid?: string };
+    if (payload.sid) return payload.sid;
+    if (!refreshToken) return undefined;
+    const session = await this._userService.findSessionByTokenHash(
+      this.hashToken(refreshToken)
+    );
+    if (!session || session.userId !== payload.id || session.revokedAt) {
+      return undefined;
+    }
+    return session.id;
   }
 
   async revokeCurrentSession(jwt: string, refreshToken?: string) {

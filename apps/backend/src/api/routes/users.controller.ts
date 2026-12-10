@@ -46,7 +46,6 @@ import { UserAgent } from '@postmill-ai/nestjs-libraries/user/user.agent';
 import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 import { TrackService } from '@postmill-ai/nestjs-libraries/track/track.service';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
-import crypto from 'crypto';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 @ApiTags('User')
@@ -65,6 +64,14 @@ export class UsersController {
     private _deletionService: DeletionService,
     private _dataExportService: DataExportService
   ) {}
+
+  private _currentSessionId(req: Request) {
+    return this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies?.auth) as string | undefined,
+      req.cookies?.refresh_token
+    );
+  }
+
   @Get('/agent-media-sso')
   async getAgentMediaSsoUrl(
     @GetUserFromRequest() user: User,
@@ -409,8 +416,11 @@ export class UsersController {
   }
 
   @Get('/sessions')
-  async getSessions(@GetUserFromRequest() user: User) {
-    return this._authService.getUserSessions(user.id);
+  async getSessions(@GetUserFromRequest() user: User, @Req() req: Request) {
+    return this._authService.getUserSessions(
+      user.id,
+      await this._currentSessionId(req)
+    );
   }
 
   @Post('/sessions/:id/revoke')
@@ -427,12 +437,10 @@ export class UsersController {
     @GetUserFromRequest() user: User,
     @Req() req: Request
   ) {
-    const refreshToken = req.cookies?.refresh_token;
-    let currentTokenHash: string | undefined;
-    if (refreshToken) {
-      currentTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    }
-    await this._authService.revokeAllSessions(user.id, currentTokenHash || '');
+    await this._authService.revokeAllSessions(
+      user.id,
+      await this._currentSessionId(req)
+    );
     return { success: true };
   }
 
