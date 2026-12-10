@@ -190,8 +190,16 @@ const PromptLibraryDropdown: FC<{
               className="group px-[10px] py-[8px] hover:bg-boxHover cursor-pointer border-b border-newTableBorder/50 last:border-b-0 flex justify-between items-center"
             >
               <div
-                className="flex-1 min-w-0"
+                role="button"
+                tabIndex={0}
+                className="flex-1 min-w-0 focus-visible:outline-2 focus-visible:outline-btnPrimary"
                 onClick={() => insertPrompt(item)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    insertPrompt(item);
+                  }
+                }}
               >
                 <div className="text-[12px] font-[500] truncate">
                   {item.title}
@@ -202,12 +210,14 @@ const PromptLibraryDropdown: FC<{
                 </div>
               </div>
               <button
+                type="button"
+                aria-label={t('delete_prompt', 'Delete prompt')}
                 onClick={(e) => {
                   e.stopPropagation();
                   deletePrompt(item.id);
                 }}
                 disabled={deleting === item.id}
-                className="opacity-0 group-hover:opacity-100 ml-[8px] text-[11px] text-dangerText hover:text-red-500 disabled:opacity-50 shrink-0"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 ml-[8px] text-[11px] text-dangerText hover:text-red-500 disabled:opacity-50 shrink-0"
               >
                 {deleting === item.id ? (
                   <Loading height={12} width={12} type="spin" color="#ef4444" />
