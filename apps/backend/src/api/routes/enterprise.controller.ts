@@ -64,7 +64,7 @@ export class EnterpriseController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async redirectParams(@Body('params') params: string) {
     try {
-      const load = AuthService.verifyJWT(params) as {
+      const load = AuthService.verifyEnterpriseProvisioningJWT(params) as {
         redirectUrl: string;
         apiKey: string;
         refreshId?: string;
@@ -126,7 +126,7 @@ export class EnterpriseController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async deleteChannel(@Body('params') params: string) {
     try {
-      const load = AuthService.verifyJWT(params) as {
+      const load = AuthService.verifyEnterpriseProvisioningJWT(params) as {
         apiKey: string;
         id: string;
       };
