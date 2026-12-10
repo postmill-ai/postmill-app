@@ -321,6 +321,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
+- API-key lookup, OAuth access-token authentication, and OAuth refresh-token redemption require
+  an activated granting user with an enabled membership in the credential's own organization.
+  Disabled/removed memberships and activation changes therefore take effect without credential
+  reissue; an enabled membership in another org does not count.
 
 ## Brand Kits and Knowledge isolation
 

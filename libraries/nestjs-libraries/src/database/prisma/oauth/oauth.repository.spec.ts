@@ -31,6 +31,52 @@ describe('OAuthRepository.findByAccessToken', () => {
     expect(where.OR).toBeUndefined();
     expect(where.tokenExpiresAt?.gt instanceof Date).toBe(true);
   });
+
+  it('rejects a disabled or removed granting membership', async () => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue({
+      organizationId: 'org-1',
+      user: {
+        activated: true,
+        organizations: [{ organizationId: 'org-1', disabled: true }],
+      },
+    });
+
+    await expect(repo.findByAccessToken('enc-token')).resolves.toBeNull();
+
+    findFirst.mockResolvedValue({
+      organizationId: 'org-1',
+      user: { activated: true, organizations: [] },
+    });
+    await expect(repo.findByRefreshToken('enc-refresh')).resolves.toBeNull();
+  });
+
+  it('requires an activated granting user for access and refresh lookups', async () => {
+    const { repo, findFirst } = makeRepo();
+
+    await repo.findByAccessToken('enc-token');
+    await repo.findByRefreshToken('enc-refresh');
+
+    expect(findFirst.mock.calls[0][0].where.user).toEqual({
+      is: { activated: true },
+    });
+    expect(findFirst.mock.calls[1][0].where.user).toEqual({
+      is: { activated: true },
+    });
+  });
+
+  it('does not accept an enabled membership in a different organization', async () => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue({
+      organizationId: 'org-1',
+      user: {
+        activated: true,
+        organizations: [{ organizationId: 'org-2', disabled: false }],
+      },
+    });
+
+    await expect(repo.findByAccessToken('enc-token')).resolves.toBeNull();
+  });
 });
 
 

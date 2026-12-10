@@ -17,10 +17,11 @@ export class ApiKeysRepository {
   }
 
   async findActiveByHash(hash: string) {
-    return this.prisma.apiKey.findFirst({
+    const apiKey = await this.prisma.apiKey.findFirst({
       where: {
         hashedKey: hash,
         revokedAt: null,
+        user: { is: { activated: true } },
         AND: [
           { OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] },
         ],
@@ -48,6 +49,18 @@ export class ApiKeysRepository {
         },
       },
     });
+
+    if (
+      !apiKey?.user.activated ||
+      !apiKey.user.organizations.some(
+        (membership) =>
+          membership.organizationId === apiKey.organizationId && !membership.disabled,
+      )
+    ) {
+      return null;
+    }
+
+    return apiKey;
   }
 
   async revoke(id: string, userId: string, orgId: string) {
