@@ -157,11 +157,12 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
     const totalWidth = sorted.reduce((sum, s) => sum + s.width, 0);
     const gap = (maxX - minX - totalWidth) / (sorted.length - 1);
     let x = minX;
+    let updated = false;
     for (const s of sorted) {
-      updateElement(s.id, { x });
+      if (s.x !== x) updated = updateElement(s.id, { x }) || updated;
       x += s.width + gap;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
@@ -171,11 +172,12 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
     const totalHeight = sorted.reduce((sum, s) => sum + s.height, 0);
     const gap = (maxY - minY - totalHeight) / (sorted.length - 1);
     let y = minY;
+    let updated = false;
     for (const s of sorted) {
-      updateElement(s.id, { y });
+      if (s.y !== y) updated = updateElement(s.id, { y }) || updated;
       y += s.height + gap;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const resetToOriginal = () => {

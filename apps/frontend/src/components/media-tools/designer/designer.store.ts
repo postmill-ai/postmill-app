@@ -1888,6 +1888,7 @@ export const createDesignerStore = (
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
         const trimmed = name.trim();
+        if ((out.pages[pageNumber - 1].name ?? '') === trimmed) return;
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,

@@ -369,8 +369,14 @@ export const useDesignerActions = (
         .filter((e): e is DesignerElement => !!e)
         .map((e) => ({ id: e.id, x: e.x, y: e.y, width: e.width, height: e.height }));
       const moves = distribute(boxes, mode);
-      for (const [id, patch] of Object.entries(moves)) st.updateElement(id, patch);
-      st.pushHistory('distribute');
+      let updated = false;
+      for (const [id, patch] of Object.entries(moves)) {
+        const box = boxes.find((candidate) => candidate.id === id);
+        if (box && (patch.x === undefined || patch.x === box.x) &&
+            (patch.y === undefined || patch.y === box.y)) continue;
+        updated = st.updateElement(id, patch) || updated;
+      }
+      if (updated) st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [
