@@ -86,7 +86,6 @@ describe('PostsRepository', () => {
           state: 'PUBLISHED',
           intervalInDays: { not: null },
           repeatGeneration: 4,
-          pausedAt: null,
           deletedAt: null,
           OR: [
             { lastRepeatOccurrence: null },
@@ -94,6 +93,25 @@ describe('PostsRepository', () => {
           ],
         },
         data: { lastRepeatOccurrence: occurrence },
+      });
+    });
+
+    it('claims a resume-dispatched occurrence while the missed-post hold remains', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await expect(
+        repository.claimForRepeat(
+          'post-1',
+          'org-1',
+          4,
+          new Date('2026-07-08T00:00:00.000Z')
+        )
+      ).resolves.toBe(1);
+      expect(updateMany.mock.calls[0][0].where).not.toHaveProperty('pausedAt');
+      expect(updateMany.mock.calls[0][0].where.organization).toEqual({
+        pausedAt: null,
       });
     });
 

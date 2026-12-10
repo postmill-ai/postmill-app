@@ -851,7 +851,6 @@ export class PostsRepository {
         state: 'PUBLISHED',
         intervalInDays: { not: null },
         repeatGeneration,
-        pausedAt: null,
         deletedAt: null,
         OR: [
           { lastRepeatOccurrence: null },
