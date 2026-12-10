@@ -7586,6 +7586,12 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Brands
     post:
@@ -10868,6 +10874,12 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
