@@ -5,6 +5,12 @@ import * as path from 'path';
 const AUTH_DIR = path.join(__dirname, '../.auth');
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
+// The composer channel setup below talks to the real integration endpoints, so only run it
+// against a loopback stack. The default E2E_BASE is production; there the seeded X channel does
+// not exist and enabling a channel would mutate real data.
+const E2E_BASE = process.env.E2E_BASE || 'https://app.postmill.ai';
+const LOCAL_E2E = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(E2E_BASE).hostname);
+
 /**
  * Three personas for full-surface coverage. A large fraction of the UI is RBAC/tier gated
  * and *hidden* (not merely disabled), so one login can't reach every button/menu.
@@ -38,7 +44,7 @@ for (const p of PERSONAS) {
     await page.waitForURL((u) => !u.toString().includes('/auth/login'), { timeout: 90_000 });
     await page.waitForLoadState('networkidle').catch(() => {});
     console.log(`[auth:${p.name}] ${p.email} → ${page.url()}`);
-    if (p.name === 'admin') {
+    if (p.name === 'admin' && LOCAL_E2E) {
       const listed = page.waitForResponse((response) => response.url().includes('/integrations/list'));
       await page.goto('/posts/post');
       const response = await listed;
