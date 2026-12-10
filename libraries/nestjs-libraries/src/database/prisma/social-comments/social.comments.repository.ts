@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, BadRequestException } from '@nestjs/common';
+import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import {
   CreateSavedReplyDto,
@@ -297,6 +298,16 @@ export class SocialCommentsRepository {
         releaseId: { not: null },
         deletedAt: null,
         publishDate: { gte: since },
+        OR: [
+          { parentPostId: null },
+          {
+            integration: {
+              is: {
+                providerIdentifier: { notIn: PARENT_COMMENT_PROVIDER_IDS },
+              },
+            },
+          },
+        ],
         // Never sync disabled, removed, or credential-blocked channels. Their
         // credentials are unavailable or need explicit user repair before polling.
         integration: {

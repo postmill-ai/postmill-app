@@ -120,6 +120,7 @@ Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/dom
 |---|---|---|
 | `analytics` | `boolean` | Provider feeds the analytics surface (channel `analytics()` and/or post-level `postAnalytics()` — the flag cannot distinguish; see the `reddit` entry's comment). |
 | `comments` | `boolean` | Channel supports the comments surface (implies `ISocialMediaComments` implementation). |
+| `threadChildrenAreComments?` | `boolean` | Scheduled children are comment objects attached to the root, not standalone posts. Their IDs are excluded from comment-sync and post-analytics polling; absent/false keeps children pollable (for example X and Threads). |
 | `firstComment` | `boolean` | Composer offers "first comment" (`PostDetails.firstComment`). |
 | `poll` | `boolean` | Supports `PostDetails.poll`. |
 | `video` | `boolean` | Accepts `MediaContent.type === 'video'`. |
