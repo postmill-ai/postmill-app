@@ -43,6 +43,7 @@ const post = (overrides: Record<string, unknown> = {}) => ({
   publishDate: dayjs().startOf('isoWeek').add(1, 'day').toISOString(),
   state: 'DRAFT',
   approvalStatus: 'pending',
+  paused: false,
   reviewable: true,
   clientApprovedBy: null,
   clientApprovedAt: null,
@@ -111,6 +112,14 @@ describe('PublicCalendar', () => {
     expect(screen.getByLabelText('Post preview and review').textContent).toContain(
       formatCalendarShareDate(thursday.toISOString()),
     );
+  });
+
+  it('labels a paused scheduled occurrence as paused', () => {
+    calendarData = data([post({ state: 'QUEUE', approvalStatus: null, paused: true })]);
+    render(<PublicCalendar token="token" />);
+
+    expect(screen.getAllByText('Paused')).toHaveLength(2);
+    expect(screen.queryByText('Scheduled')).toBeNull();
   });
 
   it('requires a typed name and submits an approval without scheduling', async () => {

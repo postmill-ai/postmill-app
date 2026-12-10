@@ -32,6 +32,7 @@ export interface PublicCalendarPost {
   publishDate: string;
   state: 'QUEUE' | 'PUBLISHED' | 'ERROR' | 'DRAFT' | 'PUBLISHING';
   approvalStatus: 'pending' | 'approved' | 'rejected' | null;
+  paused: boolean;
   reviewable: boolean;
   clientApprovedBy: string | null;
   clientApprovedAt: string | null;
