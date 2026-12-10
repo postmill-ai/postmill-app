@@ -7,6 +7,8 @@ const {
   getSocialIntegration,
   requireClientInformation,
   createOrUpdateIntegration,
+  getIntegrationById,
+  refreshNeeded,
   checkPreviousConnections,
   saveProviderPage,
   getOrgById,
@@ -19,6 +21,8 @@ const {
   getSocialIntegration: vi.fn(),
   requireClientInformation: vi.fn(),
   createOrUpdateIntegration: vi.fn(),
+  getIntegrationById: vi.fn(),
+  refreshNeeded: vi.fn(),
   checkPreviousConnections: vi.fn(),
   saveProviderPage: vi.fn(),
   getOrgById: vi.fn(),
@@ -54,6 +58,8 @@ vi.mock(
   () => ({
     IntegrationService: class {
       createOrUpdateIntegration = createOrUpdateIntegration;
+      getIntegrationById = getIntegrationById;
+      refreshNeeded = refreshNeeded;
       checkPreviousConnections = checkPreviousConnections;
       saveProviderPage = saveProviderPage;
     },
@@ -109,9 +115,9 @@ vi.mock(
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: class {
-    static fixedEncryption = (value: string) => `enc:${value}`;
-    static signJWT = () => 'signed-jwt';
-    static verifyJWT = () => ({});
+    static fixedEncryption = vi.fn((value: string) => `enc:${value}`);
+    static signJWT = vi.fn(() => 'signed-jwt');
+    static verifyJWT = vi.fn(() => ({}));
   },
 }));
 
@@ -129,6 +135,7 @@ import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prism
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 const authDetails = {
@@ -486,5 +493,34 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
 
     expect(err.message).toBe('Authentication failed');
     expect(err.expected).toBe(false);
+  });
+
+  it('extension refresh encrypts the raw Skool cookie JSON instead of signing it', async () => {
+    const cookies = JSON.stringify({ client_id: 'client-1', auth_token: 'cookie-secret' });
+    const integration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      internalId: 'prov-123',
+      providerIdentifier: 'skool',
+      name: 'Skool',
+    };
+    vi.mocked(AuthService.verifyJWT).mockReturnValue({
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+      internalId: 'prov-123',
+      provider: 'skool',
+    } as any);
+    getIntegrationById.mockResolvedValue(integration);
+    getSocialIntegration.mockResolvedValue(makeProvider({ isChromeExtension: true }));
+
+    const result = await controller.extensionRefreshCookies({
+      jwt: 'extension-jwt',
+      cookies: Buffer.from(cookies).toString('base64'),
+    } as any);
+
+    expect(result).toEqual({ success: true });
+    expect(AuthService.fixedEncryption).toHaveBeenCalledWith(cookies);
+    expect(AuthService.signJWT).not.toHaveBeenCalled();
+    expect(createOrUpdateIntegration.mock.calls[0][15]).toBe(`enc:${cookies}`);
   });
 });
