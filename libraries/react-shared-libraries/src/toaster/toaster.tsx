@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 
@@ -20,6 +20,7 @@ class ToasterEmitter extends EventTarget {
 
 const toaster = new ToasterEmitter();
 export const Toaster = () => {
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showToaster, setShowToaster] = useState(false);
   const [toasterText, setToasterText] = useState('');
   const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
@@ -36,13 +37,20 @@ export const Toaster = () => {
       setToasterHref(href);
       setToasterHrefLabel(hrefLabel);
       setShowToaster(true);
-      setTimeout(() => {
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
+      timeoutRef.current = setTimeout(() => {
         setShowToaster(false);
+        timeoutRef.current = null;
       }, 4200);
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
     };
   }, []);
   if (!showToaster) {
