@@ -1,7 +1,8 @@
 'use client';
 
-import { FC, useEffect, useRef } from 'react';
+import { FC, useEffect, useRef, useState } from 'react';
 import DrawChart from 'chart.js/auto';
+import i18next from 'i18next';
 import { SeriesPoint } from '../utils';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
 import { formatAnalyticsDate } from '../date-range';
@@ -53,6 +54,14 @@ export const LineChart: FC<LineChartProps> = ({
 }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
+  const [resolvedLanguage, setResolvedLanguage] = useState(
+    i18next.resolvedLanguage
+  );
+  useEffect(() => {
+    const handler = (lng: string) => setResolvedLanguage(lng);
+    i18next.on('languageChanged', handler);
+    return () => i18next.off('languageChanged', handler);
+  }, []);
   const resolvedColor = useCSSToken(color, '#2b5cd3');
   const resolvedComparisonColor = useCSSToken(comparisonColor, '#71767b');
   const bgColor = useCSSToken('var(--new-bgColorInner)', '#1a1919');
@@ -281,7 +290,7 @@ export const LineChart: FC<LineChartProps> = ({
     return () => {
       chartRef.current?.destroy();
     };
-  }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
+  }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor, resolvedLanguage]);
 
   return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
 };
