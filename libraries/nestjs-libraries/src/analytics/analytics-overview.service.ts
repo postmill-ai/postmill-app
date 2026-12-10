@@ -973,7 +973,8 @@ export class AnalyticsOverviewService {
     for (const snap of snapshots) {
       if (!metrics[snap.metric]) metrics[snap.metric] = [];
       metrics[snap.metric].push({
-        date: dayjs(snap.date).format('YYYY-MM-DD'),
+        // Snapshot rows are UTC days (`@db.Date`).
+        date: dayjs.utc(snap.date).format('YYYY-MM-DD'),
         value: snap.value,
       });
     }
@@ -1116,7 +1117,7 @@ export class AnalyticsOverviewService {
         ),
         picture: int.picture,
         supportsAnalytics,
-        lastSnapshotDate: last ? dayjs(last).format('YYYY-MM-DD') : null,
+        lastSnapshotDate: last ? dayjs.utc(last).format('YYYY-MM-DD') : null,
         lastSyncedAt: synced ? dayjs(synced).toISOString() : null,
         coverage,
         stale,

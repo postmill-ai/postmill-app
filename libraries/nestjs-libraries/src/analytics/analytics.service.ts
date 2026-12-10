@@ -11,6 +11,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import {
   AnalyticsMetricDetailResponse,
   AnalyticsOverviewResponse,
@@ -43,6 +44,7 @@ import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/i
 import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
 // Retention defaults: keep raw daily channel snapshots for ~18 months, then
 // roll them up to one weekly row per (integration, metric). Per-post daily
@@ -784,7 +786,10 @@ export class AnalyticsService {
       >();
 
       for (const row of oldPostRows) {
-        const weekStart = dayjs(row.date)
+        // Snapshot rows are UTC days; bucket by the UTC ISO week so a Monday row
+        // never falls into the previous local week (west of UTC) and the weekly
+        // row is stamped with the same UTC day the daily row would have had.
+        const weekStart = dayjs.utc(row.date)
           .startOf('isoWeek')
           .startOf('day')
           .toDate();
@@ -849,7 +854,7 @@ export class AnalyticsService {
     >();
 
     for (const row of oldRows) {
-      const weekStart = dayjs(row.date).startOf('isoWeek').startOf('day').toDate();
+      const weekStart = dayjs.utc(row.date).startOf('isoWeek').startOf('day').toDate();
       const key = `${row.integrationId}|${row.metric}|${weekStart.getTime()}`;
       const existing = groups.get(key);
       if (!existing) {
@@ -904,10 +909,12 @@ export class AnalyticsService {
       // for flow metrics, and testing that partial against a 28-full-day
       // baseline systematically fires false "drop" alerts. Yesterday is the
       // newest complete day — it becomes the candidate for the detector AND for
-      // alert-rule evaluation (both read the series' last point).
-      const todayStart = dayjs().startOf('day');
+      // alert-rule evaluation (both read the series' last point). Snapshot rows
+      // are UTC days, so compare against the UTC day; a local midnight would let
+      // today's partial through west of UTC.
+      const todayStart = dayjs.utc().startOf('day');
       const snapshots = loaded.filter((s) =>
-        dayjs(s.date).isBefore(todayStart)
+        dayjs.utc(s.date).isBefore(todayStart)
       );
       if (snapshots.length === 0) return;
 
