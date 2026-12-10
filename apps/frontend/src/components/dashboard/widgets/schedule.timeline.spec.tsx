@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import useSWR from 'swr';
 import { ScheduleTimeline } from './schedule.timeline';
 
@@ -58,6 +58,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 describe('ScheduleTimeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.removeItem('timezone');
     mockCanCreatePosts = true;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: undefined,
@@ -100,6 +101,7 @@ describe('ScheduleTimeline', () => {
   });
 
   it('renders day cards with counts, labels, and upcoming posts', () => {
+    window.localStorage.setItem('timezone', 'UTC');
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: {
         days: [
@@ -165,6 +167,41 @@ describe('ScheduleTimeline', () => {
     expect(screen.getByText('X · Channel A')).toBeTruthy();
     expect(screen.getByText('Unavailable platform · Unnamed channel')).toBeTruthy();
     expect(screen.getByText('LinkedIn · Channel B')).toBeTruthy();
+  });
+
+  it('groups a near-midnight post by the profile timezone day', () => {
+    window.localStorage.setItem('timezone', 'America/Los_Angeles');
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: [
+          { date: '2026-07-06', count: 1 },
+          { date: '2026-07-07', count: 0 },
+        ],
+        gaps: [],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(
+      <ScheduleTimeline
+        upcomingPosts={[
+          {
+            id: 'post-late',
+            content: 'Late night post',
+            publishDate: '2026-07-07T06:30:00Z',
+            channelName: 'Channel A',
+            providerIdentifier: 'twitter',
+            providerName: 'X',
+          },
+        ]}
+      />
+    );
+
+    const dayCards = screen.getByRole('region', { name: 'Upcoming schedule' }).children;
+    expect(within(dayCards[0] as HTMLElement).getByText('Late night post')).toBeTruthy();
+    expect(within(dayCards[1] as HTMLElement).queryByText('Late night post')).toBeNull();
   });
 
   it('opens the post a chip stands for', () => {

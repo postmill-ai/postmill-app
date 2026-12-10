@@ -10,6 +10,7 @@ import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboar
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { Button } from '@postmill-ai/react/form/button';
 import {
   ChevronLeftIcon,
@@ -98,7 +99,7 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
     const map = new Map<string, UpcomingPost[]>();
     if (!upcomingPosts) return map;
     for (const post of upcomingPosts) {
-      const day = dayjs(post.publishDate).format('YYYY-MM-DD');
+      const day = newDayjs(post.publishDate).format('YYYY-MM-DD');
       if (!map.has(day)) map.set(day, []);
       map.get(day)!.push(post);
     }
