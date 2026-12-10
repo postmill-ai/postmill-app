@@ -127,19 +127,19 @@ export class CampaignReportService {
           .map((item) => item.entityId),
       ]),
     ];
-    const { from, to } = resolveCampaignGoalWindow(
+    const goalWindow = resolveCampaignGoalWindow(
       campaign.startDate,
       campaign.endDate,
     );
     const goalsList = Array.isArray(campaign.goals) ? campaign.goals : [];
     const hasGoal = (metric: string) =>
       goalsList.some((goal: any) => goal?.metric === metric);
-    const followerGrowth = hasGoal('followers') && integrationIds.length
+    const followerGrowth = goalWindow && hasGoal('followers') && integrationIds.length
       ? await this._analyticsService.getFollowerGrowth(
           organizationId,
           integrationIds,
-          from,
-          to,
+          goalWindow.from,
+          goalWindow.to,
         )
       : 0;
     const analyticsMetrics = new Set([
@@ -148,14 +148,15 @@ export class CampaignReportService {
     ]);
     let goalAnalytics = analytics as CampaignGoalAnalytics | undefined;
     if (
+      goalWindow &&
       goalsList.some((goal: any) => analyticsMetrics.has(goal?.metric)) &&
       !goalAnalytics?.kpis
     ) {
       try {
         goalAnalytics = await this._analyticsService.getOverview(
           { id: organizationId } as any,
-          dayjs(from).format('YYYY-MM-DD'),
-          dayjs(to).format('YYYY-MM-DD'),
+          dayjs(goalWindow.from).format('YYYY-MM-DD'),
+          dayjs(goalWindow.to).format('YYYY-MM-DD'),
           [],
           false,
           { campaignIds: [id] },
@@ -165,20 +166,20 @@ export class CampaignReportService {
       }
     }
     const [datedClickTotal, publishedPostCount] = await Promise.all([
-      hasGoal('clicks')
+      goalWindow && hasGoal('clicks')
         ? this._campaignsRepository.getCampaignClickTotal(
             id,
             organizationId,
-            from,
-            to,
+            goalWindow.from,
+            goalWindow.to,
           )
-        : clickTotal,
-      hasGoal('posts')
+        : 0,
+      goalWindow && hasGoal('posts')
         ? this._campaignsRepository.getPublishedPostCount(
             id,
             organizationId,
-            from,
-            to,
+            goalWindow.from,
+            goalWindow.to,
           )
         : undefined,
     ]);
@@ -190,6 +191,7 @@ export class CampaignReportService {
       followerGrowth,
       goalAnalytics,
       publishedPostCount,
+      goalWindow !== null,
     );
 
     // Share tokens are internal-only; never let them leak through report exports.
@@ -346,6 +348,7 @@ export class CampaignReportService {
         campaign.startDate,
         campaign.endDate,
       );
+      if (!window) return undefined;
       const from = dayjs(window.from).format('YYYY-MM-DD');
       const to = dayjs(window.to).format('YYYY-MM-DD');
       const overview = await this._analyticsService.getOverview(

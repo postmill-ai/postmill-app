@@ -462,6 +462,96 @@ describe('CampaignsService', () => {
     ]);
   });
 
+  it('keeps future dashboard goals at zero without querying dated goal metrics', async () => {
+    const { service, campaignsRepository, analyticsService } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          name: 'Future launch',
+          startDate: new Date('2099-01-01'),
+          endDate: new Date('2099-01-31'),
+          goals: [
+            { metric: 'impressions', target: 100 },
+            { metric: 'clicks', target: 50 },
+            { metric: 'followers', target: 20 },
+            { metric: 'posts', target: 10 },
+          ],
+        }),
+        getEngagement: vi.fn().mockResolvedValue({
+          totalViews: 100,
+          totalLikes: 20,
+          totalComments: 5,
+        }),
+        getCampaignClickTotal: vi.fn().mockResolvedValue(42),
+        getPublishedPostCount: vi.fn().mockResolvedValue(7),
+      },
+      analyticsService: {
+        getFollowerGrowth: vi.fn().mockResolvedValue(12),
+        getOverview: vi.fn().mockResolvedValue({
+          kpis: [{ metric: 'impressions', total: 100 }],
+          byChannel: [],
+          derived: { engagementRate: null },
+        }),
+      },
+    });
+
+    const dash = await service.getDashboard('c1', 'org1');
+
+    expect(dash.goals).toEqual([
+      { metric: 'impressions', target: 100, current: 0, pct: 0 },
+      { metric: 'clicks', target: 50, current: 0, pct: 0 },
+      { metric: 'followers', target: 20, current: 0, pct: 0 },
+      { metric: 'posts', target: 10, current: 0, pct: 0 },
+    ]);
+    expect(analyticsService.getOverview).not.toHaveBeenCalled();
+    expect(analyticsService.getFollowerGrowth).not.toHaveBeenCalled();
+    expect(campaignsRepository.getCampaignClickTotal).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.getCampaignClickTotal).toHaveBeenCalledWith('c1', 'org1');
+    expect(campaignsRepository.getPublishedPostCount).not.toHaveBeenCalled();
+  });
+
+  it('keeps future summary goals at zero without querying goal analytics', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Future launch',
+            startDate: new Date('2099-01-01'),
+            endDate: null,
+            goals: [{ metric: 'likes', target: 100 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: 'i1',
+            state: 'PUBLISHED',
+            lastViews: 100,
+            lastLikes: 20,
+            lastComments: 5,
+          },
+        ]),
+      },
+      analyticsService: {
+        getOverview: vi.fn().mockResolvedValue({
+          kpis: [{ metric: 'likes', total: 20 }],
+          byChannel: [],
+          derived: { engagementRate: null },
+        }),
+      },
+    });
+
+    const result = await service.getSummaries('org1', 6);
+
+    expect(result[0].goals).toEqual([
+      { metric: 'likes', target: 100, current: 0, pct: 0 },
+    ]);
+    expect(analyticsService.getOverview).not.toHaveBeenCalled();
+  });
+
   it('copies utmEnabled, client, project and tags', async () => {
     const { service, campaignsRepository } = makeService({
       campaignsRepository: {
