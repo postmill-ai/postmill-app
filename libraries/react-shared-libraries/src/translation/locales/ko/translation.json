@@ -8574,5 +8574,6 @@
   "remote_delete_confirmation_one": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
   "remote_delete_confirmation_other": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
   "transcript_label": "스크립트",
-  "transcript_empty": "음성이 감지되지 않았습니다"
+  "transcript_empty": "음성이 감지되지 않았습니다",
+  "billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다."
 }

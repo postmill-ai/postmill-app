@@ -8574,5 +8574,6 @@
   "remote_delete_confirmation_one": "Permanently delete {{count}} published release from Postmill and every supported platform. This cannot be undone.",
   "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone.",
   "transcript_label": "Transcript",
-  "transcript_empty": "No speech was detected."
+  "transcript_empty": "No speech was detected.",
+  "billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
 }

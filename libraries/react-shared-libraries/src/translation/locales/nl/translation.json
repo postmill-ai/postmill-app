@@ -8574,5 +8574,6 @@
   "remote_delete_confirmation_one": "{{count}} gepubliceerde publicatie definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt.",
   "remote_delete_confirmation_other": "{{count}} gepubliceerde publicaties definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt.",
   "transcript_label": "Transcript",
-  "transcript_empty": "Er is geen spraak gedetecteerd"
+  "transcript_empty": "Er is geen spraak gedetecteerd",
+  "billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
 }

@@ -8574,5 +8574,6 @@
   "remote_delete_confirmation_one": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。",
   "remote_delete_confirmation_other": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。",
   "transcript_label": "文字起こし",
-  "transcript_empty": "音声が検出されませんでした"
+  "transcript_empty": "音声が検出されませんでした",
+  "billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
 }

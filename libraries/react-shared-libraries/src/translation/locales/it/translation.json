@@ -8580,5 +8580,6 @@
   "remote_delete_confirmation_many": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "transcript_label": "Trascrizione",
-  "transcript_empty": "Non è stato rilevato alcun parlato"
+  "transcript_empty": "Non è stato rilevato alcun parlato",
+  "billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
 }

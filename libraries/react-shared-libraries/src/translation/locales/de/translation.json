@@ -8574,5 +8574,6 @@
   "remote_delete_confirmation_one": "{{count}} veröffentlichte Veröffentlichung endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
   "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
   "transcript_label": "Transkript",
-  "transcript_empty": "Es wurde keine Sprache erkannt"
+  "transcript_empty": "Es wurde keine Sprache erkannt",
+  "billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
 }

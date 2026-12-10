@@ -8580,5 +8580,6 @@
   "remote_delete_confirmation_many": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "remote_delete_confirmation_other": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "transcript_label": "Transcrição",
-  "transcript_empty": "Nenhuma fala foi detectada"
+  "transcript_empty": "Nenhuma fala foi detectada",
+  "billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
 }

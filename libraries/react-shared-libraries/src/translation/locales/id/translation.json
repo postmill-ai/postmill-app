@@ -8574,5 +8574,6 @@
   "remote_delete_confirmation_one": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
   "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
   "transcript_label": "Transkrip",
-  "transcript_empty": "Tidak ada ucapan yang terdeteksi"
+  "transcript_empty": "Tidak ada ucapan yang terdeteksi",
+  "billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba."
 }

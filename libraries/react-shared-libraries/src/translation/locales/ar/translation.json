@@ -8902,5 +8902,6 @@
   "remote_delete_confirmation_many": "حذف {{count}} إصدارًا منشورًا نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "remote_delete_confirmation_other": "حذف {{count}} إصدار منشور نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "transcript_label": "النص المكتوب",
-  "transcript_empty": "لم يتم اكتشاف أي كلام"
+  "transcript_empty": "لم يتم اكتشاف أي كلام",
+  "billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
 }
