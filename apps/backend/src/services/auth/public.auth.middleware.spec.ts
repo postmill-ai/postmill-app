@@ -314,6 +314,7 @@ describe('PublicAuthMiddleware', () => {
     expect(apiKeysService.findActiveByHash).not.toHaveBeenCalled();
     // No longer hard-coded SUPERADMIN — the real membership role is used.
     expect(req.org.users[0].users.role).toBe('member');
+    expect((req as any).user).toMatchObject({ id: 'user-1' });
     expect((req as any).oauthScopes).toEqual(['mcp:read']);
     expect(next).toHaveBeenCalled();
   });

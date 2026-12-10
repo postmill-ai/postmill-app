@@ -78,6 +78,8 @@ export class PublicAuthMiddleware implements NestMiddleware {
         // @ts-ignore
         req.authSource = 'oauth' satisfies PublicAuthSource;
         // @ts-ignore
+        req.user = authorization.user;
+        // @ts-ignore
         req.org = {
           ...org,
           users: [
