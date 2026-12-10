@@ -58,6 +58,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 describe('ScheduleTimeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     mockCanCreatePosts = true;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: undefined,
@@ -165,6 +166,42 @@ describe('ScheduleTimeline', () => {
     expect(screen.getByText('X · Channel A')).toBeTruthy();
     expect(screen.getByText('Unavailable platform · Unnamed channel')).toBeTruthy();
     expect(screen.getByText('LinkedIn · Channel B')).toBeTruthy();
+  });
+
+  it('groups upcoming posts by the profile timezone used for schedule days', () => {
+    localStorage.setItem('timezone', 'America/New_York');
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: [
+          { date: '2026-06-11', count: 1 },
+          { date: '2026-06-12', count: 0 },
+        ],
+        gaps: [],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(
+      <ScheduleTimeline
+        upcomingPosts={[
+          {
+            id: 'post-boundary',
+            content: 'Boundary post',
+            publishDate: '2026-06-12T01:00:00Z',
+            channelName: 'Channel A',
+            providerIdentifier: 'twitter',
+          },
+        ]}
+      />
+    );
+
+    const days = Array.from(
+      screen.getByRole('region', { name: 'Upcoming schedule' }).children
+    ) as HTMLElement[];
+    expect(days[0].textContent).toContain('Boundary post');
+    expect(days[1].textContent).not.toContain('Boundary post');
   });
 
   it('opens the post a chip stands for', () => {
