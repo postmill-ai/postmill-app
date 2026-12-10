@@ -157,6 +157,20 @@ export class OrgShortLinkSettingsRepository {
     });
   }
 
+  // Resolve the org's stored short links for a set of candidate URLs. Used by
+  // statistics so links created before a custom-domain change are still
+  // recognised after the active domain moves on.
+  findLinksByShortUrls(orgId: string, provider: string, shortUrls: string[]) {
+    if (shortUrls.length === 0) return Promise.resolve([]);
+    return this._shortLink.model.shortLink.findMany({
+      where: {
+        organizationId: orgId,
+        provider,
+        shortUrl: { in: shortUrls },
+      },
+    });
+  }
+
   getLinksForOrg(orgId: string) {
     return this._shortLink.model.shortLink.findMany({
       where: { organizationId: orgId },
