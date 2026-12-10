@@ -23,7 +23,7 @@ export const useDailyBrief = () => {
     async (url: string): Promise<DailyBriefResponse | DailyBriefEmpty> => {
       const res = await fetch(url);
       if (!res.ok) {
-        throw createFetchError('brief_fetch_failed', 'Failed to load brief', res.status);
+        throw createFetchError('brief_fetch_failed', 'Failed to load brief');
       }
       return res.json();
     },

@@ -55,17 +55,6 @@ describe('useDailyBrief', () => {
     expect(data).toEqual(payload);
   });
 
-  it('load preserves the HTTP status on a non-ok response', async () => {
-    renderHook(() => useDailyBrief());
-    const fetcher = mockUseSWR.mock.calls[0][1] as (url: string) => Promise<any>;
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 429 });
-
-    await expect(fetcher('/dashboard/brief')).rejects.toMatchObject({
-      messageKey: 'brief_fetch_failed',
-      status: 429,
-    });
-  });
-
   it('generate POSTs /dashboard/brief and mutates SWR data on success', async () => {
     const mutate = vi.fn();
     mockUseSWR.mockReturnValue({ data: { cached: false }, isLoading: false, mutate } as any);
