@@ -28,12 +28,85 @@ import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/pr
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
-import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import {
+  BadBodyError,
+  RefreshTokenError,
+} from '@postmill-ai/nestjs-libraries/inngest/errors';
+import { ToolCallError } from '@postmill-ai/nestjs-libraries/integrations/tool-call.error';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import {
   PROVIDER_CAPABILITIES,
   ProviderCapability,
 } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
+
+const RATE_LIMIT_PATTERN = /rate[_ -]?limit|ratelimited|too many requests/i;
+
+function providerErrorCode(json?: string): string | undefined {
+  if (!json) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(json);
+    const code = parsed?.error ?? parsed?.code;
+    return typeof code === 'string' && code ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Classify a provider failure for the dynamic tool endpoint. Auth failures are
+ * actionable by reconnecting the channel; rate limits and unknown transport
+ * failures are safe to retry; a provider rejection (`BadBodyError`) carries the
+ * provider's own message and is not retried automatically.
+ */
+export function toToolCallError(
+  err: unknown,
+  provider: Pick<SocialProvider, 'identifier' | 'name'>
+): ToolCallError {
+  const identifier = provider.identifier;
+  const providerName = provider.name || identifier;
+
+  if (err instanceof RefreshTokenError) {
+    return new ToolCallError(
+      'auth',
+      `The connection to ${providerName} needs to be reconnected.`,
+      {
+        provider: identifier,
+        providerName,
+        retryable: true,
+        providerCode: providerErrorCode(err.json),
+      }
+    );
+  }
+
+  const message = err instanceof Error ? err.message : String(err || '');
+  const status = err instanceof BadBodyError ? err.status : undefined;
+  const providerCode =
+    err instanceof BadBodyError ? providerErrorCode(err.json) : undefined;
+
+  if (status === 429 || RATE_LIMIT_PATTERN.test(message)) {
+    return new ToolCallError(
+      'rate_limit',
+      `${providerName} is rate-limiting requests. Try again in a moment.`,
+      { provider: identifier, providerName, retryable: true, providerCode }
+    );
+  }
+
+  if (err instanceof BadBodyError) {
+    return new ToolCallError(
+      'provider',
+      message || 'The provider rejected the request.',
+      { provider: identifier, providerName, retryable: false, providerCode }
+    );
+  }
+
+  return new ToolCallError(
+    'unknown',
+    `Could not reach ${providerName}. Try again.`,
+    { provider: identifier, providerName, retryable: true, providerCode }
+  );
+}
 
 @Injectable()
 export class IntegrationManager {
@@ -684,19 +757,21 @@ export class IntegrationManager {
         getIntegration
       );
     } catch (err) {
-      if (err instanceof RefreshToken) {
+      if (err instanceof RefreshTokenError) {
         const refreshed = await this._refreshIntegrationService.refresh(
           getIntegration
         );
         if (!refreshed || !refreshed.accessToken) {
-          return false;
+          // The credential is dead and could not be refreshed — callers need an
+          // actionable reconnect state, not a silent `false`.
+          throw toToolCallError(err, integrationProvider);
         }
         if (integrationProvider.refreshWait) {
           await timer(10000);
         }
         return this.callTool(orgId, integrationId, name, data);
       }
-      return false;
+      throw toToolCallError(err, integrationProvider);
     }
   }
 }

@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadBodyError,
+  RefreshTokenError,
+} from '@postmill-ai/nestjs-libraries/inngest/errors';
 import 'reflect-metadata';
 
 // ---------------------------------------------------------------------------
@@ -1578,6 +1582,149 @@ describe('IntegrationManager', () => {
       } finally {
         delete xProvider.generateAuthUrl;
       }
+    });
+  });
+
+  // ---- callTool ----
+
+  describe('callTool', () => {
+    const integrationRow = {
+      id: 'int-slack',
+      organizationId: 'org-1',
+      providerIdentifier: 'slack',
+      providerVersion: 'v1',
+      token: 'xoxb-token',
+      internalId: 'team-1',
+      name: 'Slack',
+      picture: null,
+    };
+
+    let provider: any;
+    let repository: { getIntegrationById: ReturnType<typeof vi.fn> };
+    let refresh: { refresh: ReturnType<typeof vi.fn> };
+
+    beforeEach(() => {
+      provider = providerById.get('slack')!;
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      setToolMetadata('slack', [
+        { description: 'List channels', dataSchema: {}, methodName: 'channels' },
+      ]);
+      repository = {
+        getIntegrationById: vi.fn().mockResolvedValue(integrationRow),
+      };
+      refresh = { refresh: vi.fn().mockResolvedValue(false) };
+      (manager as any)._integrationRepository = repository;
+      (manager as any)._refreshIntegrationService = refresh;
+    });
+
+    afterEach(() => {
+      delete provider.channels;
+      Reflect.deleteMetadata('custom:tool', provider.constructor.prototype);
+    });
+
+    it('returns the provider result on success', async () => {
+      const channels = [{ id: 'C1', name: 'general' }];
+      provider.channels = vi.fn().mockResolvedValue(channels);
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).resolves.toEqual(channels);
+
+      expect(provider.channels).toHaveBeenCalledWith(
+        'xoxb-token',
+        {},
+        'team-1',
+        integrationRow
+      );
+    });
+
+    it('throws a typed auth error when the credential cannot be refreshed', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(
+          new RefreshTokenError(
+            'slack',
+            JSON.stringify({ error: 'token_revoked' }),
+            {} as any
+          )
+        );
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'auth',
+        reconnect: true,
+        retryable: true,
+        provider: 'slack',
+        providerCode: 'token_revoked',
+      });
+      expect(refresh.refresh).toHaveBeenCalledWith(integrationRow);
+    });
+
+    it('classifies a provider rejection with its message and no retry', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(
+          new BadBodyError(
+            'slack',
+            JSON.stringify({ error: 'missing_scope' }),
+            {} as any,
+            'Slack channels failed: missing_scope'
+          )
+        );
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'provider',
+        retryable: false,
+        reconnect: false,
+        provider: 'slack',
+        providerCode: 'missing_scope',
+        message: 'Slack channels failed: missing_scope',
+      });
+    });
+
+    it('classifies a 429 provider rejection as retryable rate limiting', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(
+          new BadBodyError('slack', '{}', {} as any, 'Unknown Error', 429)
+        );
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'rate_limit',
+        retryable: true,
+        reconnect: false,
+        provider: 'slack',
+      });
+    });
+
+    it('classifies unexpected failures as retryable', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(new TypeError('list.channels is undefined'));
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'unknown',
+        retryable: true,
+        reconnect: false,
+        message: 'Could not reach Slack. Try again.',
+      });
+    });
+
+    it('rejects a method that is not on the tool allow-list', async () => {
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'deleteEverything', {})
+      ).rejects.toThrow('Unknown provider function: deleteEverything');
     });
   });
 });
