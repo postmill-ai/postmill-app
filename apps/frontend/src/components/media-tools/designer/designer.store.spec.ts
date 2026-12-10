@@ -4094,6 +4094,27 @@ describe('exact page and output duplication', () => {
     expect(backgroundOnlyCopy.productSceneProductId).toBeUndefined();
   });
 
+  it('remaps product-scene references between separately selected ungrouped elements', () => {
+    const store = createDesignerStore();
+    const output = store.getState().doc.outputs[0] as DesignerOutput;
+    store.getState().replaceDocTrusted({
+      ...store.getState().doc,
+      outputs: [{
+        ...output,
+        children: [
+          { id: 'scene-background', type: 'image', src: '/background.png', productSceneId: 'scene', productSceneProductId: 'scene-product', x: 0, y: 0, width: 400, height: 300, rotation: 0, opacity: 1, locked: false, hidden: false },
+          { id: 'scene-product', type: 'image', src: '/product.png', productSceneId: 'scene', x: 20, y: 30, width: 100, height: 120, rotation: 0, opacity: 1, locked: false, hidden: false },
+        ],
+      }],
+    });
+
+    store.getState().duplicateElements(['scene-background', 'scene-product']);
+    const [copiedBackgroundId, copiedProductId] = store.getState().selectedIds;
+    const copiedBackground = (store.getState().doc.outputs[0] as DesignerOutput).children
+      .find((element) => element.id === copiedBackgroundId);
+    expect(copiedBackground?.productSceneProductId).toBe(copiedProductId);
+  });
+
   it.each([true, false])('duplicates video tracks, timing, styles, markers and groups without reflow (linked=%s)', (linkContent) => {
     const store = createDesignerStore();
     const source = {

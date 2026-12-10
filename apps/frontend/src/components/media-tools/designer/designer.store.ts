@@ -1341,6 +1341,7 @@ export const createDesignerStore = (
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         const children = activePageChildren();
         const selectedIds: string[] = [];
+        const copiedIds = new Map<string, string>();
         const copies = [...new Set(ids)].flatMap((id) => {
           const el = children.find((e) => e.id === id);
           if (!el) return [];
@@ -1349,6 +1350,7 @@ export const createDesignerStore = (
           const subtree = el.type === 'group' ? descendantIds(children, id) : [];
           const sourceIds = [id, ...subtree];
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
+          idMap.forEach((copyId, sourceId) => copiedIds.set(sourceId, copyId));
           const groupRemap: Record<string, string> = {};
           selectedIds.push(idMap.get(id) as string);
 
@@ -1371,14 +1373,14 @@ export const createDesignerStore = (
                 parentId: clone.parentId && idMap.has(clone.parentId)
                   ? idMap.get(clone.parentId)
                   : clone.parentId,
-                productSceneProductId: clone.productSceneProductId
-                  ? idMap.get(clone.productSceneProductId)
-                  : undefined,
                 x: c.x + 20,
                 y: c.y + 20,
               };
             });
-        });
+        }).map((copy) => copy.productSceneProductId
+          ? { ...copy, productSceneProductId: copiedIds.get(copy.productSceneProductId) }
+          : copy
+        );
         if (!copies.length) return;
 
         mutate({
