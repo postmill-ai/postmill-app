@@ -250,14 +250,28 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
 
   const apply = useCallback(async () => {
     setLoading(true);
-    await fetch('/billing/apply-discount', {
-      method: 'POST',
-    });
+    try {
+      const res = await fetch('/billing/apply-discount', {
+        method: 'POST',
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        toaster.show(
+          body?.message || t('error_occurred', 'An error occurred. Please try again.'),
+          'warning'
+        );
+        return;
+      }
 
-    resolve(true);
-    toaster.show(
-      t('billing_50_discount_applied_successfully', '50% discount applied successfully')
-    );
+      resolve(true);
+      toaster.show(
+        t('billing_50_discount_applied_successfully', '50% discount applied successfully')
+      );
+    } catch {
+      toaster.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+    } finally {
+      setLoading(false);
+    }
   }, [fetch, resolve, toaster, t]);
 
   return (
