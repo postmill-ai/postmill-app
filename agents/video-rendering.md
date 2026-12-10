@@ -153,6 +153,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      and injected frame renderer share that evaluator. Exits are timed relative to the clip
      end; zoom presets scale width/height from the clip base and motion presets offset x/y/rotation.
      All visual track types share the same keyframe evaluator, while reveal stays text-only.
+     Collaboration clip Y maps write, synchronize and read every optional clip field: scalars as
+     values and structured fields (`fillGradient`, `textStroke`, `motionPath`, `textReveal` including
+     `offsetMs`, `captionStyle`, beats, motion blur, QR, smart filters, text extrusion, voiceover,
+     crop and focal point) as JSON. Older shared clips without a key rebuild without it.
    - Copy/Paste Animation writes only the existing keyframe, KAN-16 `motionPath`, and text-reveal
      channels through `designer-doc/animation-clipboard.ts`; there is no separate renderer or preset
      model. Pasted keyframe/reveal/path times are normalized from source to target duration. Position
