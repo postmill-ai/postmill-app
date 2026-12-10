@@ -130,6 +130,23 @@ describe('CampaignsWidget', () => {
     expect(screen.getByText('Winter Promo').closest('button')).toBeTruthy();
   });
 
+  it('uses the human label and percent units for engagement-rate goals', () => {
+    mockHook.mockReturnValue({
+      data: [
+        makeCampaign({
+          goals: [{ metric: 'engagement_rate', target: 5.5, current: 4.75, pct: 86 }],
+        }),
+      ],
+      isLoading: false,
+    });
+
+    render(<CampaignsWidget />);
+
+    expect(screen.getByText('Engagement rate')).toBeTruthy();
+    expect(screen.getByText('4.75% / 5.5%')).toBeTruthy();
+    expect(screen.queryByText('engagement_rate')).toBeNull();
+  });
+
   it('shows "Ends today" for a campaign ending today and days-left otherwise', () => {
     const endToday = new Date();
     endToday.setHours(23, 59, 59, 999);
