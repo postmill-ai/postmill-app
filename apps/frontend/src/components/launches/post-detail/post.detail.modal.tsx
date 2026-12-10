@@ -212,9 +212,12 @@ const platformLabel = (identifier?: string) => {
   );
 };
 
-const formatDateTime = (value?: string | Date | null) =>
+const formatDateTime = (
+  value?: string | Date | null,
+  timezone: string = getTimezone()
+) =>
   value
-    ? newDayjs(value)
+    ? newDayjs(value, timezone)
         .local()
         .format(isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm')
     : null;
@@ -957,8 +960,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
       ? draftDateSelection.date
       : activePost?.publishDate;
   const selectedDraftDate = selectedDraftDateValue
-    ? newDayjs(selectedDraftDateValue)
-    : newDayjs();
+    ? newDayjs(selectedDraftDateValue, timezone)
+    : newDayjs(undefined, timezone);
   const bestTimeSlots = bestTimeData?.bestSlots?.slice(0, 3) || [];
   const needsApproval =
     !!activePost?.campaignId && activePost?.approvalStatus !== 'approved';
@@ -1450,19 +1453,20 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 </div>
                 <div className="text-[12px] text-newTableText">
                   {selectedDraftDateValue
-                    ? formatDateTime(selectedDraftDateValue)
+                    ? formatDateTime(selectedDraftDateValue, timezone)
                     : t('no_date_yet', 'No date yet · pick a date and time')}
                 </div>
                 {canUpdate && (
                   <DatePicker
                     date={selectedDraftDate}
                     onChange={updateDraftDate}
+                    timezone={timezone}
                     secondaryClose
                     popoverBelow
                   />
                 )}
                 <div className="text-[11px] text-newTableText -mt-[6px]">
-                  {getTimezoneAbbr(selectedDraftDate)}
+                  {getTimezoneAbbr(selectedDraftDate, timezone)}
                 </div>
                 {canUpdate && integration?.id && (
                   <Button
@@ -1507,7 +1511,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                         {t('suggested_times', 'Suggested times')}
                       </div>
                       {bestTimeSlots.map((slot) => {
-                        const date = nextBestTimeDate(slot);
+                        const date = nextBestTimeDate(
+                          slot,
+                          newDayjs(undefined, timezone)
+                        );
                         return (
                           <Button
                             secondary
@@ -1516,7 +1523,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                             disabled={!!pendingAction}
                             onClick={() => updateDraftDate(date)}
                           >
-                            {formatDateTime(date.toISOString())}
+                            {formatDateTime(date.toISOString(), timezone)}
                           </Button>
                         );
                       })}

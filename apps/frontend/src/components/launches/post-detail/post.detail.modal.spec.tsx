@@ -4,8 +4,10 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import timezonePlugin from 'dayjs/plugin/timezone';
 
 dayjs.extend(utc);
+dayjs.extend(timezonePlugin);
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
   isUSCitizen: () => false,
@@ -20,15 +22,29 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async (importOri
     >();
   return {
     ...actual,
-    newDayjs: (...args: any[]) =>
-      mockZone.current
-        ? actual.newDayjs(args[0], mockZone.current)
-        : dayjs(...args),
+    newDayjs: (value?: any, timezone?: string) => {
+      const zone = mockZone.current ?? timezone;
+      if (zone) {
+        return actual.newDayjs(value, zone);
+      }
+      const d = dayjs(value);
+      (d as any).local = () => d;
+      return d;
+    },
     getTimezone: () => mockZone.current ?? 'UTC',
-    getTimezoneAbbr: () => 'UTC',
+    getTimezoneAbbr: (_d?: any, tz?: string) => tz || 'UTC',
     getTimezoneLabel: () => 'UTC',
   };
 });
+
+const mockDatePickerProps = vi.hoisted(() => ({ current: null as any }));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
+  DatePicker: (props: any) => {
+    mockDatePickerProps.current = props;
+    return <div data-testid="draft-date-picker" />;
+  },
+}));
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
@@ -179,6 +195,7 @@ vi.mock('./comment.thread', () => ({
 
 import useSWR from 'swr';
 import { PostDetailModal } from './post.detail.modal';
+import { CalendarContext } from '@postmill-ai/frontend/components/launches/calendar.context';
 
 const mockUseSWR = vi.mocked(useSWR);
 
@@ -391,6 +408,7 @@ function stubData({
 describe('PostDetailModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockDatePickerProps.current = null;
     mockFetchFn.mockResolvedValue({ ok: true });
     mockMutateFn.mockResolvedValue(undefined);
   });
@@ -1466,7 +1484,6 @@ describe('PostDetailModal', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
         const suggestions = screen.getByText('Suggested times').parentElement!;
         fireEvent.click(suggestions.querySelector('button')!);
-
         await waitFor(() =>
           expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
             method: 'PUT',
@@ -1479,6 +1496,46 @@ describe('PostDetailModal', () => {
       } finally {
         vi.useRealTimers();
         mockZone.current = null;
+      }
+    });
+
+    it('uses the calendar zone for the draft picker, display, and suggested-time submission', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-12T12:00:00.000Z'));
+      try {
+        stubData({
+          postData: draftPostData(),
+          bestTimeData: { bestSlots: [{ day: 5, hour: 9 }] },
+        });
+        render(
+          <CalendarContext.Provider
+            value={{
+              timezone: 'America/New_York',
+              userTimezone: 'UTC',
+            } as any}
+          >
+            <PostDetailModal postId="post-1" />
+          </CalendarContext.Provider>
+        );
+
+        expect(mockDatePickerProps.current.timezone).toBe('America/New_York');
+        expect(mockDatePickerProps.current.date.format('HH:mm')).toBe('07:00');
+        expect(screen.getByText('Jan 15, 2024 07:00')).toBeTruthy();
+        expect(screen.getByText('America/New_York')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Jun 12, 2026 09:00' }));
+        await waitFor(() =>
+          expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+            method: 'PUT',
+            body: JSON.stringify({
+              date: '2026-06-12T13:00:00',
+              action: 'update',
+            }),
+          })
+        );
+      } finally {
+        vi.useRealTimers();
       }
     });
 
