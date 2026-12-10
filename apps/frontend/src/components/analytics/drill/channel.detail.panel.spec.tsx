@@ -86,12 +86,6 @@ const data: ChannelDetailResponse = {
 };
 
 const metricData: ChannelMetricResponse = {
-  metric: 'impressions',
-  label: 'Impressions',
-  format: 'count',
-  total: 9876,
-  previousTotal: 8000,
-  percentageChange: 12.5,
   series: [
     { date: '2026-01-01', value: 10 },
     { date: '2026-01-02', value: 20 },
@@ -100,9 +94,8 @@ const metricData: ChannelMetricResponse = {
     {
       postId: 'mp1',
       content: 'Metric top post',
-      integration: { id: 'i1', name: 'Twitter', identifier: '@tw', picture: '/p.png' },
       publishedAt: '2026-01-01',
-      metrics: { impressions: 321 },
+      value: 321,
     },
   ],
   byDay: [
@@ -193,11 +186,22 @@ describe('ChannelDetailPanel', () => {
 
     // Drill view: back button, metric total, time series, top posts, by day
     expect(screen.getByText('Back to Twitter')).toBeTruthy();
-    expect(screen.getByText('9,876')).toBeTruthy();
-    expect(screen.getByText('12.5%')).toBeTruthy();
+    expect(screen.getByText('12,345')).toBeTruthy();
+    expect(screen.getByText('23.4%')).toBeTruthy();
     expect(screen.getByText('Time Series')).toBeTruthy();
     expect(screen.getByText('Metric top post')).toBeTruthy();
+    expect(screen.getByText(/321/)).toBeTruthy();
     expect(screen.getByText('By Day')).toBeTruthy();
+  });
+
+  it('renders KPI metadata when the metric response has no top posts', () => {
+    stubMetric({ data: { ...metricData, topPosts: [] } });
+    render(<ChannelDetailPanel {...baseProps} data={data} />);
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+
+    expect(screen.getByText('12,345')).toBeTruthy();
+    expect(screen.queryByText('NaN')).toBeNull();
+    expect(screen.queryByText('Metric top post')).toBeNull();
   });
 
   it('drills in via keyboard (Enter) on a KPI card', () => {
