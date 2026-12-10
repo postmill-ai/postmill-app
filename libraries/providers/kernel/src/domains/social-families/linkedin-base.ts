@@ -1016,14 +1016,51 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   }
 
   // LinkedIn keys comments and comment likes by a composite URN built from the
-  // thread (share/ugcPost) URN and the bare comment id, e.g.
-  // urn:li:comment:(urn:li:share:123,456). Stored platformCommentIds are the
-  // bare id, but tolerate an already-composite id so we never double-wrap it.
-  private commentUrn(parentUrn: string, commentId: string): string {
+  // thread URN and the bare comment id, e.g.
+  // urn:li:comment:(urn:li:activity:999,456). Synced rows store only the bare
+  // id, and the thread (a share/activity URN) can differ from the post URN, so
+  // read the comment and use the URN LinkedIn reports for it. Tolerate an
+  // already-composite id so we never double-wrap it.
+  private async resolveCommentUrn(
+    accessToken: string,
+    postId: string,
+    commentId: string
+  ): Promise<string> {
     if (commentId.startsWith('urn:li:comment:')) {
       return commentId;
     }
-    return `urn:li:comment:(${parentUrn},${commentId})`;
+
+    try {
+      const response = await this.fetch(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postId
+        )}/comments/${encodeURIComponent(commentId)}`,
+        {
+          headers: {
+            'X-Restli-Protocol-Version': '2.0.0',
+            'LinkedIn-Version': '202601',
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      );
+
+      const comment = (await response.json()) as any;
+      if (typeof comment?.commentUrn === 'string' && comment.commentUrn) {
+        return comment.commentUrn;
+      }
+      if (typeof comment?.object === 'string' && comment.object) {
+        return `urn:li:comment:(${comment.object},${comment.id ?? commentId})`;
+      }
+    } catch (err) {
+      this.logger.warn(
+        `LinkedIn comment URN lookup failed for ${commentId}: ${
+          (err as Error)?.message || String(err)
+        }`
+      );
+    }
+
+    // Last resort: treat the post itself as the thread (ugcPost posts do).
+    return `urn:li:comment:(${postId},${commentId})`;
   }
 
   override get commentsCapabilities() {
@@ -1107,16 +1144,18 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ) {
     try {
-      // Both `object` and `parentComment` must carry the parent comment's full
-      // composite URN for LinkedIn to thread the reply; a bare numeric id is
-      // rejected. Top-level comments omit `parentComment` entirely.
-      const parentCommentUrn = parentCommentId
-        ? this.commentUrn(postId, parentCommentId)
-        : undefined;
+      // A reply to the post itself arrives with the post's own release id as
+      // the "parent" (SocialCommentsService.replyToPost); treat that as a
+      // top-level comment. Nested replies target the parent comment's URN and
+      // carry it in both `object` and `parentComment`, as LinkedIn documents.
+      const isTopLevel = !parentCommentId || parentCommentId === postId;
+      const parentCommentUrn = isTopLevel
+        ? undefined
+        : await this.resolveCommentUrn(accessToken, postId, parentCommentId);
 
       const response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postId
+          parentCommentUrn ?? postId
         )}/comments`,
         {
           method: 'POST',
@@ -1128,7 +1167,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           },
           body: JSON.stringify({
             actor: this.actorUrn(id),
-            object: parentCommentUrn ?? postId,
+            object: postId,
             ...(parentCommentUrn ? { parentComment: parentCommentUrn } : {}),
             message: {
               text: this.fixText(message),
@@ -1176,10 +1215,15 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ) {
     const actor = this.actorUrn(id);
-    // Likes target the comment's composite URN, not the bare numeric id.
-    const targetUrn = this.commentUrn(postId, commentId);
 
     try {
+      // Likes target the comment's composite URN, not the bare numeric id.
+      const targetUrn = await this.resolveCommentUrn(
+        accessToken,
+        postId,
+        commentId
+      );
+
       if (like) {
         await this.fetch(
           `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
@@ -1204,7 +1248,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         await this.fetch(
           `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
             targetUrn
-          )}/likes?actor=${encodeURIComponent(actor)}`,
+          )}/likes/${encodeURIComponent(actor)}?actor=${encodeURIComponent(
+            actor
+          )}`,
           {
             method: 'DELETE',
             headers: {

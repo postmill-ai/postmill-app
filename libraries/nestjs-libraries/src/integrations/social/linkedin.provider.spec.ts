@@ -121,12 +121,16 @@ describe('LinkedIn - comment capabilities', () => {
       expect(result.content).toBe('Thanks!');
     });
 
-    it('sends POST with correct payload', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(resp({ object: 'urn:li:comment:reply-456' }));
+    it('sends POST to the parent comment URN for a nested reply', async () => {
+      const parentUrn = 'urn:li:comment:(urn:li:activity:999,parent-1)';
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(resp({ commentUrn: parentUrn }))
+        .mockResolvedValueOnce(resp({ object: 'urn:li:comment:reply-456' }));
       globalThis.fetch = fetchMock;
       await provider.replyToComment('user-123', 'tok', 'post-123', 'parent-1', 'Nice!', mockIntegration);
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('api.linkedin.com/rest/socialActions/post-123/comments'),
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        expect.stringContaining(`api.linkedin.com/rest/socialActions/${encodeURIComponent(parentUrn)}/comments`),
         expect.objectContaining({
           method: 'POST',
           body: expect.stringContaining('Nice!'),
