@@ -143,7 +143,8 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      Presets are grouped into entrance, emphasis and exit, with one independently replaceable preset
      per category. Generated keyframes carry optional `animationPreset` metadata; untagged-only clips
      keep legacy interpolation, while tagged groups interpolate per property and compose x/y/rotation
-     offsets additively, scale factors multiplicatively, and shared opacity multiplicatively. Untagged
+     offsets additively, scale factors multiplicatively, and shared opacity multiplicatively on the
+     clip's own opacity (a preset factor of 1 is the base, never 100%). Untagged
      manual frames retain legacy whole-frame interpolation and override composed values for their animated
      properties. All edit paths match timestamp plus preset identity; canvas gestures convert category-local
      values back through the current-base/preset-base relationship before writing, never storing the

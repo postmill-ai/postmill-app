@@ -888,7 +888,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   entrance/exit/manual composition is unchanged. Typewriter coexists with emphasis/exit.
   Untagged-only clips retain legacy interpolation. Tagged categories interpolate independently before
   adding x/y/rotation offsets, multiplying width/height/fontSize scale factors, and multiplying shared
-  opacity factors, so one category never resets another's properties. Untagged manual frames always use
+  opacity factors onto the clip's own opacity (a preset factor of 1 is the base), so one category never
+  resets another's properties. Untagged manual frames always use
   legacy whole-frame interpolation and override composed values for properties they animate. Every edit,
   retime, easing change and clipboard merge targets timestamp PLUS preset identity, never timestamp alone.
   Canvas geometry gestures translate the requested rendered delta into the target category's local values,

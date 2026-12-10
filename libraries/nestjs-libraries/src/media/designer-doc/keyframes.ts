@@ -277,7 +277,6 @@ const interpolateComposedKeyframes = (
   defaults: InterpolatedProps
 ): InterpolatedProps => {
   const result = { ...defaults };
-  let hasOpacity = false;
 
   for (const category of ['entrance', 'emphasis', 'exit'] as const) {
     const frames = kfs.filter((frame) => frame.animationPreset?.category === category);
@@ -298,8 +297,12 @@ const interpolateComposedKeyframes = (
       }
     }
     if (props.opacity !== undefined) {
-      result.opacity = hasOpacity ? result.opacity * props.opacity : props.opacity;
-      hasOpacity = true;
+      // Preset opacity is a MULTIPLIER on the clip's base opacity: a preset
+      // frame of 1 plays the clip at its authored opacity and 0.5 halves it.
+      // Like the scale props it is never absolute, so a 60% clip stays at 60%
+      // after a Pop entrance and fades from 60% on a Fade Out exit. Categories
+      // still compose multiplicatively with each other.
+      result.opacity *= props.opacity;
     }
   }
 
