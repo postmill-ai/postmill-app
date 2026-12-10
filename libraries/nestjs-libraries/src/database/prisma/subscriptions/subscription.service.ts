@@ -59,7 +59,8 @@ export class SubscriptionService {
       customerId,
       pricing.STARTER.channel || 0,
       'STARTER',
-      provider
+      provider,
+      false
     );
     return this._subscriptionRepository.deleteSubscriptionByCustomerId(
       customerId,
@@ -85,15 +86,14 @@ export class SubscriptionService {
   private async _pruneToPlanLimits(
     organizationId: string,
     totalChannels: number,
-    billing: BillingTier
+    billing: BillingTier,
+    preserveEffectiveLimits = true
   ) {
-    // Prune to EFFECTIVE limits (plan + surviving add-on packs + manual
-    // overrides), not the bare plan — resources a customer still pays add-ons
-    // for must survive a plan downgrade. The row's `totalChannels` is stale
-    // here (applyTier persists the new base after pruning), so the passed-in
-    // value stands in for it.
-    const subscription =
-      await this._subscriptionRepository.getSubscription(organizationId);
+    // Ordinary downgrades preserve resources covered by surviving add-ons and
+    // overrides. Terminal deletion ignores them because their row is removed.
+    const subscription = preserveEffectiveLimits
+      ? await this._subscriptionRepository.getSubscription(organizationId)
+      : null;
     const effective = mergeEffectiveLimits(pricing[billing], {
       extraStorageGb: 0,
       extraVideoExports: 0,
@@ -176,7 +176,8 @@ export class SubscriptionService {
     customerId: string,
     totalChannels: number,
     billing: BillingTier,
-    provider?: string
+    provider?: string,
+    preserveEffectiveLimits = true
   ) {
     if (!customerId) {
       return false;
@@ -204,7 +205,8 @@ export class SubscriptionService {
     await this._pruneToPlanLimits(
       getOrgByCustomerId.id,
       totalChannels,
-      billing
+      billing,
+      preserveEffectiveLimits
     );
 
     return true;

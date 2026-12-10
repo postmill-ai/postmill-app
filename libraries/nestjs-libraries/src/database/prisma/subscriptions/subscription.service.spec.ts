@@ -294,6 +294,51 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('terminal cancellation pruning', () => {
+    it('ignores soon-deleted add-ons and overrides when pruning to Starter', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getOrganizationByCustomerId: vi.fn().mockResolvedValue({ id: orgId }),
+            getSubscriptionByCustomerId: vi.fn().mockResolvedValue({ isLifetime: false }),
+            getSubscription: vi.fn().mockResolvedValue({
+              totalChannels: 30,
+              extraStorageGb: 0,
+              extraVideoExports: 0,
+              extraChannels: 10,
+              extraTeamMembers: 0,
+              extraPosts: 0,
+              extraBrandKits: 0,
+              extraWebhooks: 0,
+              extraCompetitors: 0,
+              limitOverrides: { team_members: 20 },
+            }),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue([
+        { id: 'c1', disabled: false },
+        { id: 'c2', disabled: false },
+        { id: 'c3', disabled: false },
+        { id: 'c4', disabled: false },
+      ]);
+
+      await service.deleteSubscription('customer-1', 'stripe');
+
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        4 - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+      expect(subscriptionRepository.deleteSubscriptionByCustomerId).toHaveBeenCalledWith(
+        'customer-1',
+        'stripe'
+      );
+    });
+  });
+
   describe('setLimitOverrides', () => {
     it('sets keys on an empty override map', async () => {
       const { service, subscriptionRepository } = buildService();
