@@ -451,7 +451,7 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
     });
   });
 
-  it('does not overwrite a short-link field that was filled after the scan', async () => {
+  it('leaves a field that was already set out of the predicate and the data', async () => {
     tx.orgShortLinkConfig.findMany.mockResolvedValue([
       {
         id: 'sl-2',
@@ -583,7 +583,7 @@ describe('BackfillService — loop backfills continue past vanished rows', () =>
       (service as any).backfillUserOrganizationRoles(tx),
     ).resolves.toBeUndefined();
     expect(tx.userOrganization.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: 'uo-2' },
+      where: { id: 'uo-2', roleId: null },
       data: { roleId: 'r-member' },
     });
   });
@@ -609,7 +609,7 @@ describe('BackfillService — loop backfills continue past vanished rows', () =>
       (service as any).backfillStorageProviderFingerprints(tx),
     ).resolves.toBeUndefined();
     expect(tx.storageProviderConfig.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: 's-2' },
+      where: { id: 's-2', accountFingerprint: null },
       data: { accountFingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
     });
   });
@@ -633,7 +633,7 @@ describe('BackfillService — loop backfills continue past vanished rows', () =>
       (service as any).backfillShortLinkConfigs(tx),
     ).resolves.toBeUndefined();
     expect(tx.orgShortLinkConfig.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: 'l-2' },
+      where: { id: 'l-2', name: null },
       data: { name: 'bitly' },
     });
   });
