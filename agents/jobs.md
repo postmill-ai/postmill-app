@@ -22,7 +22,7 @@ Cross-references: `agents/backend.md` (module wiring), `agents/database.md` (Pri
 | HTTP endpoint | `apps/backend/src/api/controllers/inngest.controller.ts` | `@Controller('/api/inngest')`, `@All()` delegating `req,res` to the handler built in its constructor. Registered in `apps/backend/src/app.module.ts`. |
 | Domain logic | `libraries/nestjs-libraries/src/inngest/activities/*.activity.ts` | One `@Injectable()` per domain (`PostActivity`, `AnalyticsActivity`, `CommentsActivity`, `EmailActivity`, `IntegrationsActivity`, `AutopostActivity`, `MediaJobsActivity`, `DesignExportActivity`, `DigestActivity`, `CampaignActivity`, `RetentionActivity`, `AgentDigestActivity`). A few functions call a domain service directly instead (`PaymentsService`, `CommsInboundService`, `OrgPortabilityService`, `OrgImportService`). Activities use repositories/services; function files contain **zero** Prisma. |
 | Run ledger | `libraries/nestjs-libraries/src/inngest/inngest-run.service.ts` | `InngestRunService` → `InngestRunRepository` (`libraries/nestjs-libraries/src/database/prisma/inngest-runs/inngest-run.repository.ts`). See §4. |
-| Errors | `libraries/nestjs-libraries/src/inngest/errors/` | `RefreshTokenError` (retryable `Error`), `BadBodyError` (extends `NonRetriableError`), barrel `index.ts`. |
+| Errors | `libraries/nestjs-libraries/src/inngest/errors/` | `RefreshTokenError` (extends `NonRetriableError`; the publish pipeline refreshes and explicitly re-runs the post), `BadBodyError` (extends `NonRetriableError`), barrel `index.ts`. |
 | Test helpers | `apps/backend/src/inngest/test/step.mock.ts` | `createMockStep()`, `captureFunctionHandler()`. See §8. |
 
 **Enable gate:** feature code only sends events when `isInngestEnabled()` is true
@@ -99,8 +99,9 @@ sweep. Canonical example: `analytics-collection.ts` (mirrored by `comments-colle
   retry/resume skips completed steps (no double-send).
 - **No `retries:` option is set in any function config.** Retry semantics come from:
   Inngest defaults; `BadBodyError extends NonRetriableError` (stop retrying);
-  `RefreshTokenError extends Error` (retryable); self-chained loops carrying `retries` in
-  event data (`refresh-token`).
+  `RefreshTokenError extends NonRetriableError` (stop retrying a dead token — the publish
+  pipeline refreshes it and explicitly re-runs the post step); self-chained loops carrying
+  `retries` in event data (`refresh-token`).
 - Non-fatal side-effect steps swallow errors: `await step.run(...).catch(() => {})`
   (e.g. `prune-email-logs`, the four side-effect steps in `analytics-sync-org`).
 - `step.sleep` between steps is durable (autopost 1h loop, streak 22h/2h, post-publish

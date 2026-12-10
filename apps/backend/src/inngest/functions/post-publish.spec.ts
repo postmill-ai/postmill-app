@@ -271,6 +271,32 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(2);
   });
 
+  it('KAN-830 — a failed token refresh marks the post ERROR and never retries the dead token', async () => {
+    const refreshErr = Object.assign(new Error('revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      postSocial: vi.fn().mockRejectedValue(refreshErr),
+      refreshTokenWithCause: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.refreshTokenWithCause).toHaveBeenCalledTimes(1);
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      refreshErr,
+      expect.any(Array)
+    );
+    // The channel-level reconnect notification is RefreshIntegrationService's
+    // job; publishing only fails the post.
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+  });
+
   it('2.5 — the refresh-token step output carries no token values', async () => {
     const refreshErr = Object.assign(new Error('x'), {
       name: 'RefreshTokenError',

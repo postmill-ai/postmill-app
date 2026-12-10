@@ -19,6 +19,7 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
@@ -598,10 +599,15 @@ export class PostActivity {
       this._socialBreaker.recordSuccess(breakerKey);
     } catch (err) {
       // Only count infra-class failures (timeouts, 5xx, network) toward the breaker.
-      // A BadBodyError is a permanent per-post content/4xx rejection (NonRetriableError) —
-      // it does NOT mean the provider is down, so a batch of legitimately-bad posts must
-      // not open the breaker and delay this org's good posts. Leave the breaker untouched.
-      if (!(err instanceof BadBodyError)) {
+      // BadBodyError is a permanent per-post content/4xx rejection and
+      // RefreshTokenError is a channel-level auth failure — neither says the
+      // provider is down. Counting them would let one revoked token (or a batch
+      // of legitimately-bad posts) open the provider×org breaker and fast-fail
+      // every other healthy channel of that provider in the org.
+      if (
+        !(err instanceof BadBodyError) &&
+        !(err instanceof RefreshTokenError)
+      ) {
         this._socialBreaker.recordFailure(breakerKey);
       }
       throw err;
