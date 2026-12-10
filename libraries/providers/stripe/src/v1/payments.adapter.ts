@@ -441,7 +441,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
   }
 
-  private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
+  private async _listSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
     const expand = [
       ...(expandPrice ? ['data.items.data.price'] : []),
       ...(expandDiscounts ? ['data.discounts'] : []),
@@ -451,12 +451,27 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: 'all',
       ...(expand.length ? { expand } : {}),
     });
-    return list.data.filter((f) => f.status === 'active' || f.status === 'trialing');
+    return list.data;
   }
 
+  private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
+    return (await this._listSubscriptions(customer, expandPrice, expandDiscounts)).filter(
+      (f) => f.status === 'active' || f.status === 'trialing'
+    );
+  }
+
+  // The base subscription lookup also accepts `past_due`: the org is still in
+  // its dunning grace window, so it has a live base subscription that must be
+  // cancellable (KAN-650). Active/trialing still wins when both exist.
+  // `unpaid` is deliberately absent — this adapter maps it to `canceled` in
+  // _toStatus, so it is not treated as live anywhere else.
   private async _getBaseSubscription(customer: string, expandDiscounts = false) {
-    return (await this._activeSubscriptions(customer, true, expandDiscounts)).find(
-      (s) => !s.metadata?.addon,
+    const baseSubs = (await this._listSubscriptions(customer, true, expandDiscounts)).filter(
+      (s) => !s.metadata?.addon
+    );
+    return (
+      baseSubs.find((s) => s.status === 'active' || s.status === 'trialing') ||
+      baseSubs.find((s) => s.status === 'past_due')
     );
   }
 
