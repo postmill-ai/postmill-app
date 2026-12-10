@@ -21,6 +21,33 @@ const SKIP_REASON = 'E2E_PASSWORD not set; media-defaults regression requires an
 
 const describeFn = SKIP ? test.describe.skip : test.describe;
 
+/**
+ * Production reaches the backend through the same-origin `/api` reverse proxy, so the
+ * relative `/api/*` paths below only resolve there. Split-origin local builds (frontend
+ * and backend on different ports) have no proxy: the backend serves the same routes at
+ * its own origin WITHOUT the `/api` prefix. Mirror the audit helpers' opt-in override so
+ * the spec can target that backend directly. `E2E_BACKEND_ORIGIN` is documented as a
+ * loopback HTTP origin only.
+ */
+function backendOrigin(): string | null {
+  const raw = process.env.E2E_BACKEND_ORIGIN;
+  if (!raw) return null;
+  const origin = new URL(raw);
+  if (
+    origin.protocol !== 'http:' ||
+    !['localhost', '127.0.0.1', '::1'].includes(origin.hostname)
+  ) {
+    throw new Error('E2E_BACKEND_ORIGIN must be a loopback HTTP origin');
+  }
+  return raw.replace(/\/+$/, '');
+}
+
+const BACKEND_ORIGIN = backendOrigin();
+
+function apiUrl(path: string): string {
+  return BACKEND_ORIGIN ? `${BACKEND_ORIGIN}${path.replace(/^\/api/, '')}` : path;
+}
+
 async function csrfPost(
   page: Page,
   url: string,
@@ -61,7 +88,7 @@ describeFn(
     test('composer AI text generation reaches /api/posts/generator', async ({
       page,
     }) => {
-      const { status, body } = await csrfPost(page, '/api/posts/generator', {
+      const { status, body } = await csrfPost(page, apiUrl('/api/posts/generator'), {
         research: 'E2E regression prompt for media defaults text generation',
         format: 'one_short',
         tone: 'personal',
@@ -81,7 +108,7 @@ describeFn(
     }) => {
       const { status, body } = await csrfPost(
         page,
-        '/api/media/generate-image-with-prompt',
+        apiUrl('/api/media/generate-image-with-prompt'),
         {
           prompt: 'E2E regression image generation prompt',
         }
@@ -99,18 +126,18 @@ describeFn(
     }) => {
       const dummyUrl = 'https://example.com/e2e-dummy.jpg';
 
-      const removeBg = await csrfPost(page, '/api/media/remove-background', {
+      const removeBg = await csrfPost(page, apiUrl('/api/media/remove-background'), {
         imageUrl: dummyUrl,
       });
       expect(removeBg.status, `remove-background got ${removeBg.status}`).not.toBe(404);
 
-      const upscale = await csrfPost(page, '/api/media/upscale', {
+      const upscale = await csrfPost(page, apiUrl('/api/media/upscale'), {
         imageUrl: dummyUrl,
         scale: 2,
       });
       expect(upscale.status, `upscale got ${upscale.status}`).not.toBe(404);
 
-      const focal = await csrfPost(page, '/api/media/detect-focal-point', {
+      const focal = await csrfPost(page, apiUrl('/api/media/detect-focal-point'), {
         imageUrl: dummyUrl,
       });
       expect(focal.status, `detect-focal-point got ${focal.status}`).not.toBe(404);
@@ -123,7 +150,7 @@ describeFn(
     test('Designer auto-caption STT endpoint is re-pointed', async ({ page }) => {
       const { status, body } = await csrfPost(
         page,
-        '/api/media/speech-to-text-words',
+        apiUrl('/api/media/speech-to-text-words'),
         {
           audioUrl: 'https://example.com/e2e-dummy.mp3',
         }
@@ -139,13 +166,13 @@ describeFn(
     test('video generator text-to-video and image-to-video reach /api/media/generate-video', async ({
       page,
     }) => {
-      const t2v = await csrfPost(page, '/api/media/generate-video', {
+      const t2v = await csrfPost(page, apiUrl('/api/media/generate-video'), {
         prompt: 'E2E text to video regression prompt',
         output: 'vertical',
       });
       expect(t2v.status, `text-to-video got ${t2v.status}`).not.toBe(404);
 
-      const i2v = await csrfPost(page, '/api/media/generate-video', {
+      const i2v = await csrfPost(page, apiUrl('/api/media/generate-video'), {
         prompt: 'E2E image to video regression prompt',
         imageUrl: 'https://example.com/e2e-dummy.jpg',
         output: 'vertical',
@@ -161,7 +188,7 @@ describeFn(
     }) => {
       // The generator flow creates a post and, when isPicture is true, can call
       // the media-defaults image pipeline before redirecting to the scheduler.
-      const { status, body } = await csrfPost(page, '/api/posts/generator', {
+      const { status, body } = await csrfPost(page, apiUrl('/api/posts/generator'), {
         research: 'E2E regression prompt for post-publish media generation',
         format: 'one_short',
         tone: 'personal',
