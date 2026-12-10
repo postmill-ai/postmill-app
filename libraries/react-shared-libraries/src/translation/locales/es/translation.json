@@ -4343,6 +4343,7 @@
   "confirm_delete_brand": "¿Eliminar \"{{name}}\"?",
   "compliance_issues": "Se encontraron {{count}} problema(s)",
   "poll_option_placeholder": "Opción {{number}}...",
+  "poll_min_options": "Añade al menos {{count}} opciones para la encuesta.",
   "revoke_api_key_description": "Esto revocará permanentemente \"{{name}}\". Cualquier integración que use esta clave dejará de funcionar de inmediato.",
   "add_a_thread_finisher": "Agregar un cierre de hilo",
   "thread_finisher_description": "Añade automáticamente una publicación de cierre al final de tu hilo.",

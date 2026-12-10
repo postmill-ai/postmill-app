@@ -15,6 +15,11 @@ import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/la
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { useFormContext } from 'react-hook-form';
 import { withProvider } from './high.order.provider';
+import XProvider from './x/x.provider';
+
+vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
+  ThreadFinisher: () => null,
+}));
 import { Input } from '@postmill-ai/react/form/input';
 import { DribbbleDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
 import { IsBoolean } from 'class-validator';
@@ -53,6 +58,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@copilotkit/react-textarea', () => ({
   CopilotTextarea: (props: any) => <textarea {...props} />,
 }));
+
 
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
@@ -389,6 +395,82 @@ describe('withProvider selection lifecycle', () => {
 
     expect(ref.current.getFirstComment()).toBe('#launch #product');
     expect(ref.current.getValues().settings.firstComment).toBe('#launch #product');
+  });
+
+  it.each([
+    { state: 'invalid', secondOption: '' },
+    { state: 'valid', secondOption: 'No' },
+  ])(
+    'stops re-rendering after $state poll validation settles',
+    async ({ secondOption }) => {
+      act(() => useLaunchStore.getState().setCurrent(channel.id));
+      const ref = React.createRef<any>();
+      let commits = 0;
+      render(
+        <React.Profiler
+          id="poll-settings"
+          onRender={() => {
+            commits++;
+          }}
+        >
+          <div id="social-settings" />
+          <XProvider ref={ref} id={channel.id} />
+        </React.Profiler>
+      );
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Add Poll' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 1' }), {
+        target: { value: 'Yes' },
+      });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 2' }), {
+        target: { value: secondOption },
+      });
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      const settledCommits = commits;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      });
+      expect(commits).toBe(settledCommits);
+    }
+  );
+
+  it('marks the provider invalid when a visible poll option is cleared below the minimum', async () => {
+    act(() => useLaunchStore.getState().setCurrent(channel.id));
+    const ref = React.createRef<any>();
+    render(
+      <>
+        <div id="social-settings" />
+        <XProvider ref={ref} id={channel.id} />
+      </>
+    );
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Add Poll' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 1' }), {
+      target: { value: 'Yes' },
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 2' }), {
+      target: { value: 'No' },
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 2' }), {
+      target: { value: '' },
+    });
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().providerValidation[channel.id]?.valid
+      ).toBe(false)
+    );
+    expect((await ref.current.isValid()).valid).toBe(false);
+    expect(ref.current.getValues().settings.poll).toEqual({
+      options: ['Yes'],
+      duration: 24,
+    });
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Add at least 2 poll options.'
+    );
   });
 });
 

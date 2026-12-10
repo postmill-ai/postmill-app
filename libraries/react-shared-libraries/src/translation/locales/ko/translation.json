@@ -4340,6 +4340,7 @@
   "confirm_delete_brand": "\"{{name}}\"을(를) 삭제하시겠습니까?",
   "compliance_issues": "{{count}}개의 문제가 발견되었습니다",
   "poll_option_placeholder": "옵션 {{number}}...",
+  "poll_min_options": "설문조사 선택지를 {{count}}개 이상 추가하세요.",
   "revoke_api_key_description": "\"{{name}}\"이(가) 영구적으로 취소됩니다. 이 키를 사용하는 통합은 즉시 작동을 멈춥니다.",
   "add_a_thread_finisher": "스레드 마무리 게시물 추가",
   "thread_finisher_description": "스레드 끝에 마무리 게시물을 자동으로 추가합니다.",

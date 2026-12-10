@@ -1,5 +1,6 @@
 'use client';
 
+import { useCallback } from 'react';
 import {
   PostComment,
   withProvider,
@@ -17,6 +18,15 @@ const LinkedInSettings = () => {
   const t = useT();
   const { watch, register, formState, control, setValue } = useSettings();
   const isCarousel = watch('post_as_images_carousel');
+  const onPollChange = useCallback(
+    (poll: { options: string[]; duration: number } | undefined) =>
+      setValue('poll', poll, {
+        shouldValidate: true,
+        shouldDirty: true,
+        shouldTouch: true,
+      }),
+    [setValue]
+  );
 
   return (
     <div className="mb-[20px]">
@@ -39,7 +49,7 @@ const LinkedInSettings = () => {
 
       <PollBuilder
         value={watch('poll')}
-        onChange={(poll) => setValue('poll', poll)}
+        onChange={onPollChange}
         maxOptions={4}
         minOptions={2}
         maxDuration={336}

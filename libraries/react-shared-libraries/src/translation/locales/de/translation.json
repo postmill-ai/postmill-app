@@ -4340,6 +4340,7 @@
   "confirm_delete_brand": "„{{name}}“ löschen?",
   "compliance_issues": "{{count}} Problem(e) gefunden",
   "poll_option_placeholder": "Option {{number}}...",
+  "poll_min_options": "Füge mindestens {{count}} Umfrageoptionen hinzu.",
   "revoke_api_key_description": "Dies widerruft „{{name}}“ dauerhaft. Integrationen, die diesen Schlüssel verwenden, funktionieren sofort nicht mehr.",
   "add_a_thread_finisher": "Thread-Abschluss hinzufügen",
   "thread_finisher_description": "Füge automatisch einen abschließenden Beitrag am Ende deines Threads hinzu.",

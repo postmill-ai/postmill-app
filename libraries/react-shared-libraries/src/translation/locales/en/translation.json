@@ -4383,6 +4383,7 @@
   "confirm_delete_brand": "Delete \"{{name}}\"?",
   "compliance_issues": "Found {{count}} issue(s)",
   "poll_option_placeholder": "Option {{number}}...",
+  "poll_min_options": "Add at least {{count}} poll options.",
   "revoke_api_key_description": "This will permanently revoke \"{{name}}\". Any integrations using this key will stop working immediately.",
   "add_a_thread_finisher": "Add a thread finisher",
   "thread_finisher_description": "Automatically add a closing post to the end of your thread.",

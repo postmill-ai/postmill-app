@@ -4350,6 +4350,7 @@
   "confirm_delete_brand": "Удалить «{{name}}»?",
   "compliance_issues": "Найдено проблем: {{count}}",
   "poll_option_placeholder": "Вариант {{number}}...",
+  "poll_min_options": "Добавьте не менее {{count}} вариантов опроса.",
   "revoke_api_key_description": "Это приведёт к безвозвратному отзыву «{{name}}». Все интеграции, использующие этот ключ, немедленно перестанут работать.",
   "add_a_thread_finisher": "Добавить завершение цепочки",
   "thread_finisher_description": "Автоматически добавлять завершающий пост в конец цепочки.",

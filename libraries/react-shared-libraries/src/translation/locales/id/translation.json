@@ -4367,6 +4367,7 @@
   "confirm_delete_brand": "Hapus \"{{name}}\"?",
   "compliance_issues": "Ditemukan {{count}} masalah",
   "poll_option_placeholder": "Opsi {{number}}...",
+  "poll_min_options": "Tambahkan setidaknya {{count}} opsi polling.",
   "revoke_api_key_description": "Ini akan mencabut \"{{name}}\" secara permanen. Semua integrasi yang menggunakan kunci ini akan langsung berhenti berfungsi.",
   "add_a_thread_finisher": "Tambahkan penutup thread",
   "thread_finisher_description": "Secara otomatis menambahkan posting penutup di akhir thread Anda.",

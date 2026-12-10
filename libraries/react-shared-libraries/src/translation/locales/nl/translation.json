@@ -4367,6 +4367,7 @@
   "confirm_delete_brand": "\"{{name}}\" verwijderen?",
   "compliance_issues": "{{count}} probleem/problemen gevonden",
   "poll_option_placeholder": "Optie {{number}}...",
+  "poll_min_options": "Voeg minimaal {{count}} pollopties toe.",
   "revoke_api_key_description": "Hiermee wordt \"{{name}}\" permanent ingetrokken. Integraties die deze sleutel gebruiken, werken direct niet meer.",
   "add_a_thread_finisher": "Thread-afsluiter toevoegen",
   "thread_finisher_description": "Voeg automatisch een afsluitend bericht toe aan het einde van je thread.",
