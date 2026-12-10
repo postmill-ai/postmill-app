@@ -718,3 +718,49 @@ describe('ExportDialog duplicate output names', () => {
     expect(await screen.findByRole('button', { name: 'Next: Export 1 file' })).toBeTruthy();
   });
 });
+
+describe('ExportDialog video format selection', () => {
+  const renderVideoDialog = () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+  };
+
+  const openFinalVideoOptions = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+  };
+
+  it('uses the final format selection in the render request', async () => {
+    mocks.fetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
+    }));
+    renderVideoDialog();
+    openFinalVideoOptions();
+
+    fireEvent.click(screen.getByRole('button', { name: 'WEBM', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => {
+      const call = mocks.fetch.mock.calls.find(([url]) => url === '/media/designs/render-video');
+      expect(call).toBeDefined();
+      expect(JSON.parse(call?.[1].body).format).toBe('webm');
+    });
+  });
+
+  it('reflects the initial format selection on the final options screen', async () => {
+    renderVideoDialog();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'gif' } });
+    openFinalVideoOptions();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'GIF', exact: true }).className).toContain('bg-designerAccent');
+      expect(screen.getByRole('button', { name: 'MP4', exact: true }).className).not.toContain('bg-designerAccent');
+    });
+  });
+});
