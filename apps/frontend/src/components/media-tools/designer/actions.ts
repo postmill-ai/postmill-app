@@ -348,10 +348,12 @@ export const useDesignerActions = (
         .map((id) => pageEls.find((c) => c.id === id))
         .filter((e): e is DesignerElement => !!e);
       const frame = alignmentFrame(selected, out);
+      let updated = false;
       st.selectedIds.forEach((id) => {
         const el = pageEls.find((c) => c.id === id);
-        if (el) st.updateElement(id, fn(el, frame));
+        if (el) updated = st.updateElement(id, fn(el, frame)) || updated;
       });
+      if (updated) st.pushHistory('align_layers');
     };
 
     /**
