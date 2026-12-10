@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
 import { OrgShortLinkSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.repository';
@@ -204,12 +204,28 @@ export class ShortLinkService {
     const urls = striptags(mergeMessages).match(regex);
     if (!urls) return [];
 
+    let statistics;
     try {
-      return await adapter.linkStatistics(ctx, urls);
-    } catch (err) {
-      this._logger.warn(`Failed to get link statistics: ${(err as Error).message}`);
-      return [];
+      statistics = await adapter.linkStatistics(ctx, urls);
+    } catch {
+      this._logger.warn('Failed to get link statistics from the configured provider');
+      throw new BadGatewayException({
+        statusCode: 502,
+        error: 'SHORT_LINK_STATISTICS_FAILED',
+        message: 'Failed to fetch short-link statistics',
+      });
     }
+
+    if (!statistics?.length) {
+      this._logger.warn('The short-link provider did not return readable statistics for any requested link');
+      throw new BadGatewayException({
+        statusCode: 502,
+        error: 'SHORT_LINK_STATISTICS_FAILED',
+        message: 'Failed to fetch short-link statistics',
+      });
+    }
+
+    return statistics;
   }
 
   async getAllLinks(orgId: string) {
