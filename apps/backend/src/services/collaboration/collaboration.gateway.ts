@@ -6,10 +6,22 @@ import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-con
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
+// The frame cap must equal the document cap: on join the client pushes its full
+// state, so any document the room accepts must fit in one WebSocket message.
+// Eight MiB leaves headroom for designs carrying inline images (ten 256 KiB
+// sources is ~2.6 MiB) while keeping 50 retained rooms per organization bounded.
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES = MAX_DOCUMENT_BYTES;
+const MAX_ROOMS_PER_ORG = 50;
+const MAX_CONNECTIONS_PER_ROOM = 20;
+
 interface RoomClients {
   clients: Set<WebSocket>;
   ydoc: Y.Doc;
   cleanupTimer?: ReturnType<typeof setTimeout>;
+  // Upper bound on the encoded Yjs document, kept in sync as updates arrive so
+  // steady-state frames do not re-encode the whole document.
+  sizeBound: number;
 }
 
 // HTTP re-runs its guards on every request. A long-lived design socket re-checks
@@ -37,7 +49,11 @@ export class CollaborationGateway {
   ) {}
 
   initialize(server: http.Server) {
-    this.wss = new WebSocketServer({ server, path: '/collaboration' });
+    this.wss = new WebSocketServer({
+      server,
+      path: '/collaboration',
+      maxPayload: MAX_PAYLOAD_BYTES,
+    });
 
     this.wss.on('connection', (socket, req) => {
       const url = new URL(req.url || '/', `http://${req.headers.host}`);
@@ -102,7 +118,7 @@ export class CollaborationGateway {
     rawRoom: string,
     identity: CollaborationIdentity
   ): Promise<{ canWrite: boolean } | null> {
-    if (!rawRoom.startsWith('design_')) return { canWrite: true };
+    if (!rawRoom.startsWith('design_')) return null;
 
     const designId = rawRoom.slice('design_'.length);
     if (!designId) return null;
@@ -149,11 +165,24 @@ export class CollaborationGateway {
       let canWrite = initialCanWrite;
       let reauthzTimer: ReturnType<typeof setInterval> | undefined;
 
+      let room = this.rooms.get(roomName);
+      if (!room && this._orgRoomCount(identity.orgId) >= MAX_ROOMS_PER_ORG) {
+        // Empty rooms waiting out their cleanup window still count toward the
+        // cap. Reclaim one instead of refusing a member for five minutes.
+        if (!this._evictEmptyRoom(identity.orgId)) {
+          socket.close(4004, 'Organization room limit reached');
+          return;
+        }
+      }
+      if (room && room.clients.size >= MAX_CONNECTIONS_PER_ROOM) {
+        socket.close(4005, 'Room connection limit reached');
+        return;
+      }
+
       this.logger.log(`Collaboration: client joined room=${roomName}`);
 
-      let room = this.rooms.get(roomName);
       if (!room) {
-        room = { clients: new Set(), ydoc: new Y.Doc() };
+        room = { clients: new Set(), ydoc: new Y.Doc(), sizeBound: 0 };
         this.rooms.set(roomName, room);
       }
 
@@ -193,7 +222,42 @@ export class CollaborationGateway {
           if (!currentRoom) return;
           const r = this.rooms.get(currentRoom);
           if (!r) return;
-          Y.applyUpdate(r.ydoc, update);
+
+          // The bound trails the real encoded size (updates can overlap), but
+          // it never under-reports it, so the fast path cannot exceed the cap.
+          if (r.sizeBound + update.byteLength <= MAX_DOCUMENT_BYTES) {
+            Y.applyUpdate(r.ydoc, update);
+            r.sizeBound += update.byteLength;
+          } else {
+            const currentState = Y.encodeStateAsUpdate(r.ydoc);
+            if (
+              currentState.byteLength + update.byteLength <=
+              MAX_DOCUMENT_BYTES
+            ) {
+              Y.applyUpdate(r.ydoc, update);
+              r.sizeBound = currentState.byteLength + update.byteLength;
+            } else {
+              const candidate = new Y.Doc();
+              try {
+                Y.applyUpdate(candidate, currentState);
+                Y.applyUpdate(candidate, update);
+              } catch (err) {
+                candidate.destroy();
+                throw err;
+              }
+
+              const candidateSize = Y.encodeStateAsUpdate(candidate).byteLength;
+              if (candidateSize > MAX_DOCUMENT_BYTES) {
+                candidate.destroy();
+                socket.close(1009, 'Document size limit exceeded');
+                return;
+              }
+
+              r.ydoc.destroy();
+              r.ydoc = candidate;
+              r.sizeBound = candidateSize;
+            }
+          }
 
           r.clients.forEach((client) => {
             if (client !== socket && client.readyState === WebSocket.OPEN) {
@@ -230,6 +294,31 @@ export class CollaborationGateway {
       });
 
       socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+  }
+
+  private _evictEmptyRoom(orgId: string): boolean {
+    const prefix = `${orgId}:`;
+    for (const [roomName, room] of this.rooms) {
+      if (!roomName.startsWith(prefix) || room.clients.size > 0) continue;
+      if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = undefined;
+      }
+      room.ydoc.destroy();
+      this.rooms.delete(roomName);
+      this.logger.log(`Collaboration: evicted idle room=${roomName}`);
+      return true;
+    }
+    return false;
+  }
+
+  private _orgRoomCount(orgId: string): number {
+    const prefix = `${orgId}:`;
+    let count = 0;
+    for (const roomName of this.rooms.keys()) {
+      if (roomName.startsWith(prefix)) count++;
+    }
+    return count;
   }
 
   getConnectedCount(roomName: string): number {

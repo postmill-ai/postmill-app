@@ -9,6 +9,11 @@ import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/des
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CollaborationGateway } from './collaboration.gateway';
 
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES = MAX_DOCUMENT_BYTES;
+const MAX_ROOMS_PER_ORG = 50;
+const MAX_CONNECTIONS_PER_ROOM = 20;
+
 const makeUser = (overrides: Record<string, unknown> = {}) =>
   ({
     id: 'user-1',
@@ -62,8 +67,17 @@ describe('CollaborationGateway socket auth', () => {
 
     users = { getUserById: vi.fn() };
     orgs = { getUserOrg: vi.fn(), getOrgsByUserId: vi.fn() };
-    designs = { getDesign: vi.fn() };
-    roles = { getEffectivePermissions: vi.fn() };
+    designs = {
+      getDesign: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve({ id })
+      ),
+    };
+    roles = {
+      getEffectivePermissions: vi.fn().mockResolvedValue({
+        role: 'editor',
+        permissions: ['media:read', 'media:update'],
+      }),
+    };
 
     gateway = new CollaborationGateway(
       new AuthContextResolver(users as any, orgs as any),
@@ -97,7 +111,9 @@ describe('CollaborationGateway socket auth', () => {
     closed: Promise<{ code: number; reason: string }>;
     firstMessage: Promise<void>;
   } => {
-    const params = new URLSearchParams({ room: opts.room ?? 'design' });
+    const params = new URLSearchParams({
+      room: opts.room ?? 'design_design-1',
+    });
     if (opts.token) params.set('token', opts.token);
     const socket = new WebSocket(
       `ws://127.0.0.1:${port}/collaboration?${params}`,
@@ -145,7 +161,7 @@ describe('CollaborationGateway socket auth', () => {
     socket.on('error', (): void => {});
 
     await expect(closed).resolves.toMatchObject({ code: 4002 });
-    expect(gateway.getConnectedCount('org-disabled:design')).toBe(0);
+    expect(gateway.getConnectedCount('org-disabled:design_design-1')).toBe(0);
   });
 
   it('keeps room join behaviour for a valid user', async () => {
@@ -155,7 +171,7 @@ describe('CollaborationGateway socket auth', () => {
     const { socket, firstMessage } = connect({ token: 'valid-token' });
     await firstMessage;
 
-    expect(gateway.getConnectedCount('org-1:design')).toBe(1);
+    expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(1);
     socket.close();
   });
 
@@ -172,9 +188,19 @@ describe('CollaborationGateway socket auth', () => {
     });
     await firstMessage;
 
-    expect(gateway.getConnectedCount('org-b:design')).toBe(1);
-    expect(gateway.getConnectedCount('org-a:design')).toBe(0);
+    expect(gateway.getConnectedCount('org-b:design_design-1')).toBe(1);
+    expect(gateway.getConnectedCount('org-a:design_design-1')).toBe(0);
     socket.close();
+  });
+
+  it('refuses an unknown room type', async () => {
+    mockDesignMembers();
+
+    const { closed } = connect({ token: 'valid-token', room: 'anything' });
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+    expect(designs.getDesign).not.toHaveBeenCalled();
+    expect(gateway.getConnectedCount('org-1:anything')).toBe(0);
   });
 
   it('refuses an unknown or cross-org design id', async () => {
@@ -345,5 +371,182 @@ describe('CollaborationGateway socket auth', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect((gateway as any).rooms.has('org-1:design_design-1')).toBe(false);
+  });
+
+  it('closes the socket when a message exceeds maxPayload', async () => {
+    mockDesignMembers();
+    const { socket, closed, firstMessage } = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    await firstMessage;
+    socket.send(Buffer.alloc(MAX_PAYLOAD_BYTES + 1));
+
+    await expect(closed).resolves.toMatchObject({ code: 1009 });
+  });
+
+  it('accepts and broadcasts a valid design larger than the old 2 MiB frame cap', async () => {
+    mockDesignMembers();
+    const sender = connect({ token: 'valid-token', room: 'design_design-1' });
+    const peer = connect({ token: 'valid-token', room: 'design_design-1' });
+    sender.socket.on('error', (): void => {});
+    peer.socket.on('error', (): void => {});
+    await Promise.all([sender.firstMessage, peer.firstMessage]);
+
+    const sources = Array.from({ length: 10 }, () =>
+      `data:image/png;base64,${'a'.repeat(262_000)}`
+    );
+    const data = JSON.stringify({
+      version: 2,
+      mode: 'image',
+      outputs: [
+        {
+          id: 'output-1',
+          width: 1080,
+          height: 1080,
+          children: sources.map((src, index) => ({
+            id: `element-${index}`,
+            type: 'image',
+            src,
+          })),
+        },
+      ],
+    });
+    const probe = new Y.Doc();
+    probe.getMap('doc').set('data', data);
+    const update = Y.encodeStateAsUpdate(probe);
+    probe.destroy();
+
+    expect(update.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect(update.byteLength).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+
+    const peerReceived = new Promise<Buffer>((resolve) =>
+      peer.socket.once('message', (message) =>
+        resolve(Buffer.from(message as Buffer))
+      )
+    );
+    sender.socket.send(update);
+
+    const received = await peerReceived;
+    expect(received.equals(Buffer.from(update))).toBe(true);
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getMap('doc').get('data')).toBe(data);
+    sender.socket.close();
+    peer.socket.close();
+  });
+
+  it('rejects an update that would exceed the total document size', async () => {
+    mockDesignMembers();
+    const { socket, closed, firstMessage } = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    await firstMessage;
+
+    const chunkSize = Math.floor(MAX_DOCUMENT_BYTES / 3);
+    for (let index = 0; index < 3; index++) {
+      const updateDoc = new Y.Doc();
+      updateDoc.getText('content').insert(0, 'x'.repeat(chunkSize));
+      const update = Y.encodeStateAsUpdate(updateDoc);
+      expect(update.byteLength).toBeLessThan(MAX_PAYLOAD_BYTES);
+      socket.send(update);
+      updateDoc.destroy();
+    }
+
+    await expect(closed).resolves.toMatchObject({ code: 1009 });
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toHaveLength(chunkSize * 2);
+    expect(Y.encodeStateAsUpdate(room.ydoc).byteLength).toBeLessThanOrEqual(
+      MAX_DOCUMENT_BYTES
+    );
+  });
+
+  it('caps the number of rooms retained for an organization', async () => {
+    mockDesignMembers();
+    const sockets: WebSocket[] = [];
+    for (let index = 0; index < MAX_ROOMS_PER_ORG; index++) {
+      const connection = connect({
+        token: 'valid-token',
+        room: `design_design-${index}`,
+      });
+      sockets.push(connection.socket);
+      await connection.firstMessage;
+    }
+
+    const excess = connect({
+      token: 'valid-token',
+      room: 'design_design-overflow',
+    });
+    sockets.push(excess.socket);
+
+    await expect(excess.closed).resolves.toMatchObject({ code: 4004 });
+    expect((gateway as any).rooms.size).toBe(MAX_ROOMS_PER_ORG);
+    sockets.forEach((socket) => socket.close());
+  });
+
+  it('evicts an empty room instead of refusing a new room at the cap', async () => {
+    mockDesignMembers();
+    const sockets: WebSocket[] = [];
+    for (let index = 0; index < MAX_ROOMS_PER_ORG; index++) {
+      const connection = connect({
+        token: 'valid-token',
+        room: `design_design-${index}`,
+      });
+      sockets.push(connection.socket);
+      await connection.firstMessage;
+    }
+
+    await Promise.all(
+      sockets.map(
+        (socket) =>
+          new Promise<void>((resolve) => {
+            socket.once('close', () => resolve());
+            socket.close();
+          })
+      )
+    );
+    await vi.waitFor(() => {
+      const rooms = (gateway as any).rooms as Map<
+        string,
+        { clients: Set<unknown> }
+      >;
+      expect(
+        Array.from(rooms.values()).every((room) => room.clients.size === 0)
+      ).toBe(true);
+    });
+
+    const replacement = connect({
+      token: 'valid-token',
+      room: 'design_design-replacement',
+    });
+    await replacement.firstMessage;
+
+    expect(gateway.getConnectedCount('org-1:design_design-replacement')).toBe(1);
+    expect((gateway as any).rooms.size).toBe(MAX_ROOMS_PER_ORG);
+    replacement.socket.close();
+  });
+
+  it('caps the number of connections in a room', async () => {
+    mockDesignMembers();
+    const sockets: WebSocket[] = [];
+    for (let index = 0; index < MAX_CONNECTIONS_PER_ROOM; index++) {
+      const connection = connect({
+        token: 'valid-token',
+        room: 'design_design-1',
+      });
+      sockets.push(connection.socket);
+      await connection.firstMessage;
+    }
+
+    const excess = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    sockets.push(excess.socket);
+
+    await expect(excess.closed).resolves.toMatchObject({ code: 4005 });
+    expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(
+      MAX_CONNECTIONS_PER_ROOM
+    );
   });
 });

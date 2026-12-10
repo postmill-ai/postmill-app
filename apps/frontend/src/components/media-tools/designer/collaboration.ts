@@ -49,6 +49,11 @@ const Y_ATTRIBUTION = 'attribution';
 const Y_DATA = 'data';
 const Y_OUTPUTS = 'outputs';
 
+// Retrying cannot resolve these server-side refusals — 1009 is an oversized
+// frame or document, 4004 the organization room cap and 4005 the room
+// connection cap — so stay disconnected instead of retrying every two seconds.
+const PERMANENT_CLOSE_CODES = new Set([1009, 4004, 4005]);
+
 let clientCounter = 0;
 
 export function deepClone<T>(obj: T): T {
@@ -716,12 +721,16 @@ export function useCollaboration({
         // no-op: onclose will schedule reconnect
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         wsConnectedRef.current = false;
         onConnectedChange?.(0);
         awarenessMapRef.current.clear();
         wsRef.current = null;
-        if (mountedRef.current && !reconnectTimer) {
+        if (
+          mountedRef.current &&
+          !reconnectTimer &&
+          !PERMANENT_CLOSE_CODES.has(event.code)
+        ) {
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();

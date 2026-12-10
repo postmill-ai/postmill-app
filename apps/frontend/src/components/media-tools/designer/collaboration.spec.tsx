@@ -13,16 +13,16 @@ class MockWS {
   onopen: (() => void) | null = null;
   onmessage: ((e: any) => void) | null = null;
   onerror: (() => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
   constructor(public url: string) {
     MockWS.instances.push(this);
   }
   send(data: any) {
     this.sent.push(data);
   }
-  close() {
+  close(code = 1006) {
     this.readyState = 3;
-    this.onclose?.();
+    this.onclose?.({ code });
   }
 }
 
@@ -38,6 +38,7 @@ describe('useCollaboration (4.4)', () => {
     (globalThis as any).WebSocket = MockWS as any;
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -89,4 +90,29 @@ describe('useCollaboration (4.4)', () => {
     const delta = ws.sent[ws.sent.length - 1];
     expect(delta).toBeInstanceOf(Uint8Array);
   });
+
+  it.each([1009, 4004, 4005])(
+    'does not reconnect after permanent close code %i',
+    (code) => {
+      vi.useFakeTimers();
+      const onConnectedChange = vi.fn();
+      renderHook(() =>
+        useCollaboration({
+          designId: 'd1',
+          enabled: true,
+          onRemoteDoc: vi.fn(),
+          onConnectedChange,
+          onPeerTimeline: vi.fn(),
+          onPeerImage: vi.fn(),
+        }),
+      );
+      const ws = MockWS.instances[0];
+
+      act(() => ws.close(code));
+      vi.advanceTimersByTime(5_000);
+
+      expect(MockWS.instances).toHaveLength(1);
+      expect(onConnectedChange).toHaveBeenLastCalledWith(0);
+    },
+  );
 });
