@@ -546,6 +546,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncRepository: any;
     let syncPostsService: any;
     let integrationService: any;
+    let syncWebhooksService: any;
     let syncService: SocialCommentsService;
     const post = {
       id: 'post-1',
@@ -577,6 +578,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         softDeleteCommentsByIds: vi.fn().mockResolvedValue({ count: 1 }),
         countComments: vi.fn().mockResolvedValue(0),
         upsertComment: vi.fn(),
+        getKnownCommentIds: vi.fn().mockResolvedValue([
+          { platformCommentId: 'platform-old' },
+        ]),
       };
       syncPostsService = { updateCommentCount: vi.fn().mockResolvedValue(undefined) };
       integrationService = {
@@ -587,13 +591,14 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
       };
+      syncWebhooksService = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
       syncService = new SocialCommentsService(
         syncRepository,
         syncPostsService,
         integrationManager,
         { refresh: vi.fn() },
         integrationService,
-        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        syncWebhooksService,
         {},
         guardrails as any,
         { getBrand: vi.fn() } as any,
@@ -640,6 +645,34 @@ describe('SocialCommentsService — controller-moved logic', () => {
         ['stored-comment'],
         'org-1',
       );
+    });
+
+    it('emits webhooks and returns IDs only for newly inserted comments', async () => {
+      const comment = (platformCommentId: string) => ({
+        platformCommentId,
+        author: { id: 'author-1', name: 'Author', username: 'author' },
+        content: platformCommentId,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      provider.fetchComments.mockResolvedValue({
+        comments: [comment('platform-old'), comment('platform-new')],
+      });
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        { id: 'stored-comment', platformCommentId: 'platform-old' },
+        { id: 'stored-new', platformCommentId: 'platform-new' },
+      ]);
+
+      await expect(syncService.syncComments('org-1', post)).resolves.toEqual(['platform-new']);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledTimes(2);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith('org-1', 'comment.new', {
+        postId: 'post-1',
+        commentId: 'platform-new',
+        content: 'platform-new',
+        authorName: 'Author',
+        integrationId: 'integration-1',
+      });
     });
 
     it('skips providers without comment read support', async () => {
