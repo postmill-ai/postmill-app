@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as http from 'http';
-import * as ws from 'ws';
+import type { Duplex } from 'stream';
+import { WebSocket, WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 
 interface RoomClients {
-  clients: Set<ws.WebSocket>;
+  clients: Set<WebSocket>;
   ydoc: Y.Doc;
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
@@ -12,14 +13,39 @@ interface RoomClients {
 @Injectable()
 export class CollaborationGateway {
   private readonly logger = new Logger(CollaborationGateway.name);
-  private wss: ws.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private upgradeServer: http.Server | null = null;
+  private upgradeHandler:
+    | ((req: http.IncomingMessage, socket: Duplex, head: Buffer) => void)
+    | null = null;
   private rooms = new Map<string, RoomClients>();
-  private clientRoom = new WeakMap<ws.WebSocket, string>();
+  private clientRoom = new WeakMap<WebSocket, string>();
 
   initialize(server: http.Server, auth?: (token: string) => Promise<{userId: string; orgId: string} | null>) {
-    this.wss = new ws.Server({ server, path: '/collaboration' });
+    // Do NOT use `{ server, path }`: the ws package attaches a listener that
+    // answers every non-matching upgrade with 400, which kills the AI
+    // Designer's /socket.io/ upgrade on this same HTTP server. With noServer we
+    // route only /collaboration below and leave all other upgrades to their
+    // owner (Socket.IO's engine), so the AI Designer can upgrade to WebSocket.
+    const wss = new WebSocketServer({ noServer: true });
+    this.wss = wss;
 
-    this.wss.on('connection', (socket, req) => {
+    this.upgradeServer = server;
+    this.upgradeHandler = (req, socket, head) => {
+      let pathname: string;
+      try {
+        pathname = new URL(req.url || '/', `http://${req.headers.host}`).pathname;
+      } catch {
+        return;
+      }
+      if (pathname !== '/collaboration') return;
+      wss.handleUpgrade(req, socket, head, (client) => {
+        wss.emit('connection', client, req);
+      });
+    };
+    server.on('upgrade', this.upgradeHandler);
+
+    wss.on('connection', (socket, req) => {
       const url = new URL(req.url || '/', `http://${req.headers.host}`);
       const token = url.searchParams.get('token') || this._extractTokenFromCookie(req);
 
@@ -45,15 +71,22 @@ export class CollaborationGateway {
 
   async close() {
     const wss = this.wss;
-    if (!wss) return;
+    const server = this.upgradeServer;
+    const handler = this.upgradeHandler;
     this.wss = null;
+    this.upgradeServer = null;
+    this.upgradeHandler = null;
+    if (server && handler) {
+      server.off('upgrade', handler);
+    }
+    if (!wss) return;
     for (const client of wss.clients) {
       client.terminate();
     }
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
 
-  private _handleConnection(socket: ws.WebSocket, req: http.IncomingMessage, url: URL, orgId?: string) {
+  private _handleConnection(socket: WebSocket, req: http.IncomingMessage, url: URL, orgId?: string) {
       const rawRoom = url.searchParams.get('room') || 'default';
       const roomName = orgId ? `${orgId}:${rawRoom}` : rawRoom;
 
@@ -86,7 +119,7 @@ export class CollaborationGateway {
           Y.applyUpdate(r.ydoc, update);
 
           r.clients.forEach((client) => {
-            if (client !== socket && client.readyState === ws.WebSocket.OPEN) {
+            if (client !== socket && client.readyState === WebSocket.OPEN) {
               client.send(data);
             }
           });
@@ -122,7 +155,7 @@ export class CollaborationGateway {
     const room = this.rooms.get(roomName);
     if (!room) return 0;
     return Array.from(room.clients).filter(
-      (c) => c.readyState === ws.WebSocket.OPEN
+      (c) => c.readyState === WebSocket.OPEN
     ).length;
   }
 
