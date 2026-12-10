@@ -37,11 +37,13 @@ export class BillingController {
 
   /** Deployment + org payment configuration the billing UI branches on (no secrets). */
   @Get('/config')
+  @RequirePermission('billing', 'read')
   getConfig(@GetOrgFromRequest() org: Organization) {
     return this._payments.getConfig(org);
   }
 
   @Get('/check/:id')
+  @RequirePermission('billing', 'read')
   async checkId(
     @GetOrgFromRequest() org: Organization,
     @Param('id') body: string,
@@ -55,6 +57,7 @@ export class BillingController {
   }
 
   @Get('/check-discount')
+  @RequirePermission('billing', 'read')
   async checkDiscount(@GetOrgFromRequest() org: Organization) {
     return {
       offerCoupon: !(await this._payments.checkDiscount(org))
@@ -64,6 +67,7 @@ export class BillingController {
   }
 
   @Post('/apply-discount')
+  @RequirePermission('billing', 'manage')
   async applyDiscount(@GetOrgFromRequest() org: Organization) {
     if (!(await this._payments.applyDiscount(org))) {
       throw new BadRequestException('Discount is not available for this subscription');
@@ -71,6 +75,7 @@ export class BillingController {
   }
 
   @Post('/finish-trial')
+  @RequirePermission('billing', 'manage')
   async finishTrial(@GetOrgFromRequest() org: Organization) {
     try {
       await this._payments.finishTrial(org);
@@ -81,6 +86,7 @@ export class BillingController {
   }
 
   @Get('/is-trial-finished')
+  @RequirePermission('billing', 'read')
   async isTrialFinished(@GetOrgFromRequest() org: Organization) {
     return {
       finished: !org.isTrailing,
@@ -88,6 +94,7 @@ export class BillingController {
   }
 
   @Post('/embedded')
+  @RequirePermission('billing', 'manage')
   embedded(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -106,6 +113,7 @@ export class BillingController {
   }
 
   @Post('/subscribe')
+  @RequirePermission('billing', 'manage')
   subscribe(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -124,11 +132,13 @@ export class BillingController {
   }
 
   @Get('/portal')
+  @RequirePermission('billing', 'read')
   async modifyPayment(@GetOrgFromRequest() org: Organization) {
     return this._payments.portalUrl(org.id);
   }
 
   @Get('/')
+  @RequirePermission('billing', 'read')
   getCurrentBilling(@GetOrgFromRequest() org: Organization) {
     return this._subscriptionService.getSubscriptionByOrganizationId(org.id);
   }
@@ -160,6 +170,7 @@ export class BillingController {
   }
 
   @Post('/prorate')
+  @RequirePermission('billing', 'manage')
   prorate(
     @GetOrgFromRequest() org: Organization,
     @Body() body: BillingSubscribeDto

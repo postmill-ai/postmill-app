@@ -20,6 +20,7 @@ import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-mo
 import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import {
   refreshSubscriptionData,
   useSubscription,
@@ -282,6 +283,9 @@ const Stepper: React.FC<{
 
 export const SubscriptionPanel: React.FC = () => {
   const t = useT();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const fetch = useFetch();
   const toaster = useToaster();
   const user = useUser();
@@ -406,6 +410,7 @@ export const SubscriptionPanel: React.FC = () => {
       feedbackDeepLinkHandled.current = false;
       return;
     }
+    if (!permissions.isResolved || !canManageBilling) return;
     if (feedbackDeepLinkHandled.current) return;
     feedbackDeepLinkHandled.current = true;
 
@@ -426,7 +431,7 @@ export const SubscriptionPanel: React.FC = () => {
         router.replace('/settings/subscription');
       }
     })();
-  }, [searchParams, openCancellationFeedback, fetch, toaster, t, router]);
+  }, [searchParams, openCancellationFeedback, fetch, toaster, t, router, permissions.isResolved, canManageBilling]);
 
   const handleUndoPending = useCallback(async () => {
     setChangeLoading(true);
@@ -617,7 +622,7 @@ export const SubscriptionPanel: React.FC = () => {
               </div>
             )}
           </div>
-          {managedByStore ? (
+          {canManageBilling && (managedByStore ? (
             manageUrl ? (
               <a href={manageUrl} target="_blank" rel="noreferrer">
                 <Button secondary>{t('billing_manage_in_store', 'Manage subscription')}</Button>
@@ -638,7 +643,7 @@ export const SubscriptionPanel: React.FC = () => {
                 ? t('resume_subscription', 'Resume subscription')
                 : t('cancel_subscription_1', 'Cancel subscription')}
             </Button>
-          )}
+          ))}
         </div>
         {managedByStore && (
           <div className="text-[13px] text-newTableText">
@@ -658,13 +663,15 @@ export const SubscriptionPanel: React.FC = () => {
                 }
               )}
             </span>
-            <Button
-              loading={changeLoading}
-              secondary
-              onClick={handleUndoPending}
-            >
-              {t('undo', 'Undo')}
-            </Button>
+            {canManageBilling && (
+              <Button
+                loading={changeLoading}
+                secondary
+                onClick={handleUndoPending}
+              >
+                {t('undo', 'Undo')}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -734,7 +741,7 @@ export const SubscriptionPanel: React.FC = () => {
       </div>
 
       {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow) */}
-      {can('planChange') && !managedByStore && (
+      {canManageBilling && can('planChange') && !managedByStore && (
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <h3 className="text-[16px] font-semibold text-textColor">
           {t('change_plan', 'Change plan')}
@@ -765,7 +772,7 @@ export const SubscriptionPanel: React.FC = () => {
       <BillingContact />
 
       {/* Add-ons (hidden for lifetime orgs — no base vendor subscription to ride on — and for providers without them) */}
-      {!subscription?.isLifetime && can('addons') && (
+      {canManageBilling && !subscription?.isLifetime && can('addons') && (
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
           <h3 className="text-[16px] font-semibold text-textColor">
             {t('addons', 'Add-ons')}
