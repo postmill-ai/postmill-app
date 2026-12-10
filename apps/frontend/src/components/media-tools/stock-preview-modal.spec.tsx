@@ -30,6 +30,16 @@ vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
   Composer: () => null,
 }));
 
+const mockImportStock = vi.fn();
+vi.mock('./media-import', () => ({
+  useImportStockMedia: () => mockImportStock,
+}));
+
+const mockOpenInDesigner = vi.fn();
+vi.mock('./open-in-designer', () => ({
+  openInDesigner: (...args: unknown[]) => mockOpenInDesigner(...args),
+}));
+
 const mockRasterize = vi.fn();
 vi.mock('./media-svg', () => ({
   rasterizeSvgUrlToPngBlob: (...args: unknown[]) => mockRasterize(...args),
@@ -80,6 +90,8 @@ beforeEach(() => {
   mockFetch.mockImplementation(async () => okJson([]));
   mockRasterize.mockReset();
   mockRasterize.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+  mockImportStock.mockReset();
+  mockOpenInDesigner.mockReset();
 });
 
 afterEach(() => cleanup());
@@ -134,6 +146,46 @@ describe('StockPreviewModal — Save to Files', () => {
     );
     expect(url).toBe('/files/upload-simple');
     expect(((svgInit.body as FormData).get('file') as File).name).toBe('pixabay-123.png');
+  });
+});
+
+describe('StockPreviewModal — Open in Designer', () => {
+  it('mints a content-pack asset before navigating to the Designer', async () => {
+    mockImportStock.mockResolvedValue({
+      source: 'file',
+      fileId: 'licensed-1',
+      url: '/uploads/licensed.png',
+    });
+
+    render(<StockPreviewModal item={iconItem('vecteezy') as any} type="photo" />);
+    fireEvent.click(screen.getByText('Open in Designer'));
+
+    await waitFor(() => expect(mockOpenInDesigner).toHaveBeenCalled());
+
+    expect(mockImportStock).toHaveBeenCalledWith(
+      expect.objectContaining({ stockSource: 'vecteezy', id: '123', stockType: 'photo' })
+    );
+    expect(mockOpenInDesigner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'image',
+        artifactUrl: '/uploads/licensed.png',
+        fileId: 'licensed-1',
+      }),
+      expect.anything()
+    );
+  });
+
+  it('does not import a free stock photo before opening the Designer', async () => {
+    const photo = iconItem('unsplash');
+
+    render(<StockPreviewModal item={photo as any} type="photo" />);
+    fireEvent.click(screen.getByText('Open in Designer'));
+
+    expect(mockImportStock).not.toHaveBeenCalled();
+    expect(mockOpenInDesigner).toHaveBeenCalledWith(
+      expect.objectContaining({ artifactUrl: photo.url }),
+      expect.anything()
+    );
   });
 });
 

@@ -60,6 +60,89 @@ describe('useDesignerMediaInsertion', () => {
     expect(mocks.importStock).not.toHaveBeenCalled();
   });
 
+  it('imports a content-pack image before placing the licensed file on the canvas', async () => {
+    const store = createDesignerStore(400, 300);
+    const { result } = renderHook(() => useDesignerMediaInsertion(store));
+    const at = { x: 140, y: 120 };
+    const picked = item({
+      id: 'vecteezy-1',
+      stockSource: 'vecteezy',
+      stockType: 'photo',
+      url: 'https://cdn.example.test/preview.png',
+    });
+    const imported = item({
+      ...picked,
+      source: 'file',
+      fileId: 'licensed-1',
+      url: '/uploads/licensed.png',
+    });
+    mocks.importStock.mockResolvedValue(imported);
+
+    await result.current('image', picked, at);
+
+    expect(mocks.importStock).toHaveBeenCalledWith(picked);
+    expect(mocks.addImage).toHaveBeenCalledWith(store, expect.objectContaining({
+      url: '/uploads/licensed.png',
+      fileId: 'licensed-1',
+      at,
+    }));
+  });
+
+  it('does not fall back to a content-pack sticker preview thumbnail in an image design', async () => {
+    const store = createDesignerStore(400, 300);
+    const { result } = renderHook(() => useDesignerMediaInsertion(store));
+    const picked = item({
+      id: 'vecteezy-sticker',
+      stockSource: 'vecteezy',
+      stockType: 'sticker',
+      type: 'video',
+      url: 'https://cdn.example.test/preview.mp4',
+      thumbnail: 'https://cdn.example.test/preview.png',
+    });
+    await expect(result.current('sticker', picked)).resolves.toBe(false);
+
+    expect(mocks.importStock).not.toHaveBeenCalled();
+    expect(mocks.addImage).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(
+      'This media requires a video design. Your image design has not been changed.',
+      'warning'
+    );
+  });
+
+  it('places a content-pack icon as the licensed image when it cannot resolve as editable SVG', async () => {
+    const store = createDesignerStore(400, 300);
+    const { result } = renderHook(() => useDesignerMediaInsertion(store));
+    const at = { x: 150, y: 100 };
+    const picked = item({
+      id: 'magnific-icon',
+      stockSource: 'magnific',
+      stockType: 'icon',
+      url: 'https://cdn.example.test/icon.png',
+      width: 24,
+      height: 24,
+    });
+    mocks.importStock.mockResolvedValue(item({
+      ...picked,
+      source: 'file',
+      fileId: 'licensed-icon',
+      url: '/uploads/icon.png',
+    }));
+    mocks.fetch.mockResolvedValue({ ok: true });
+
+    await expect(result.current('icon', picked, at)).resolves.toBe(true);
+
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      '/files/licensed-icon/usage',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(mocks.addImage).toHaveBeenCalledWith(store, expect.objectContaining({
+      url: '/uploads/icon.png',
+      fileId: 'licensed-icon',
+      at,
+    }));
+  });
+
   it('routes static images and square icons to image clips at the drop point in video documents', async () => {
     const store = createDesignerStore(400, 300);
     store.getState().setMode('video');
