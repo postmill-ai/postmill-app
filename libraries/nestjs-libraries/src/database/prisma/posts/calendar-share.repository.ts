@@ -10,6 +10,8 @@ export interface CalendarShareTarget {
   brandId: string | null;
 }
 
+export const PENDING_REVIEW_PAGE_SIZE = 1000;
+
 const shareInclude = {
   campaign: { select: { id: true, name: true, deletedAt: true } },
   brand: { select: { id: true, name: true } },
@@ -113,17 +115,18 @@ export class CalendarShareRepository {
     });
   }
 
-  listPendingReviewPosts(target: CalendarShareTarget) {
+  listPendingReviewPosts(target: CalendarShareTarget, cursor?: string) {
     return this._prisma.model.post.findMany({
       where: {
         ...this._postScope(target),
+        ...(cursor ? { id: { gt: cursor } } : {}),
         campaignId: target.scope === 'CAMPAIGN' ? target.campaignId! : { not: null },
         state: 'DRAFT',
         approvalStatus: 'pending',
       },
       select: { id: true, campaignId: true, campaign: { select: { name: true } } },
       orderBy: { id: 'asc' },
-      take: 1000,
+      take: PENDING_REVIEW_PAGE_SIZE,
     });
   }
 

@@ -13,6 +13,7 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import {
   CalendarShareRepository,
+  PENDING_REVIEW_PAGE_SIZE,
   type CalendarShareTarget,
 } from './calendar-share.repository';
 
@@ -258,23 +259,31 @@ export class CalendarShareService {
     return name;
   }
 
-  private _resolveReviewPost(
+  private async _resolveReviewPost(
     share: ShareRecord,
     reference: string,
   ): Promise<{ id: string; campaignId: string; campaignName?: string }> {
-    return this._repository.listPendingReviewPosts(share).then((posts) => {
-      const expected = Buffer.from(reference);
+    const expected = Buffer.from(reference);
+    let cursor: string | undefined;
+
+    for (;;) {
+      const posts = await this._repository.listPendingReviewPosts(share, cursor);
       const match = posts.find((post) => {
         const actual = Buffer.from(this._reference(share.token, post.id));
         return actual.length === expected.length && timingSafeEqual(actual, expected);
       });
-      if (!match?.campaignId) throw new NotFoundException('Post unavailable');
-      return {
-        id: match.id,
-        campaignId: match.campaignId,
-        campaignName: match.campaign?.name,
-      };
-    });
+      if (match?.campaignId) {
+        return {
+          id: match.id,
+          campaignId: match.campaignId,
+          campaignName: match.campaign?.name,
+        };
+      }
+      if (posts.length < PENDING_REVIEW_PAGE_SIZE) {
+        throw new NotFoundException('Post unavailable');
+      }
+      cursor = posts[posts.length - 1].id;
+    }
   }
 
   async reviewPost(
