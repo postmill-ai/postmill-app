@@ -17,6 +17,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 }));
 
 import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 
 // Minimal constructor stub — the methods under test only touch a handful of deps.
@@ -311,6 +312,107 @@ describe('postSocial/postComment delete-after-claim guard', () => {
     expect(isDeleted).toHaveBeenCalledWith('p2');
     expect(result).toEqual([]);
     expect(getSocialIntegration).not.toHaveBeenCalled();
+  });
+});
+
+describe('postSocial provider circuit breaker (KAN-830)', () => {
+  const integration = (id: string, internalId: string, token: string) =>
+    ({
+      id,
+      organizationId: 'org-1',
+      providerIdentifier: 'linkedin',
+      internalId,
+      token,
+    } as any);
+  const post = (id: string) =>
+    ({
+      id,
+      content: 'hi',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+    } as any);
+
+  const buildForPublish = (postSpy: any) =>
+    build({
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          post: postSpy,
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+  it('repeated RefreshTokenError on channel A does not open the breaker for channel B of the same provider and org', async () => {
+    const revoked = new RefreshTokenError(
+      'linkedin',
+      '{}',
+      '' as BodyInit,
+      'revoked'
+    );
+    const postSpy = vi.fn(async (internalId: string) => {
+      if (internalId === 'channel-a') throw revoked;
+      return [{ postId: 'release-b', releaseURL: 'https://example.com/b' }];
+    });
+    const { activity } = buildForPublish(postSpy);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await expect(
+        activity.postSocial(integration('int-a', 'channel-a', 'TOKEN-A'), [
+          post('p-a'),
+        ])
+      ).rejects.toThrow('revoked');
+    }
+
+    await expect(
+      activity.postSocial(integration('int-b', 'channel-b', 'TOKEN-B'), [
+        post('p-b'),
+      ])
+    ).resolves.toEqual([
+      { postId: 'release-b', releaseURL: 'https://example.com/b' },
+    ]);
+
+    expect(postSpy).toHaveBeenCalledWith(
+      'channel-b',
+      'TOKEN-B',
+      expect.any(Array),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('still opens the breaker after repeated infrastructure failures', async () => {
+    const postSpy = vi.fn(async (internalId: string) => {
+      if (internalId === 'channel-a') throw new Error('upstream 503');
+      return [{ postId: 'release-b', releaseURL: 'https://example.com/b' }];
+    });
+    const { activity } = buildForPublish(postSpy);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await expect(
+        activity.postSocial(integration('int-a', 'channel-a', 'TOKEN-A'), [
+          post('p-a'),
+        ])
+      ).rejects.toThrow('upstream 503');
+    }
+
+    await expect(
+      activity.postSocial(integration('int-b', 'channel-b', 'TOKEN-B'), [
+        post('p-b'),
+      ])
+    ).rejects.toThrow(/circuit open/);
+    expect(postSpy).not.toHaveBeenCalledWith(
+      'channel-b',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
   });
 });
 

@@ -185,7 +185,7 @@ override handleErrors(body: string, status: number) {
 }
 ```
 
-The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. Non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
+The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. `RefreshTokenError` is non-retryable itself, so Inngest does not retry the dead token; the pipeline attempts the refresh, re-runs the post only when it gets a new token, and otherwise marks the channel for reconnect. Other non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
 
 ### Outbound HTTP
 

@@ -30,6 +30,7 @@ import {
   RefreshTokenError,
   BadBodyError,
 } from '@postmill-ai/nestjs-libraries/inngest/errors';
+import { NonRetriableError } from 'inngest';
 
 // SocialAbstract was relocated into the kernel (step 7.5.2) and dereferences its
 // security/runtime primitives from injected ports. Wire them with the mocked
@@ -60,8 +61,10 @@ class TestProvider extends SocialAbstract {
 }
 
 describe('RefreshTokenError', () => {
-  it('is a retryable Error carrying identifier/json/body', () => {
+  it('is a non-retryable Inngest error carrying identifier/json/body', () => {
     const err = new RefreshTokenError('x-id', '{"key":"val"}', 'body-content', 'Token expired');
+    expect(err).toBeInstanceOf(NonRetriableError);
+    expect(err.name).toBe('RefreshTokenError');
     expect(err.message).toBe('Token expired');
     expect(err.identifier).toBe('x-id');
     expect(err.json).toBe('{"key":"val"}');
