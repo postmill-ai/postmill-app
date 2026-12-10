@@ -76,6 +76,7 @@ exit 1
 
   const log = join(directory, 'commands.log');
   const githubEnv = join(directory, 'github.env');
+  const npmrc = join(directory, 'gh-packages.npmrc');
   writeFileSync(log, '');
   writeFileSync(githubEnv, '');
 
@@ -84,6 +85,7 @@ exit 1
     PKG: '@postmill-ai/postmill-sdk',
     GITHUB_ENV: githubEnv,
     RUN_ATTEMPT: '1',
+    NPM_CONFIG_USERCONFIG: npmrc,
     MOCK_LOG: log,
     MOCK_TAG_EXISTS: tagExists ? '1' : '0',
     MOCK_TAG_COMMIT: tagCommit,
@@ -95,10 +97,9 @@ exit 1
 
 function run(state, overrides) {
   const env = { ...state.env, ...overrides };
-  const source = resolveStep.run.replaceAll(
-    '${{ github.run_attempt }}',
-    '$RUN_ATTEMPT',
-  );
+  const source = resolveStep.run
+    .replaceAll('${{ github.run_attempt }}', '$RUN_ATTEMPT')
+    .replaceAll('${{ github.token }}', 'test-token');
   const result = spawnSync('bash', ['-e', '-c', source], {
     cwd: root,
     encoding: 'utf8',
@@ -123,6 +124,7 @@ test('a dry-run rehearsal does not require the release tag', (t) => {
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
   assert.deepEqual(commands(state), [
     'view @postmill-ai/postmill-sdk@' + sdkVersion + ' version',
+    'view @postmill-ai/postmill-sdk@' + sdkVersion + ' version --registry https://npm.pkg.github.com',
   ]);
   assert.match(
     readFileSync(state.githubEnv, 'utf8'),
