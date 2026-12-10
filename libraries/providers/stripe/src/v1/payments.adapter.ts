@@ -632,14 +632,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
 
     // A failed latest payment means there is nothing to keep alive — cancel now.
+    // A failed renewal already makes the subscription `past_due`. On an active
+    // subscription an `open` latest invoice is a payment still processing
+    // (SEPA, ACH), so only a written-off (`uncollectible`) one counts. The list
+    // returns `latest_invoice` as an id, so fetch it only when it can matter.
     const latestInvoice =
-      typeof baseSub.latest_invoice === 'string'
+      baseSub.status !== 'past_due' && typeof baseSub.latest_invoice === 'string'
         ? await this.stripe.invoices.retrieve(baseSub.latest_invoice)
-        : baseSub.latest_invoice;
+        : null;
     const hasFailedPayment =
-      baseSub.status === 'past_due' ||
-      latestInvoice?.status === 'open' ||
-      latestInvoice?.status === 'uncollectible';
+      baseSub.status === 'past_due' || latestInvoice?.status === 'uncollectible';
     if (hasFailedPayment) {
       await this.stripe.subscriptions.cancel(baseSub.id);
       await Promise.all(addonSubs.map((s) => this.stripe.subscriptions.cancel(s.id)));

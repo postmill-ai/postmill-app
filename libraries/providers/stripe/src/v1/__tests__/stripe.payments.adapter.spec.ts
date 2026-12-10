@@ -423,13 +423,36 @@ describe('cancel', () => {
     expect(r).toEqual({ cancelAt: null, cancelAtPeriodEnd: false, canceledNow: false });
   });
 
-  it('cancels immediately when the latest payment already failed', async () => {
+  it('cancels immediately when the latest invoice was written off', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
-    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'open' });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'uncollectible' });
     const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
     expect(r.canceledNow).toBe(true);
     expect(mockStripe.invoices.retrieve).toHaveBeenCalledWith('in_1');
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('keeps a period-end cancel while an active renewal payment is still processing', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'open' });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r).toEqual({
+      cancelAt: new Date(1_800_000_000 * 1000),
+      cancelAtPeriodEnd: true,
+      canceledNow: false,
+    });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch the latest invoice of a past_due base', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base({ status: 'past_due', latest_invoice: 'in_1' })],
+    });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+    expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
   });
 
   it('finds and cancels a past_due base subscription (KAN-650)', async () => {
