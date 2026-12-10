@@ -275,7 +275,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       toaster.show(t('content_added', 'Added to Knowledge'), 'success');
       setShowAddContent(false);
       setAddContent('');
-      await Promise.all([mutateStatus(), mutateItems()]);
+      await Promise.allSettled([mutateStatus(), mutateItems()]);
     } catch {
       toaster.show(t('failed_to_add_content', 'Could not add content'), 'warning');
     } finally {
@@ -294,7 +294,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         return;
       }
       toaster.show(t('item_deleted', 'Item deleted'), 'success');
-      await Promise.all([mutateStatus(), mutateItems()]);
+      await Promise.allSettled([mutateStatus(), mutateItems()]);
     } catch {
       toaster.show(t('failed_to_delete_item', 'Failed to delete item'), 'warning');
     }
@@ -342,7 +342,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         }),
         'success',
       );
-      await Promise.all([mutateStatus(), mutateItems()]);
+      await Promise.allSettled([mutateStatus(), mutateItems()]);
     } catch {
       toaster.show(t('backfill_failed_plain', 'Could not learn from your posts'), 'warning');
     } finally {
