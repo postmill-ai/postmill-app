@@ -4197,6 +4197,31 @@ describe('motion path versioning and trim contract', () => {
 });
 
 describe('duplication review regressions', () => {
+  it('copies a selected group subtree once when select-all includes its members', () => {
+    const store = createDesignerStore();
+    for (const id of ['grouped-one', 'grouped-two']) {
+      store.getState().addElement({
+        id, type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      });
+    }
+    store.getState().groupSelection(['grouped-one', 'grouped-two']);
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const originalIds = new Set(children.map((child) => child.id));
+    expect(children.filter((child) => child.type === 'shape')).toHaveLength(2);
+
+    store.getState().duplicateElements(children.map((child) => child.id));
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(children.length * 2);
+    const copies = after.filter((child) => !originalIds.has(child.id));
+    const copiedGroup = copies.find((child) => child.type === 'group')!;
+    const copiedShapes = copies.filter((child) => child.type === 'shape');
+    expect(copiedGroup).toBeTruthy();
+    expect(copiedShapes).toHaveLength(2);
+    for (const copy of copiedShapes) expect(copy.parentId).toBe(copiedGroup.id);
+  });
+
   it.each(['image', 'video'] as const)('inserts a %s duplicate immediately after a non-last source', (mode) => {
     const store = createDesignerStore();
     if (mode === 'video') store.getState().setMode('video');

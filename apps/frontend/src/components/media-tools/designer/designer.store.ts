@@ -1340,8 +1340,20 @@ export const createDesignerStore = (
       duplicateElements: (ids) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         const children = activePageChildren();
+        const selected = [...new Set(ids)];
+        // A selected group already takes its members with it. Copy those ids
+        // only through the group, so a select-all does not duplicate them twice
+        // (or leave the extra copy parented to the ORIGINAL group).
+        const insideSelectedGroup = new Set<string>();
+        for (const id of selected) {
+          const el = children.find((e) => e.id === id);
+          if (el?.type === 'group') {
+            descendantIds(children, id).forEach((childId) => insideSelectedGroup.add(childId));
+          }
+        }
         const selectedIds: string[] = [];
-        const copies = [...new Set(ids)].flatMap((id) => {
+        const copies = selected.flatMap((id) => {
+          if (insideSelectedGroup.has(id)) return [];
           const el = children.find((e) => e.id === id);
           if (!el) return [];
 
