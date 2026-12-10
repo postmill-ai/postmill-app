@@ -78,6 +78,17 @@ describe('CalendarShareRepository', () => {
     });
   });
 
+  it('keyset-paginates review candidates after the supplied ID', async () => {
+    post.findMany.mockResolvedValue([]);
+
+    await repository.listPendingReviewPosts(target('ALL'), 'post-1000');
+
+    const query = post.findMany.mock.calls[0][0];
+    expect(query.where.id).toEqual({ gt: 'post-1000' });
+    expect(query.orderBy).toEqual({ id: 'asc' });
+    expect(query.take).toBe(1000);
+  });
+
   it('atomically approves only a pending draft and records the client', async () => {
     const now = new Date();
     post.updateMany.mockResolvedValue({ count: 1 });
