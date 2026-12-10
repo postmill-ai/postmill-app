@@ -139,7 +139,9 @@ export const CalendarItem: FC<{
       item: {
         id: post.id,
         group: card.group,
-        interval: cardPosts.some((candidate) => !!candidate.intervalInDays),
+        interval: cardPosts.some(
+          (candidate) => (candidate.intervalInDays ?? 0) > 0
+        ),
         states: cardPosts.map((candidate) => ({
           id: candidate.id,
           state: candidate.state,
