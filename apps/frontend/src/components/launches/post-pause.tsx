@@ -2,6 +2,9 @@
 
 import { FC, useCallback, useEffect, useState } from 'react';
 import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import i18next from 'i18next';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -16,6 +19,8 @@ import {
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MissedPausedPost } from '@postmill-ai/frontend/components/launches/use-post-pause';
+
+dayjs.extend(localizedFormat);
 
 const MissedPostRow: FC<{
   post: MissedPausedPost;
@@ -277,7 +282,10 @@ export const PauseBanner: FC = () => {
           <span className="font-[600] text-dangerText">
             {t('all_posts_paused_since', 'All posts are paused since {{time}}', {
               time: pauseStatus.pausedAt
-                ? newDayjs(pauseStatus.pausedAt).local().format('LT')
+                ? dayjsForLanguage(
+                    newDayjs(pauseStatus.pausedAt).local(),
+                    i18next.resolvedLanguage
+                  ).format('LT')
                 : '',
             })}
           </span>

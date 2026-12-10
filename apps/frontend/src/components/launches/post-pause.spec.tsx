@@ -1,9 +1,11 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 import localizedFormat from 'dayjs/plugin/localizedFormat';
 import utc from 'dayjs/plugin/utc';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 
 dayjs.extend(localizedFormat);
 dayjs.extend(utc);
@@ -51,6 +53,13 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 import { PauseBanner, PauseHeaderAction } from './post-pause';
 
 describe('post pause controls', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  afterEach(() => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     calendarState.pauseStatus = null;
@@ -120,6 +129,25 @@ describe('post pause controls', () => {
     expect(openModal).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Missed while paused' })
     );
+  });
+
+  it('formats the pause time in the selected UI language, not the global dayjs locale', () => {
+    // The calendar sets the global dayjs locale when it mounts. Before it is
+    // opened the global locale is still English, but the banner must follow the
+    // UI language.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    calendarState.pauseStatus = {
+      paused: true,
+      pausedAt: '2026-06-10T15:00:00',
+      scheduledCount: 6,
+    };
+
+    render(<PauseBanner />);
+
+    expect(screen.getByText('All posts are paused since 15:00')).toBeTruthy();
+    expect(screen.queryByText(/3:00 PM/)).toBeNull();
+    expect(dayjs.locale()).toBe('en');
   });
 
   it('keeps remaining missed posts available and refreshes after each reschedule', async () => {
