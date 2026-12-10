@@ -70,6 +70,9 @@ export const NoteCard: FC<NoteCardProps> = ({
         }
         onMutate();
         return true;
+      } catch {
+        toaster.show(t('action_failed', 'Something went wrong'), 'warning');
+        return false;
       } finally {
         setBusy(false);
       }
@@ -84,6 +87,7 @@ export const NoteCard: FC<NoteCardProps> = ({
         parentId: note.id,
       });
       if (ok) setReplying(false);
+      return ok;
     },
     [call, campaignId, note.id]
   );
@@ -94,6 +98,7 @@ export const NoteCard: FC<NoteCardProps> = ({
         content,
       });
       if (ok) setEditing(false);
+      return ok;
     },
     [call, campaignId, note.id]
   );

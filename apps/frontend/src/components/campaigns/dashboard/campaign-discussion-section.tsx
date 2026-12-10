@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback } from 'react';
+import { FC, useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -23,6 +23,7 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
   const toaster = useToaster();
   const { data: notes, isLoading, error, mutate } = useCampaignNotes(campaignId);
   const { data: members } = useTeamMembers();
+  const [submitting, setSubmitting] = useState(false);
 
   // Local team-member filter feeding the @-mention popup (id/label/image shape).
   const loadList = useCallback(
@@ -42,17 +43,26 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
 
   const createNote = useCallback(
     async (content: string) => {
-      // The server derives @-mentions from the note HTML (data-mention-id spans),
-      // so we only need to send the content.
-      const r = await fetch(`/campaigns/${campaignId}/notes`, {
-        method: 'POST',
-        body: JSON.stringify({ content }),
-      });
-      if (!r.ok) {
+      setSubmitting(true);
+      try {
+        // The server derives @-mentions from the note HTML (data-mention-id spans),
+        // so we only need to send the content.
+        const r = await fetch(`/campaigns/${campaignId}/notes`, {
+          method: 'POST',
+          body: JSON.stringify({ content }),
+        });
+        if (!r.ok) {
+          toaster.show(t('failed_to_post_note', 'Failed to post note'), 'warning');
+          return false;
+        }
+        mutate();
+        return true;
+      } catch {
         toaster.show(t('failed_to_post_note', 'Failed to post note'), 'warning');
-        return;
+        return false;
+      } finally {
+        setSubmitting(false);
       }
-      mutate();
     },
     [fetch, campaignId, mutate, toaster, t]
   );
@@ -73,6 +83,7 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
       <DiscussionEditor
         placeholder={t('write_a_note', 'Write a note… use @ to mention a teammate')}
         onSubmit={createNote}
+        submitting={submitting}
         loadList={loadList}
       />
 

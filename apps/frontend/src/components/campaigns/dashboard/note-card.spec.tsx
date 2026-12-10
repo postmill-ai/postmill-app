@@ -1,0 +1,90 @@
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockFetch = vi.fn();
+const mockMutate = vi.fn();
+const mockShow = vi.fn();
+let editorProps: any;
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mockShow }),
+}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
+  SafeContent: () => <div>Note body</div>,
+}));
+vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
+  KebabMenu: ({ items }: any) => (
+    <div>
+      {items.filter((item: any) => item.label).map((item: any) => (
+        <button key={item.label} onClick={item.onClick}>{item.label}</button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor', () => ({
+  DiscussionEditor: (props: any) => {
+    editorProps = props;
+    return <div>Active editor</div>;
+  },
+}));
+
+import { NoteCard } from './note-card';
+
+const note = {
+  id: 'note-1',
+  content: '<p>Original</p>',
+  createdById: 'user-1',
+  parentId: null,
+  pinned: false,
+  resolvedAt: null,
+  editedAt: null,
+  createdAt: '2026-06-01T00:00:00.000Z',
+  isOwn: true,
+  author: null,
+  reactions: [],
+  replies: [],
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  editorProps = undefined;
+});
+
+describe('NoteCard editor submission results', () => {
+  it('keeps a reply open and reports failure to the editor', async () => {
+    render(<NoteCard note={note} campaignId="campaign-1" loadList={vi.fn()} onMutate={mockMutate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    mockFetch.mockResolvedValue({ ok: false });
+
+    let result: boolean | void;
+    await act(async () => {
+      result = await editorProps.onSubmit('<p>Reply</p>');
+    });
+
+    expect(result).toBe(false);
+    expect(screen.getByText('Active editor')).toBeTruthy();
+    expect(mockMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps an edit open and reports failure to the editor', async () => {
+    render(<NoteCard note={note} campaignId="campaign-1" loadList={vi.fn()} onMutate={mockMutate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    mockFetch.mockResolvedValue({ ok: false });
+
+    let result: boolean | void;
+    await act(async () => {
+      result = await editorProps.onSubmit('<p>Edited</p>');
+    });
+
+    expect(result).toBe(false);
+    expect(screen.getByText('Active editor')).toBeTruthy();
+    expect(mockMutate).not.toHaveBeenCalled();
+  });
+});

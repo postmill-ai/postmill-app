@@ -54,7 +54,7 @@ type MentionItem = { id: string; label: string; image: string };
 
 export interface DiscussionEditorProps {
   initialContent?: string;
-  onSubmit: (html: string) => void | Promise<void>;
+  onSubmit: (html: string) => boolean | void | Promise<boolean | void>;
   submitting?: boolean;
   placeholder?: string;
   submitLabel?: string;
@@ -172,8 +172,8 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
     if (!editor || submitting) return;
     const html = editor.getHTML();
     if (!editor.getText().trim() && !/<(img|video)/i.test(html)) return;
-    await onSubmit(html);
-    editor.commands.clearContent();
+    const succeeded = await onSubmit(html);
+    if (succeeded !== false) editor.commands.clearContent();
   }, [editor, onSubmit, submitting]);
 
   if (!editor) return null;
