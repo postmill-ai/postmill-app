@@ -1332,6 +1332,10 @@ export class PostsService {
     creationMethod: CreationMethod,
     createdById?: string
   ): Promise<any[]> {
+    if (body.type === 'schedule' || body.type === 'now') {
+      await this._enforcePostsBudget(orgId, body.posts.length);
+    }
+
     const postList = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
@@ -1886,9 +1890,21 @@ export class PostsService {
   }
 
   async promoteDrafts(orgId: string, campaignId: string, postIds: string[], promotedById?: string) {
-    const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
+    const posts = [];
     for (const id of postIds) {
-      const post = await this._postRepository.getPostById(id, orgId);
+      posts.push(await this._postRepository.getPostById(id, orgId));
+    }
+    const eligibleCount = posts.filter(
+      (post) =>
+        post?.state === 'DRAFT' &&
+        post.campaignId === campaignId &&
+        post.approvalStatus === 'approved'
+    ).length;
+    await this._enforcePostsBudget(orgId, eligibleCount);
+
+    const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
+    for (const [index, id] of postIds.entries()) {
+      const post = posts[index];
       if (!post || post.state !== 'DRAFT' || post.campaignId !== campaignId) {
         results.push({ id, status: 'not_found' });
         continue;
@@ -2436,10 +2452,9 @@ export class PostsService {
   }
 
   /**
-   * Enforce the remaining POSTS_PER_MONTH quota for a batch that creates
-   * `requestedCount` posts up front (e.g. bulk create), mirroring the
-   * PermissionsService POSTS_PER_MONTH computation — which only fires once per
-   * request, so a large batch would otherwise blow past the monthly cap.
+   * Enforce the remaining POSTS_PER_MONTH quota for a queue-producing batch,
+   * mirroring the PermissionsService POSTS_PER_MONTH computation — which only
+   * fires once per request, so a large batch would otherwise blow past the cap.
    * No-op when billing is disabled (no payment provider configured).
    */
   private async _enforcePostsBudget(orgId: string, requestedCount: number) {

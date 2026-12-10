@@ -719,6 +719,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     findById: vi.fn(),
     ...overrides.campaignsRepository,
   };
+  const auditService = {
+    create: vi.fn().mockResolvedValue(undefined),
+    ...overrides.auditService,
+  };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
     ...overrides.subscriptionService,
@@ -741,11 +745,11 @@ function makePostsService(overrides: Record<string, any> = {}) {
     ragService as any, // _ragService
     {} as any, // _storageService
     campaignsRepository as any, // _campaignsRepository
-    {} as any, // _auditService
+    auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, subscriptionService, ragService };
 }
 
 describe('connected channel provider resolution', () => {
@@ -1180,6 +1184,94 @@ describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
         ],
       } as any),
     ).rejects.toMatchObject({ status: 402 });
+  });
+});
+
+describe('queue-producing batches enforce the remaining monthly budget', () => {
+  const prev = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+  });
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+    else process.env.STRIPE_PUBLISHABLE_KEY = prev;
+  });
+
+  const atOneRemainingPost = () => ({
+    subscriptionService: {
+      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+        subscriptionTier: 'STARTER',
+        createdAt: new Date(),
+      }),
+    },
+    postRepository: {
+      countPostsFromDay: vi.fn().mockResolvedValue(99),
+    },
+  });
+
+  it('rejects a multi-channel create before writing any channel', async () => {
+    const { service, postRepository } = makePostsService(atOneRemainingPost());
+
+    await expect(
+      service.createPost('org-1', {
+        type: 'schedule',
+        date: '2999-01-01T00:00:00.000Z',
+        shortLink: false,
+        tags: [],
+        posts: ['int-1', 'int-2'].map((id) => ({
+          integration: { id },
+          settings: { __type: 'x' },
+          value: [{ content: 'Scheduled text', image: [] }],
+        })),
+      } as any, 'WEB'),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects an over-budget promotion before promoting any draft', async () => {
+    const { service, postRepository } = makePostsService(atOneRemainingPost());
+    postRepository.getPostById.mockImplementation(async (id: string) => ({
+      id,
+      state: 'DRAFT',
+      campaignId: 'campaign-1',
+      approvalStatus: 'approved',
+    }));
+    const changeStatus = vi.spyOn(service, 'changePostStatus');
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-2']),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(changeStatus).not.toHaveBeenCalled();
+  });
+
+  it('counts only eligible approved drafts when checking promotion budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(atOneRemainingPost());
+    postRepository.getPostById.mockImplementation(async (id: string) => {
+      if (id === 'missing') return null;
+      return {
+        id,
+        state: 'DRAFT',
+        campaignId: 'campaign-1',
+        approvalStatus: id === 'eligible' ? 'approved' : 'pending',
+      };
+    });
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['eligible', 'pending', 'missing']),
+    ).resolves.toEqual([
+      { id: 'eligible', status: 'promoted' },
+      { id: 'pending', status: 'blocked', reason: 'Draft must be approved before promotion' },
+      { id: 'missing', status: 'not_found' },
+    ]);
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+    expect(changeStatus).toHaveBeenCalledWith('org-1', 'eligible', 'schedule');
   });
 });
 
