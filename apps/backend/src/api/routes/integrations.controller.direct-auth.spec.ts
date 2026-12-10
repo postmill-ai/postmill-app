@@ -42,8 +42,35 @@ describe('IntegrationsController.getIntegrationUrl — direct channels skip app-
       setupDescriptor: { authType: 'oauth2' },
     });
     await controller.getIntegrationUrl('facebook', '', '', '', '', '', '', org);
-    expect(manager.requireClientInformation).toHaveBeenCalledWith('facebook', 'org-1', undefined);
+    expect(manager.requireClientInformation).toHaveBeenCalledWith('facebook', 'org-1', undefined, true);
     expect(manager.getClientInformation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['', true],
+    ['integration-1', false],
+  ])('requires an enabled selected config only for new connections', async (refresh, forNewConnection) => {
+    const { controller, manager } = makeController({
+      setupDescriptor: { authType: 'oauth2' },
+    });
+
+    await controller.getIntegrationUrl(
+      'facebook',
+      refresh,
+      '',
+      '',
+      '',
+      'config-1',
+      '',
+      org
+    );
+
+    expect(manager.requireClientInformation).toHaveBeenCalledWith(
+      'facebook',
+      'org-1',
+      'config-1',
+      forNewConnection
+    );
   });
 
   it('externalUrl providers keep the optional path (regression guard)', async () => {

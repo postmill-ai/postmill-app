@@ -1210,6 +1210,53 @@ describe('IntegrationManager', () => {
     });
   });
 
+  describe('requireClientInformation', () => {
+    beforeEach(() => {
+      stubEnvApp('x');
+      mockOrgPcm.getClientInfoById.mockResolvedValue({
+        client_id: 'named-id',
+        client_secret: 'named-secret',
+        instanceUrl: '',
+      });
+    });
+
+    it.each([
+      ['unknown', undefined],
+      ['disabled', { enabled: false, identifier: 'x' }],
+      ['cross-provider', { enabled: true, identifier: 'instagram' }],
+    ])('rejects a %s selected config for a new connection', async (_name, config) => {
+      mockOrgPcm.getConfigById.mockResolvedValue(config);
+
+      await expect(
+        manager.requireClientInformation('x', 'org-1', 'cfg-1', true)
+      ).rejects.toMatchObject({ name: 'ProviderNotConfiguredError' });
+    });
+
+    it('accepts an enabled matching config for a new connection', async () => {
+      mockOrgPcm.getConfigById.mockResolvedValue({
+        enabled: true,
+        identifier: 'x',
+        version: 'v1',
+      });
+
+      await expect(
+        manager.requireClientInformation('x', 'org-1', 'cfg-1', true)
+      ).resolves.toMatchObject({ client_id: 'named-id' });
+    });
+
+    it('retains disabled configs for existing-connection maintenance', async () => {
+      mockOrgPcm.getConfigById.mockResolvedValue({
+        enabled: false,
+        identifier: 'x',
+        version: 'v1',
+      });
+
+      await expect(
+        manager.requireClientInformation('x', 'org-1', 'cfg-1', false)
+      ).resolves.toMatchObject({ client_id: 'named-id' });
+    });
+  });
+
   describe('isProviderEnabled', () => {
     it('returns true when the provider is env-enabled', async () => {
       stubEnvApp('x');

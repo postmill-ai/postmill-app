@@ -216,7 +216,8 @@ export class IntegrationsController {
         ? await this._integrationManager.requireClientInformation(
             integration,
             org.id,
-            config || undefined
+            config || undefined,
+            !refresh
           )
         : await this._integrationManager.getClientInformation(
             integration,

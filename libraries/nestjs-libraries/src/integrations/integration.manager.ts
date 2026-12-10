@@ -439,7 +439,21 @@ export class IntegrationManager {
     }
   }
 
-  async requireClientInformation(integration: string, orgId?: string, configId?: string | null) {
+  async requireClientInformation(
+    integration: string,
+    orgId?: string,
+    configId?: string | null,
+    requireEnabledConfig = false
+  ) {
+    if (requireEnabledConfig && configId) {
+      const config = orgId
+        ? await this._orgProviderConfigManager.getConfigById(orgId, configId)
+        : undefined;
+      if (!config?.enabled || config.identifier !== integration) {
+        throw new ProviderNotConfiguredError(integration, orgId);
+      }
+    }
+
     const info = await this.getClientInformation(integration, orgId, configId);
     if (!info?.client_id && !info?.token) {
       throw new ProviderNotConfiguredError(integration, orgId);
