@@ -272,6 +272,76 @@ describe('PostDeletionService', () => {
     expect(postsService.deletePost).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['X', { code: 401 }],
+    ['YouTube', { status: 401 }],
+    ['Telegram', { code: 'ETELEGRAM', response: { statusCode: 401 } }],
+  ])('refreshes and retries after a %s SDK auth failure', async (_name, shape) => {
+    provider.deletePost
+      .mockRejectedValueOnce(Object.assign(new Error('unauthorized'), shape))
+      .mockResolvedValueOnce({ status: 'deleted' });
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(1);
+    expect(provider.deletePost).toHaveBeenCalledTimes(2);
+    expect(provider.deletePost).toHaveBeenLastCalledWith(
+      'account-1',
+      'new-token',
+      expect.any(Object),
+      expect.any(Object),
+      { client_id: 'client' }
+    );
+    expect(result.outcome).toBe('deleted');
+  });
+
+  it.each([
+    ['X', { code: 403 }, 'permission_denied'],
+    ['YouTube', { status: 429 }, 'rate_limited'],
+    ['Telegram', { code: 'ETELEGRAM', response: { statusCode: 503 } }, 'provider_unavailable'],
+  ])('classifies a %s SDK HTTP failure', async (_name, shape, code) => {
+    provider.deletePost.mockRejectedValue(Object.assign(new Error('upstream'), shape));
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(result.channels[0].releases[0]).toMatchObject({ status: 'failed', code });
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh twice when an SDK auth failure persists', async () => {
+    provider.deletePost.mockRejectedValue(Object.assign(new Error('unauthorized'), { code: 401 }));
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(1);
+    expect(provider.deletePost).toHaveBeenCalledTimes(2);
+    expect(result.channels[0].releases[0].code).toBe('reconnect_required');
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh a Telegram SDK auth failure without a refresh token', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'telegram', refreshToken: '' }),
+      }),
+    ]);
+    provider.deletePost.mockRejectedValue(
+      Object.assign(new Error('unauthorized'), {
+        code: 'ETELEGRAM',
+        response: { statusCode: 401 },
+      })
+    );
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
+    expect(integrationService.disconnectChannel).not.toHaveBeenCalled();
+    expect(provider.deletePost).toHaveBeenCalledTimes(1);
+    expect(result.channels[0].releases[0].code).toBe('reconnect_required');
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
   it('refreshes once after an auth failure and retries with the new token', async () => {
     provider.deletePost
       .mockRejectedValueOnce(new RefreshTokenError('x', '{}', '{}', 'expired'))
