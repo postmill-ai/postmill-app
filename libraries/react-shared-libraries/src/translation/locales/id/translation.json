@@ -4242,6 +4242,7 @@
   "save_blocked_off_brand": "Penyimpanan diblokir: terdeteksi elemen yang tidak sesuai brand. Perbaiki atau gunakan override admin.",
   "design_saved": "Desain disimpan",
   "saved_as_template": "Disimpan sebagai template",
+  "new_template_created_after_delete": "Template asli telah dihapus. Template baru telah dibuat.",
   "failed_to_save_as_template": "Gagal menyimpan sebagai template",
   "could_not_add_media_to_timeline": "Tidak dapat menambahkan media ke timeline",
   "discard_unsaved_changes_confirm": "Buang perubahan yang belum disimpan? Desain Anda saat ini akan diganti.",

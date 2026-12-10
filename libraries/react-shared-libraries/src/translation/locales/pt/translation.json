@@ -4218,6 +4218,7 @@
   "save_blocked_off_brand": "Salvamento bloqueado: elementos fora da marca detectados. Corrija-os ou use a substituição do administrador.",
   "design_saved": "Design salvo",
   "saved_as_template": "Salvo como modelo",
+  "new_template_created_after_delete": "O modelo original foi eliminado. Foi criado um novo modelo.",
   "failed_to_save_as_template": "Falha ao salvar como modelo",
   "could_not_add_media_to_timeline": "Não foi possível adicionar a mídia à linha do tempo",
   "discard_unsaved_changes_confirm": "Descartar alterações não salvas? Seu design atual será substituído.",

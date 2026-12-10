@@ -4218,6 +4218,7 @@
   "save_blocked_off_brand": "Salvataggio bloccato: rilevati elementi non conformi al brand. Correggili o usa l'override amministratore.",
   "design_saved": "Design salvato",
   "saved_as_template": "Salvato come modello",
+  "new_template_created_after_delete": "Il modello originale è stato eliminato. È stato creato un nuovo modello.",
   "failed_to_save_as_template": "Impossibile salvare come modello",
   "could_not_add_media_to_timeline": "Impossibile aggiungere il contenuto multimediale alla timeline",
   "discard_unsaved_changes_confirm": "Vuoi scartare le modifiche non salvate? Il design attuale verrà sostituito.",

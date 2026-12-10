@@ -4215,6 +4215,7 @@
   "save_blocked_off_brand": "保存被阻止：检测到不符合品牌规范的元素。请修复后再试，或使用管理员覆盖。",
   "design_saved": "设计已保存",
   "saved_as_template": "已保存为模板",
+  "new_template_created_after_delete": "原模板已删除。已创建新模板。",
   "failed_to_save_as_template": "保存为模板失败",
   "could_not_add_media_to_timeline": "无法将素材添加到时间轴",
   "discard_unsaved_changes_confirm": "放弃未保存的更改？当前设计将被替换。",

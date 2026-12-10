@@ -4218,6 +4218,7 @@
   "save_blocked_off_brand": "Guardado bloqueado: se detectaron elementos fuera de marca. Corrígelos o usa la anulación de administrador.",
   "design_saved": "Diseño guardado",
   "saved_as_template": "Guardado como plantilla",
+  "new_template_created_after_delete": "La plantilla original se eliminó. Se creó una nueva plantilla.",
   "failed_to_save_as_template": "No se pudo guardar como plantilla",
   "could_not_add_media_to_timeline": "No se pudo añadir el contenido multimedia a la línea de tiempo",
   "discard_unsaved_changes_confirm": "¿Descartar los cambios sin guardar? Se reemplazará tu diseño actual.",
