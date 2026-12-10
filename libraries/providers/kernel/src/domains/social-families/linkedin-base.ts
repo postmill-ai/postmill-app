@@ -1146,8 +1146,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     try {
       // A reply to the post itself arrives with the post's own release id as
       // the "parent" (SocialCommentsService.replyToPost); treat that as a
-      // top-level comment. Nested replies target the parent comment's URN and
-      // carry it in both `object` and `parentComment`, as LinkedIn documents.
+      // top-level comment. Nested replies post to the parent comment's URN,
+      // with `object` set to the post URN and `parentComment` set to the
+      // parent comment's URN, as LinkedIn documents.
       const isTopLevel = !parentCommentId || parentCommentId === postId;
       const parentCommentUrn = isTopLevel
         ? undefined
