@@ -601,8 +601,9 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           ? data.parent_id.slice(3)
           : undefined,
         author: {
-          // author_fullname is the stable t2_ id stored on the integration;
-          // author is only the (changeable) username.
+          // author_fullname is the platform's `t2_` id; the integration stores
+          // the bare id returned by `/api/v1/me`, and author is only the
+          // (changeable) username.
           id: data.author_fullname || data.author || '',
           name: data.author || '',
           username: data.author,

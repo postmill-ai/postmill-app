@@ -724,5 +724,98 @@ describe('SocialCommentsService — controller-moved logic', () => {
         }),
       );
     });
+
+    it('does not match a WordPress guest who uses the channel name', async () => {
+      const wordpressPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'wordpress',
+          internalId: 'example.com_1',
+          profile: 'admin',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'guest-comment',
+            author: { id: '', name: 'admin', username: 'admin' },
+            content: 'Guest comment',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', wordpressPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'guest-comment',
+          isOwn: undefined,
+        }),
+      );
+    });
+
+    it('matches a Threads comment by handle when the reply has no author id', async () => {
+      const threadsPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'threads',
+          internalId: 'threads-self',
+          profile: '@brand',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'threads-own-comment',
+            author: { id: '', name: 'Brand', username: 'Brand' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', threadsPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'threads-own-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('matches a Reddit fullname against the bare internal id', async () => {
+      const redditPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'reddit',
+          internalId: 'abc12',
+          profile: 'someone-else',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'reddit-own-comment',
+            author: { id: 't2_abc12', name: 'Brand', username: 'brand' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', redditPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'reddit-own-comment',
+          isOwn: true,
+        }),
+      );
+    });
   });
 });

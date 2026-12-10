@@ -548,6 +548,15 @@ export class SocialCommentsService {
     if (authorId && internalId) {
       if (authorId === internalId) return true;
 
+      // Reddit fullnames carry a `t2_` prefix; the integration stores the bare
+      // base-36 account id returned by `/api/v1/me`.
+      if (
+        integration.providerIdentifier === 'reddit' &&
+        authorId === `t2_${internalId}`
+      ) {
+        return true;
+      }
+
       if (integration.providerIdentifier.startsWith('linkedin')) {
         const actor = integration.providerIdentifier === 'linkedin-page'
           ? `urn:li:organization:${internalId}`
@@ -563,6 +572,11 @@ export class SocialCommentsService {
 
     const normalizeHandle = (value?: string) =>
       (value || '').trim().replace(/^@/, '').toLowerCase();
+    // Only Threads replies expose a handle but no usable author id. WordPress
+    // and Slack also put free text in `username`, so a guest commenter who
+    // types the channel's name must never be marked own (and `isOwn` is
+    // one-way, so a wrong match could not be corrected by a later sync).
+    if (integration.providerIdentifier !== 'threads') return false;
     const profile = normalizeHandle(integration.profile || undefined);
     const username = normalizeHandle(comment.author?.username);
     return !!profile && profile === username;
