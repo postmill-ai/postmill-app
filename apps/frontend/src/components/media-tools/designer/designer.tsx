@@ -870,7 +870,7 @@ const DesignerContent: FC<
         await createTemplate();
       }
       if (createdAfterDelete) {
-        toaster.show(translate('new_template_created_after_delete', 'The original template was deleted. A new template was created.'), 'success');
+        toaster.show(translate('new_template_created_original_unavailable', 'The original template is no longer available, so a new template was created.'), 'success');
       } else {
         toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
       }

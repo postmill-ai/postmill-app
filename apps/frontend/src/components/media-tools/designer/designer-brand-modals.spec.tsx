@@ -298,7 +298,7 @@ describe('Designer app-root behavior', () => {
     expect(screen.queryByRole('dialog', { name: 'Bulk Create' })).toBeNull();
   });
 
-  it('creates and remembers a new template when the saved template was deleted', async () => {
+  it('creates and remembers a new template when the saved template is no longer available', async () => {
     renderDesigner();
     const store = mocks.store!;
     act(() => {
@@ -327,7 +327,7 @@ describe('Designer app-root behavior', () => {
     ]);
     expect(store.getState().templateId).toBe('replacement-template');
     expect(mocks.toastShow).toHaveBeenCalledWith(
-      'The original template was deleted. A new template was created.',
+      'The original template is no longer available, so a new template was created.',
       'success'
     );
   });

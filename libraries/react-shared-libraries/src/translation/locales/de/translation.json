@@ -4215,7 +4215,7 @@
   "save_blocked_off_brand": "Speichern blockiert: Markenfremde Elemente erkannt. Behebe sie oder nutze die Admin-Übersteuerung.",
   "design_saved": "Design gespeichert",
   "saved_as_template": "Als Vorlage gespeichert",
-  "new_template_created_after_delete": "Die ursprüngliche Vorlage wurde gelöscht. Eine neue Vorlage wurde erstellt.",
+  "new_template_created_original_unavailable": "Die ursprüngliche Vorlage ist nicht mehr verfügbar, daher wurde eine neue Vorlage erstellt.",
   "failed_to_save_as_template": "Konnte nicht als Vorlage gespeichert werden",
   "could_not_add_media_to_timeline": "Medien konnten nicht zur Zeitleiste hinzugefügt werden",
   "discard_unsaved_changes_confirm": "Nicht gespeicherte Änderungen verwerfen? Dein aktuelles Design wird ersetzt.",

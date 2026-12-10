@@ -4215,7 +4215,7 @@
   "save_blocked_off_brand": "Kaydetme engellendi: marka dışı öğeler tespit edildi. Bunları düzeltin veya yönetici geçersiz kılmayı kullanın.",
   "design_saved": "Tasarım kaydedildi",
   "saved_as_template": "Şablon olarak kaydedildi",
-  "new_template_created_after_delete": "Orijinal şablon silindi. Yeni bir şablon oluşturuldu.",
+  "new_template_created_original_unavailable": "Orijinal şablon artık kullanılamıyor, bu yüzden yeni bir şablon oluşturuldu.",
   "failed_to_save_as_template": "Şablon olarak kaydedilemedi",
   "could_not_add_media_to_timeline": "Medya zaman çizelgesine eklenemedi",
   "discard_unsaved_changes_confirm": "Kaydedilmemiş değişiklikler atılsın mı? Geçerli tasarımınız değiştirilecek.",

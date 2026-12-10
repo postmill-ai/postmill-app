@@ -4254,7 +4254,7 @@
   "save_blocked_off_brand": "Zapis zablokowany: wykryto elementy niezgodne z marką. Popraw je lub użyj nadpisania administratora.",
   "design_saved": "Zapisano projekt",
   "saved_as_template": "Zapisano jako szablon",
-  "new_template_created_after_delete": "Oryginalny szablon został usunięty. Utworzono nowy szablon.",
+  "new_template_created_original_unavailable": "Oryginalny szablon nie jest już dostępny, więc utworzono nowy szablon.",
   "failed_to_save_as_template": "Nie udało się zapisać jako szablon",
   "could_not_add_media_to_timeline": "Nie udało się dodać mediów do osi czasu",
   "discard_unsaved_changes_confirm": "Odrzucić niezapisane zmiany? Bieżący projekt zostanie zastąpiony.",

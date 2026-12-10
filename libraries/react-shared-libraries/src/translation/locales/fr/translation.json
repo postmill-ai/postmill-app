@@ -4218,7 +4218,7 @@
   "save_blocked_off_brand": "Enregistrement bloqué : éléments hors charte détectés. Corrigez-les ou utilisez la dérogation admin.",
   "design_saved": "Design enregistré",
   "saved_as_template": "Enregistré comme modèle",
-  "new_template_created_after_delete": "Le modèle d’origine a été supprimé. Un nouveau modèle a été créé.",
+  "new_template_created_original_unavailable": "Le modèle d’origine n’est plus disponible, un nouveau modèle a donc été créé.",
   "failed_to_save_as_template": "Échec de l'enregistrement comme modèle",
   "could_not_add_media_to_timeline": "Impossible d'ajouter le média à la timeline",
   "discard_unsaved_changes_confirm": "Abandonner les modifications non enregistrées ? Votre design actuel sera remplacé.",

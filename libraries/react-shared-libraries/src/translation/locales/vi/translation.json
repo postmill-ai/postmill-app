@@ -4215,7 +4215,7 @@
   "save_blocked_off_brand": "Lưu bị chặn: đã phát hiện phần tử không đúng thương hiệu. Hãy sửa chúng hoặc dùng ghi đè quản trị viên.",
   "design_saved": "Đã lưu thiết kế",
   "saved_as_template": "Đã lưu thành mẫu",
-  "new_template_created_after_delete": "Mẫu gốc đã bị xóa. Đã tạo mẫu mới.",
+  "new_template_created_original_unavailable": "Mẫu gốc không còn khả dụng nên đã tạo mẫu mới.",
   "failed_to_save_as_template": "Không thể lưu thành mẫu",
   "could_not_add_media_to_timeline": "Không thể thêm media vào dòng thời gian",
   "discard_unsaved_changes_confirm": "Bỏ các thay đổi chưa lưu? Thiết kế hiện tại của bạn sẽ bị thay thế.",
