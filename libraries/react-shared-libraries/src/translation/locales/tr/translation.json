@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "Video oluşturma zaman aşımına uğradı",
   "failed_to_save_prompt": "İstem kaydedilemedi",
   "failed_to_delete_prompt": "İstem silinemedi",
+  "delete_prompt": "İstemi sil",
   "compliance_check_failed": "Uyumluluk kontrolü başarısız",
   "search_unavailable": "Arama kullanılamıyor",
   "like_failed": "Beğenme başarısız",

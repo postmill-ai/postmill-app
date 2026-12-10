@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "動画生成がタイムアウトしました",
   "failed_to_save_prompt": "プロンプトの保存に失敗しました",
   "failed_to_delete_prompt": "プロンプトの削除に失敗しました",
+  "delete_prompt": "プロンプトを削除",
   "compliance_check_failed": "コンプライアンスチェックに失敗しました",
   "search_unavailable": "検索は利用できません",
   "like_failed": "いいねに失敗しました",

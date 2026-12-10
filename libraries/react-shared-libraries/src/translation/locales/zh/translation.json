@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "视频生成超时",
   "failed_to_save_prompt": "保存提示失败",
   "failed_to_delete_prompt": "删除提示失败",
+  "delete_prompt": "删除提示词",
   "compliance_check_failed": "合规检查失败",
   "search_unavailable": "搜索不可用",
   "like_failed": "点赞失败",

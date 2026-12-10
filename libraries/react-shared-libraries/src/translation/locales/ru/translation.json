@@ -4828,6 +4828,7 @@
   "video_generation_timed_out": "Истекло время генерации видео",
   "failed_to_save_prompt": "Не удалось сохранить промпт",
   "failed_to_delete_prompt": "Не удалось удалить промпт",
+  "delete_prompt": "Удалить промпт",
   "compliance_check_failed": "Проверка соответствия не пройдена",
   "search_unavailable": "Поиск недоступен",
   "like_failed": "Не удалось поставить лайк",

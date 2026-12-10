@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "Videogenerierung abgelaufen",
   "failed_to_save_prompt": "Prompt konnte nicht gespeichert werden",
   "failed_to_delete_prompt": "Prompt konnte nicht gelöscht werden",
+  "delete_prompt": "Prompt löschen",
   "compliance_check_failed": "Compliance-Prüfung fehlgeschlagen",
   "search_unavailable": "Suche nicht verfügbar",
   "like_failed": "Like fehlgeschlagen",

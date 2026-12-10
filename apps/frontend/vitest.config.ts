@@ -148,6 +148,7 @@ export default defineConfig({
       'src/components/composer/ghost-completion/*.spec.{ts,tsx}',
       'src/components/composer/social-text/*.spec.{ts,tsx}',
       'src/components/launches/ai.hashtags.spec.{ts,tsx}',
+      'src/components/launches/ai.prompt-library.insert.spec.{ts,tsx}',
       'src/components/campaigns/**/*.spec.{ts,tsx}',
       'src/components/agent/**/*.spec.{ts,tsx}',
       'src/components/agents/**/*.spec.{ts,tsx}',

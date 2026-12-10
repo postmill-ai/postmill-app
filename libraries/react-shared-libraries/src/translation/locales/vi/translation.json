@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "Đã hết thờii gian tạo video",
   "failed_to_save_prompt": "Không thể lưu lờii nhắc",
   "failed_to_delete_prompt": "Không thể xóa lờii nhắc",
+  "delete_prompt": "Xóa câu lệnh",
   "compliance_check_failed": "Kiểm tra tuân thủ thất bại",
   "search_unavailable": "Tìm kiếm không khả dụng",
   "like_failed": "Thích thất bại",
