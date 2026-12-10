@@ -811,7 +811,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         : '';
     const endpoint = (postDetails.parentReleaseId
       ? `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postDetails.parentReleaseId
+          postDetails.rootReleaseId || postDetails.parentReleaseId
         )}/comments/${encodeURIComponent(postDetails.releaseId)}`
       : `https://api.linkedin.com/rest/posts/${encodeURIComponent(
           postDetails.releaseId
@@ -896,7 +896,12 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       type
     );
 
-    return [this.createPostResponse(commentPostId, commentPost.id, false)];
+    return [
+      {
+        ...this.createPostResponse(commentPostId, commentPost.id, false),
+        releaseURL: `https://www.linkedin.com/embed/feed/update/${postId}`,
+      },
+    ];
   }
 
   @PostPlug({
