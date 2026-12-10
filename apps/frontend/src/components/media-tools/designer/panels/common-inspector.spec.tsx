@@ -196,6 +196,46 @@ describe('CommonInspector group geometry', () => {
 });
 
 describe('CommonInspector geometry history', () => {
+  it('adds no history when resetting an image that already has its natural size', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element('image'), width: 200, height: 100, naturalWidth: 200, naturalHeight: 100,
+    });
+    const selected = children(store);
+    const ids = [selected[0].id];
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to original size' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('does not resize a locked image when resetting to its original size', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element('image'), id: 'locked', width: 400, height: 200, naturalWidth: 200, naturalHeight: 100,
+    });
+    store.getState().updateElement('locked', { locked: true });
+    const selected = children(store);
+    const ids = ['locked'];
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to original size' }));
+
+    expect(children(store).find((el) => el.id === 'locked')).toMatchObject({ width: 400, height: 200 });
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('commits a typed width once on blur so one Undo restores the original width', () => {
     const store = createDesignerStore();
     store.getState().addElement({ ...element('image'), width: 486, height: 864 });
