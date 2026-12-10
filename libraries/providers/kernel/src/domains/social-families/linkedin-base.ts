@@ -1019,6 +1019,13 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     return { read: true, reply: true, like: true };
   }
 
+  // LinkedIn documents a comment's creation time as `created.time` (epoch ms).
+  // `createdAt` is kept as a fallback for responses that still return it.
+  private commentCreatedAt(comment: any): string {
+    const value = comment?.created?.time ?? comment?.createdAt;
+    return value ? new Date(value).toISOString() : '';
+  }
+
   async fetchComments(
     id: string,
     accessToken: string,
@@ -1032,7 +1039,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       const response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
           postId
-        )}/comments?q=comments&start=${start}&count=50&projection=(elements*(actor~(id,localizedFirstName,localizedLastName,profilePicture~:playableStreams),id,message,createdAt,parentComment))`,
+        )}/comments?q=comments&start=${start}&count=50&projection=(elements*(actor~(id,localizedFirstName,localizedLastName,profilePicture~:playableStreams),id,message,created,createdAt,parentComment))`,
         {
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
@@ -1071,9 +1078,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
                 : undefined,
           },
           content: el.message?.text || '',
-          createdAt: el.createdAt || el.created?.time
-            ? new Date(el.createdAt || el.created.time).toISOString()
-            : '',
+          createdAt: this.commentCreatedAt(el),
           raw: el,
         };
       });
