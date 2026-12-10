@@ -403,14 +403,24 @@ export class TemplateStoreSubmissionService {
 
   private async reserveRenders(submission: any, ensureAllowance?: () => Promise<void>) {
     const doc = submission.sourceDoc as DesignerDoc;
-    let renders = (submission.renders as RenderArtifact[]).map((render) =>
-      render.status === 'deleted' ? { outputId: render.outputId, status: 'pending' as const } : render
-    );
+    let renders = submission.renders as RenderArtifact[];
     for (const [index, render] of renders.entries()) {
-      if (render.jobId) continue;
+      if (render.jobId && render.status !== 'deleted') continue;
+      let uncharged = false;
       try {
-        if (!ensureAllowance) throw new Error('Video-export allowance must be rechecked');
-        await ensureAllowance();
+        if (render.status === 'deleted' && render.jobId) {
+          const previousJob = await this._video.getJob(submission.organizationId, render.jobId);
+          uncharged = previousJob?.status === 'completed';
+        }
+      } catch (error) {
+        await this.fail(submission, 'render_enqueue_failed', (error as Error).message || 'A video render could not be queued');
+        return false;
+      }
+      try {
+        if (!uncharged) {
+          if (!ensureAllowance) throw new Error('Video-export allowance must be rechecked');
+          await ensureAllowance();
+        }
       } catch {
         await this._repository.transitionSubmission(submission.organizationId, submission.id, RENDER_RESERVATION_STATUSES, {
           status: 'awaiting_credits',
@@ -428,8 +438,9 @@ export class TemplateStoreSubmissionService {
           format: 'mp4',
           scale: 1,
           templateStoreSubmissionId: submission.id,
+          uncharged,
         });
-        const reserved = renders.map((item, itemIndex) => itemIndex === index ? { ...item, jobId: job.id, status: 'rendering' as const } : item);
+        const reserved = renders.map((item, itemIndex) => itemIndex === index ? { outputId: item.outputId, jobId: job.id, status: 'rendering' as const } : item);
         const written = await this._repository.transitionSubmission(
           submission.organizationId,
           submission.id,

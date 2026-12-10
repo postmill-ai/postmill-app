@@ -167,6 +167,7 @@ describe('VideoRenderService', () => {
         organizationId: orgId,
         provider: 'chromium-ffmpeg',
         operation: 'video',
+        creditType: 'video_export',
       }),
     );
     expect(vi.mocked(ioRedis.set)).toHaveBeenCalledWith(
@@ -181,6 +182,21 @@ describe('VideoRenderService', () => {
     expect(JSON.parse(payloadCall![1] as string)).toMatchObject({
       sourceDesignName: 'Summer Launch',
     });
+  });
+
+  it('enqueues a previously charged store replacement without a new credit', async () => {
+    await service.enqueueRender(orgId, {
+      composition: videoOutput(5000),
+      templateStoreSubmissionId: 'submission-1',
+      uncharged: true,
+    });
+
+    expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: orgId,
+        creditType: NO_CREDIT,
+      }),
+    );
   });
 
   it('validates an org-owned image poster and stores it with the selected frame', async () => {

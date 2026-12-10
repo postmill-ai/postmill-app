@@ -821,6 +821,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
     f.files.getSubmissionFileByJob.mockResolvedValue(null);
+    f.video.getJob.mockResolvedValue({ id: 'job-old', status: 'completed' });
     f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
     const allowance = vi.fn(async () => undefined);
 
@@ -829,10 +830,11 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
 
     await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
 
-    expect(allowance).toHaveBeenCalledTimes(1);
+    expect(allowance).not.toHaveBeenCalled();
     expect(f.video.enqueueRender).toHaveBeenCalledWith('org-1', expect.objectContaining({
       templateStoreSubmissionId: 'sub-1',
       composition: sourceDoc.outputs[0],
+      uncharged: true,
     }));
     expect(f.submission.status).toBe('rendering');
     expect(f.submission.renders).toEqual([{
@@ -841,6 +843,69 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       status: 'rendering',
     }]);
     expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('preserves deleted render payment evidence across a partial allowance failure', async () => {
+    const sourceDoc = {
+      version: 17,
+      mode: 'video',
+      outputs: [
+        { id: 'output-1', durationMs: 1000, tracks: [] },
+        { id: 'output-2', durationMs: 1000, tracks: [] },
+        { id: 'output-3', durationMs: 1000, tracks: [] },
+      ],
+    };
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc,
+      renders: [
+        { outputId: 'output-1', jobId: 'job-old-1', status: 'deleted' },
+        { outputId: 'output-2', jobId: 'job-old-2', status: 'deleted' },
+        { outputId: 'output-3', jobId: 'job-old-3', status: 'deleted' },
+      ],
+    });
+    f.video.getJob.mockImplementation(async (_org: string, id: string) => ({
+      id,
+      status: id === 'job-old-3' ? 'completed' : 'failed',
+    }));
+    f.video.enqueueRender.mockImplementation(async (_org: string, body: any) => ({
+      id: `job-new-${body.composition.id}`,
+    }));
+    const allowance = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('No video-export credits'))
+      .mockResolvedValueOnce(undefined);
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
+
+    expect(f.submission.status).toBe('awaiting_credits');
+    expect(allowance).toHaveBeenCalledTimes(2);
+    expect(f.video.enqueueRender).toHaveBeenCalledTimes(1);
+    expect(f.submission.renders).toEqual([
+      { outputId: 'output-1', jobId: 'job-new-output-1', status: 'rendering' },
+      { outputId: 'output-2', jobId: 'job-old-2', status: 'deleted' },
+      { outputId: 'output-3', jobId: 'job-old-3', status: 'deleted' },
+    ]);
+
+    allowance.mockClear();
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
+
+    expect(allowance).toHaveBeenCalledTimes(1);
+    expect(f.video.enqueueRender).toHaveBeenCalledTimes(3);
+    expect(f.video.enqueueRender).toHaveBeenNthCalledWith(3, 'org-1', expect.objectContaining({
+      composition: sourceDoc.outputs[2],
+      uncharged: true,
+    }));
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.renders).toEqual([
+      { outputId: 'output-1', jobId: 'job-new-output-1', status: 'rendering' },
+      { outputId: 'output-2', jobId: 'job-new-output-2', status: 'rendering' },
+      { outputId: 'output-3', jobId: 'job-new-output-3', status: 'rendering' },
+    ]);
   });
 
   it('still dispatches active intents when jobs are enabled', async () => {
