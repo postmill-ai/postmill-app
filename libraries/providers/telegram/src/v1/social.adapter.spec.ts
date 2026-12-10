@@ -238,3 +238,47 @@ describe('TelegramProvider.deletePost', () => {
     expect(result).toEqual({ status: 'already_deleted' });
   });
 });
+
+describe('TelegramProvider.fetchComments', () => {
+  it('treats a direct reply to the post as top-level (no parent)', async () => {
+    const provider = new TelegramProvider();
+    const bot = {
+      getUpdates: vi.fn(async () => [
+        {
+          update_id: 10,
+          message: {
+            message_id: 101,
+            text: 'direct reply',
+            date: 1700000000,
+            from: { id: 5, first_name: 'Ada', username: 'ada' },
+            reply_to_message: { message_id: 42 },
+          },
+        },
+        {
+          update_id: 11,
+          message: {
+            message_id: 102,
+            text: 'reply to the post again',
+            date: 1700000001,
+            from: { id: 6, first_name: 'Linus' },
+            reply_to_message: { message_id: 42 },
+          },
+        },
+      ]),
+    };
+    (provider as any).createBot = vi.fn(() => bot);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      'chat-id',
+      '42',
+      undefined,
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.comments).toHaveLength(2);
+    expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
+    expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+  });
+});

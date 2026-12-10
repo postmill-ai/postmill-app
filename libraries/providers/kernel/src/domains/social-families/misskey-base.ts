@@ -453,7 +453,10 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (notes || []).map((n: any) => ({
         platformCommentId: n.id,
-        parentPlatformCommentId: n.replyId || undefined,
+        // A direct reply to the post carries the post's id as replyId; that is
+        // top-level, not a child of a comment.
+        parentPlatformCommentId:
+          n.replyId && n.replyId !== postId ? n.replyId : undefined,
         author: {
           id: n.user?.id || '',
           name: n.user?.name || n.user?.username || '',

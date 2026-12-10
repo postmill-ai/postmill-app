@@ -430,7 +430,11 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         .filter((m: any) => m.ts !== postId)
         .map((msg: any) => ({
           platformCommentId: msg.ts,
-          parentPlatformCommentId: postId,
+          // Slack threads are flat: every message here replies to the post, and
+          // replies to a reply still hang off the same thread root. A direct
+          // reply has no parent comment, so leave this unset — otherwise the
+          // thread view files it under the post id, which is never rendered.
+          parentPlatformCommentId: undefined,
           author: {
             id: msg.user || msg.bot_id || '',
             name: msg.username || msg.bot_id || '',

@@ -654,6 +654,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   // `replies`). Flatten it so nested replies aren't dropped.
   private flattenBlueskyReplies(
     replies: any[],
+    rootPostId: string,
     out: SocialCommentDTO[] = [],
     depth = 0,
     maxDepth = 6
@@ -664,9 +665,13 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       const post = r?.post;
       if (!post) continue;
 
+      const parentUri = post.record?.reply?.parent?.uri;
       out.push({
         platformCommentId: post.uri,
-        parentPlatformCommentId: post.record?.reply?.parent?.uri || undefined,
+        // A reply straight to the synced post references the post as its
+        // parent; only replies to another reply are nested.
+        parentPlatformCommentId:
+          parentUri && parentUri !== rootPostId ? parentUri : undefined,
         author: {
           id: post.author?.did || '',
           name: post.author?.displayName || post.author?.handle || '',
@@ -683,7 +688,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, out, depth + 1, maxDepth);
+        this.flattenBlueskyReplies(r.replies, rootPostId, out, depth + 1, maxDepth);
       }
     }
 
@@ -708,7 +713,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
-      const comments = this.flattenBlueskyReplies(replies);
+      const comments = this.flattenBlueskyReplies(replies, postId);
 
       return { comments };
     } catch (err) {
