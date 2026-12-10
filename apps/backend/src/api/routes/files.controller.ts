@@ -547,6 +547,11 @@ export class FilesController {
         if (err instanceof ContentPackDailyCapError) {
           throw new HttpException(err.message, 402);
         }
+        // The org's own storage limits (402 hosted quota, 413 size or BYO
+        // quota) carry fixed messages with nothing from the provider in them.
+        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+          throw err;
+        }
         if (
           err instanceof Error &&
           err.message.startsWith('Unsupported content pack type')
