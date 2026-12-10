@@ -102,4 +102,27 @@ describe('ReconnectButton', () => {
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockAssign).not.toHaveBeenCalled();
   });
+
+  it('hands the channel credential config to the custom-credential flow', () => {
+    const customFields = [{ key: 'service', label: 'Service', validation: '/.*/', type: 'text' as const }];
+    render(
+      <ReconnectButton
+        integrationId="i1"
+        identifier="bluesky"
+        providerConfigId="config-1"
+        customFields={customFields}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    expect(mockOpenModal.mock.calls[0][0].children.props).toEqual(
+      expect.objectContaining({
+        identifier: 'bluesky',
+        config: 'config-1',
+      })
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockAssign).not.toHaveBeenCalled();
+  });
 });
