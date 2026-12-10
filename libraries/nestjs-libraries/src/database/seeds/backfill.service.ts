@@ -235,9 +235,10 @@ export class BackfillService {
   }
 
   /**
-   * One-time steps that perform slow per-row work (FS/network, crypto) must not
-   * run inside Prisma's interactive transaction: its default 5 s timeout would
-   * abort the step with P2028 and it would rerun from scratch on every boot.
+   * One-time steps that can run past Prisma's 5 s interactive-transaction
+   * timeout (per-row FS/network or crypto work, per-org seeding) must not run
+   * inside one: it would abort the step with P2028 and it would rerun from
+   * scratch on every boot.
    * The callback gathers values and writes each row with its own short statement;
    * because it writes only rows still in the legacy state, a partial run resumes
    * rather than redoing completed work.

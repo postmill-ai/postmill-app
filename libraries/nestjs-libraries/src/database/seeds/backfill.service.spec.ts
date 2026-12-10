@@ -478,8 +478,11 @@ describe('BackfillService — AI/media default models', () => {
         }
       }),
     };
+    // Record instead of asserting here: backfillDefaultModels catches and
+    // logs a per-org error, so a failed expect inside seedUnset is swallowed.
+    const seededInTransaction: boolean[] = [];
     mockSeedUnset.mockImplementation(async () => {
-      expect(inTransaction).toBe(false);
+      seededInTransaction.push(inTransaction);
     });
     const ledger = {
       wasApplied: mockWasApplied,
@@ -497,6 +500,7 @@ describe('BackfillService — AI/media default models', () => {
     ).backfill();
 
     expect(mockSeedUnset).toHaveBeenCalledWith('org-1');
+    expect(seededInTransaction).toEqual([false]);
     expect(mockMarkApplied).toHaveBeenCalledWith(
       'backfill:AI/media default models',
     );
