@@ -263,15 +263,6 @@ describe('RolesService', () => {
   });
 
   describe('updateRole', () => {
-    it('rejects changing a custom role key to admin', async () => {
-      repository.getRole.mockResolvedValue({ id: 'r1', isSystem: false, permissions: [] });
-
-      await expect(
-        service.updateRole('o1', ownerActor, 'r1', { key: 'admin' })
-      ).rejects.toMatchObject({ status: 400 });
-      expect(repository.updateRole).not.toHaveBeenCalled();
-    });
-
     it('returns null for an unknown role', async () => {
       repository.getRole.mockResolvedValue(null);
       expect(

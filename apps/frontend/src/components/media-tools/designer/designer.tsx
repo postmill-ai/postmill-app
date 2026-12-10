@@ -611,7 +611,7 @@ const DesignerContent: FC<
       }),
     [store, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = permissions.isAdmin;
+  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
 
   // Warn on tab-close while there are unsaved changes. Re-subscribes when
   // `isDirty` changes — but must NOT reset the doc here (that cleanup would run

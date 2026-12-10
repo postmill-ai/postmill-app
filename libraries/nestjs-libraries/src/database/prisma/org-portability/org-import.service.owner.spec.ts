@@ -139,6 +139,40 @@ describe('OrgImportService invitation authority', () => {
   });
 });
 
+describe('OrgImportService membership role mapping', () => {
+  it('invites a second archive owner as an admin', async () => {
+    vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
+      if (domain === 'members') {
+        return [{
+          userId: 'source-owner',
+          roleId: 'source-system-owner',
+          roleRef: { key: 'owner' },
+          user: { email: 'co-owner@example.test' },
+        }];
+      }
+      return [];
+    });
+    const { service } = makeService(destinationOwner);
+    const maps = {
+      organizationId: 'org-1',
+      ownerId: 'destination-owner',
+      ownerEmail: 'owner@example.com',
+      users: new Map(),
+      roles: new Map(),
+      systemRoles: new Map([
+        ['owner', 'system-owner'],
+        ['admin', 'system-admin'],
+        ['member', 'system-member'],
+      ]),
+    };
+
+    const invites = await (service as any)._mapMembers({} as any, maps);
+
+    expect(maps.users.get('source-owner')).toBe('destination-owner');
+    expect(invites).toEqual([{ email: 'co-owner@example.test', roleId: 'system-admin' }]);
+  });
+});
+
 describe('OrgImportService custom role authority', () => {
   const archive = { manifest: { schema: 'postmill.org-export.v1.1', assets: {} } } as any;
   const maps = {
