@@ -1518,7 +1518,7 @@ describe('DesignerDocService', () => {
     });
     const doc = createBlankDoc();
     const output = doc.outputs[0] as any;
-    output.children = [anchoredShape('shape-page-1')];
+    output.children = [{ ...anchoredShape('shape-page-1'), originId: 'origin-page-1' }];
     output.pages = [{ id: 'page-2', children: [anchoredShape('shape-page-2')] }];
 
     const result = makeService().applyOps(doc, [
@@ -1544,6 +1544,35 @@ describe('DesignerDocService', () => {
     expect(page2.height).toBe(page1.height);
     expect(page1.x + page1.width).toBeGreaterThan(1080 * 0.9);
     expect(page1.y + page1.height).toBeGreaterThan(1920 * 0.9);
+    expect(page1).toMatchObject({ id: 'shape-page-1', originId: 'origin-page-1' });
+    expect(page2).toMatchObject({ id: 'shape-page-2', originId: 'shape-page-2' });
+  });
+
+  it('resizeOutput keeps element ids so later ops in the batch still apply', () => {
+    const doc = createBlankDoc();
+    const output = doc.outputs[0] as any;
+    output.children = [{
+      ...minimalImageElement,
+      id: 'headline',
+      originId: 'headline-origin',
+      text: 'Before',
+    }];
+
+    const result = makeService().applyOps(doc, [
+      { op: 'resizeOutput', outputIndex: 0, width: 1080, height: 1920 },
+      {
+        op: 'updateElement',
+        outputIndex: 0,
+        elementId: 'headline',
+        patch: { text: 'After' },
+      },
+    ]);
+
+    expect((result.outputs[0] as any).children[0]).toMatchObject({
+      id: 'headline',
+      originId: 'headline-origin',
+      text: 'After',
+    });
   });
 
   it('resizeOutput reflows a video output in place and rejects a bad index', () => {

@@ -48,6 +48,18 @@ const isVideoOutput = (
   out: DesignerOutput | VideoOutput
 ): out is VideoOutput => 'tracks' in out;
 
+const preserveElementIdentity = (
+  before: DesignerElement[],
+  after: DesignerElement[]
+): DesignerElement[] =>
+  after.map((element, index) => {
+    const source = before[index];
+    const next = { ...element, id: source.id };
+    if (source.originId !== undefined) next.originId = source.originId;
+    else delete next.originId;
+    return next;
+  });
+
 @Injectable()
 export class DesignerDocService {
   validate(raw: unknown): DesignerDoc {
@@ -382,11 +394,18 @@ export class DesignerDocService {
           );
           return { ...doc, outputs } as DesignerDoc;
         }
-        const outputs = doc.outputs.map((out, i) =>
-          i === op.outputIndex && isImageOutput(out)
-            ? resizeImageOutput(out, op.width, op.height, op.formatId, op.name)
-            : out
-        );
+        const outputs = doc.outputs.map((out, i) => {
+          if (i !== op.outputIndex || !isImageOutput(out)) return out;
+          const resized = resizeImageOutput(out, op.width, op.height, op.formatId, op.name);
+          resized.children = preserveElementIdentity(out.children, resized.children);
+          if (out.pages && resized.pages) {
+            resized.pages = resized.pages.map((page, pageIndex) => ({
+              ...page,
+              children: preserveElementIdentity(out.pages![pageIndex].children, page.children),
+            }));
+          }
+          return resized;
+        });
         return { ...doc, outputs } as DesignerDoc;
       }
 
