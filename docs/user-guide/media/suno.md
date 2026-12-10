@@ -33,4 +33,4 @@ Suno generations are **asynchronous**. After you click **Generate**, the job ent
 - [Settings](../settings)
 
 ---
-> Verified against v1.6.0
+> Verified against v1.7.0

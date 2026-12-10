@@ -35,7 +35,7 @@ Open the avatar menu → **Profile** → **Security** tab to see every active se
 - the IP address (when available),
 - the last-used timestamp.
 
-You can revoke any session except the current one with `POST /user/sessions/:id/revoke`. To revoke every other session, use **Log out all other sessions** (`POST /user/sessions/revoke-all`). Logging out (`POST /user/logout`) revokes **all** of your sessions and clears the cookies.
+You can revoke any session except the current one with `POST /user/sessions/:id/revoke`. To revoke every other session, use **Log out all other sessions** (`POST /user/sessions/revoke-all`); after you confirm, the button also signs out the current device and returns you to the login page. Logging out (`POST /user/logout`) revokes **all** of your sessions and clears the cookies.
 
 ## Session cleanup
 
@@ -54,4 +54,4 @@ In a multi-replica deployment the job grabs a distributed lock so only one insta
 
 > See also [Settings](./settings.md) for the settings layout, [Operations Guide → Security](../operations-guide/security.md) for the full security model, and [Operations Guide → Configuration](../operations-guide/configuration.md) for authentication environment variables.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

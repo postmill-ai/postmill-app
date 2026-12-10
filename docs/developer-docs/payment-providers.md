@@ -82,11 +82,14 @@ vendor's but not yours (another app on the same account, the other store environ
 
 | Event | Meaning |
 |---|---|
-| `subscription.activated` / `subscription.updated` | A subscription exists with `state` `{ tier, period, status, identifier, providerSubscriptionRef, isTrialing, cancelAt?, pendingTier? }` |
+| `subscription.activated` / `subscription.updated` | A subscription exists with `state` `{ tier, period, status, identifier, providerSubscriptionRef, isTrialing, cancelAt?, pendingTier?, trialEndsAt?, currentPeriodEnd? }` |
 | `subscription.past_due` / `payment.failed` | Open the 7-day dunning grace window (and notify the org) |
 | `subscription.canceled` | Tear the subscription down (limits fall back to Starter) |
 | `payment.succeeded` | Track the purchase; apply a pending downgrade if one is due |
 | `addons.changed` | Re-read add-on quantities from the vendor |
+| `subscription.renewal_upcoming` | Email the organization's owners a trial-ending or annual-renewal reminder (`kind` `trial_end`/`renewal`, `amountCents`, `currency`, `chargeDate`, `tier`, `period`); each reminder is claimed once in the payment-event ledger |
+
+You only emit `subscription.renewal_upcoming` if your vendor sends advance notice by webhook (Stripe maps `customer.subscription.trial_will_end` and `invoice.upcoming`). For every other non-Stripe provider, the daily `payments-renewal-reminders` job calls your optional `fetchSubscriptionState`, stores `trialEndsAt` / `currentPeriodEnd` on the subscription, and raises the event itself 3 days before a trial ends and 7 days before a yearly renewal. Return those dates from `fetchSubscriptionState` when the vendor exposes them.
 
 Each event carries `customerRef` — the vendor's stable reference for this customer (a Stripe
 customer id, a PayPal subscription id, an App Store original transaction id). It becomes
@@ -99,7 +102,9 @@ then on.
 ### Cancellation semantics
 
 `setCancelAtPeriodEnd(customerRef, true | false | 'toggle')` returns
-`{ cancelAt, cancelAtPeriodEnd, canceledNow }`.
+`{ cancelAt, cancelAtPeriodEnd, canceledNow }`. The orchestrator always passes an explicit `true`
+(cancel) or `false` (resume, `POST /billing/resume`); `'toggle'` remains only for adapter
+compatibility.
 
 - Vendors that can keep a cancelled subscription alive until the period end (Stripe) set
   `periodEndCancel: true`, flip the vendor flag and let the vendor's terminal webhook do the
@@ -158,4 +163,4 @@ that a row appears in the payment-event ledger (`StripeEvent` table — it now s
 provider). An organization is bound to the provider it subscribed through; switching providers is
 cancel + resubscribe.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
