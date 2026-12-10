@@ -7834,6 +7834,7 @@
   "media_queue_title": "レンダリングキュー",
   "member_not_found": "このメンバーが見つかりませんでした。",
   "member_since": "参加日",
+  "team_member_fallback": "チームメンバー",
   "merge_comments_confirm": "すべてのコメントを1つの投稿にまとめますか？この操作は元に戻せません。",
   "metric": "指標",
   "metrics": "指標",

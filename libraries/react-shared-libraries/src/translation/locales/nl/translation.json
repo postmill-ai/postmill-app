@@ -7834,6 +7834,7 @@
   "media_queue_title": "Renderwachtrij",
   "member_not_found": "Dit lid kon niet worden gevonden.",
   "member_since": "Lid sinds",
+  "team_member_fallback": "Teamlid",
   "merge_comments_confirm": "Weet je zeker dat je alle opmerkingen in één bericht wilt samenvoegen? Deze actie kan niet ongedaan worden gemaakt.",
   "metric": "Statistiek",
   "metrics": "Statistieken",

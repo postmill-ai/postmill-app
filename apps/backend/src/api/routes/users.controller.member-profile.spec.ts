@@ -30,12 +30,12 @@ const member = (profile: unknown) => ({
 });
 
 describe('UsersController.memberProfile', () => {
-  it('uses a non-PII fallback when a teammate has no name', async () => {
+  it('returns null rather than PII when a teammate has no name', async () => {
     const { controller } = makeController(member({ name: null, lastName: null }));
 
     const result = await controller.memberProfile({ id: 'org-1' } as never, 'user-2');
 
-    expect(result.name).toBe('Team member');
+    expect(result.name).toBeNull();
     expect(JSON.stringify(result)).not.toContain('private@example.com');
     expect(result.campaignsCreated).toBe(3);
   });

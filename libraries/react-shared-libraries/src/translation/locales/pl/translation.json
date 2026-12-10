@@ -7978,6 +7978,7 @@
   "media_queue_title": "Kolejka renderowania",
   "member_not_found": "Nie znaleziono tego członka.",
   "member_since": "Członek od",
+  "team_member_fallback": "Członek zespołu",
   "merge_comments_confirm": "Czy na pewno chcesz scalić wszystkie komentarze w jeden post? Tej czynności nie można cofnąć.",
   "metric": "Metryka",
   "metrics": "Metryki",

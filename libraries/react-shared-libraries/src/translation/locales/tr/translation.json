@@ -7834,6 +7834,7 @@
   "media_queue_title": "Render sırası",
   "member_not_found": "Bu üye bulunamadı.",
   "member_since": "Üyelik başlangıcı",
+  "team_member_fallback": "Ekip üyesi",
   "merge_comments_confirm": "Tüm yorumları tek bir gönderide birleştirmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
   "metric": "Metrik",
   "metrics": "Metrikler",

@@ -7834,6 +7834,7 @@
   "media_queue_title": "Hàng đợi dựng",
   "member_not_found": "Không tìm thấy thành viên này.",
   "member_since": "Thành viên từ",
+  "team_member_fallback": "Thành viên nhóm",
   "merge_comments_confirm": "Bạn có chắc chắn muốn gộp tất cả bình luận vào một bài đăng? Thao tác này không thể hoàn tác.",
   "metric": "Chỉ số",
   "metrics": "Chỉ số",

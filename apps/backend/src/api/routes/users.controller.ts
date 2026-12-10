@@ -396,7 +396,7 @@ export class UsersController {
     // it must not broaden PII (email) visibility past the team-list role boundary.
     return {
       id: member.user.id,
-      name: fullName || 'Team member',
+      name: fullName || null,
       bio: profile?.bio || null,
       avatarUrl: profile?.avatarUrl || profile?.picture?.path || null,
       role: member.roleRef?.name || member.roleRef?.key || null,

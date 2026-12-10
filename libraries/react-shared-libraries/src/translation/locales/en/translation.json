@@ -7834,6 +7834,7 @@
   "media_queue_title": "Render queue",
   "member_not_found": "This member could not be found.",
   "member_since": "Member since",
+  "team_member_fallback": "Team member",
   "merge_comments_confirm": "Are you sure you want to merge all comments into one post? This action is not reversible.",
   "metric": "Metric",
   "metrics": "Metrics",

@@ -7839,6 +7839,7 @@
   "media_queue_title": "File d'attente de rendu",
   "member_not_found": "Ce membre est introuvable.",
   "member_since": "Membre depuis",
+  "team_member_fallback": "Membre de l’équipe",
   "merge_comments_confirm": "Voulez-vous vraiment fusionner tous les commentaires en une seule publication ? Cette action est irréversible.",
   "metric": "Mesure",
   "metrics": "Mesures",

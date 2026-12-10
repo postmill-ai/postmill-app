@@ -7834,6 +7834,7 @@
   "media_queue_title": "Antrean render",
   "member_not_found": "Anggota ini tidak dapat ditemukan.",
   "member_since": "Anggota sejak",
+  "team_member_fallback": "Anggota tim",
   "merge_comments_confirm": "Apakah Anda yakin ingin menggabungkan semua komentar menjadi satu postingan? Tindakan ini tidak dapat dibatalkan.",
   "metric": "Metrik",
   "metrics": "Metrik",
