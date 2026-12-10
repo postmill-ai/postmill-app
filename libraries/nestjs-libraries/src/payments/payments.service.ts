@@ -941,10 +941,7 @@ export class PaymentsService {
     if (!customerRef || !capability?.fetchSubscriptionState) {
       return null;
     }
-    const state = await capability.fetchSubscriptionState({
-      customerRef,
-      providerSubscriptionRef: customerRef,
-    });
+    const state = await capability.fetchSubscriptionState({ customerRef });
     return { capability, state };
   }
 
