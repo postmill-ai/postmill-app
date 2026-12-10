@@ -30,6 +30,28 @@ describe('readResponseCapped', () => {
     );
   });
 
+  it('cancels an async-iterable WHATWG stream without a locked-stream rejection', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(100));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    await expect(
+      readResponseCapped(
+        { body, arrayBuffer: async () => new ArrayBuffer(0) },
+        250,
+        'too big',
+      ),
+    ).rejects.toThrow('too big');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(cancelled).toBe(true);
+  });
+
   it('enforces the cap via arrayBuffer fallback when no stream body exists', async () => {
     const big = Buffer.alloc(500, 2);
     const res = {
