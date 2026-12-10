@@ -136,6 +136,9 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   forward the stock browser kind (`stockType`: photo/vector/video/sticker/icon/audio) so the backend
   resolves the right pack capability. A licensed SVG download is rendered to PNG server-side
   (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
+  The same contract holds on the server: the AI Designer asset agent mints content-pack results by
+  asset id, and `stockSearch` hands the chat agent `id` + `source` (never a preview URL) for
+  `uploadFromUrlTool` to mint by id.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
 - Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`

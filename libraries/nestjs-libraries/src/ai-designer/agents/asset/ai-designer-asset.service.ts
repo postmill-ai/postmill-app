@@ -563,6 +563,48 @@ export class AiDesignerAssetService implements OnModuleInit {
     }
   }
 
+  /**
+   * Import a stock result. Free-provider results are fetched directly from the
+   * search URL; content-pack results are previews/comps, so mint the licensed
+   * download by asset id first and rasterize provider-chosen SVGs server-side.
+   */
+  private async _importStockResult(
+    orgId: string,
+    item: { id: string; url: string; source: string; attribution?: Record<string, unknown> },
+    capability: 'photos' | 'vectors',
+    name: string,
+    sessionId?: string
+  ) {
+    const isContentPack = this._stockMedia.isContentPackSource(item.source);
+    if (isContentPack && !item.id) {
+      // Fail rather than store the preview: a content pack we cannot address by
+      // id cannot yield a licensed asset.
+      throw new Error(
+        `Content pack item from "${item.source}" is missing its asset id`
+      );
+    }
+    const url = isContentPack
+      ? (
+          await this._stockMedia.importContentPackAsset(
+            orgId,
+            item.source,
+            item.id,
+            capability
+          )
+        ).url
+      : item.url;
+
+    return this._fileService.importFromUrl(orgId, {
+      url,
+      name,
+      source: item.source,
+      attribution: item.attribution,
+      aiDesigner: 'asset',
+      aiDesignerSessionId: sessionId,
+      ...(isContentPack ? { rasterizeSvg: true } : {}),
+    });
+  }
+
   /** Stock vector art (Pixabay raster renders), imported like a photo. */
   private async _tryVector(
     orgId: string,
@@ -578,14 +620,13 @@ export class AiDesignerAssetService implements OnModuleInit {
       );
       const item = (Array.isArray(response.results) ? response.results : [])[0];
       if (!item) return null;
-      const file = await this._fileService.importFromUrl(orgId, {
-        url: item.url,
-        name: need.brief.slice(0, 40),
-        source: item.source,
-        attribution: item.attribution,
-        aiDesigner: 'asset',
-        aiDesignerSessionId: sessionId,
-      });
+      const file = await this._importStockResult(
+        orgId,
+        item,
+        'vectors',
+        need.brief.slice(0, 40),
+        sessionId
+      );
       return await this._toResult(need, file, 'stock', {
         stockId: typeof item.id === 'string' ? item.id : undefined,
       });
@@ -623,14 +664,13 @@ export class AiDesignerAssetService implements OnModuleInit {
         return null;
       }
 
-      const file = await this._fileService.importFromUrl(orgId, {
-        url: item.url,
-        name: need.brief.slice(0, 40),
-        source: item.source,
-        attribution: item.attribution,
-        aiDesigner: 'asset',
-        aiDesignerSessionId: sessionId,
-      });
+      const file = await this._importStockResult(
+        orgId,
+        item,
+        'photos',
+        need.brief.slice(0, 40),
+        sessionId
+      );
 
       return await this._toResult(need, file, 'stock', {
         focalPoint: this._stockFocalPoint(item),
