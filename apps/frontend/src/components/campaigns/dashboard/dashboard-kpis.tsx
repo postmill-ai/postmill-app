@@ -7,6 +7,7 @@ import { StatTile } from '@postmill-ai/frontend/components/analytics/kit/stat-ti
 import { CHART_PALETTE } from '@postmill-ai/frontend/components/analytics/kit/palette';
 import { KPI } from '@postmill-ai/frontend/components/analytics/utils';
 import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-labels';
+import { formatGoalValue } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import {
   useCampaignAnalytics,
   resolveCampaignAnalyticsRange,
@@ -135,8 +136,8 @@ export const DashboardKpis: FC<DashboardKpisProps> = ({ dashboard, onSelectPosts
               <div className="flex items-center justify-between gap-[8px] text-[12px] text-newTableText">
                 <span>
                   {t('goal_current_of_target', '{{current}} of {{target}}', {
-                    current: Math.round(goal.current).toLocaleString(),
-                    target: Math.round(goal.target).toLocaleString(),
+                    current: formatGoalValue(goal.metric, goal.current),
+                    target: formatGoalValue(goal.metric, goal.target),
                   })}
                 </span>
                 <span>{goal.pct}%</span>
@@ -163,7 +164,7 @@ export const DashboardKpis: FC<DashboardKpisProps> = ({ dashboard, onSelectPosts
               key={`${goal.metric}-${goal.target}-${index}`}
               kpi={rich || undefined}
               label={label}
-              value={Math.round(goal.current).toLocaleString()}
+              value={formatGoalValue(goal.metric, goal.current)}
               accent={CHART_PALETTE[index % CHART_PALETTE.length]}
               footer={footer}
             />
