@@ -7839,6 +7839,7 @@
   "media_queue_title": "Coda di rendering",
   "member_not_found": "Impossibile trovare questo membro.",
   "member_since": "Membro dal",
+  "team_member_fallback": "Membro del team",
   "merge_comments_confirm": "Sei sicuro di voler unire tutti i commenti in un unico post? Questa azione non è reversibile.",
   "metric": "Metrica",
   "metrics": "Metriche",

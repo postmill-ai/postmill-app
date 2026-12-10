@@ -7834,6 +7834,7 @@
   "media_queue_title": "渲染队列",
   "member_not_found": "找不到此成员。",
   "member_since": "加入时间",
+  "team_member_fallback": "团队成员",
   "merge_comments_confirm": "确定要将所有评论合并到一篇帖子吗？此操作不可撤销。",
   "metric": "指标",
   "metrics": "指标",

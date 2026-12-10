@@ -7834,6 +7834,7 @@
   "media_queue_title": "Render-Warteschlange",
   "member_not_found": "Dieses Mitglied konnte nicht gefunden werden.",
   "member_since": "Mitglied seit",
+  "team_member_fallback": "Teammitglied",
   "merge_comments_confirm": "Möchtest du wirklich alle Kommentare zu einem Beitrag zusammenführen? Diese Aktion kann nicht rückgängig gemacht werden.",
   "metric": "Metrik",
   "metrics": "Metriken",

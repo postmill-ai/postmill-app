@@ -7839,6 +7839,7 @@
   "media_queue_title": "Fila de renderização",
   "member_not_found": "Não foi possível encontrar este membro.",
   "member_since": "Membro desde",
+  "team_member_fallback": "Membro da equipe",
   "merge_comments_confirm": "Tem certeza de que deseja mesclar todos os comentários em uma única publicação? Esta ação não é reversível.",
   "metric": "Métrica",
   "metrics": "Métricas",

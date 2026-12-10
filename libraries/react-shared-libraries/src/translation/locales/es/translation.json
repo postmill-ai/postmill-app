@@ -7839,6 +7839,7 @@
   "media_queue_title": "Cola de renderizado",
   "member_not_found": "No se encontró este miembro.",
   "member_since": "Miembro desde",
+  "team_member_fallback": "Miembro del equipo",
   "merge_comments_confirm": "¿Seguro que quieres fusionar todos los comentarios en una sola publicación? Esta acción no se puede deshacer.",
   "metric": "Métrica",
   "metrics": "Métricas",
