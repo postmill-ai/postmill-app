@@ -3,9 +3,11 @@
 import { FC, useState } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useRouter } from 'next/navigation';
 import { useMediaJobs, MediaJob } from '../hooks/useMediaJobs';
 import { MEDIA_QUEUE_HREF } from '../destinations';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
 import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
@@ -127,7 +129,7 @@ const MediaJobRow: FC<{ job: MediaJob }> = ({ job }) => {
           <span className={statusPill(job.status)}>{statusLabel(t, job.status)}</span>
         </div>
         <p className="text-[11px] text-newTableText">
-          {dayjs(job.createdAt).fromNow()}
+          {dayjsForLanguage(job.createdAt, i18next.resolvedLanguage).fromNow()}
         </p>
         {job.error && (
           <p className="text-[11px] text-(--negative,#f97066) truncate">

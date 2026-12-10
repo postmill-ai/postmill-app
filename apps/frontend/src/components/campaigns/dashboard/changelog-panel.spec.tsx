@@ -37,6 +37,25 @@ describe('ChangelogPanel', () => {
     expect(screen.getByText("O'Brien & Co added this campaign to Spring/Summer")).toBeTruthy();
     expect(screen.queryByText(/&amp;|&#39;|&#x2F;/)).toBeNull();
   });
+
+  it('renders relative activity dates in the selected UI language', () => {
+    const originalLanguage = i18next.resolvedLanguage;
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-02T03:09:05Z'));
+
+    try {
+      render(<ChangelogPanel logs={[log({})]} />);
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+      dayjs.locale('en');
+      i18next.resolvedLanguage = originalLanguage;
+    }
+  });
 });
 
 describe('ChangelogPanel full date localization', () => {
