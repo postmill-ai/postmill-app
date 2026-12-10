@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
@@ -13,6 +14,7 @@ import { SectionCard } from './kit/section-card';
 import { DashboardHeader } from './dashboard.header';
 import { DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
+import { dayjsForLanguage } from './dayjs-locale';
 import { KpiStrip } from './widgets/kpi.strip';
 import { ScheduleTimeline } from './widgets/schedule.timeline';
 import { CampaignsWidget } from './widgets/campaigns.widget';
@@ -134,6 +136,15 @@ export const DashboardComponent = () => {
 
   const hasOverview = !!overviewData && series.length > 0;
 
+  // Keep the series ISO (KAN-396: the year must not be guessed) and localize
+  // only the displayed tick/tooltip text with the catalog's chart format.
+  const chartDateFormat = t('chart_date_format', 'MMM D');
+  const formatChartDate = useCallback(
+    (date: string) =>
+      dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
+    [chartDateFormat]
+  );
+
   return (
     <div className="p-[16px] mobile:p-[24px] overflow-x-hidden">
       <DashboardHeader
@@ -225,7 +236,7 @@ export const DashboardComponent = () => {
               <div className="h-[240px] bg-newTableHeader rounded-[12px] animate-pulse" />
             ) : hasOverview ? (
               <div className="h-[240px] relative w-full min-w-0">
-                <LineChart series={series} height={240} format={mainKPI?.format} />
+                <LineChart series={series} height={240} format={mainKPI?.format} formatDate={formatChartDate} />
               </div>
             ) : (
               <OnboardingEmptyState

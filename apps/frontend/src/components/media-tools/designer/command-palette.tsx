@@ -162,12 +162,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
               </div>
               {items.map((action) => {
                 const globalIndex = filtered.indexOf(action);
+                // The selected row sits on the fixed accent blue in both themes,
+                // so all of its text is white (5.88:1); dark text is 3.29:1.
+                const selected = globalIndex === selectedIndex;
                 return (
                   <button
                     key={action.id}
                     className={`w-full text-left px-3 py-2 rounded text-sm flex items-center gap-3 ${
-                      globalIndex === selectedIndex
-                        ? 'bg-designerAccent text-textColor'
+                      selected
+                        ? 'bg-designerAccent text-white'
                         : 'text-textColor hover:bg-textColor/5'
                     }`}
                     onClick={() => executeAction(action)}
@@ -178,7 +181,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                           Layer ▸ New ▸ Layer would otherwise read as a bare,
                           ambiguous "Layer". Show its path. */}
                       {!!(action.submenuPath?.length || action.submenu) && (
-                        <span className="text-textColor/45">
+                        <span className={selected ? 'text-white' : 'text-textColor/45'}>
                           {(action.submenuPath || [action.submenu as string]).join(' ▸ ')}
                           {' ▸ '}
                         </span>
@@ -186,9 +189,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                       {t(actionLabelKey(action), actionLabel(action))}
                     </span>
                     {action.shortcut && (
-                      <span className="text-xs text-newTableText">{formatShortcut(action.shortcut, shortcutPlatform)}</span>
+                      <span className={`text-xs ${selected ? 'text-white' : 'text-newTableText'}`}>{formatShortcut(action.shortcut, shortcutPlatform)}</span>
                     )}
-                    <span className="text-xs text-newTableText">{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
+                    <span className={`text-xs ${selected ? 'text-white' : 'text-newTableText'}`}>{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
                   </button>
                 );
               })}
