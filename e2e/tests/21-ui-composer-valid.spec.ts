@@ -1,5 +1,5 @@
 import { test } from '@playwright/test';
-import { openComposer, openSaveAsMenu, selectFirstChannel } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -31,8 +31,7 @@ test('capture composer valid/preflight request + response', async ({ page }) => 
   await ed.click().catch(() => {});
   await ed.type('Composer valid-check ' + Date.now(), { delay: 10 }).catch(() => {});
   await page.waitForTimeout(800);
-  await openSaveAsMenu(page);
-  await page.getByRole('button', { name: /save as draft/i }).first().click().catch(() => {});
+  await page.getByRole('button', { name: /save draft/i }).first().click().catch(() => {});
   await page.waitForTimeout(4000);
 
   await page.screenshot({ path: 'ui-valid-capture.png' });

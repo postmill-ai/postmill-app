@@ -1,6 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
-import { openSaveAsMenu, selectFirstChannel } from './lib/composer';
+import { openSaveOptionsMenu, selectFirstChannel } from './lib/composer';
 
 // Full functional walkthrough of the composer (/posts/post) exercising every surface
 // touched by the composer upgrade: controlled channel picker, Start-from Library (drafts/
@@ -156,10 +156,10 @@ test.describe('composer — full UI walkthrough', () => {
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(500);
 
-    // ---- Save as dropup reveals Draft + Template ----
-    await openSaveAsMenu(page);
+    // ---- More save options reveals Save as Template ----
+    await openSaveOptionsMenu(page);
     await shot(page, 'full-08-save-as');
-    await expect(page.getByRole('button', { name: /save as template/i }).first()).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /save as template/i }).first()).toBeVisible();
 
     // ---- Error budget ----
     console.log('--- JS/page errors ---');
@@ -448,7 +448,7 @@ test.describe('composer — full UI walkthrough', () => {
     );
     expect(mediaBottom).toBeLessThanOrEqual(Math.round(dimensions.bottom));
 
-    const schedule = page.getByRole('button', { name: 'Add to Calendar', exact: true });
+    const schedule = page.getByRole('button', { name: 'Schedule post', exact: true });
     await expect(schedule).toBeVisible();
     expect((await schedule.boundingBox())!.y).toBeLessThan(768);
     const footer = page.locator('[data-composer-footer]');

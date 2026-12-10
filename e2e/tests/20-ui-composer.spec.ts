@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openComposer, openSaveAsMenu, selectFirstChannel } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 
 // Drive the REAL composer UI like a user: open it, pick a channel, type content,
 // and try to save/schedule. Screenshot every step; capture network + console.
@@ -51,9 +51,8 @@ test('compose a post through the UI', async ({ page }) => {
   await page.waitForTimeout(1000);
   await page.screenshot({ path: 'ui-03-content-typed.png' });
 
-  // 4) Submit via "Save as draft" first (safe — no live publish), exercising preflight/valid/create
-  await openSaveAsMenu(page);
-  const submitLabels = [/save as draft/i, /add to calendar/i, /schedule/i, /post now/i, /publish/i];
+  // 4) Submit via "Save draft" first (safe — no live publish), exercising preflight/valid/create
+  const submitLabels = [/save draft/i, /add to calendar/i, /schedule/i, /post now/i, /publish/i];
   const buttons = await page.getByRole('button').allTextContents();
   console.log('STEP 4 — buttons available:', buttons.filter(Boolean).join(' | '));
 
