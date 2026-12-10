@@ -4,20 +4,21 @@ import type {
   VideoOutput,
   VideoTrack,
 } from './designer-doc.schema';
-import { sourceTimeForClipTime } from './speed-curve';
+import { hasSpeedCurve, sourceTimeForClipTime } from './speed-curve';
 
 /**
  * Repair Freeze Frame holds that an old lenient save clamped to 0.1x.
  *
  * `freezeFrameAt` has always written `speed: 0` for the held segment, but until
- * the schema learned that 0 means "hold" (see `clipSpeed` in
- * `designer-doc.schema`), every save/render/export ran through the lenient
- * parser, which clamped 0 up to the moving-clip minimum, 0.1. The stored hold
- * therefore plays at 1/10 speed instead of standing still.
+ * the schema learned that 0 means "hold" (see `StrictClipSpeedSchema` and
+ * `lenientClipSpeed` in `designer-doc.schema`), every save/render/export ran
+ * through the lenient parser, which clamped 0 up to the moving-clip minimum,
+ * 0.1. The stored hold therefore plays at 1/10 speed instead of standing still.
  *
  * A Freeze Frame hold is identifiable without a marker: it is a 2-second,
  * curve-less clip sitting flush between the two halves of the clip it split,
- * carrying the same source and the source time the first half stopped on.
+ * carrying the same source and the source time Freeze Frame computed for the
+ * cut (`trimInMs` + elapsed for a constant-speed clip).
  * `next.trimInMs` also equals that time, because `freezeFrameAt` resumes from
  * the frame it held. Requiring all of those together keeps a genuine 0.1x
  * slow-motion clip untouched unless it happens to reproduce the exact split.
@@ -48,8 +49,14 @@ const isClampedFreezeHold = (clips: VideoClip[], index: number): boolean => {
   // The resumed segment starts on the frame the hold shows.
   if (after.trimInMs !== hold.trimInMs) return false;
 
-  // And the segment before the hold stopped on that same frame.
-  const beforeSourceEnd = sourceTimeForClipTime(before, before.endMs - before.startMs);
+  // And the hold shows the frame `freezeFrameAt` computed for the cut. Without
+  // a speed curve that was always `trimInMs + elapsed` (speed and reverse
+  // ignored), so a hold split from a 2x, 0.5x or reversed clip still matches;
+  // with a curve it was the integrated source time.
+  const beforeLengthMs = before.endMs - before.startMs;
+  const beforeSourceEnd = hasSpeedCurve(before)
+    ? sourceTimeForClipTime(before, beforeLengthMs)
+    : (before.trimInMs ?? 0) + beforeLengthMs;
   return Math.abs(beforeSourceEnd - hold.trimInMs) <= SOURCE_TIME_EPSILON_MS;
 };
 

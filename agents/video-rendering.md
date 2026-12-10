@@ -188,7 +188,8 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      so e.g. `0.05` never silently becomes a freeze). `migrateDoc` repairs
      stored holds that an older lenient save clamped to `0.1`, identifying
      them by the Freeze Frame split shape (a 2 s, curve-less clip flush between
-     the two halves, at the same source time the first half stopped on). The
+     the two halves, at the source time Freeze Frame computed for the cut
+     (`trimInMs` + elapsed for a constant-speed clip)). The
      ops patch schema keeps the `0.1–10` range — holds come from the Freeze
      Frame action, not a speed edit. A hold is silent in both renderers: the
      preview never creates its media element, and `mixAudio` skips it, leaving

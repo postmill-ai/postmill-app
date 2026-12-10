@@ -133,6 +133,46 @@ describe('clamped Freeze Frame holds', () => {
     expect((raw.outputs[0] as any).tracks[0].clips[1].speed).toBe(0.1);
   });
 
+  it('restores a hold split from a 2x, 0.5x or reversed clip', () => {
+    for (const variant of [{ speed: 2 }, { speed: 0.5 }, { speed: 1, reverse: true }]) {
+      const raw = {
+        version: 18,
+        mode: 'video',
+        outputs: [
+          {
+            id: 'o',
+            formatId: 'custom',
+            name: 'Custom',
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            durationMs: 8000,
+            tracks: [
+              {
+                id: 'video',
+                type: 'video',
+                clips: [
+                  { id: 'before', startMs: 0, endMs: 3000, src, trimInMs: 0, ...variant },
+                  {
+                    id: 'hold',
+                    startMs: 3000,
+                    endMs: 5000,
+                    src,
+                    trimInMs: 3000,
+                    speed: 0.1,
+                  },
+                  { id: 'after', startMs: 5000, endMs: 8000, src, trimInMs: 3000, ...variant },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const migrated = migrateDoc(raw);
+      expect((migrated.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    }
+  });
+
   it('is idempotent once the hold is already frozen', () => {
     const once = migrateDoc(holdDoc({ holdSpeed: 0 }));
     expect((once.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
