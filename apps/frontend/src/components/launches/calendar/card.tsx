@@ -17,6 +17,7 @@ import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { CreationMethodBadge } from '@postmill-ai/frontend/components/launches/creation.method.badge';
 import {
   formatCompactNumber,
@@ -101,6 +102,11 @@ export const CalendarItem: FC<{
   const mediaDir = useMediaDirectory();
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const permissions = usePermissions();
+  // Mirrors the post-detail modal: keep controls optimistic until the
+  // permission set resolves, then hide actions the backend would reject.
+  const canUpdate =
+    !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const isImported = post.creationMethod === 'IMPORT';
   const showCreationMethodBadge =
     isImported ||
@@ -525,14 +531,16 @@ export const CalendarItem: FC<{
                 )}
             </span>
             <div className="flex flex-wrap gap-[4px]">
-              <Button
-                secondary
-                disabled={recovering}
-                onClick={() => runRecovery(retryPost)}
-                className="px-[6px] py-[2px] text-[9px]"
-              >
-                {t('retry', 'Retry')}
-              </Button>
+              {canUpdate && (
+                <Button
+                  secondary
+                  disabled={recovering}
+                  onClick={() => runRecovery(retryPost)}
+                  className="px-[6px] py-[2px] text-[9px]"
+                >
+                  {t('retry', 'Retry')}
+                </Button>
+              )}
               {needsReconnect && (
                 <Button
                   secondary
