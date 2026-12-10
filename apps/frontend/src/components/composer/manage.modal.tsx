@@ -524,6 +524,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const saveAsTemplate = useCallback(async () => {
     if (!ref.current?.getAllValues) return;
     const allValues = await ref.current.getAllValues();
+    const inter = repeater && repeater > 0 ? repeater : undefined;
     const posts = allValues.map((post: any) => ({
       integration: { id: post.id },
       settings: colorize(post.settings),
@@ -551,7 +552,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   method: 'POST',
                   body: JSON.stringify({
                     name,
-                    content: JSON.stringify({ posts }),
+                    content: JSON.stringify({
+                      ...(inter ? { inter } : {}),
+                      posts,
+                    }),
                   }),
                 });
                 if (!res.ok) throw new Error('template_save_failed');
@@ -595,7 +599,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         </div>
       ),
     });
-  }, [fetch, modal, toaster, t, colorize]);
+  }, [fetch, modal, toaster, t, colorize, repeater]);
 
   const fixPreflightFinding = useCallback(
     (finding: PreflightFinding) => {
