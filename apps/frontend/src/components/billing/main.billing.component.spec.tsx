@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -11,6 +11,7 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockCloseAll: vi.fn(),
   mockBillingConfig: vi.fn(),
   mockTranslations: {} as Record<string, string>,
+  mockHasPermission: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -27,6 +28,9 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => mockBillingConfig(),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: mockHasPermission }),
+}));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
 }));
@@ -81,6 +85,7 @@ beforeEach(() => {
       periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
     } } },
   });
+  mockHasPermission.mockReturnValue(true);
 });
 
 describe('MainBillingComponent cancellation actions', () => {
@@ -276,5 +281,18 @@ describe('MainBillingComponent retention discount', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('50% discount applied successfully'));
     expect(mockCloseAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MainBillingComponent billing permissions', () => {
+  it('hides billing management actions from roles without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(mockHasPermission).toHaveBeenCalledWith('billing', 'manage');
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    expect(screen.getByText('Billing')).toBeTruthy();
   });
 });
