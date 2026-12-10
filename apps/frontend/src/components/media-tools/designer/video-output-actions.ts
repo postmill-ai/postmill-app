@@ -4,7 +4,11 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
-import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import {
+  interpolateClipWithMotionPath,
+  splitMotionPath,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -30,11 +34,30 @@ export const freezeFrameAt = (
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
   const freezeDuration = Math.min(2000, original.endMs - splitPoint);
   const resumePoint = splitPoint + freezeDuration;
+  const durationMs = original.endMs - original.startMs;
+  const cutOffsetMs = splitPoint - original.startMs;
+  const resumeOffsetMs = resumePoint - original.startMs;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
-  const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
-  const resumeCurveSplit = splitSpeedCurveForClip(original, resumePoint - original.startMs);
+  const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
+  const resumeCurveSplit = splitSpeedCurveForClip(original, resumeOffsetMs);
+  const firstSplit = original.keyframes?.length
+    ? splitKeyframes(original, cutOffsetMs)
+    : undefined;
+  const resumedSplit = resumePoint < original.endMs && original.keyframes?.length
+    ? splitKeyframes(original, resumeOffsetMs)
+    : undefined;
+  const firstKeyframes = firstSplit?.first.length
+    ? firstSplit.first as VideoClip['keyframes']
+    : undefined;
+  const resumedKeyframes = resumedSplit?.second.length
+    ? resumedSplit.second as VideoClip['keyframes']
+    : undefined;
+  const firstMotionPath = splitMotionPath(original.motionPath, cutOffsetMs, durationMs).first;
+  const resumedMotionPath = resumePoint < original.endMs
+    ? splitMotionPath(original.motionPath, resumeOffsetMs, durationMs).second
+    : undefined;
   const frozenSourceMs = curveSplit
     ? sourceTimeForClipTime(original, splitPoint - original.startMs)
     : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
@@ -46,6 +69,10 @@ export const freezeFrameAt = (
     ...original,
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
+    keyframes: firstKeyframes,
+    motionPath: firstMotionPath,
+    fadeOutMs: undefined,
+    transitionOut: undefined,
     ...(curveSplit
       ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs }
       : {}),
@@ -74,6 +101,11 @@ export const freezeFrameAt = (
     fadeOutMs: undefined,
     transitionIn: undefined,
     transitionOut: undefined,
+    // A hold that consumes the tail is the last segment, so the original's
+    // outgoing edge still has to play on it.
+    ...(resumePoint >= original.endMs
+      ? { fadeOutMs: original.fadeOutMs, transitionOut: original.transitionOut }
+      : {}),
     speedCurve: undefined,
     freezeAtMs: undefined,
   };
@@ -83,6 +115,10 @@ export const freezeFrameAt = (
       ...original,
       id: `el-${Date.now()}-${counter + 2}`,
       startMs: resumePoint,
+      keyframes: resumedKeyframes,
+      motionPath: resumedMotionPath,
+      fadeInMs: undefined,
+      transitionIn: undefined,
       ...(resumeCurveSplit
         ? {
             speedCurve: resumeCurveSplit.second.speedCurve,

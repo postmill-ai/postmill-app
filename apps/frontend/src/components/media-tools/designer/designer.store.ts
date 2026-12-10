@@ -45,7 +45,7 @@ import {
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import { canSplitClipAt } from './timeline-split';
+import { canSplitClipAt, splitClipAnimation } from './timeline-split';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -2841,14 +2841,29 @@ export const createDesignerStore = (
             // start, with trim-in fixed so the source stays continuous (see
             // splitSpeedCurveForClip — it also handles the reverse mirror).
             // Without a curve the legacy trim advance applies unchanged.
-            const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
+            const cutOffsetMs = splitPoint - original.startMs;
+            const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
-              splitPoint - original.startMs,
+              cutOffsetMs,
               original.endMs - original.startMs
             );
+            // Fades and keyframes are clip-relative edges/windows, not timeline
+            // state: dividing them keeps the cut free of a fade dip and stops
+            // the second half replaying the entrance animation. Destructure the
+            // originals out so the spread cannot copy them back onto each half.
+            const {
+              fadeInMs: _fadeInMs,
+              fadeOutMs: _fadeOutMs,
+              keyframes: _keyframes,
+              transitionIn: _transitionIn,
+              transitionOut: _transitionOut,
+              ...baseClip
+            } = original;
+            const animationSplit = splitClipAnimation(original, cutOffsetMs);
             const first: VideoClip = {
-              ...original,
+              ...baseClip,
+              ...animationSplit.first,
               id: genId(),
               endMs: splitPoint,
               motionPath: motionSplit.first,
@@ -2859,7 +2874,8 @@ export const createDesignerStore = (
             // (sourceTimeForPlayhead adds trimInMs). Applies even when the original
             // had no trimIn.
             const second: VideoClip = {
-              ...original,
+              ...baseClip,
+              ...animationSplit.second,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
