@@ -41,7 +41,10 @@ const postDetail: PostDetail = {
 };
 
 describe('PostDetailBody', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    localStorage.removeItem('timezone');
+    vi.clearAllMocks();
+  });
 
   it('renders the loading header and skeleton', () => {
     const { container } = render(
@@ -76,6 +79,19 @@ describe('PostDetailBody', () => {
     expect(screen.getByText('comments')).toBeTruthy();
     expect(screen.getByText('5')).toBeTruthy();
     expect(screen.getByTestId('post-detail-chart')).toBeTruthy();
+  });
+
+  it('renders the publication instant in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostDetailBody
+        isLoading={false}
+        postDetail={{ ...postDetail, publishedAt: '2026-01-02T01:00:00.000Z' }}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026 5:00 PM')).toBeTruthy();
   });
 
   it('falls back to "Post Detail" header when content is empty', () => {

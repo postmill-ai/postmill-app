@@ -1,6 +1,8 @@
 'use client';
 
 import { FC, Fragment } from 'react';
+import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { PostDetail, FetchError } from './utils';
 import { usePostDetail } from './hooks/usePostDetail';
@@ -8,6 +10,9 @@ import { usePostShortlinkStats } from './hooks/usePostShortlinkStats';
 import { PostDetailChart } from './post.detail.chart';
 import { Drawer } from './kit/drawer';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+
+dayjs.extend(localizedFormat);
 
 interface PostDetailBodyProps {
   postDetail?: PostDetail;
@@ -92,7 +97,7 @@ export const PostDetailBody: FC<PostDetailBodyProps> = ({
                 size={24}
               />
               <div className="text-[11px] text-newTableText mt-[4px]">
-                {new Date(postDetail.publishedAt).toLocaleString()}
+                {newDayjs(postDetail.publishedAt).format('L LT')}
               </div>
             </div>
             <div className="text-[13px] leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-y-auto">

@@ -65,6 +65,7 @@ const baseProps = {
 
 describe('PostsTab', () => {
   beforeEach(() => {
+    localStorage.removeItem('timezone');
     mockUsePostDetail.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -127,6 +128,20 @@ describe('PostsTab', () => {
     );
 
     expect(screen.getAllByText('Published earlier')).toHaveLength(1);
+  });
+
+  it('renders post dates in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+        total={1}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026')).toBeTruthy();
+    expect(screen.queryByText('01/02/2026')).toBeNull();
   });
 
   it('renders post table with content and metrics', () => {

@@ -1,6 +1,8 @@
 'use client';
 
 import { FC, useCallback, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
 import { Post, CANONICAL_METRICS } from '../utils';
 import { usePostDetail } from '../hooks/usePostDetail';
 import { PostDetailBody } from '../post-analytics.drawer';
@@ -12,6 +14,9 @@ import { TabSkeleton } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+
+dayjs.extend(localizedFormat);
 
 interface PostsTabProps {
   posts?: Post[];
@@ -110,7 +115,7 @@ export const PostsTab: FC<PostsTabProps> = ({
         render: (post: Post) => (
           <div className="flex flex-col items-start gap-[4px]">
             <span className="text-[12px] text-newTableText tabular-nums whitespace-nowrap">
-              {new Date(post.publishedAt).toLocaleDateString()}
+              {newDayjs(post.publishedAt).format('L')}
             </span>
             {post.publishedEarlier && (
               <StatusPill
