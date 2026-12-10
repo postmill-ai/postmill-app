@@ -1,7 +1,7 @@
 # Bulk Import
 
 The bulk import tool lets you schedule many posts at once by uploading a CSV file. Open it from the
-**+** create menu → **Bulk Import**; it submits to `POST /posts/bulk`. Each row is created
+**+** create menu → **Bulk import posts**; it submits to `POST /posts/bulk`. Each row is created
 independently, and the batch returns per-row results so individual failures don't block the rest.
 
 ## Data format
@@ -98,6 +98,6 @@ creation. This means:
 - **Pre-flight channels** — verify all target channels are connected and healthy before importing;
   unknown or disabled channels are skipped.
 - **Date formats** — ISO 8601 (`2026-06-09T14:30:00Z`) is required. Include timezone offsets to
-  avoid ambiguity.
+  avoid ambiguity; a time without an offset is treated as UTC.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

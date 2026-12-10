@@ -209,7 +209,7 @@ export const BulkCreateDialog: FC<BulkCreateDialogProps> = ({ store, source, onC
         throw new Error(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'));
       }
       updateMapping(nextMapping);
-      store.getState().pushHistory('Assign Bulk Create variables');
+      store.getState().pushHistory('assign_bulk_create_variables');
     } catch (cause) {
       setError((cause as Error).message);
     }

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { Integration, Post, State } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
@@ -18,17 +19,15 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
-import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
-import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
-import { VpnDispatcherService } from '@postmill-ai/nestjs-libraries/vpn/vpn-dispatcher.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { v4 as uuidv4 } from 'uuid';
 import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governance/circuit-breaker.service';
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import type { Dispatcher } from 'undici';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import dayjs from 'dayjs';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
@@ -45,7 +44,6 @@ function slimPost(post: any) {
     title,
     parentPostId,
     deletedAt,
-    createdAt,
     updatedAt,
     comments,
     errors,
@@ -78,15 +76,14 @@ export class PostActivity {
 
   constructor(
     private _postService: PostsService,
+    private _organizationService: OrganizationService,
     private _notificationService: NotificationService,
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
     private _webhookService: WebhooksService,
     private _subscriptionService: SubscriptionService,
-    private _orgProviderConfigService: OrgProviderConfigService,
-    private _orgVpnConfigService: OrgVpnConfigService,
-    private _vpnDispatcherService: VpnDispatcherService,
+    private _channelEgressService: ChannelEgressService,
     // layering: sanctioned leaf-read — UTM append only needs the campaign's
     // utmEnabled flag; CampaignsService depends on PostsService, so routing up
     // through the service layer would create a NestJS dependency-injection cycle.
@@ -103,43 +100,85 @@ export class PostActivity {
     return this._postsRepository.claimForPublish(id, orgId);
   }
 
+  async isOrganizationPaused(orgId: string) {
+    const organization = await this._organizationService.getPauseState(orgId);
+    return !!organization?.pausedAt;
+  }
+
   // Resolve the per-channel VPN proxy dispatcher (or undefined) for a publish.
   // Non-fatal: any resolution failure falls back to direct egress so a VPN
   // misconfig never blocks a post.
-  private async _resolveVpnDispatcher(
-    integration: Integration
-  ): Promise<Dispatcher | undefined> {
-    try {
-      const selection = await this._orgProviderConfigService.getVpnSelectionForIntegration(
-        integration.organizationId,
-        integration.providerConfigId,
-        integration.providerIdentifier
-      );
-      if (!selection) return undefined;
-
-      const resolved = await this._orgVpnConfigService.resolveProxyForChannel(
-        integration.organizationId,
-        selection.identifier,
-        selection.regionId,
-        selection.vpnVersion
-      );
-      if (!resolved) return undefined;
-
-      return this._vpnDispatcherService.get(
-        integration.organizationId,
-        selection.identifier,
-        resolved
-      );
-    } catch (err) {
-      this.logger.warn(
-        `VPN dispatcher resolution failed for integration ${integration.id}: ${(err as Error)?.message}`
-      );
-      return undefined;
-    }
+  private async _resolveVpnDispatcher(integration: Integration) {
+    return this._channelEgressService.resolve(integration);
   }
 
   async getIntegrationById(orgId: string, id: string) {
     return this._integrationService.getIntegrationById(orgId, id);
+  }
+
+  async importPublishedPosts(payload: {
+    integrationId: string;
+    organizationId: string;
+  }): Promise<{ fetched: number; inserted: number; skipped: number }> {
+    const empty = { fetched: 0, inserted: 0, skipped: 0 };
+    const integration = await this._integrationService.getIntegrationById(
+      payload.organizationId,
+      payload.integrationId
+    );
+    if (!integration || integration.type !== 'social') return empty;
+
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined
+    );
+    if (!provider?.listPublishedPosts) return empty;
+
+    try {
+      let token = integration.token;
+      if (
+        integration.tokenExpiration &&
+        dayjs(integration.tokenExpiration).isBefore(dayjs())
+      ) {
+        const refreshed = await this._refreshIntegrationService.refresh(integration);
+        if (!refreshed) return empty;
+        token = refreshed.accessToken;
+        if (provider.refreshWait) await timer(10000);
+      }
+
+      const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
+        integration,
+        await this._integrationManager.requireClientInformation(
+          integration.providerIdentifier,
+          integration.organizationId,
+          integration.providerConfigId
+        ).catch(() => undefined)
+      );
+      const posts = await provider.listPublishedPosts(
+        integration.internalId,
+        token,
+        dayjs().subtract(30, 'day').toDate(),
+        50,
+        integration,
+        clientInformation
+      );
+      const result = await this._postsRepository.importPublishedPosts(
+        integration.organizationId,
+        integration.id,
+        integration.providerIdentifier,
+        posts
+      );
+      return { fetched: posts.length, ...result };
+    } catch (err) {
+      this.logger.error(
+        `PostActivity: published-post import failed for integration ${integration.id}:`,
+        {
+          integrationId: integration.id,
+          providerId: integration.providerIdentifier,
+          error: (err as Error)?.message,
+        }
+      );
+      return empty;
+    }
   }
 
   // 2.5: the integration carried in step state has been slimmed of its decrypted
