@@ -261,6 +261,11 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'slack': {
+    // A Slack thread is flat: every reply carries the root's `ts` as its
+    // `thread_ts`, so a scheduled thread post has no reply ID that comment-sync
+    // could poll without also seeing the root and its siblings. Treat children
+    // as comments on the root instead of standalone posts.
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: false,
     comments: true,

@@ -23,4 +23,89 @@ describe('SlackProvider.fetchComments', () => {
       provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
+
+  it('keeps replies under the root and never imports the root itself', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        messages: [
+          {
+            type: 'message',
+            ts: '1700000000.000100',
+            thread_ts: '1700000000.000100',
+            text: 'Root post',
+          },
+          {
+            type: 'message',
+            ts: '1700000000.000200',
+            thread_ts: '1700000000.000100',
+            text: 'First reply',
+            user: 'U1',
+          },
+        ],
+      }),
+    } as Response);
+
+    const result = await provider.fetchComments(
+      'channel',
+      'token',
+      '1700000000.000100',
+      undefined,
+      {} as any,
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://slack.com/api/conversations.replies?channel=channel&ts=1700000000.000100&limit=100',
+      expect.anything(),
+    );
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: '1700000000.000200',
+      parentPlatformCommentId: '1700000000.000100',
+      content: 'First reply',
+    });
+  });
+
+  it('excludes the root and sibling replies when polling a thread-child post', async () => {
+    const provider = new SlackProvider();
+    // Slack returns the whole flat thread for a reply's ts, not just that reply's children.
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        messages: [
+          {
+            type: 'message',
+            ts: '1700000000.000100',
+            thread_ts: '1700000000.000100',
+            text: 'Root post',
+          },
+          {
+            type: 'message',
+            ts: '1700000000.000200',
+            thread_ts: '1700000000.000100',
+            text: 'Scheduled thread post',
+            user: 'U1',
+          },
+          {
+            type: 'message',
+            ts: '1700000000.000300',
+            thread_ts: '1700000000.000100',
+            text: 'Reply to the thread',
+            user: 'U2',
+          },
+        ],
+      }),
+    } as Response);
+
+    const result = await provider.fetchComments(
+      'channel',
+      'token',
+      '1700000000.000200',
+      undefined,
+      {} as any,
+    );
+
+    expect(result.comments).toEqual([]);
+  });
 });

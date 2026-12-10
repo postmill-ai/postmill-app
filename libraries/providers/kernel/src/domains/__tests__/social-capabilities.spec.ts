@@ -17,6 +17,7 @@ describe('PROVIDER_CAPABILITIES', () => {
       'instagram',
       'instagram-standalone',
       'facebook',
+      'slack',
       'lemmy',
       'vk',
       'moltbook',
