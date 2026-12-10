@@ -8076,6 +8076,7 @@
   "oauth_failure": "Не удалось подключиться через OAuth",
   "oauth_lost_context": "Не удалось возобновить подключение — попробуйте ещё раз.",
   "oauth_save_first": "Сначала сохраните Client ID и Client Secret выше, затем подключитесь.",
+  "oauth_storage_unavailable": "Хранилище браузера недоступно. Включите хранилище сайта и повторите попытку.",
   "oauth_success": "Провайдер успешно подключён",
   "object_selection_failed": "Не удалось выделить объект",
   "one_channel": "1 канал",

@@ -7930,6 +7930,7 @@
   "oauth_failure": "OAuth接続に失敗しました",
   "oauth_lost_context": "接続を再開できませんでした — 再試行してください。",
   "oauth_save_first": "先に上でクライアントIDとクライアントシークレットを保存してから接続してください。",
+  "oauth_storage_unavailable": "ブラウザストレージを利用できません。サイトストレージを有効にして、もう一度お試しください。",
   "oauth_success": "プロバイダーを接続しました",
   "object_selection_failed": "オブジェクト選択に失敗しました",
   "one_channel": "チャンネル1件",
