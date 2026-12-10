@@ -242,6 +242,44 @@ describe('AnalyticsRepository — published post window', () => {
 });
 
 
+describe('AnalyticsRepository — integration selection', () => {
+  const makeRepo = () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._integration = { model: { integration: { findMany } } };
+    return { repo, findMany };
+  };
+
+  it('omits the id filter for an unscoped all-channel query', async () => {
+    const { repo, findMany } = makeRepo();
+
+    await repo.getIntegrations('org1', []);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org1',
+        deletedAt: null,
+        disabled: false,
+      },
+    });
+  });
+
+  it('retains the id filter for an explicit channel selection', async () => {
+    const { repo, findMany } = makeRepo();
+
+    await repo.getIntegrations('org1', ['i1', 'i2']);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org1',
+        id: { in: ['i1', 'i2'] },
+        deletedAt: null,
+        disabled: false,
+      },
+    });
+  });
+});
+
 describe('AnalyticsRepository — org-scoped integration lookup (ANALYTICS-01)', () => {
   const makeRepo = (findFirst: ReturnType<typeof vi.fn>) => {
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;

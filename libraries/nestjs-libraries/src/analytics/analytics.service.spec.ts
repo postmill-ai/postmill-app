@@ -303,6 +303,14 @@ describe('AnalyticsService', () => {
       expect(result.byChannel).toHaveLength(0);
       expect(result.breakdown.byPlatform).toHaveLength(0);
     });
+
+    it('uses every integration resolved for an empty all-channel selection', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
+      const result = await service.getOverview(mockOrg as any, '2024-01-01', '2024-01-07', [], false);
+
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', []);
+      expect(result.byChannel.map((channel) => channel.integrationId)).toEqual(['i1', 'i2']);
+    });
   });
 
   describe('getOverview (single-flight, G5)', () => {
