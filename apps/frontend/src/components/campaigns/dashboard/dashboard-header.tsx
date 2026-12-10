@@ -92,23 +92,33 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   }, [modal, t, campaign]);
 
   const archiveCampaign = useCallback(async () => {
-    await fetch(`/campaigns/${campaign.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archived: !campaign.archived }),
-    });
-    toast.show(
-      campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
-      'success'
-    );
-    onMutate();
+    try {
+      const res = await fetch(`/campaigns/${campaign.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: !campaign.archived }),
+      });
+      if (!res.ok) throw new Error('Failed to update campaign');
+      toast.show(
+        campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
+        'success'
+      );
+      onMutate();
+    } catch {
+      toast.show(t('action_failed', 'Action failed'), 'warning');
+    }
   }, [fetch, toast, t, campaign, onMutate]);
 
   const removeCampaign = useCallback(async () => {
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
-      await fetch(`/campaigns/${campaign.id}`, { method: 'DELETE' });
-      toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
-      onMutate();
+      try {
+        const res = await fetch(`/campaigns/${campaign.id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to delete campaign');
+        toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
+        onMutate();
+      } catch {
+        toast.show(t('action_failed', 'Action failed'), 'warning');
+      }
     }
   }, [fetch, toast, t, campaign, onMutate]);
 
