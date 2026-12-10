@@ -8,9 +8,26 @@ import striptags from 'striptags';
 import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
 
 const URL_REGEX = /https?:\/\/[^\s<>"']+/g;
-const TRAILING_URL_PUNCTUATION = /[)\].,!?'"<]+$/;
+const TRAILING_URL_PUNCTUATION = /[)\].,!?'"<]$/;
 
-const trimTrailingPunctuation = (url: string) => url.replace(TRAILING_URL_PUNCTUATION, '');
+const count = (text: string, char: string) => text.split(char).length - 1;
+
+// Trim punctuation that ends the sentence, not the URL. A closing bracket stays
+// when the URL opened it, e.g. https://en.wikipedia.org/wiki/Mercury_(planet).
+const trimTrailingPunctuation = (url: string) => {
+  const opened: Record<string, number> = { ')': count(url, '('), ']': count(url, '[') };
+  const closed: Record<string, number> = { ')': count(url, ')'), ']': count(url, ']') };
+  let end = url.length;
+  while (end > 0 && TRAILING_URL_PUNCTUATION.test(url[end - 1])) {
+    const char = url[end - 1];
+    if (char in opened) {
+      if (opened[char] >= closed[char]) break;
+      closed[char]--;
+    }
+    end--;
+  }
+  return url.slice(0, end);
+};
 
 const extractUrls = (text: string) =>
   (text.match(URL_REGEX) ?? []).map(trimTrailingPunctuation);
