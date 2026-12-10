@@ -2,6 +2,9 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 const analyticsMock = vi.fn();
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -35,8 +38,8 @@ describe('CampaignAnalyticsSection', () => {
     render(<CampaignAnalyticsSection campaignId="c1" startDate={null} endDate={null} />);
     const [id, from, to] = analyticsMock.mock.calls[0];
     expect(id).toBe('c1');
-    expect(to).toBe(dayjs().format('YYYY-MM-DD'));
-    expect(from).toBe(dayjs().subtract(90, 'day').format('YYYY-MM-DD'));
+    expect(to).toBe(dayjs.utc().format('YYYY-MM-DD'));
+    expect(from).toBe(dayjs.utc().subtract(90, 'day').format('YYYY-MM-DD'));
     const expected = `Post metrics · ${dayjs(from).format('MMM D')} – ${dayjs(to).format('MMM D, YYYY')}`;
     expect(screen.getByText(expected)).toBeTruthy();
     expect(screen.queryByText(/last 90 days/i)).toBeNull();
