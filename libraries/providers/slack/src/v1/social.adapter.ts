@@ -13,7 +13,12 @@ import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { SlackDto } from '@postmill-ai/provider-kernel';
-import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
+import {
+  BadBody,
+  RefreshToken,
+  Tool,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class SlackProvider extends SocialAbstract implements SocialProvider {
@@ -258,7 +263,16 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         if (result.error === 'message_not_found') {
           throw new SocialNotFoundError('Slack message not found');
         }
-        throw new Error('Slack deletion failed');
+        const code = result.error || 'unknown_error';
+        const message = `Slack deletion failed: ${code}`;
+        const detail = JSON.stringify({ error: code });
+        if (code === 'invalid_auth' || code === 'token_revoked') {
+          throw new RefreshToken('slack', detail, {} as BodyInit, message);
+        }
+        if (code === 'ratelimited') {
+          throw new Error(message);
+        }
+        throw new BadBody('slack', detail, {} as BodyInit, message);
       }
     });
   }
