@@ -86,19 +86,14 @@ export class LinklyAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      try {
-        const response = await this._fetch(`${this.apiBase}/v1/links/stats`, {
-          method: 'POST',
-          headers: this.headers(ctx),
-          body: JSON.stringify({ url: link }),
-        });
-        if (response.ok) {
-          const data = (await response.json()) as any;
-          results.push({ short: link, original: data.destination_url || data.url || '', clicks: String(data.clicks || data.click_count || '0') });
-        }
-      } catch {
-        results.push({ short: link, original: '', clicks: '0' });
-      }
+      const response = await this._fetch(`${this.apiBase}/v1/links/stats`, {
+        method: 'POST',
+        headers: this.headers(ctx),
+        body: JSON.stringify({ url: link }),
+      });
+      if (!response.ok) throw new Error(`Linkly statistics failed (${response.status})`);
+      const data = (await response.json()) as any;
+      results.push({ short: link, original: data.destination_url || data.url || '', clicks: String(data.clicks || data.click_count || '0') });
     }
     return results;
   }

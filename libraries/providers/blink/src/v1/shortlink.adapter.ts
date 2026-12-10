@@ -36,7 +36,7 @@ export class BlinkAdapter extends BaseShortLinkAdapter {
   }
 
   // Canonical per-link click count (base linkStatistics contract). BL.INK keeps its own
-  // linkStatistics override below to preserve skip-on-non-ok semantics and the `original` field.
+  // linkStatistics override below to preserve the `original` field.
   protected async _clicksFor(ctx: ShortLinkContext, shortUrl: string): Promise<number> {
     const slug = shortUrl.replace(/https?:\/\//, '').split('/').pop() || '';
     const response = await this._fetch(`${this.apiBase}/api/v1/link/${encodeURIComponent(slug)}/analytics`, {
@@ -84,19 +84,14 @@ export class BlinkAdapter extends BaseShortLinkAdapter {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      try {
-        const slug = link.replace(/https?:\/\//, '').split('/').pop() || '';
-        const response = await this._fetch(`${this.apiBase}/api/v1/link/${encodeURIComponent(slug)}/analytics`, {
-          method: 'GET',
-          headers: this._headers(ctx),
-        });
-        if (response.ok) {
-          const data = (await response.json()) as any;
-          results.push({ short: link, original: data.url || data.destination || '', clicks: String(data.clicks || data.total_clicks || '0') });
-        }
-      } catch {
-        results.push({ short: link, original: '', clicks: '0' });
-      }
+      const slug = link.replace(/https?:\/\//, '').split('/').pop() || '';
+      const response = await this._fetch(`${this.apiBase}/api/v1/link/${encodeURIComponent(slug)}/analytics`, {
+        method: 'GET',
+        headers: this._headers(ctx),
+      });
+      if (!response.ok) throw new Error(`BL.INK analytics failed (${response.status})`);
+      const data = (await response.json()) as any;
+      results.push({ short: link, original: data.url || data.destination || '', clicks: String(data.clicks || data.total_clicks || '0') });
     }
     return results;
   }

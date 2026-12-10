@@ -131,24 +131,19 @@ export class LnkifyAdapter implements ShortLinkCapability {
     // links are provider link ids (see createShortLink); hitCount is the click counter.
     const results: ShortLinkStat[] = [];
     for (const id of links) {
-      try {
-        const data = await this.query(
-          ctx,
-          `query { getLnkifyInfo(id: ${JSON.stringify(id)}) { id lnkify target hitCount } }`,
-        );
-        const info = data?.getLnkifyInfo;
-        if (!info) {
-          throw new Error('Lnkify: link not found');
-        }
-        results.push({
-          short: `https://${this.resolveDomain(ctx)}/${info.lnkify}`,
-          original: info.target || '',
-          clicks: String(info.hitCount ?? '0'),
-        });
-      } catch {
-        // Keep one entry per input (base-class contract) — don't drop the link on failure.
-        results.push({ short: id, original: '', clicks: '0' });
+      const data = await this.query(
+        ctx,
+        `query { getLnkifyInfo(id: ${JSON.stringify(id)}) { id lnkify target hitCount } }`,
+      );
+      const info = data?.getLnkifyInfo;
+      if (!info) {
+        throw new Error('Lnkify: link not found');
       }
+      results.push({
+        short: `https://${this.resolveDomain(ctx)}/${info.lnkify}`,
+        original: info.target || '',
+        clicks: String(info.hitCount ?? '0'),
+      });
     }
     return results;
   }

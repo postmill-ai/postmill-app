@@ -83,21 +83,13 @@ export class DubAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      try {
-        const response = await this._fetch(`${this.apiBase(ctx)}/links/info?url=${encodeURIComponent(link)}`, {
-          method: 'GET',
-          headers: this.headers(ctx),
-        });
-        if (response.ok) {
-          const data = (await response.json()) as any;
-          results.push({ short: data.shortLink || link, original: data.url || '', clicks: String(data.clicks || data.timeseries?.length || '0') });
-        } else {
-          // Keep one entry per input (base-class contract) — don't drop the link on a non-2xx.
-          results.push({ short: link, original: '', clicks: '0' });
-        }
-      } catch {
-        results.push({ short: link, original: '', clicks: '0' });
-      }
+      const response = await this._fetch(`${this.apiBase(ctx)}/links/info?url=${encodeURIComponent(link)}`, {
+        method: 'GET',
+        headers: this.headers(ctx),
+      });
+      if (!response.ok) throw new Error(`Dub.co statistics failed (${response.status})`);
+      const data = (await response.json()) as any;
+      results.push({ short: data.shortLink || link, original: data.url || '', clicks: String(data.clicks || data.timeseries?.length || '0') });
     }
     return results;
   }

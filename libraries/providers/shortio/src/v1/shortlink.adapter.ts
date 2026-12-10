@@ -96,29 +96,21 @@ export class ShortioAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      try {
-        const path = link.replace(/https?:\/\//, '');
-        const response = await this._fetch(`${this.apiBase}/api/links/${encodeURIComponent(path)}`, {
-          method: 'GET',
-          headers: {
-            'Authorization': ctx.credentials.secretKey,
-            'Content-Type': 'application/json',
-          },
-        });
-        if (response.ok) {
-          const data = (await response.json()) as any;
-          results.push({
-            short: `https://${data.domain || this.defaultDomain}/${data.idString || data.path}`,
-            original: data.originalURL || '',
-            clicks: String(data.clicks || '0'),
-          });
-        } else {
-          // Keep one entry per input (base-class contract) — don't drop the link on a non-2xx.
-          results.push({ short: link, original: '', clicks: '0' });
-        }
-      } catch {
-        results.push({ short: link, original: '', clicks: '0' });
-      }
+      const path = link.replace(/https?:\/\//, '');
+      const response = await this._fetch(`${this.apiBase}/api/links/${encodeURIComponent(path)}`, {
+        method: 'GET',
+        headers: {
+          'Authorization': ctx.credentials.secretKey,
+          'Content-Type': 'application/json',
+        },
+      });
+      if (!response.ok) throw new Error(`Short.io statistics failed (${response.status})`);
+      const data = (await response.json()) as any;
+      results.push({
+        short: `https://${data.domain || this.defaultDomain}/${data.idString || data.path}`,
+        original: data.originalURL || '',
+        clicks: String(data.clicks || '0'),
+      });
     }
     return results;
   }

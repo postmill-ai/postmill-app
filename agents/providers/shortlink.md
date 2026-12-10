@@ -42,7 +42,7 @@ Supporting types (same file):
 
 ## 2. Base class: `BaseShortLinkAdapter`
 
-`libraries/providers/kernel/src/domains/shortlink.ts`. The base owns the two copy-pasted bodies — `validateCredentials` (GET an auth-protected endpoint, non-2xx ⇒ error) and `linkStatistics` (loop links, per-link `'0'` fallback on failure). The subclass fills three abstract hooks plus the provider-specific surface:
+`libraries/providers/kernel/src/domains/shortlink.ts`. The base owns the two copy-pasted bodies — `validateCredentials` (GET an auth-protected endpoint, non-2xx ⇒ error) and `linkStatistics` (loop links, rejecting request/response failures rather than fabricating a `'0'` fallback). The subclass fills three abstract hooks plus the provider-specific surface:
 
 - `protected _headers(ctx)` — auth header set (`Bearer`, `Api-Key`, …).
 - `protected _validateUrl(ctx)` — an endpoint whose 2xx proves the credentials.

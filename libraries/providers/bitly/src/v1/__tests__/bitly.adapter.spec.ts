@@ -198,23 +198,18 @@ describe('BitlyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('returns zero clicks on fetch error', async () => {
+    it('rejects on fetch error instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
-      const result = await adapter.linkStatistics(mockContext, ['https://bit.ly/a']);
-      expect(result).toEqual([{ short: 'https://bit.ly/a', original: '', clicks: '0' }]);
+      await expect(adapter.linkStatistics(mockContext, ['https://bit.ly/a'])).rejects.toThrow('Network error');
 
       fetchSpy.mockRestore();
     });
 
-    it('pushes a 0-click fallback on non-ok response (one entry per input)', async () => {
+    it('rejects on non-ok responses instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(500, 'Server Error', false));
 
-      const result = await adapter.linkStatistics(mockContext, ['https://bit.ly/a', 'https://bit.ly/b']);
-      expect(result).toEqual([
-        { short: 'https://bit.ly/a', original: '', clicks: '0' },
-        { short: 'https://bit.ly/b', original: '', clicks: '0' },
-      ]);
+      await expect(adapter.linkStatistics(mockContext, ['https://bit.ly/a'])).rejects.toThrow('Bitly clicks failed (500)');
 
       fetchSpy.mockRestore();
     });

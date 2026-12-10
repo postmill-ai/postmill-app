@@ -303,7 +303,7 @@ describe('LnkifyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('keeps a zero-clicks entry for a failing id instead of failing the batch', async () => {
+    it('rejects a failed id instead of returning a fabricated zero-clicks entry', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch')
         .mockResolvedValueOnce(mockResponse(200, {
           data: { getLnkifyInfo: { id: 'link-id-1', lnkify: 'abc1234', target: 'https://example.com/x', hitCount: 7 } },
@@ -312,11 +312,7 @@ describe('LnkifyAdapter', () => {
           mockResponse(200, { data: null, errors: [{ message: 'You need to be authenticated.' }] }),
         );
 
-      const results = await adapter.linkStatistics(mockContext, ['link-id-1', 'link-id-2']);
-      expect(results).toEqual([
-        { short: 'https://lnkify.io/abc1234', original: 'https://example.com/x', clicks: '7' },
-        { short: 'link-id-2', original: '', clicks: '0' },
-      ]);
+      await expect(adapter.linkStatistics(mockContext, ['link-id-1', 'link-id-2'])).rejects.toThrow('You need to be authenticated.');
 
       fetchSpy.mockRestore();
     });

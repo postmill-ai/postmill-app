@@ -91,21 +91,15 @@ export class RebrandlyAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      try {
-        const slashtag = link.replace(/https?:\/\//, '').split('/').pop() || '';
-        const response = await this._fetch(`${this.apiBase}/links?slashtag=${encodeURIComponent(slashtag)}`, {
-          method: 'GET',
-          headers: this.headers(ctx),
-        });
-        if (response.ok) {
-          const data = (await response.json()) as any;
-          if (Array.isArray(data) && data.length > 0) {
-            results.push({ short: link, original: data[0].destination || '', clicks: String(data[0].clicks || '0') });
-          }
-        }
-      } catch {
-        results.push({ short: link, original: '', clicks: '0' });
-      }
+      const slashtag = link.replace(/https?:\/\//, '').split('/').pop() || '';
+      const response = await this._fetch(`${this.apiBase}/links?slashtag=${encodeURIComponent(slashtag)}`, {
+        method: 'GET',
+        headers: this.headers(ctx),
+      });
+      if (!response.ok) throw new Error(`Rebrandly statistics failed (${response.status})`);
+      const data = (await response.json()) as any;
+      if (!Array.isArray(data) || data.length === 0) throw new Error('Rebrandly: link not found');
+      results.push({ short: link, original: data[0].destination || '', clicks: String(data[0].clicks || '0') });
     }
     return results;
   }

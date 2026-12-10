@@ -231,20 +231,18 @@ describe('TlyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('returns zero clicks on fetch error', async () => {
+    it('rejects on fetch error instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
-      const result = await adapter.linkStatistics(mockContext, ['https://t.ly/a']);
-      expect(result).toEqual([{ short: 'https://t.ly/a', original: '', clicks: '0' }]);
+      await expect(adapter.linkStatistics(mockContext, ['https://t.ly/a'])).rejects.toThrow('Network error');
 
       fetchSpy.mockRestore();
     });
 
-    it('skips links that return non-ok response', async () => {
+    it('rejects links that return non-ok responses', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(404, 'Not Found', false));
 
-      const result = await adapter.linkStatistics(mockContext, ['https://t.ly/a']);
-      expect(result).toEqual([]);
+      await expect(adapter.linkStatistics(mockContext, ['https://t.ly/a'])).rejects.toThrow('T.LY statistics failed (404)');
 
       fetchSpy.mockRestore();
     });
