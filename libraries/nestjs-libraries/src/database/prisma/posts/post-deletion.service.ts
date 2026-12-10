@@ -195,7 +195,13 @@ export class PostDeletionService {
     group: string,
     posts: PostWithIntegration[]
   ): RemoteDeletionPreview {
-    const integrationIds = [...new Set(posts.map((post) => post.integrationId))];
+    const integrationIds = [
+      ...new Set(
+        posts
+          .filter((post) => post.integrationId && post.integration)
+          .map((post) => post.integrationId)
+      ),
+    ];
     const channels = integrationIds.map((integrationId): RemoteDeletionChannel => {
       const integrationPosts = posts.filter(
         (post) => post.integrationId === integrationId
