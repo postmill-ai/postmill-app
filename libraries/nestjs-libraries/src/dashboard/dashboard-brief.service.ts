@@ -47,21 +47,44 @@ export class DashboardBriefService {
     private _redisService: RedisService
   ) {}
 
-  private _cacheKey(orgId: string, date: string) {
-    return `dashboard:brief:${orgId}:${date}`;
+  private _cacheKey(orgId: string, timezone: string, date: string) {
+    // The window is "today" in the caller's zone, so a brief generated for one
+    // zone must not be served to a member whose calendar day differs.
+    return `dashboard:brief:${orgId}:${timezone}:${date}`;
   }
 
-  private _userTimezone(user: User) {
-    return (user as any).profile?.timezone || 'UTC';
+  private _isValidTimezone(timezone: string) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  private _orgDay(user: User) {
-    const tz = this._userTimezone(user);
+  /**
+   * The configured timezone is the one the client sends from the Settings
+   * selector (the same source Home/Analytics use for "today"). Older clients
+   * that do not send it fall back to the profile zone, then UTC.
+   */
+  private _userTimezone(user: User, timezone?: string) {
+    if (timezone && this._isValidTimezone(timezone)) {
+      return timezone;
+    }
+    const profileTimezone = (user as any).profile?.timezone;
+    if (profileTimezone && this._isValidTimezone(profileTimezone)) {
+      return profileTimezone;
+    }
+    return 'UTC';
+  }
+
+  private _orgDay(user: User, timezone?: string) {
+    const tz = this._userTimezone(user, timezone);
     return dayjs().tz(tz).format('YYYY-MM-DD');
   }
 
-  private _secondsToMidnight(user: User) {
-    const tz = this._userTimezone(user);
+  private _secondsToMidnight(user: User, timezone?: string) {
+    const tz = this._userTimezone(user, timezone);
     const now = dayjs().tz(tz);
     const midnight = now.add(1, 'day').startOf('day');
     return midnight.diff(now, 'second');
@@ -69,10 +92,12 @@ export class DashboardBriefService {
 
   async getCachedBrief(
     org: Organization,
-    user: User
+    user: User,
+    timezone?: string
   ): Promise<DashboardBriefResponse | DashboardBriefCached> {
-    const day = this._orgDay(user);
-    const key = this._cacheKey(org.id, day);
+    const tz = this._userTimezone(user, timezone);
+    const day = this._orgDay(user, tz);
+    const key = this._cacheKey(org.id, tz, day);
     try {
       const cached = await this._redisService.get(key);
       if (cached) {
@@ -88,7 +113,8 @@ export class DashboardBriefService {
     org: Organization,
     user: User,
     permittedKinds: AttentionKind[],
-    planUsage?: PlanUsageSnapshot
+    planUsage?: PlanUsageSnapshot,
+    timezone?: string
   ): Promise<DashboardBriefResponse> {
     const budget = await this._budgetService.checkBudget('utility', org.id);
     if (!budget.allowed) {
@@ -103,9 +129,9 @@ export class DashboardBriefService {
       throw new ServiceUnavailableException(AI_NOT_CONFIGURED_MESSAGE);
     }
 
-    const day = this._orgDay(user);
-    const key = this._cacheKey(org.id, day);
-    const timezone = this._userTimezone(user);
+    const tz = this._userTimezone(user, timezone);
+    const day = this._orgDay(user, tz);
+    const key = this._cacheKey(org.id, tz, day);
 
     return singleFlight(key, async () => {
       try {
@@ -117,13 +143,12 @@ export class DashboardBriefService {
         // ignore cache read errors
       }
 
-      const tz = timezone;
       const from = dayjs().tz(tz).subtract(7, 'day').format('YYYY-MM-DD');
       const to = dayjs().tz(tz).format('YYYY-MM-DD');
       const since7d = dayjs.utc().subtract(7, 'days').toDate();
 
       const [attention, overview, topPosts, schedule] = await Promise.all([
-        this._dashboardService.getAttention(org.id, user.id, permittedKinds, planUsage, timezone),
+        this._dashboardService.getAttention(org.id, user.id, permittedKinds, planUsage, tz),
         this._analyticsService.getOverview(org, from, to, [], false).catch(() => null),
         this._postsService.getTopPosts(org.id, since7d, 3).catch(() => []),
         this._dashboardService.getSchedule(org.id, 7, tz).catch(() => ({ days: [], gaps: [] })),
@@ -187,7 +212,7 @@ export class DashboardBriefService {
         };
 
         this._redisService
-          .set(key, JSON.stringify(result), this._secondsToMidnight(user))
+          .set(key, JSON.stringify(result), this._secondsToMidnight(user, tz))
           .catch(() => {});
 
         return result;

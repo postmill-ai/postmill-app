@@ -3,7 +3,6 @@
 import { FC, useCallback, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import clsx from 'clsx';
-import dayjs from 'dayjs';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useOverview } from './hooks/useOverview';
@@ -30,14 +29,19 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
-import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
+import {
+  getTimezone,
+  newDayjs,
+} from '@postmill-ai/frontend/components/layout/set.timezone';
 
+// The default range and "Today" must agree with the Home tile: both read the
+// configured timezone (browser only when it is unset).
 function getDefaultFrom(): string {
-  return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
+  return newDayjs().subtract(30, 'day').format('YYYY-MM-DD');
 }
 
 function getDefaultTo(): string {
-  return dayjs().format('YYYY-MM-DD');
+  return newDayjs().format('YYYY-MM-DD');
 }
 
 function isDataEmpty(data: OverviewResponse | undefined): boolean {

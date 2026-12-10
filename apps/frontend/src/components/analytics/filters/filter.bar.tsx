@@ -42,11 +42,12 @@ interface AnalyticsFilterBarProps {
 }
 
 // The dashboard boots on the last 30 days; used to decide whether the date
-// filter counts as "applied" and what "Clear" resets to.
+// filter counts as "applied" and what "Clear" resets to. Read the configured
+// timezone so the reset matches the Today button and the Home tile.
 function defaultRange() {
   return {
-    from: dayjs().subtract(30, 'day').format(FMT),
-    to: dayjs().format(FMT),
+    from: newDayjs().subtract(30, 'day').format(FMT),
+    to: newDayjs().format(FMT),
   };
 }
 

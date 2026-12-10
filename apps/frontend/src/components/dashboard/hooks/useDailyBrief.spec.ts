@@ -13,10 +13,12 @@ import useSWR from 'swr';
 import { useDailyBrief } from './useDailyBrief';
 
 const mockUseSWR = vi.mocked(useSWR);
+const BRIEF_URL = '/dashboard/brief?timezone=Pacific%2FAuckland';
 
 describe('useDailyBrief', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('timezone', 'Pacific/Auckland');
     mockUseSWR.mockReturnValue({
       data: undefined,
       error: undefined,
@@ -25,10 +27,10 @@ describe('useDailyBrief', () => {
     } as any);
   });
 
-  it('subscribes to /dashboard/brief with revalidation off', () => {
+  it('subscribes to /dashboard/brief in the configured zone with revalidation off', () => {
     renderHook(() => useDailyBrief());
 
-    expect(mockUseSWR.mock.calls[0][0]).toBe('/dashboard/brief');
+    expect(mockUseSWR.mock.calls[0][0]).toBe(BRIEF_URL);
     const options = mockUseSWR.mock.calls[0][2] as any;
     expect(options.revalidateOnFocus).toBe(false);
     expect(options.revalidateOnReconnect).toBe(false);
@@ -51,7 +53,7 @@ describe('useDailyBrief', () => {
       json: vi.fn().mockResolvedValueOnce(payload),
     });
 
-    const data = await fetcher('/dashboard/brief');
+    const data = await fetcher(BRIEF_URL);
     expect(data).toEqual(payload);
   });
 
@@ -69,7 +71,7 @@ describe('useDailyBrief', () => {
 
     const data = await act(() => result.current.generate());
 
-    expect(mockFetch).toHaveBeenCalledWith('/dashboard/brief', { method: 'POST' });
+    expect(mockFetch).toHaveBeenCalledWith(BRIEF_URL, { method: 'POST' });
     expect(mutate).toHaveBeenCalledWith(payload, false);
     expect(data).toEqual(payload);
   });

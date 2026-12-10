@@ -175,11 +175,12 @@ export class DashboardController {
   async getBrief(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
+    @Query('timezone') timezone?: string,
   ) {
     if (!org?.id || !user?.id) {
       throw new UnauthorizedException();
     }
-    return this._briefService.getCachedBrief(org, user);
+    return this._briefService.getCachedBrief(org, user, timezone);
   }
 
   @Post('/brief')
@@ -187,6 +188,7 @@ export class DashboardController {
   async generateBrief(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
+    @Query('timezone') timezone?: string,
   ) {
     if (!org?.id || !user?.id) {
       throw new UnauthorizedException();
@@ -208,6 +210,12 @@ export class DashboardController {
       planUsage = await this._dashboardService.buildPlanUsage(org, subscription, options);
     }
 
-    return this._briefService.generateBrief(org, user, permittedKinds, planUsage);
+    return this._briefService.generateBrief(
+      org,
+      user,
+      permittedKinds,
+      planUsage,
+      timezone,
+    );
   }
 }
