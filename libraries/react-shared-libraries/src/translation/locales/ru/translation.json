@@ -3724,6 +3724,7 @@
   "designer_updated_from_another_format": "Обновлено из другого формата",
   "designer_upload_custom": "Загрузить своё",
   "designer_uploading_ellipsis": "Загрузка...",
+  "designer_running_renders_block_exit": "Wait for these renders to finish — they can't be cancelled and are still charged.",
   "designer_use_completed_renders": "Use completed renders",
   "designer_use_rendered_poster": "Использовать отрендеренный постер",
   "designer_video_renders_async_description": "Видео-рендеры обрабатываются асинхронно. Прогресс можно отследить на этом экране после запуска.",

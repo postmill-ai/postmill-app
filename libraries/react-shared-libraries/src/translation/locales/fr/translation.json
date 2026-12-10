@@ -3717,6 +3717,7 @@
   "designer_updated_from_another_format": "Mis à jour depuis un autre format",
   "designer_upload_custom": "Importer un fichier personnalisé",
   "designer_uploading_ellipsis": "Import en cours...",
+  "designer_running_renders_block_exit": "Wait for these renders to finish — they can't be cancelled and are still charged.",
   "designer_use_completed_renders": "Use completed renders",
   "designer_use_rendered_poster": "Utiliser l'affiche rendue",
   "designer_video_renders_async_description": "Les rendus vidéo sont traités de manière asynchrone. Vous pouvez suivre la progression sur cet écran après le démarrage.",

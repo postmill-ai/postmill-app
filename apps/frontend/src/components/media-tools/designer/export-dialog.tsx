@@ -547,6 +547,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     posterSourceRef.current = posterSource;
   }, [posterSource]);
   const [isEnqueuing, setIsEnqueuing] = useState(false);
+  const enqueueInFlightRef = useRef(false);
   const renderStatus = useMemo(
     () => (renderJobs.length ? (renderJobs.every((j) => j.status === 'completed') ? 'completed' : renderJobs.some((j) => j.status === 'failed') ? 'failed' : 'rendering') : ''),
     [renderJobs]
@@ -562,6 +563,14 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   const completedRenderCount = useMemo(
     () => renderJobs.filter((j) => j.status === 'completed' && j.artifactUrl).length,
     [renderJobs]
+  );
+  // A sibling that is still queued or rendering will finish and charge even if
+  // the user leaves this screen, so Back / "Use completed renders" wait for it.
+  const hasRunningRender = useMemo(
+    () =>
+      isEnqueuing ||
+      renderJobs.some((j) => j.id && j.status !== 'completed' && j.status !== 'failed'),
+    [isEnqueuing, renderJobs]
   );
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -981,6 +990,11 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   }, [store]);
 
   const startVideoRender = useCallback(async (retryOutputs?: DesignerDoc['outputs']) => {
+    // A double click can fire the handler twice before React re-renders Retry
+    // as disabled; guard synchronously so each failed output is enqueued (and
+    // charged) exactly once.
+    if (enqueueInFlightRef.current) return;
+    enqueueInFlightRef.current = true;
     // Re-rendering an accepted output would charge a second video_export
     // credit, so retry replaces only failed outputs and keeps every other job.
     const keptJobs = retryOutputs
@@ -1064,6 +1078,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       setRenderJobs([...keptJobs, ...jobs]);
       setStep('video-rendering');
     } finally {
+      enqueueInFlightRef.current = false;
       setIsEnqueuing(false);
     }
   }, [doc, store, exportAll, forceAllOutputs, outputFormats, videoFormat, videoQuality, videoBitrateKbps, videoFps, videoScale, normalizeLoudness, posterUrl, posterTimeMs, selectedFolderId, fetch, toaster, t]);
@@ -2523,7 +2538,8 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           <div className="flex justify-between gap-2 mt-2">
             <button
               onClick={isCreatePost ? () => setStep('channels') : goToFolder}
-              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all"
+              disabled={isEnqueuing}
+              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t('back', 'Back')}
             </button>
@@ -2679,10 +2695,12 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           <div className="flex justify-between gap-2 mt-2">
             <button
               onClick={() => {
+                if (hasRunningRender) return;
                 setStep('video-render');
                 setRenderJobs([]);
               }}
-              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all"
+              disabled={hasRunningRender}
+              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t('back', 'Back')}
             </button>
@@ -2703,8 +2721,11 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               <div className="flex gap-2">
                 {completedRenderCount > 0 && (
                   <button
-                    onClick={handleVideoDone}
-                    disabled={creatingDrafts}
+                    onClick={() => {
+                      if (hasRunningRender) return;
+                      handleVideoDone();
+                    }}
+                    disabled={creatingDrafts || hasRunningRender}
                     className="px-4 h-[38px] rounded-[6px] bg-designerAccent text-white text-[13px] font-medium hover:bg-designerAccent/80 disabled:opacity-50 transition-all"
                   >
                     {creatingDrafts
@@ -2716,13 +2737,22 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                 )}
                 <button
                   onClick={retryFailedRenders}
-                  className="px-4 h-[38px] rounded-[6px] bg-green-600 text-white text-[13px] font-medium hover:bg-green-700 transition-all"
+                  disabled={isEnqueuing}
+                  className="px-4 h-[38px] rounded-[6px] bg-green-600 text-white text-[13px] font-medium hover:bg-green-700 disabled:opacity-50 transition-all"
                 >
                   {t('retry', 'Retry')}
                 </button>
               </div>
             )}
           </div>
+          {hasRunningRender && (
+            <div className="text-[11px] text-newTextColor/60 text-center" role="status">
+              {t(
+                'designer_running_renders_block_exit',
+                "Wait for these renders to finish — they can't be cancelled and are still charged."
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
