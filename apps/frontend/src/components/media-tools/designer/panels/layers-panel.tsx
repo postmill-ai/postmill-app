@@ -449,7 +449,7 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
                   fx
                 </span>
               )}
-              {el.originId && (
+              {currentPage === 0 && el.originId && (
                 <span
                   className="shrink-0 text-[10px] text-textColor/45"
                   data-tooltip-id="tooltip"
