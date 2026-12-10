@@ -79,13 +79,14 @@ export class AuthController {
         return;
       }
 
-      const { jwt, refreshToken, addedOrg, existingAccount } =
+      const { jwt, refreshToken, addedOrg } =
         await this._authService.routeAuth(
           body.provider,
           body,
           ip,
           userAgent,
-          getOrgFromCookie
+          getOrgFromCookie,
+          getOrgFromCookie ? req.cookies.org : undefined
         );
 
       const activationRequired =
@@ -94,11 +95,6 @@ export class AuthController {
       if (activationRequired) {
         response.header('activate', 'true');
         response.status(200).json({ activate: true });
-        return;
-      }
-
-      if (existingAccount) {
-        response.status(200).json({ register: true });
         return;
       }
 
