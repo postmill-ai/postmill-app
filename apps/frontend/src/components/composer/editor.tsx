@@ -890,7 +890,7 @@ export const Editor: FC<{
       <div className="flex flex-col gap-[20px] flex-1 min-w-0 min-h-0">
         <div
           className={clsx(
-            'relative flex-1 min-w-0 min-h-0 px-[12px] pt-[12px] pb-[12px] flex flex-col',
+            'relative flex-1 min-w-0 min-h-0 px-[12px] pt-[12px] pb-[12px] lg:custom:pt-[4px] lg:custom:pb-[4px] flex flex-col',
             num > 0 && 'rounded-bs-[0]!'
           )}
           id={id}
@@ -905,7 +905,7 @@ export const Editor: FC<{
             >
               {t('drop_files_here_to_upload', 'Drop your files here to upload')}
             </div>
-            <div className="px-[10px] pt-[10px] bg-newBgColorInner rounded-t-[6px] relative z-99">
+            <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
                 value={props.value}
                 editorType={editorType}

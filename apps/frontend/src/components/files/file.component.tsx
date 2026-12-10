@@ -631,7 +631,7 @@ export const MultiFileComponent: FC<{
                 <div
                   key={media.id}
                   data-media-index={index}
-                  className="group/media relative h-[72px] w-[72px] rounded-[7px] border-2 border-newTableBorder transition-all [&.sortable-ghost]:border-dashed [&.sortable-ghost]:bg-newSettings"
+                  className="group/media relative h-[72px] w-[72px] lg:custom:h-[48px] lg:custom:w-[48px] rounded-[7px] border-2 border-newTableBorder transition-all [&.sortable-ghost]:border-dashed [&.sortable-ghost]:bg-newSettings"
                 >
                   <div className="media-content group relative h-full w-full overflow-hidden rounded-[5px] group-[.sortable-ghost]/media:hidden">
                     <button
