@@ -48,6 +48,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
+import { stockImportFields } from '@postmill-ai/frontend/components/media-tools/media-import';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { useComposerImportFolder } from '@postmill-ai/frontend/components/composer/use-composer-import-folder';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
@@ -270,18 +271,23 @@ export const MultiFileComponent: FC<{
 
   const importStock = useCallback(
     async (item: MediaSelectorItem, folderId: string) => {
+      // Content packs must be minted from their provider id (+ capability), not
+      // imported from the search preview URL. `stockImportFields` also picks the
+      // capability from the stock browser kind (photo/vector/icon/...), and
+      // throws rather than letting a preview through when the id is missing.
+      const { type, downloadLocation } = stockImportFields(item);
       const body: Record<string, any> = {
         url: item.url,
         name:
           item.name ||
           i18next.t('stock_import_fallback', 'stock-import', { lng: i18next.resolvedLanguage || 'en' }),
         folderId,
-        type: item.type,
+        type,
         source: item.stockSource,
         attribution: item.attribution,
       };
-      if (item.downloadLocation) {
-        body.downloadLocation = item.downloadLocation;
+      if (downloadLocation) {
+        body.downloadLocation = downloadLocation;
       }
       const res = await fetch('/files/import', {
         method: 'POST',

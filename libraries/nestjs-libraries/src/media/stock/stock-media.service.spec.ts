@@ -89,6 +89,49 @@ describe('StockMediaService', () => {
     });
   });
 
+  describe('content-pack mint-then-ingest', () => {
+    it('resolves the licensed download from the active pack by id and capability', async () => {
+      const { service, contentPacks } = makeService();
+      const resolveDownload = vi
+        .fn()
+        .mockResolvedValue('https://licensed.example/asset.png');
+      contentPacks.getActiveForCapability.mockResolvedValue({
+        capability: { resolveDownload },
+        active: { identifier: 'vecteezy', version: 'v1' },
+      });
+
+      const result = await service.importContentPackAsset(
+        'org-1',
+        'vecteezy',
+        'asset-9',
+        'vector',
+      );
+
+      expect(contentPacks.getActiveForCapability).toHaveBeenCalledWith('org-1', 'vectors');
+      expect(resolveDownload).toHaveBeenCalledWith('asset-9', 'vectors');
+      expect(result).toEqual({
+        url: 'https://licensed.example/asset.png',
+        capability: 'vectors',
+      });
+    });
+
+    it('fails when no active pack covers the requested capability', async () => {
+      const { service } = makeService();
+
+      await expect(
+        service.importContentPackAsset('org-1', 'vecteezy', 'asset-9', 'photo'),
+      ).rejects.toThrow('No active content pack');
+    });
+
+    it('rejects an unsupported content-pack type', async () => {
+      const { service } = makeService();
+
+      await expect(
+        service.importContentPackAsset('org-1', 'vecteezy', 'asset-9', 'spreadsheet'),
+      ).rejects.toThrow('Unsupported content pack type');
+    });
+  });
+
   describe('1.7 — content-pack search errors do not 500 the search', () => {
     function withActivePack(
       ctx: ReturnType<typeof makeService>,

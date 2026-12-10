@@ -61,4 +61,89 @@ describe('UploadFromUrlTool', () => {
     expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
     expect(fileService.saveFile).not.toHaveBeenCalled();
   });
+
+  it('mints a content-pack asset by id instead of fetching its preview URL', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const fileService = {
+      saveFile: vi.fn(),
+      importFromUrl: vi
+        .fn()
+        .mockResolvedValue({ id: 'file-9', path: '/file-9.png' }),
+    };
+    const storageService = { getLocalAdapterForOrg: vi.fn() };
+    const stockMediaService = {
+      isContentPackSource: vi.fn().mockReturnValue(true),
+      importContentPackAsset: vi.fn().mockResolvedValue({
+        url: 'https://licensed.vecteezy.example/a.svg',
+        capability: 'vectors',
+        attribution: { requiresAttribution: true },
+      }),
+    };
+    const tool = new UploadFromUrlTool(
+      fileService as any,
+      storageService as any,
+      stockMediaService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: {
+        stockId: 'asset-1',
+        stockSource: 'vecteezy',
+        stockType: 'vector',
+      },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(stockMediaService.importContentPackAsset).toHaveBeenCalledWith(
+      org.id,
+      'vecteezy',
+      'asset-1',
+      'vector'
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      org.id,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/a.svg',
+        source: 'vecteezy',
+        attribution: { requiresAttribution: true },
+        rasterizeSvg: true,
+      })
+    );
+    // The preview URL is never fetched or stored.
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(result).toEqual({ id: 'file-9', path: '/file-9.png' });
+  });
+
+  it('rejects a stock attachment whose source is not a content pack', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const fileService = { saveFile: vi.fn(), importFromUrl: vi.fn() };
+    const storageService = { getLocalAdapterForOrg: vi.fn() };
+    const stockMediaService = {
+      isContentPackSource: vi.fn().mockReturnValue(false),
+      importContentPackAsset: vi.fn(),
+    };
+    const tool = new UploadFromUrlTool(
+      fileService as any,
+      storageService as any,
+      stockMediaService as any
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { stockId: 'asset-1', stockSource: 'not-a-pack' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toThrow('Unknown content pack source');
+
+    expect(stockMediaService.importContentPackAsset).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

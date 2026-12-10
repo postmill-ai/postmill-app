@@ -28,6 +28,9 @@ import { recordFilesUsage } from '@postmill-ai/frontend/components/files/file-us
 
 export type MediaKind = 'image' | 'video' | 'audio';
 
+/** The stock browser an item came from. Content packs resolve downloads per capability. */
+export type StockSourceKind = 'photo' | 'vector' | 'video' | 'sticker' | 'icon' | 'audio';
+
 export interface MediaSelectorItem {
   source: 'stock' | 'file';
   url: string;
@@ -39,6 +42,10 @@ export interface MediaSelectorItem {
   thumbnail?: string;
   /** Stock-only metadata used when importing into /files. */
   stockSource?: string;
+  /** Provider asset id — content-pack imports mint a licensed download from it. */
+  id?: string;
+  /** Stock browser kind — selects the correct content-pack capability (photo/vector/icon/…). */
+  stockType?: StockSourceKind;
   attribution?: Record<string, unknown>;
   downloadLocation?: string | null;
 }
@@ -414,6 +421,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     type: MediaKind;
     name?: string;
     source?: string;
+    id?: string;
+    stockType?: StockSourceKind;
     attribution?: Record<string, unknown>;
     downloadLocation?: string | null;
   }) => {
@@ -426,6 +435,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       type: item.type,
       name: item.name,
       stockSource: item.source,
+      id: item.id,
+      stockType: item.stockType,
       attribution: item.attribution,
       downloadLocation: item.downloadLocation,
     });

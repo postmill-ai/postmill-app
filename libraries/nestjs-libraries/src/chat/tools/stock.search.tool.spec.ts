@@ -35,6 +35,7 @@ describe('StockSearchTool', () => {
         source: 'unsplash',
       }),
       searchVideos: vi.fn(),
+      isContentPackSource: vi.fn().mockReturnValue(false),
     };
     const tool = new StockSearchTool(stockMediaService as any);
 
@@ -66,6 +67,7 @@ describe('StockSearchTool', () => {
         configured: true,
         source: 'pexels',
       }),
+      isContentPackSource: vi.fn().mockReturnValue(false),
     };
     const tool = new StockSearchTool(stockMediaService as any);
 

@@ -17,16 +17,11 @@ import { SaveToFilesModal } from './save-to-files-modal';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { rasterizeSvgUrlToPngBlob } from './media-svg';
-
-// Premium BYOK content packs mint a licensed download URL from the item id at
-// import time (mint-then-ingest). Keep in sync with the backend registry.
-const CONTENT_PACK_SOURCES = new Set(['magnific', 'vecteezy', 'adobe-stock', 'envato']);
-const CONTENT_PACK_LABELS: Record<string, string> = {
-  magnific: 'Magnific',
-  vecteezy: 'Vecteezy',
-  'adobe-stock': 'Adobe Stock',
-  envato: 'Envato Elements',
-};
+import {
+  CONTENT_PACK_LABELS,
+  CONTENT_PACK_SOURCES,
+  isContentPackSource,
+} from './content-pack-sources';
 
 interface StockPreviewModalProps {
   item: StockPhotoItem | StockVideoItem | StockVectorItem | StockStickerItem | StockIconItem;
@@ -165,6 +160,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
     setPosting(true);
     try {
       const name = `${item.source}-${item.id}.gif`;
+      const isContentPack = isContentPackSource(item.source);
       const res = await fetch('/files/import', {
         method: 'POST',
         body: JSON.stringify({
@@ -173,6 +169,9 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
           source: item.source,
           type,
           attribution: item.attribution,
+          // Premium content packs must be minted by id — importing `item.url`
+          // would store the low-res preview instead of the licensed asset.
+          downloadLocation: isContentPack ? item.id : undefined,
         }),
       });
       if (!res.ok) {

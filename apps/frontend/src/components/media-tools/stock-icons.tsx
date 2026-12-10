@@ -213,6 +213,8 @@ export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onS
                 thumbnail: icon.url,
                 type: 'image' as const,
                 source: icon.source,
+                id: icon.id,
+                stockType: 'icon' as const,
                 attribution: icon.attribution,
                 name: icon.description || undefined,
               };

@@ -46,6 +46,11 @@ describe('summarizeToolCall', () => {
     ['generateImageTool', { prompt: 'a cat' }, 'Generate an image: "a cat" (uses AI credits)'],
     ['generateVideoTool', { prompt: 'waves', imageUrl: 'https://x/y.png' }, 'Generate a video: "waves" from https://x/y.png (uses AI credits)'],
     ['uploadFromUrlTool', { url: 'https://x/y.png' }, 'Upload https://x/y.png into the media library'],
+    [
+      'uploadFromUrlTool',
+      { stockId: 'asset-1', stockSource: 'vecteezy', stockType: 'vector' },
+      'Import licensed vecteezy asset asset-1 into the media library (uses a content-pack download)',
+    ],
     ['designerDesign', { templateId: 't1', name: 'Promo' }, 'Create a design from template t1 named "Promo"'],
     ['designerDesign', { designId: 'd1' }, 'Update design d1'],
     ['campaignCreate', { name: 'Q3', startDate: '2026-07-01', endDate: '2026-09-30' }, 'Create campaign "Q3" (2026-07-01 → 2026-09-30)'],

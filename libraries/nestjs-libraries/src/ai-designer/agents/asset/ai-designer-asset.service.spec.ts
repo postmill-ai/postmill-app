@@ -35,6 +35,8 @@ const makeService = () => {
   };
   const stockMedia = {
     searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
+    isContentPackSource: vi.fn().mockReturnValue(false),
+    importContentPackAsset: vi.fn(),
   };
 
   return {
@@ -132,6 +134,8 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
     const base = makeService();
     const stockMedia = {
       searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
+      isContentPackSource: vi.fn().mockReturnValue(false),
+      importContentPackAsset: vi.fn(),
       searchIcons: vi.fn().mockResolvedValue({
         results: [
           {
@@ -263,6 +267,160 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
     const prompt = aiDefaults.textToImage.mock.calls[0][1] as string;
     expect(prompt).toContain('Full-bleed photographic composition');
     expect(prompt).not.toContain('ILLUSTRATION');
+  });
+});
+
+describe('AiDesignerAssetService content-pack minting', () => {
+  const makeContentPackService = () => {
+    const base = makeService();
+    const stockMedia = {
+      searchPhotos: vi.fn().mockResolvedValue({
+        results: [
+          {
+            id: 'vect-photo-1',
+            url: 'https://preview.vecteezy.example/photo.jpg',
+            source: 'vecteezy',
+            attribution: { author: 'Ada' },
+          },
+        ],
+      }),
+      searchVectors: vi.fn().mockResolvedValue({
+        results: [
+          {
+            id: 'vect-vector-1',
+            url: 'https://preview.vecteezy.example/vector.svg',
+            source: 'vecteezy',
+            attribution: { author: 'Grace' },
+          },
+        ],
+      }),
+      isContentPackSource: vi.fn((source?: string) => source === 'vecteezy'),
+      importContentPackAsset: vi.fn(async (_orgId: string, source: string, id: string, type: string) => ({
+        url: `https://licensed.vecteezy.example/${id}.${type === 'vectors' ? 'svg' : 'jpg'}`,
+        capability: type,
+      })),
+    };
+    return {
+      service: new AiDesignerAssetService(
+        base.aiDefaults as any,
+        base.fileService as any,
+        { getLocalAdapterForOrg: vi.fn() } as any,
+        stockMedia as any
+      ),
+      fileService: base.fileService,
+      stockMedia,
+    };
+  };
+
+  const request = (need: Record<string, unknown>) =>
+    ({
+      raw_input: JSON.stringify({
+        type: 'asset-request',
+        assetNeeds: [need],
+      }),
+      metadata: { orgId: ORG_ID },
+    }) as any;
+
+  it('mints a licensed content-pack photo before importing it', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+
+    const response = await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(stockMedia.importContentPackAsset).toHaveBeenCalledWith(
+      ORG_ID,
+      'vecteezy',
+      'vect-photo-1',
+      'photos'
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+        source: 'vecteezy',
+        attribution: { author: 'Ada' },
+        rasterizeSvg: true,
+      })
+    );
+    expect(fileService.importFromUrl).not.toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://preview.vecteezy.example/photo.jpg',
+      })
+    );
+    const parsed = JSON.parse(response.content);
+    expect(parsed.assets['photo'].source).toBe('stock');
+  });
+
+  it('keeps the attribution disclosed by the content-pack download', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+    stockMedia.importContentPackAsset.mockResolvedValue({
+      url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+      capability: 'photos',
+      attribution: {
+        requiresAttribution: true,
+        attributionUrl: 'https://vecteezy.example/credit',
+      },
+    });
+
+    await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+        attribution: {
+          author: 'Ada',
+          requiresAttribution: true,
+          attributionUrl: 'https://vecteezy.example/credit',
+        },
+      })
+    );
+  });
+
+  it('mints a licensed content-pack vector with the vectors capability', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+
+    await (service as any)._handler(
+      request({ slotId: 'art', brief: 'pizza doodle', prefer: 'either', kind: 'vector' })
+    );
+
+    expect(stockMedia.importContentPackAsset).toHaveBeenCalledWith(
+      ORG_ID,
+      'vecteezy',
+      'vect-vector-1',
+      'vectors'
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-vector-1.svg',
+        rasterizeSvg: true,
+      })
+    );
+  });
+
+  it('fails rather than importing the preview when a content-pack item has no id', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+    stockMedia.searchPhotos.mockResolvedValue({
+      results: [
+        {
+          id: '',
+          url: 'https://preview.vecteezy.example/no-id.jpg',
+          source: 'vecteezy',
+        },
+      ],
+    });
+
+    await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(stockMedia.importContentPackAsset).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
   });
 });
 
@@ -833,7 +991,7 @@ describe('AiDesignerAssetService intrinsic size analysis (round 7 workstream D)'
         writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
       }),
     };
-    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
+    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }), isContentPackSource: vi.fn().mockReturnValue(false) };
     return {
       service: new AiDesignerAssetService(
         aiDefaults as any,
@@ -1002,7 +1160,7 @@ describe('AiDesignerAssetService gradient fallback aspect (round 7 C4)', () => {
         }),
       }),
     };
-    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
+    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }), isContentPackSource: vi.fn().mockReturnValue(false) };
     const service = new AiDesignerAssetService(
       aiDefaults as any,
       fileService as any,
@@ -1394,6 +1552,7 @@ describe('AiDesignerAssetService intermediate stamping', () => {
     const { fileService } = makeService();
     const stockMedia = {
       searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
+      isContentPackSource: vi.fn().mockReturnValue(false),
       searchVectors: vi.fn().mockResolvedValue({
         results: [{ id: 'vec-1', url: 'https://pixabay.example/vector.png', source: 'pixabay' }],
       }),

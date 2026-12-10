@@ -524,7 +524,16 @@ export class FilesController {
     const contentPackIdentifiers = this._resolution
       .listManifests('contentpack')
       .map((m) => m.providerId);
-    if (body.source && contentPackIdentifiers.includes(body.source) && body.downloadLocation) {
+    if (body.source && contentPackIdentifiers.includes(body.source)) {
+      // Content-pack search results are previews/comps. Never fall through to a
+      // plain URL import (that stores the unlicensed preview); require the
+      // provider asset id so the licensed download is minted below.
+      if (!body.downloadLocation) {
+        throw new HttpException(
+          'Content pack imports require the provider asset id',
+          400,
+        );
+      }
       const capability = CONTENT_PACK_CAPABILITY_MAP[(body.type || 'photos').toLowerCase()];
       if (!capability) {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);

@@ -562,6 +562,19 @@ export class StockMediaService {
   }
 
   /**
+   * Whether `source` identifies one of the premium content packs. Content-pack
+   * search results are previews/comps — only `importContentPackAsset` returns
+   * the licensed bytes, so every import path must mint by id instead of
+   * fetching the result URL.
+   */
+  isContentPackSource(source?: string | null): source is string {
+    if (!source) return false;
+    return this._resolution
+      .listManifests('contentpack')
+      .some((manifest) => manifest.providerId === source);
+  }
+
+  /**
    * Mint a licensed download URL for a content-pack asset. Validates the client
    * type against the pack capability map and resolves the download through the
    * org's active content pack. Throws on unsupported type or mint failure.

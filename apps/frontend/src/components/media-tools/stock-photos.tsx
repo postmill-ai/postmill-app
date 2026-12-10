@@ -306,6 +306,8 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
                 thumbnail: photo.thumbUrl,
                 type: 'image' as const,
                 source: photo.source,
+                id: photo.id,
+                stockType: 'photo' as const,
                 attribution: photo.attribution,
                 downloadLocation: photo.downloadLocation,
                 name: photo.description || undefined,
