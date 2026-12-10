@@ -130,6 +130,17 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private _assertSlackOk(
+    json: { ok?: boolean; error?: string } | undefined,
+    action: string
+  ): void {
+    // Slack reports API-level failures as HTTP 200 with `ok: false`. Treating
+    // those as success leaves a post marked PUBLISHED with no release id.
+    if (json?.ok === false) {
+      throw new Error(`Slack ${action} failed: ${json.error || 'unknown_error'}`);
+    }
+  }
+
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
     return {
       refreshToken: '',
@@ -274,7 +285,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     });
 
     // Post the main message
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -304,6 +315,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'post');
+    const { ts, channel: responseChannel } = posted;
 
     // Get permalink for the message
     const { permalink } = await (
@@ -341,7 +354,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     const threadTs = lastCommentId || postId;
 
     // Post the threaded reply
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -372,6 +385,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'comment');
+    const { ts, channel: responseChannel } = posted;
 
     // Get permalink for the comment
     const { permalink } = await (
