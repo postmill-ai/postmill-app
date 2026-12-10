@@ -60,6 +60,12 @@ vi.mock('./views/posts.tab', () => ({
   ),
 }));
 
+vi.mock('./views/shortlinks.tab', () => ({
+  ShortlinksTab: ({ filtered }: any) => (
+    <div data-testid="shortlinks-tab" data-filtered={String(filtered)} />
+  ),
+}));
+
 vi.mock('./views/insights.tab', () => ({
   InsightsTab: ({ section, onSectionChange }: any) => (
     <div data-testid="insights-tab" data-section={section || ''}>
@@ -274,6 +280,26 @@ describe('AnalyticsDashboard', () => {
     });
     expect(screen.queryByTestId('overview-tab')).toBeNull();
     expect(screen.queryByTestId('channels-tab')).toBeNull();
+  });
+
+  it('does not mark Shortlinks as filtered by unsupported channel and campaign scopes', () => {
+    mockSearchParams = new URLSearchParams(
+      'tab=shortlinks&integrations=i1&campaigns=c1'
+    );
+
+    render(<AnalyticsDashboard />);
+
+    expect(screen.getByTestId('shortlinks-tab').getAttribute('data-filtered')).toBe('false');
+  });
+
+  it('keeps the Shortlinks filtered empty state for a custom date range', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=shortlinks'
+    );
+
+    render(<AnalyticsDashboard />);
+
+    expect(screen.getByTestId('shortlinks-tab').getAttribute('data-filtered')).toBe('true');
   });
 
   it('passes loading state to the active tab', () => {
