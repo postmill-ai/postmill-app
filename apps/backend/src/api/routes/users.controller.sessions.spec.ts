@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthService as JwtService } from '@postmill-ai/helpers/auth/auth.service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UsersController } from './users.controller';
 
 const createController = () => {
   const auth = {
+    getCurrentSessionId: vi.fn().mockResolvedValue('session-current'),
     getUserSessions: vi.fn(),
     revokeAllSessions: vi.fn().mockResolvedValue({ count: 1 }),
   };
@@ -29,14 +29,7 @@ const request = {
 
 describe('UsersController sessions', () => {
   beforeEach(() => {
-    vi.spyOn(JwtService, 'verifyJWT').mockReturnValue({
-      id: 'user-1',
-      sid: 'session-current',
-    } as any);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
+    vi.clearAllMocks();
   });
 
   it('lists sessions with the current session id from the access JWT', async () => {
@@ -44,7 +37,10 @@ describe('UsersController sessions', () => {
 
     await controller.getSessions({ id: 'user-1' } as any, request);
 
-    expect(JwtService.verifyJWT).toHaveBeenCalledWith('sid-bound-jwt');
+    expect(auth.getCurrentSessionId).toHaveBeenCalledWith(
+      'sid-bound-jwt',
+      undefined
+    );
     expect(auth.getUserSessions).toHaveBeenCalledWith(
       'user-1',
       'session-current'
@@ -58,7 +54,10 @@ describe('UsersController sessions', () => {
       controller.revokeAllSessions({ id: 'user-1' } as any, request)
     ).resolves.toEqual({ success: true });
 
-    expect(JwtService.verifyJWT).toHaveBeenCalledWith('sid-bound-jwt');
+    expect(auth.getCurrentSessionId).toHaveBeenCalledWith(
+      'sid-bound-jwt',
+      undefined
+    );
     expect(auth.revokeAllSessions).toHaveBeenCalledWith(
       'user-1',
       'session-current'
