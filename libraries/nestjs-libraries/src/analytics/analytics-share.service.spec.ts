@@ -131,6 +131,35 @@ describe('AnalyticsShareService (7.6)', () => {
     expect(report!.byChannel[0]).not.toHaveProperty('picture');
   });
 
+  it('buildPublicReport falls back to 30d for an unknown stored preset', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2024-02-15T12:00:00Z'));
+    repo.getShareByToken.mockImplementation((token: string) =>
+      Promise.resolve({
+        organizationId: 'org-1',
+        token,
+        enabled: true,
+        config: { rangePreset: token === 'legacy' ? 'last30' : '30d' },
+      }),
+    );
+    overview.getOverview.mockResolvedValue({
+      kpis: [],
+      series: {},
+      byChannel: [],
+    });
+
+    try {
+      await service.buildPublicReport('legacy');
+      await service.buildPublicReport('valid');
+
+      expect(overview.getOverview.mock.calls[0]).toEqual(
+        overview.getOverview.mock.calls[1],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('disableShare returns success', async () => {
     repo.disableShare.mockResolvedValue({ count: 1 });
     expect(await service.disableShare('org-1')).toEqual({ success: true });
