@@ -16,8 +16,19 @@ export class ShortLinkService {
     private _resolution: ProviderResolutionService,
   ) {}
 
+  /**
+   * Resolve the org's active short-link provider.
+   *
+   * Returns `null` only when no provider is configured (or the resolver hands
+   * back nothing). Lifecycle failures from the kernel — a retired version
+   * (410) or an unregistered provider (404), both mapped by the global
+   * ProviderExceptionFilter — are swallowed for best-effort callers, but a
+   * caller that answers a read endpoint with a retryable error state passes
+   * `surfaceResolutionErrors` so they are not converted into an empty success.
+   */
   private async _resolve(
-    orgId: string
+    orgId: string,
+    options: { surfaceResolutionErrors?: boolean } = {}
   ): Promise<{ adapter: any; ctx: ShortLinkContext; version: string } | null> {
     const active = await this._settingsService.getActiveProvider(orgId);
     if (!active) return null;
@@ -40,7 +51,8 @@ export class ShortLinkService {
         },
         version,
       };
-    } catch {
+    } catch (err) {
+      if (options.surfaceResolutionErrors) throw err;
       return null;
     }
   }
@@ -192,7 +204,7 @@ export class ShortLinkService {
   }
 
   async getStatistics(orgId: string, messages: string[]) {
-    const resolved = await this._resolve(orgId);
+    const resolved = await this._resolve(orgId, { surfaceResolutionErrors: true });
     if (!resolved) return [];
     const { adapter, ctx } = resolved;
     const domain = adapter.resolveDomain(ctx);
