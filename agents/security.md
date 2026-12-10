@@ -205,6 +205,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
   `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
   → 403.
+- `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
+  `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
+  before authentication (`CollaborationGateway.initialize`).
 
 ## Global ValidationPipe
 
