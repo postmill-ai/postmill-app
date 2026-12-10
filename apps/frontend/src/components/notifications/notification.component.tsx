@@ -7,7 +7,9 @@ import Link from 'next/link';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useClickAway } from '@uidotdev/usehooks';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
@@ -104,7 +106,9 @@ export const NotificationRow: FC<{
         className="text-[11px] mt-[4px] opacity-60 font-normal"
         title={isWithin24h ? fullDate : undefined}
       >
-        {isWithin24h ? createdAt.fromNow() : fullDate}
+        {isWithin24h
+          ? dayjsForLanguage(createdAt, i18next.resolvedLanguage).fromNow()
+          : fullDate}
       </div>
     </div>
   );

@@ -1,12 +1,26 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import dayjs from 'dayjs';
+import relativeTime from 'dayjs/plugin/relativeTime';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 import { createDesignerStore } from './designer.store';
 import { DesignerTitle } from './designer-title';
+
+dayjs.extend(relativeTime);
 
 const fetchMock = vi.fn();
 const openModal = vi.fn();
 const toastShow = vi.fn();
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string, params?: Record<string, unknown>) =>
+    Object.entries(params || {}).reduce(
+      (text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)),
+      fallback ?? key
+    ),
+}));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
@@ -95,5 +109,31 @@ describe('DesignerTitle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Move to folder' }));
     await waitFor(() => expect(toastShow).toHaveBeenCalledWith('Folders unavailable', 'warning'));
     expect(openModal).not.toHaveBeenCalled();
+  });
+
+  it('renders the saved age in the selected UI language, not the global locale', () => {
+    const originalLanguage = i18next.resolvedLanguage;
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+
+    try {
+      const store = createDesignerStore();
+      store.getState().loadDesign(store.getState().doc, 'design-1', 'Draft');
+      render(<DesignerTitle store={store} applyingFilters={false} onMoveFolder={vi.fn()} />);
+      expect(screen.getByRole('status', { name: 'Design save status' }).textContent).toBe('Saved');
+
+      act(() => {
+        // 5 minutes and 10 seconds ago: safely inside dayjs's "5 minutes" bucket.
+        store.setState({ lastSaved: new Date(Date.now() - 310_000) });
+      });
+
+      expect(
+        screen.getByRole('status', { name: 'Design save status' }).textContent
+      ).toBe('Saved · vor 5 Minuten');
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      dayjs.locale('en');
+      i18next.resolvedLanguage = originalLanguage;
+    }
   });
 });

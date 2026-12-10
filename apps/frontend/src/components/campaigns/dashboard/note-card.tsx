@@ -4,9 +4,11 @@ import { FC, useState, useCallback } from 'react';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { DiscussionEditor } from '@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor';
@@ -150,7 +152,7 @@ export const NoteCard: FC<NoteCardProps> = ({
               {note.author?.name || t('unknown', 'Unknown')}
             </span>
             <span className="text-[11px] text-newTableText">
-              {dayjs(note.createdAt).fromNow()}
+              {dayjsForLanguage(note.createdAt, i18next.resolvedLanguage).fromNow()}
             </span>
             {note.editedAt && (
               <span className="text-[11px] text-newTableText">({t('edited', 'edited')})</span>
