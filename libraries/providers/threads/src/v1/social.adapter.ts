@@ -691,12 +691,24 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     since: Date,
     limit: number
   ): Promise<SocialPublishedPost[]> {
-    const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to,children{id,media_type,media_url,thumbnail_url}';
-    const response = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
-      )
-    ).json() as any;
+    const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
+    const childrenField = 'children{id,media_type,media_url,thumbnail_url}';
+    const url = (includeChildren: boolean) =>
+      `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}${includeChildren ? `,${childrenField}` : ''}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+
+    let response: any;
+    try {
+      response = await (await this.fetch(url(true))).json();
+    } catch (error) {
+      // Keep the account import alive if the API rejects nested field
+      // expansion: retry without `children` so carousels import without
+      // media instead of the whole channel importing nothing.
+      if ((error as { status?: number })?.status !== 400) throw error;
+      this.logger.warn(
+        `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
+      );
+      response = await (await this.fetch(url(false))).json();
+    }
     const posts = (response?.data || [])
       .filter((post: any) => {
         const publishedAt = dayjs(post.timestamp);
@@ -704,11 +716,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       })
       .slice(0, limit);
 
-    return Promise.all(posts.map(async (post: any) => {
+    return posts.map((post: any) => {
       let mediaItems = [post];
       if (post.media_type === 'CAROUSEL_ALBUM') {
         const children = post.children?.data;
-        if (!Array.isArray(children)) {
+        if (!Array.isArray(children) || children.length === 0) {
           this.logger.warn(
             `Threads carousel ${post.id} has no children data; importing post without media`
           );
@@ -731,7 +743,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         publishedAt: dayjs(post.timestamp).toISOString(),
         media,
       };
-    }));
+    });
   }
 
   async postAnalytics(
