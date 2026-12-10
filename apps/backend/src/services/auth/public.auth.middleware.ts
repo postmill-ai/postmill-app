@@ -9,8 +9,8 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 // How the caller authenticated on the public API. Stamped on the request so
 // downstream guards can apply the right policy posture:
-// - 'api-key' / 'oauth' → integrators: throttled, no entitlement/RBAC gate
-//   (documented public read parity).
+// - 'api-key' / 'oauth' → integrators: throttled, no entitlement gate; RBAC
+//   uses the granting user's current organization permissions.
 // - 'cookie' → dashboard session: RBAC + entitlement enforced exactly as on
 //   the app routes, mutations protected by CsrfMiddleware.
 export type PublicAuthSource = 'api-key' | 'oauth' | 'cookie';
@@ -77,6 +77,8 @@ export class PublicAuthMiddleware implements NestMiddleware {
         req.oauthScopes = scopes;
         // @ts-ignore
         req.authSource = 'oauth' satisfies PublicAuthSource;
+        // @ts-ignore
+        req.user = authorization.user;
         // @ts-ignore
         req.org = {
           ...org,

@@ -321,6 +321,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
+- Public API keys and OAuth access tokens use the granting user's current effective
+  organization permissions on every route with `@RequirePermission`; they do not bypass
+  RBAC. Role demotion applies without credential reissue. Their separate entitlement-gate
+  bypass and OAuth consented-scope checks are orthogonal to RBAC.
 
 ## Brand Kits and Knowledge isolation
 

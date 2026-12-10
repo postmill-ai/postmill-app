@@ -16,6 +16,7 @@ import { SocialCommentsController } from '../social-comments.controller';
 import { AiUserController } from '../ai-user.controller';
 import { RolesController } from '../roles.controller';
 import { PublicAnalyticsV1Controller } from '../../../public-api/routes/v1/public.analytics.v1.controller';
+import { PublicIntegrationsController } from '../../../public-api/routes/v1/public.integrations.controller';
 import { AnnouncementsController } from '../announcements.controller';
 import { AutopostController } from '../autopost.controller';
 import { BillingController } from '../billing.controller';
@@ -144,6 +145,7 @@ const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
   { name: 'AiUserController', ctor: AiUserController },
   { name: 'RolesController', ctor: RolesController },
   { name: 'PublicAnalyticsV1Controller', ctor: PublicAnalyticsV1Controller },
+  { name: 'PublicIntegrationsController', ctor: PublicIntegrationsController },
   { name: 'AnnouncementsController', ctor: AnnouncementsController },
   { name: 'AutopostController', ctor: AutopostController },
   { name: 'BillingController', ctor: BillingController },
@@ -388,6 +390,7 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
     // Controllers that must not rely on INTENTIONALLY_UNGATED for any mutating route.
     const gatedControllers = [
       'PublicAnalyticsV1Controller',
+      'PublicIntegrationsController',
       'CampaignsController',
       'ChannelConfigPerTenantController',
       'ContentPackController',

@@ -26,6 +26,7 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { Organization } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -105,6 +106,7 @@ export class PublicIntegrationsController {
   ) {}
 
   @Post('/upload')
+  @RequirePermission('media', 'create')
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -134,6 +136,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/upload-from-url')
+  @RequirePermission('media', 'create')
   async uploadsFromUrl(
     @GetOrgFromRequest() org: Organization,
     @Body() body: UploadDto
@@ -218,6 +221,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/posts')
+  @RequirePermission('posts', 'create')
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -273,6 +277,7 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/posts/:id')
+  @RequirePermission('posts', 'delete')
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -293,6 +298,7 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/posts/group/:group')
+  @RequirePermission('posts', 'delete')
   deletePostByGroup(
     @GetOrgFromRequest() org: Organization,
     @Param('group') group: string
@@ -425,6 +431,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/generate-video')
+  @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
     @Body() body: VideoDto
@@ -526,6 +533,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/video/function')
+  @RequirePermission('media', 'create')
   async videoFunction(
     @GetOrgFromRequest() org: Organization,
     @Body() body: VideoFunctionDto
@@ -562,6 +570,7 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/integrations/:id')
+  @RequirePermission('channels', 'delete')
   async deleteChannel(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -637,6 +646,7 @@ export class PublicIntegrationsController {
   }
 
   @Put('/posts/:id/status')
+  @RequirePermission('posts', 'update')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.API],
     [AuthorizationActions.Create, Sections.POSTS_PER_MONTH]
@@ -651,6 +661,7 @@ export class PublicIntegrationsController {
   }
 
   @Put('/posts/:id/release-id')
+  @RequirePermission('posts', 'update')
   async updateReleaseId(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -665,6 +676,7 @@ export class PublicIntegrationsController {
   // analytics home after the /analytics/v2 unification.
 
   @Post('/integration-trigger/:id')
+  @RequirePermission('channels', 'update')
   async triggerIntegrationTool(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
