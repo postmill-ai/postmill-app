@@ -38,14 +38,15 @@ export function ForgotReturn({ token }: { token: string }) {
         }),
       })
     ).json();
-    setState(true);
     if (!reset) {
       form.setError('password', {
         type: 'manual',
         message: t('password_reset_link_expired', 'Your password reset link has expired. Please try again.'),
       });
+      setLoading(false);
       return false;
     }
+    setState(true);
     setLoading(false);
   };
   return (
