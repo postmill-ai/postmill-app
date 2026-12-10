@@ -33,6 +33,7 @@ import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 type TierKey = PlanInterface['current'];
 
@@ -316,6 +317,9 @@ export const MainBillingComponent: FC<{
   const utm = useUtmUrl();
   const track = useTrack(user);
   const t = useT();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const queryParams = useSearchParams();
   const [finishTrial, setFinishTrial] = useState(
     !!queryParams.get('finishTrial')
@@ -341,7 +345,7 @@ export const MainBillingComponent: FC<{
     !!subscription &&
     (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
-  const canPurchase = configReady && !managedByStore && (!subscription || can('planChange'));
+  const canPurchase = canManageBilling && configReady && !managedByStore && (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
 
   const [period, setPeriod] = useState<'MONTHLY' | 'YEARLY'>(
@@ -621,7 +625,7 @@ export const MainBillingComponent: FC<{
         }
       />
 
-      {finishTrial && <FinishTrial close={() => setFinishTrial(false)} />}
+      {finishTrial && permissions.isResolved && canManageBilling && <FinishTrial close={() => setFinishTrial(false)} />}
       <div className="flex gap-[16px] [@media(max-width:1024px)]:flex-col [@media(max-width:1024px)]:text-center">
         {Object.entries(pricing).map(([name, values]) => (
           <div
@@ -640,7 +644,8 @@ export const MainBillingComponent: FC<{
               </div>
             </div>
             <div className="text-[14px] flex gap-[10px]">
-              {currentPackage === name.toUpperCase() &&
+              {canManageBilling &&
+              currentPackage === name.toUpperCase() &&
               subscription?.cancelAt &&
               !manualOrLifetime ? (
                 <div className="gap-[3px] flex flex-col">
@@ -683,7 +688,9 @@ export const MainBillingComponent: FC<{
                     : t('billing_purchase', 'Purchase')}
                 </Button>
               )}
-              {subscription &&
+              {permissions.isResolved &&
+                canManageBilling &&
+                subscription &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
                 can('proration') && (
@@ -709,14 +716,14 @@ export const MainBillingComponent: FC<{
                 'billing_subscribe_in_app',
                 'Plans on this deployment are purchased in the mobile app. Open the app to subscribe.'
               )}{' '}
-          {manageUrl && subscription?.id && (
+          {canManageBilling && manageUrl && subscription?.id && (
             <a href={manageUrl} target="_blank" rel="noreferrer" className="underline">
               {t('billing_manage_in_store', 'Manage subscription')}
             </a>
           )}
         </div>
       )}
-      {!!subscription?.id && !managedByStore && !manualOrLifetime && (
+      {canManageBilling && !!subscription?.id && !managedByStore && !manualOrLifetime && (
         <div className="flex justify-center mt-[20px] gap-[10px]">
           {can('portal') && (
             <Button onClick={updatePayment}>
