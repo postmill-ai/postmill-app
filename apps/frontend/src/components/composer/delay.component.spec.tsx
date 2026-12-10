@@ -2,6 +2,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Component as ModalComponent } from '../layout/new-modal';
 import { DelayComponent } from './delay.component';
 import { getUnsupportedScheduledCommentPlatforms } from './scheduled-comments';
 import { useLaunchStore } from './store';
@@ -163,6 +164,39 @@ describe('DelayComponent', () => {
       useLaunchStore.getState().internal[0].integrationValue[1].delay,
     ).toBe(15);
     expect(useLaunchStore.getState().global[1].delay).toBe(5);
+  });
+
+  it('closes only the delay popover on the first Escape and the modal on the second', () => {
+    const closeModal = vi.fn();
+    render(
+      <ModalComponent
+        closeModal={closeModal}
+        zIndex={200}
+        isLast={true}
+        modal={{
+          id: 'composer',
+          title: 'Composer',
+          children: <DelayComponent currentIndex={1} currentDelay={0} />,
+        }}
+      />,
+    );
+
+    openDelay();
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Delay comment' }), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+
+    expect(screen.queryByRole('dialog', { name: 'Delay comment' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Composer' })).toBeTruthy();
+    expect(closeModal).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Delay comment' }), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(closeModal).toHaveBeenCalledWith('composer');
   });
 });
 

@@ -3,6 +3,7 @@
 import React, {
   FC,
   Fragment,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -16,6 +17,7 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
+import { usePopoverEscape } from '@postmill-ai/frontend/components/ui/use-popover-escape';
 
 const Valid: FC = () => {
   return (
@@ -195,6 +197,13 @@ export const InformationComponent: FC<{
   const showDetails =
     (isGlobal && selectedIntegrations.length > 0) || isEmpty || !isValid;
 
+  const closeDetails = useCallback(() => {
+    setDetailsOpen(false);
+    setDetailsDismissed(true);
+    detailsTriggerRef.current?.focus();
+  }, []);
+  usePopoverEscape(detailsOpen, closeDetails);
+
   useEffect(() => {
     if (!detailsOpen) {
       return;
@@ -205,19 +214,10 @@ export const InformationComponent: FC<{
         setDetailsOpen(false);
       }
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setDetailsOpen(false);
-        setDetailsDismissed(true);
-        detailsTriggerRef.current?.focus();
-      }
-    };
 
     document.addEventListener('pointerdown', closeOnOutsidePointer);
-    document.addEventListener('keydown', closeOnEscape);
     return () => {
       document.removeEventListener('pointerdown', closeOnOutsidePointer);
-      document.removeEventListener('keydown', closeOnEscape);
     };
   }, [detailsOpen]);
 
