@@ -87,6 +87,18 @@ test('allows explicit RBAC denials without dropping static routes', async () => 
   expect(routes.every((route) => !route.path.includes('__'))).toBe(true);
 });
 
+test('allows billing denials while retaining non-campaign fixtures', async () => {
+  const { request } = mockRequest({
+    ...successReplies,
+    '/campaigns?limit=50': { status: 402 },
+  });
+  const routes = await resolveRoutes(request, 'https://app.postmill.ai');
+  const paths = routes.map((route) => route.path);
+
+  expect(paths).toEqual(expect.arrayContaining(['/brands/brand-1', '/profile/user-1']));
+  expect(paths.some((path) => path.startsWith('/campaigns/campaign-1'))).toBe(false);
+});
+
 test('fails loudly on transport errors', async () => {
   const { request } = mockRequest({ '/user/self': new Error('connection refused') });
   await expect(resolveFixtures(request, 'https://app.postmill.ai')).rejects.toThrow(

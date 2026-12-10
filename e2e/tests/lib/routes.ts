@@ -59,7 +59,8 @@ async function getJson(request: APIRequestContext, origin: string, path: string)
   } catch (error) {
     throw new Error(`Route fixture request ${path} failed: ${String(error)}`);
   }
-  if (res.status() === 403) return null;
+  // 403 (RBAC) and 402 (billing tier) are access denials: omit the routes.
+  if (res.status() === 402 || res.status() === 403) return null;
   if (!res.ok()) {
     throw new Error(`Route fixture request ${path} returned HTTP ${res.status()}`);
   }
@@ -72,8 +73,8 @@ async function getJson(request: APIRequestContext, origin: string, path: string)
 
 /**
  * Resolve the seeded entities the route inventory depends on, through the
- * authenticated API (the browser context's cookies). Explicit RBAC denials and
- * empty lists omit their routes; transport, auth, and protocol failures are fatal.
+ * authenticated API (the browser context's cookies). Explicit RBAC and billing
+ * denials and empty lists omit their routes; transport, auth, and protocol failures are fatal.
  */
 export async function resolveFixtures(
   request: APIRequestContext,
