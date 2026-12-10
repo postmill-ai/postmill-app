@@ -1405,9 +1405,21 @@ export const createDesignerStore = (
         // One remap per selection: copies of elements that shared a reflow group
         // must share one NEW group, not get a separate group per element.
         const groupRemap: Record<string, string> = {};
+        const selected = [...new Set(ids)];
+        // A selected group already takes its members with it. Copy those ids
+        // only through the group, so a select-all does not duplicate them twice
+        // (or leave the extra copy parented to the ORIGINAL group).
+        const insideSelectedGroup = new Set<string>();
+        for (const id of selected) {
+          const el = children.find((e) => e.id === id);
+          if (el?.type === 'group') {
+            descendantIds(children, id).forEach((childId) => insideSelectedGroup.add(childId));
+          }
+        }
         const selectedIds: string[] = [];
         const copiedIds = new Map<string, string>();
-        const copies = [...new Set(ids)].flatMap((id) => {
+        const copies = selected.flatMap((id) => {
+          if (insideSelectedGroup.has(id)) return [];
           const el = children.find((e) => e.id === id);
           if (!el) return [];
 
