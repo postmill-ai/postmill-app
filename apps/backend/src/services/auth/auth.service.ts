@@ -437,13 +437,14 @@ export class AuthService {
       if (getUserAgain.activated) {
         return false;
       }
-      await this._userService.activateUser(user.id);
-      user.activated = true;
+      const activated = await this._userService.activateUser(user.id);
+      if (!activated) {
+        return false;
+      }
       this._track('register', user.email, tracking).catch((err) => {});
       await NewsletterService.register(user.email);
       // First activation = the LOCAL tenant is real now — welcome + admin alert
-      // fire here (not at register), and exactly once (repeat activations
-      // return false above before reaching this).
+      // fire here (not at register), and only for the caller that flipped the row.
       await this._sendWelcomeEmail(user.email);
       await this._notifyAdminSignup({
         email: user.email,

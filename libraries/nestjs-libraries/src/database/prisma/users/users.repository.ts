@@ -163,15 +163,17 @@ export class UsersRepository {
     });
   }
 
-  activateUser(id: string) {
-    return this._user.model.user.update({
+  async activateUser(id: string) {
+    const { count } = await this._user.model.user.updateMany({
       where: {
         id,
+        activated: false,
       },
       data: {
         activated: true,
       },
     });
+    return count === 1;
   }
 
   getUserByProvider(providerId: string, provider: Provider) {
