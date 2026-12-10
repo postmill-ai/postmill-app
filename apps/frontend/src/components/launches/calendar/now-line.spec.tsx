@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 
 let startDate = '2026-11-16';
+let userTimezone = 'America/New_York';
+let calendarTimezone = 'America/New_York';
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
   const { default: dayjs } = await import('dayjs');
@@ -12,12 +14,11 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
   dayjs.extend(utc);
   dayjs.extend(timezone);
   return {
-    getTimezone: () => 'America/New_York',
-    newDayjs: (value?: string) => {
-      const zone = 'America/New_York';
+    getTimezone: () => userTimezone,
+    newDayjs: (value?: string, timezoneName: string = userTimezone) => {
       return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
-        ? dayjs.tz(value, zone)
-        : dayjs(value).tz(zone);
+        ? dayjs.tz(value, timezoneName)
+        : dayjs(value).tz(timezoneName);
     },
   };
 });
@@ -29,6 +30,7 @@ vi.mock('./context', () => ({
     endDate: dayjs(startDate).add(6, 'day').format('YYYY-MM-DD'),
     integrations: [],
     posts: [],
+    timezone: calendarTimezone,
   }),
 }));
 
@@ -62,6 +64,8 @@ import { WeekView } from './week.view';
 describe('calendar now line', () => {
   beforeEach(() => {
     startDate = '2026-11-16';
+    userTimezone = 'America/New_York';
+    calendarTimezone = 'America/New_York';
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-16T16:30:00.000Z'));
   });
@@ -100,6 +104,21 @@ describe('calendar now line', () => {
         ?.querySelector('[data-testid="calendar-cell"]')
         ?.getAttribute('data-hour')
     ).toBe('12');
+  });
+
+  it('uses the brand timezone when its date and hour differ from the user timezone', () => {
+    userTimezone = 'America/Los_Angeles';
+    calendarTimezone = 'America/New_York';
+    vi.setSystemTime(new Date('2026-11-17T07:30:00.000Z'));
+    render(<WeekView />);
+
+    const line = screen.getByTestId('now-line');
+    expect(
+      line.parentElement
+        ?.querySelector('[data-testid="calendar-cell"]')
+        ?.getAttribute('data-hour')
+    ).toBe('2');
+    expect(line.style.top).toBe('50%');
   });
 
   it('adds a current-hour row to the sparse day view and moves with the clock', () => {
