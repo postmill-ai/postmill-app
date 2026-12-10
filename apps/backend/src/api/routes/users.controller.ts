@@ -23,6 +23,7 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { PaymentsService } from '@postmill-ai/nestjs-libraries/payments/payments.service';
 import { Response, Request } from 'express';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
+import { AuthService as JwtService } from '@postmill-ai/helpers/auth/auth.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import {
@@ -46,8 +47,16 @@ import { UserAgent } from '@postmill-ai/nestjs-libraries/user/user.agent';
 import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 import { TrackService } from '@postmill-ai/nestjs-libraries/track/track.service';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
-import crypto from 'crypto';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+
+const getSessionId = (req: Request) => {
+  const token = req.headers.auth || req.cookies?.auth;
+  if (!token) return undefined;
+  const payload = JwtService.verifyJWT(token as string) as {
+    sid?: string;
+  } | null;
+  return payload?.sid;
+};
 
 @ApiTags('User')
 @Controller('/user')
@@ -409,8 +418,8 @@ export class UsersController {
   }
 
   @Get('/sessions')
-  async getSessions(@GetUserFromRequest() user: User) {
-    return this._authService.getUserSessions(user.id);
+  async getSessions(@GetUserFromRequest() user: User, @Req() req: Request) {
+    return this._authService.getUserSessions(user.id, getSessionId(req));
   }
 
   @Post('/sessions/:id/revoke')
@@ -427,12 +436,7 @@ export class UsersController {
     @GetUserFromRequest() user: User,
     @Req() req: Request
   ) {
-    const refreshToken = req.cookies?.refresh_token;
-    let currentTokenHash: string | undefined;
-    if (refreshToken) {
-      currentTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    }
-    await this._authService.revokeAllSessions(user.id, currentTokenHash || '');
+    await this._authService.revokeAllSessions(user.id, getSessionId(req));
     return { success: true };
   }
 

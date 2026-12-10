@@ -329,11 +329,11 @@ export class UsersRepository {
     });
   }
 
-  async revokeAllSessionsExcept(userId: string, currentTokenHash: string) {
+  async revokeAllSessionsExcept(userId: string, currentSessionId: string) {
     return this._session.model.session.updateMany({
       where: {
         userId,
-        tokenHash: { not: currentTokenHash },
+        id: { not: currentSessionId },
         revokedAt: null,
       },
       data: { revokedAt: new Date() },

@@ -617,8 +617,12 @@ export class AuthService {
     };
   }
 
-  async getUserSessions(userId: string) {
-    return this._userService.getUserSessions(userId);
+  async getUserSessions(userId: string, currentSessionId?: string) {
+    const sessions = await this._userService.getUserSessions(userId);
+    return sessions.map((session) => ({
+      ...session,
+      current: session.id === currentSessionId,
+    }));
   }
 
   async revokeSession(userId: string, sessionId: string) {
@@ -629,9 +633,9 @@ export class AuthService {
     await this._userService.revokeSession(userId, sessionId);
   }
 
-  async revokeAllSessions(userId: string, currentTokenHash?: string) {
-    if (currentTokenHash) {
-      return this._userService.revokeAllSessionsExcept(userId, currentTokenHash);
+  async revokeAllSessions(userId: string, currentSessionId?: string) {
+    if (currentSessionId) {
+      return this._userService.revokeAllSessionsExcept(userId, currentSessionId);
     }
     return this._userService.revokeAllUserSessions(userId);
   }

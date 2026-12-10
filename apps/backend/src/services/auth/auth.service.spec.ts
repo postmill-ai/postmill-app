@@ -327,8 +327,24 @@ describe('AuthService (backend)', () => {
     it('getUserSessions delegates to UsersService', async () => {
       const sessions = [{ id: 'session-1' }];
       usersService.getUserSessions.mockResolvedValue(sessions);
-      expect(await service.getUserSessions('user-1')).toBe(sessions);
+      expect(await service.getUserSessions('user-1')).toEqual([
+        { id: 'session-1', current: false },
+      ]);
       expect(usersService.getUserSessions).toHaveBeenCalledWith('user-1');
+    });
+
+    it('flags only the session matching the current session id', async () => {
+      usersService.getUserSessions.mockResolvedValue([
+        { id: 'session-1' },
+        { id: 'session-2' },
+      ]);
+
+      await expect(
+        service.getUserSessions('user-1', 'session-2')
+      ).resolves.toEqual([
+        { id: 'session-1', current: false },
+        { id: 'session-2', current: true },
+      ]);
     });
 
     it('getSessionByTokenHash delegates the hash lookup', async () => {
@@ -458,16 +474,16 @@ describe('AuthService (backend)', () => {
   });
 
   describe('revokeAllSessions', () => {
-    it('keeps the current session when its hash is provided', async () => {
-      await service.revokeAllSessions('user-1', 'current-hash');
+    it('keeps the current session when its id is provided', async () => {
+      await service.revokeAllSessions('user-1', 'session-current');
       expect(usersService.revokeAllSessionsExcept).toHaveBeenCalledWith(
         'user-1',
-        'current-hash'
+        'session-current'
       );
       expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
     });
 
-    it('revokes everything when no current hash is provided', async () => {
+    it('revokes everything when no current session id is provided', async () => {
       await service.revokeAllSessions('user-1');
       expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
       expect(usersService.revokeAllSessionsExcept).not.toHaveBeenCalled();
