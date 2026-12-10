@@ -8457,5 +8457,6 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "플랫폼에서 성공적으로 삭제한 작업은 되돌릴 수 없습니다. 게시물은 Postmill에 남아 있으므로 실패한 채널에서 다시 시도할 수 있습니다.",
   "remote_delete_confirmation_one": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
-  "remote_delete_confirmation_other": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다."
+  "remote_delete_confirmation_other": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+  "billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다."
 }

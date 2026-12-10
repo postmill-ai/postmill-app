@@ -575,6 +575,14 @@ export const MainBillingComponent: FC<{
       />
 
       {finishTrial && permissions.isResolved && canManageBilling && <FinishTrial close={() => setFinishTrial(false)} />}
+      {finishTrial && permissions.isResolved && !canManageBilling && (
+        <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[16px] text-[14px] text-textItemBlur">
+          {t(
+            'billing_finish_trial_manager_required',
+            'Only an owner or billing manager can finish the trial.'
+          )}
+        </div>
+      )}
       <div className="flex gap-[16px] [@media(max-width:1024px)]:flex-col [@media(max-width:1024px)]:text-center">
         {Object.entries(pricing).map(([name, values]) => (
           <div

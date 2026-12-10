@@ -8785,5 +8785,6 @@
   "remote_delete_confirmation_two": "حذف {{count}} إصدارين منشورين نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "remote_delete_confirmation_few": "حذف {{count}} إصدارات منشورة نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "remote_delete_confirmation_many": "حذف {{count}} إصدارًا منشورًا نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
-  "remote_delete_confirmation_other": "حذف {{count}} إصدار منشور نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء."
+  "remote_delete_confirmation_other": "حذف {{count}} إصدار منشور نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
+  "billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
 }

@@ -8457,5 +8457,6 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "平台上已成功删除的内容无法撤销。帖子会保留在 Postmill 中，以便你重试失败的渠道。",
   "remote_delete_confirmation_one": "从 Postmill 及所有支持的平台永久删除 {{count}} 条已发布的发布内容。此操作无法撤销。",
-  "remote_delete_confirmation_other": "从 Postmill 及所有支持的平台永久删除 {{count}} 条已发布的发布内容。此操作无法撤销。"
+  "remote_delete_confirmation_other": "从 Postmill 及所有支持的平台永久删除 {{count}} 条已发布的发布内容。此操作无法撤销。",
+  "billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
 }

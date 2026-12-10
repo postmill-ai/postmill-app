@@ -354,7 +354,7 @@ This path is intended for special deals, migration credits, or operator-granted 
   subscription page for app-store providers). Providers without one answer 400
   `PAYMENTS_UNSUPPORTED` and the button is hidden.
 
-Every billing mutation requires the `billing:manage` RBAC permission. Billing-state reads (`GET /billing`, `/config`, `/check/:id`, `/check-discount`, `/is-trial-finished`, and `/portal`) require `billing:read`; charge history remains restricted to `billing:manage`.
+Every billing mutation requires the `billing:manage` RBAC permission. Billing-state reads (`GET /billing`, `/config`, `/check/:id`, `/check-discount`, and `/is-trial-finished`) require `billing:read`; charge history and the payment portal (`GET /portal`) remain restricted to `billing:manage`.
 
 ## Related
 

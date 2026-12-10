@@ -36,13 +36,15 @@ describe('BillingController RBAC metadata', () => {
     'checkId',
     'checkDiscount',
     'isTrialFinished',
-    'modifyPayment',
     'getCurrentBilling',
   ])('%s requires billing:read', (method) => {
     expect(permissionFor(method)).toEqual({ resource: 'billing', action: 'read' });
   });
 
-  it('keeps charge history restricted to billing:manage', () => {
-    expect(permissionFor('getCharges')).toEqual({ resource: 'billing', action: 'manage' });
-  });
+  it.each(['getCharges', 'modifyPayment'])(
+    '%s stays restricted to billing:manage',
+    (method) => {
+      expect(permissionFor(method)).toEqual({ resource: 'billing', action: 'manage' });
+    }
+  );
 });

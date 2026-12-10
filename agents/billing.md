@@ -119,7 +119,8 @@ super-admin branch to the billing path.
   `POST /native/verify` (store purchase handover), plan-change/addon endpoints. Operations the
   org's provider cannot do answer **400 `{ code: 'PAYMENTS_UNSUPPORTED', provider, operation }`**
   (`PaymentsUnsupportedOperationFilter`). Every mutation requires `billing:manage`; billing-state
-  reads require `billing:read`, while charge history remains `billing:manage`. See
+  reads require `billing:read`, while charge history and the payment portal (`GET /portal`) remain
+  `billing:manage` — the portal session can cancel the plan, change the card, and list invoices. See
   `billing.controller.plan-change.spec.ts` for the deferred-downgrade (`pendingTier`) contract and
   `billing.controller.rbac.spec.ts` for route-permission coverage.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by

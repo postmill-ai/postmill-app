@@ -132,7 +132,7 @@ export class BillingController {
   }
 
   @Get('/portal')
-  @RequirePermission('billing', 'read')
+  @RequirePermission('billing', 'manage')
   async modifyPayment(@GetOrgFromRequest() org: Organization) {
     return this._payments.portalUrl(org.id);
   }

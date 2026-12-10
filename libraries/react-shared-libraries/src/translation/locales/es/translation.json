@@ -8463,5 +8463,6 @@
   "remote_delete_partial_explanation": "Las eliminaciones correctas en las plataformas no se pueden deshacer. La publicación permanece en Postmill para que puedas reintentar los canales fallidos.",
   "remote_delete_confirmation_one": "Eliminar permanentemente {{count}} publicación publicada de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer.",
   "remote_delete_confirmation_many": "Eliminar permanentemente {{count}} publicaciones publicadas de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer.",
-  "remote_delete_confirmation_other": "Eliminar permanentemente {{count}} publicaciones publicadas de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer."
+  "remote_delete_confirmation_other": "Eliminar permanentemente {{count}} publicaciones publicadas de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer.",
+  "billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
 }
