@@ -2,6 +2,7 @@
 
 import React, { useCallback, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
@@ -33,6 +34,8 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { HelpCircleIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ANALYTICS_USAGE_HREF, MEDIA_QUEUE_HREF } from './destinations';
+
+dayjs.extend(localizedFormat);
 
 export { greetingForUser };
 
@@ -136,12 +139,14 @@ export const DashboardComponent = () => {
 
   const hasOverview = !!overviewData && series.length > 0;
 
-  // Keep the series ISO (KAN-396: the year must not be guessed) and localize
-  // only the displayed tick/tooltip text with the catalog's chart format.
+  // Keep the series ISO (KAN-396: the year must not be guessed), with short
+  // catalog-formatted ticks and a localized year-bearing full date.
   const chartDateFormat = t('chart_date_format', 'MMM D');
   const formatChartDate = useCallback(
-    (date: string) =>
-      dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
+    (date: string, compact: boolean) =>
+      dayjsForLanguage(date, i18next.resolvedLanguage).format(
+        compact ? chartDateFormat : 'll'
+      ),
     [chartDateFormat]
   );
 
