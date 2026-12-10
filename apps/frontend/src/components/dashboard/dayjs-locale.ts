@@ -16,6 +16,7 @@ import 'dayjs/locale/tr';
 import 'dayjs/locale/vi';
 import 'dayjs/locale/zh';
 import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 /**
  * Home formats dates with dayjs patterns that name the month and weekday
@@ -31,3 +32,9 @@ export const dayjsForLanguage = (
   const locale = normalizeSupportedLanguage(language) || 'en';
   return dayjs(date).locale(locale);
 };
+
+/** Same as dayjsForLanguage, but in the configured profile timezone. */
+export const zonedDayjsForLanguage = (
+  date?: ConfigType,
+  language?: string | null
+) => newDayjs(date).locale(normalizeSupportedLanguage(language) || 'en');

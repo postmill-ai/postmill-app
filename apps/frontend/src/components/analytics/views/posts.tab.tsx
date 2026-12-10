@@ -14,7 +14,8 @@ import { TabSkeleton } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import i18next from 'i18next';
+import { zonedDayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(localizedFormat);
 
@@ -115,7 +116,10 @@ export const PostsTab: FC<PostsTabProps> = ({
         render: (post: Post) => (
           <div className="flex flex-col items-start gap-[4px]">
             <span className="text-[12px] text-newTableText tabular-nums whitespace-nowrap">
-              {newDayjs(post.publishedAt).format('L')}
+              {zonedDayjsForLanguage(
+                post.publishedAt,
+                i18next.resolvedLanguage
+              ).format('L')}
             </span>
             {post.publishedEarlier && (
               <StatusPill
