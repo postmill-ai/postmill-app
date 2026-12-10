@@ -33,8 +33,9 @@ export const TYPEWRITER_MS_PER_CHAR = 80;
 
 /**
  * Keyframe props the apply handler treats as RELATIVE to the clip's base
- * transform (preset value + clip's current x/y/rotation). Everything else
- * (opacity, …) is absolute.
+ * transform (preset value + clip's current x/y/rotation). Width/height are
+ * scale factors, and opacity is stored as the preset's own 0–1 value but
+ * composed at render time as a multiplier of the clip's base opacity.
  */
 export const TEXT_ANIM_RELATIVE_PROPS = new Set(['x', 'y', 'rotation']);
 export const TEXT_ANIM_SCALE_PROPS = new Set(['width', 'height']);
