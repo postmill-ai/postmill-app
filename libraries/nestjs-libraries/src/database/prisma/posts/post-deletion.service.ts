@@ -146,6 +146,10 @@ export class PostDeletionService {
           !candidate.deletedAt &&
           this._hasReleaseId(candidate)
       )) {
+        if (this._isLegacyLinkedinComment(post, channel.providerIdentifier)) {
+          releases.push({ postId: post.id, status: 'already_deleted' });
+          continue;
+        }
         releases.push(
           await this._deleteRelease(post, posts, provider, dispatcher)
         );
@@ -223,9 +227,11 @@ export class PostDeletionService {
         (post) =>
           !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
       );
-      const legacyComment = integrationPosts.some((post) =>
-        this._isLegacyLinkedinComment(post, integration.providerIdentifier)
-      );
+      const legacyComment =
+        !this._hasLiveRoot(integrationPosts) &&
+        integrationPosts.some((post) =>
+          this._isLegacyLinkedinComment(post, integration.providerIdentifier)
+        );
       const provider = this._integrationManager.getSocialIntegrationUnchecked(
         integration.providerIdentifier,
         integration.providerVersion ?? 'v1'
@@ -276,6 +282,12 @@ export class PostDeletionService {
 
   private _hasReleaseId(post: Post) {
     return !!post.releaseId && post.releaseId !== 'missing';
+  }
+
+  private _hasLiveRoot(posts: Post[]) {
+    return posts.some(
+      (post) => !post.parentPostId && !post.deletedAt && this._hasReleaseId(post)
+    );
   }
 
   private _isLegacyLinkedinComment(

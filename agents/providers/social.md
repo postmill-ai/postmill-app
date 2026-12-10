@@ -192,7 +192,7 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
-Store the platform's id for the comment itself, never the parent post's id. LinkedIn rows created before v1.7.0 stored the parent `urn:li:share|ugcPost|activity` URN in the comment-id column; `isLegacyLinkedinCommentId()` in `social-legacy-comments.ts` identifies them so remote deletion reports the row as unsupported and likes are refused instead of targeting the parent post.
+Store the platform's id for the comment itself, never the parent post's id. LinkedIn rows created before v1.7.0 stored the parent `urn:li:share|ugcPost|activity` URN in the comment-id column; `isLegacyLinkedinCommentId()` in `social-legacy-comments.ts` identifies them so remote deletion skips the row when the channel's root is deleted in the same run and reports it as unsupported only when no live root remains, and likes are refused instead of targeting the parent post.
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 

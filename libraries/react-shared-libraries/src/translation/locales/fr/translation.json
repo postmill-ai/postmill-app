@@ -4821,6 +4821,7 @@
   "compliance_check_failed": "Échec de la vérification de conformité",
   "search_unavailable": "Recherche indisponible",
   "like_failed": "Échec du j'aime",
+  "like_failed_legacy_linkedin_comment_id": "Cette réponse LinkedIn a été enregistrée avant la v1.7.0 et ne peut pas être aimée sur LinkedIn. Aimez-la directement sur LinkedIn.",
   "edit_channels": "Modifier les canaux",
   "add_channels": "Ajouter des canaux",
   "more_channels": "Plus de canaux",

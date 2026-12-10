@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "Nalevingscontrole mislukt",
   "search_unavailable": "Zoeken niet beschikbaar",
   "like_failed": "Liken mislukt",
+  "like_failed_legacy_linkedin_comment_id": "Deze LinkedIn-reactie is vóór v1.7.0 opgeslagen en kan niet op LinkedIn worden geliket. Like deze rechtstreeks op LinkedIn.",
   "edit_channels": "Kanalen bewerken",
   "add_channels": "Kanalen toevoegen",
   "more_channels": "Meer kanalen",

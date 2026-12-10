@@ -4834,6 +4834,7 @@
   "compliance_check_failed": "Compliance check failed",
   "search_unavailable": "Search unavailable",
   "like_failed": "Like failed",
+  "like_failed_legacy_linkedin_comment_id": "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead.",
   "edit_channels": "Edit channels",
   "add_channels": "Add channels",
   "more_channels": "More channels",

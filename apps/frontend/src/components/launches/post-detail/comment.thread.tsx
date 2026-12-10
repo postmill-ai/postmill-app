@@ -382,8 +382,12 @@ export const CommentThread: FC<CommentThreadProps> = ({
         body: JSON.stringify({ like: liked }),
       });
       if (!res.ok) {
-        const body = await res.json().catch(() => null) as { message?: string } | null;
-        throw new Error(body?.message || '');
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        throw new Error(
+          body?.code === 'legacy_linkedin_comment_id'
+            ? 'legacy_linkedin_comment_id'
+            : 'like_failed'
+        );
       }
       let serverCount: number | undefined;
       try {
@@ -405,8 +409,11 @@ export const CommentThread: FC<CommentThreadProps> = ({
         return next;
       });
       setLikeError(
-        err instanceof Error && err.message
-          ? err.message
+        err instanceof Error && err.message === 'legacy_linkedin_comment_id'
+          ? t(
+              'like_failed_legacy_linkedin_comment_id',
+              "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead."
+            )
           : t('like_failed', "Couldn't update like — please try again")
       );
     } finally {

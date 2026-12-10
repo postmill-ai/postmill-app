@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "Kiểm tra tuân thủ thất bại",
   "search_unavailable": "Tìm kiếm không khả dụng",
   "like_failed": "Thích thất bại",
+  "like_failed_legacy_linkedin_comment_id": "Câu trả lời LinkedIn này được lưu trước v1.7.0 và không thể thích trên LinkedIn. Hãy thích trực tiếp trên LinkedIn.",
   "edit_channels": "Chỉnh sửa kênh",
   "add_channels": "Thêm kênh",
   "more_channels": "Thêm kênh",

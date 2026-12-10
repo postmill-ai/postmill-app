@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "Pemeriksaan kepatuhan gagal",
   "search_unavailable": "Pencarian tidak tersedia",
   "like_failed": "Gagal menyukai",
+  "like_failed_legacy_linkedin_comment_id": "Balasan LinkedIn ini disimpan sebelum v1.7.0 dan tidak dapat disukai di LinkedIn. Sukai langsung di LinkedIn.",
   "edit_channels": "Edit saluran",
   "add_channels": "Tambah saluran",
   "more_channels": "Saluran lainnya",

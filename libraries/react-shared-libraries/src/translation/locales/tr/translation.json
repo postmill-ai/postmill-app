@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "Uyumluluk kontrolü başarısız",
   "search_unavailable": "Arama kullanılamıyor",
   "like_failed": "Beğenme başarısız",
+  "like_failed_legacy_linkedin_comment_id": "Bu LinkedIn yanıtı v1.7.0'dan önce kaydedildi ve LinkedIn'de beğenilemez. Doğrudan LinkedIn üzerinden beğenin.",
   "edit_channels": "Kanalları düzenle",
   "add_channels": "Kanal ekle",
   "more_channels": "Diğer kanallar",

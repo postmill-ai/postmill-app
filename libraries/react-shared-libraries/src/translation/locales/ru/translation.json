@@ -4831,6 +4831,7 @@
   "compliance_check_failed": "Проверка соответствия не пройдена",
   "search_unavailable": "Поиск недоступен",
   "like_failed": "Не удалось поставить лайк",
+  "like_failed_legacy_linkedin_comment_id": "Этот ответ LinkedIn был сохранён до v1.7.0, и поставить лайк в LinkedIn нельзя. Поставьте лайк напрямую в LinkedIn.",
   "edit_channels": "Редактировать каналы",
   "add_channels": "Добавить каналы",
   "more_channels": "Ещё каналы",

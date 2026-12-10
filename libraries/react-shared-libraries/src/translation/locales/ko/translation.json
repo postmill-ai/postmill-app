@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "컴플라이언스 확인 실패",
   "search_unavailable": "검색을 사용할 수 없음",
   "like_failed": "좋아요 실패",
+  "like_failed_legacy_linkedin_comment_id": "이 LinkedIn 답글은 v1.7.0 이전에 저장되어 LinkedIn에서 좋아요를 누를 수 없습니다. LinkedIn에서 직접 좋아요를 눌러 주세요.",
   "edit_channels": "채널 편집",
   "add_channels": "채널 추가",
   "more_channels": "채널 더 보기",

@@ -415,7 +415,10 @@ export class SocialCommentsService {
         post.integration.providerIdentifier === 'linkedin-page') &&
       isLegacyLinkedinCommentId(comment.platformCommentId)
     ) {
-      throw new BadRequestException(LEGACY_LINKEDIN_COMMENT_LIKE_ERROR);
+      throw new BadRequestException({
+        code: 'legacy_linkedin_comment_id',
+        message: LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+      });
     }
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(

@@ -4821,6 +4821,7 @@
   "compliance_check_failed": "Controllo di conformità non riuscito",
   "search_unavailable": "Ricerca non disponibile",
   "like_failed": "Mi piace non riuscito",
+  "like_failed_legacy_linkedin_comment_id": "Questa risposta LinkedIn è stata salvata prima della v1.7.0 e non può ricevere Mi piace su LinkedIn. Metti Mi piace direttamente su LinkedIn.",
   "edit_channels": "Modifica canali",
   "add_channels": "Aggiungi canali",
   "more_channels": "Altri canali",

@@ -330,13 +330,10 @@ describe('CommentThread', () => {
     );
   });
 
-  it('shows a refused like message from the server', async () => {
+  it('shows a refusal when the server flags a legacy LinkedIn comment id', async () => {
     mockFetchFn.mockResolvedValueOnce({
       ok: false,
-      json: async () => ({
-        message:
-          "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead.",
-      }),
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
     });
     stubSwr({
       data: {
@@ -356,6 +353,32 @@ describe('CommentThread', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain(
       "can't be liked on LinkedIn"
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "Couldn't update like — please try again"
     );
   });
 

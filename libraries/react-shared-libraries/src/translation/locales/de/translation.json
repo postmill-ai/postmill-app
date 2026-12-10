@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "Compliance-Prüfung fehlgeschlagen",
   "search_unavailable": "Suche nicht verfügbar",
   "like_failed": "Like fehlgeschlagen",
+  "like_failed_legacy_linkedin_comment_id": "Diese LinkedIn-Antwort wurde vor v1.7.0 gespeichert und kann nicht auf LinkedIn geliked werden. Markiere sie stattdessen direkt auf LinkedIn mit „Gefällt mir“.",
   "edit_channels": "Kanäle bearbeiten",
   "add_channels": "Kanäle hinzufügen",
   "more_channels": "Weitere Kanäle",

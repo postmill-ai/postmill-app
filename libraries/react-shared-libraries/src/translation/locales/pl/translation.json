@@ -4833,6 +4833,7 @@
   "compliance_check_failed": "Sprawdzenie zgodności nie powiodło się",
   "search_unavailable": "Wyszukiwanie niedostępne",
   "like_failed": "Nie udało się polubić",
+  "like_failed_legacy_linkedin_comment_id": "Ta odpowiedź LinkedIn została zapisana przed wersją v1.7.0 i nie można jej polubić w LinkedIn. Polub ją bezpośrednio w LinkedIn.",
   "edit_channels": "Edytuj kanały",
   "add_channels": "Dodaj kanały",
   "more_channels": "Więcej kanałów",

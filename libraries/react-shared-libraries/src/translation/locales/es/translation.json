@@ -4821,6 +4821,7 @@
   "compliance_check_failed": "Error en la verificación de cumplimiento",
   "search_unavailable": "Búsqueda no disponible",
   "like_failed": "Error al dar me gusta",
+  "like_failed_legacy_linkedin_comment_id": "Esta respuesta de LinkedIn se guardó antes de la v1.7.0 y no se puede marcar como me gusta en LinkedIn. Hazlo directamente en LinkedIn.",
   "edit_channels": "Editar canales",
   "add_channels": "Añadir canales",
   "more_channels": "Más canales",

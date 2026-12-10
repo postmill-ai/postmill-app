@@ -7,8 +7,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback: string) => fallback,
 }));
 
+const mockFetchFn = vi.fn();
+
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }),
+  useFetch: () => mockFetchFn,
 }));
 
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
@@ -50,6 +52,8 @@ describe('CommentCard', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetchFn.mockReset();
+    mockFetchFn.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
   });
 
   it('passes distinct post and comment context to the reply composer', () => {
@@ -98,5 +102,33 @@ describe('CommentCard', () => {
     expect(negativeBadge).toBeTruthy();
     expect(screen.getByText(/negative/i)).toBeTruthy();
     expect(screen.getByText(/high/i)).toBeTruthy();
+  });
+
+  it('shows the refusal when the server flags a legacy LinkedIn comment id', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
+    });
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByLabelText('Like'));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "can't be liked on LinkedIn"
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByLabelText('Like'));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "Couldn't update like — please try again"
+    );
   });
 });

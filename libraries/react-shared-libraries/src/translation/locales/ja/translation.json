@@ -4817,6 +4817,7 @@
   "compliance_check_failed": "コンプライアンスチェックに失敗しました",
   "search_unavailable": "検索は利用できません",
   "like_failed": "いいねに失敗しました",
+  "like_failed_legacy_linkedin_comment_id": "このLinkedIn返信はv1.7.0より前に保存されたため、LinkedInでいいねできません。LinkedInで直接いいねしてください。",
   "edit_channels": "チャンネルを編集",
   "add_channels": "チャンネルを追加",
   "more_channels": "その他のチャンネル",

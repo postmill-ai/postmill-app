@@ -124,7 +124,12 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       await expect(
         localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
-      ).rejects.toThrow(/can't be liked on LinkedIn/);
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
       expect(
         localIntegrationManager.getSocialIntegrationUnchecked
       ).not.toHaveBeenCalled();

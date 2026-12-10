@@ -4845,6 +4845,7 @@
   "compliance_check_failed": "فشل التحقق من الامتثال",
   "search_unavailable": "البحث غير متاح",
   "like_failed": "فشل الإعجاب",
+  "like_failed_legacy_linkedin_comment_id": "تم حفظ هذا الرد على LinkedIn قبل الإصدار v1.7.0 ولا يمكن الإعجاب به على LinkedIn. أعجب به مباشرةً من LinkedIn.",
   "edit_channels": "تحرير القنوات",
   "add_channels": "إضافة قنوات",
   "more_channels": "المزيد من القنوات",
