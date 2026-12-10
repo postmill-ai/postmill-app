@@ -21,6 +21,7 @@ import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { toPositiveRepeatInterval } from '@postmill-ai/frontend/components/composer/repeat-interval';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -212,9 +213,14 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
 
       reset();
-      // A template carries content and channels, not the repeat interval:
-      // keep the one already chosen in this composer.
-      if (repeater) setRepeater(repeater);
+      // Restore the interval the template was saved with. Older templates have
+      // no `inter`; for those keep the interval already chosen in this composer
+      // (KAN-748). Nonpositive intervals mean no repeat (KAN-687).
+      const templateInter = Array.isArray(parsed)
+        ? undefined
+        : toPositiveRepeatInterval(parsed?.inter);
+      if (templateInter) setRepeater(templateInter);
+      else if (repeater) setRepeater(repeater);
       for (const post of posts) {
         const integration = integrations.find(
           (i) => i.id === post?.integration?.id

@@ -11,6 +11,7 @@ import { ComposerProps } from '@postmill-ai/frontend/components/composer/compose
 import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { toPositiveRepeatInterval } from '@postmill-ai/frontend/components/composer/repeat-interval';
 import { useRouter } from 'next/navigation';
 
 export type { ComposerProps, AddEditModalProps } from '@postmill-ai/frontend/components/composer/composer.types';
@@ -270,6 +271,12 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       );
     } else {
       setEditor('normal');
+      // Opening a saved template rehydrates its repeat interval too. Templates
+      // saved before intervals were serialised keep the current composer value.
+      const templateInter = toPositiveRepeatInterval(props.set?.inter);
+      if (templateInter) {
+        setRepeater(templateInter);
+      }
     }
 
     if (props.focusedChannel) {
