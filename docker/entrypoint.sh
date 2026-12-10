@@ -65,13 +65,15 @@ fi
 if [ "$PREV_URL" != "$NEXT_PUBLIC_BACKEND_URL" ] && [ -n "$PREV_ORIGIN" ] && grep -rlqF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null; then
   url_esc="$(esc_replacement "$NEXT_PUBLIC_BACKEND_URL")"
   origin_esc="$(esc_replacement "$BACKEND_ORIGIN")"
-  # Full URL first (its occurrences also contain the origin string), then the
-  # bare origin that remains in the baked CSP. The manifest only takes the
-  # origin: a pathless previous URL is identical to it, so replacing the full
-  # URL there would leak the new API path into connect-src.
+  # The chunks hold only the full URL, so they take the URL rewrite. The
+  # manifest is the only place that holds the bare origin, for the baked CSP:
+  # a pathless previous URL equals that origin, so replacing the full URL
+  # there would leak the new API path into connect-src. Give the manifest the
+  # origin only, and do not sweep the chunks again — the new URL can start
+  # with the previous origin, which would append the new suffix twice.
   grep -rlF --exclude=routes-manifest.json -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_URL")|$url_esc|g"
   if [ -n "$BACKEND_ORIGIN" ]; then
-    grep -rlF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_ORIGIN")|$origin_esc|g"
+    grep -rlF --include=routes-manifest.json -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_ORIGIN")|$origin_esc|g"
   fi
 fi
 

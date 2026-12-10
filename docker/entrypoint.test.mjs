@@ -102,6 +102,31 @@ test('changed-URL restarts keep API paths out of CSP for pathless and IPv6 backe
   }
 });
 
+test('changed-URL restarts do not rewrite the new API URL a second time', async (t) => {
+  for (const [previousUrl, nextUrl] of [
+    ['http://192.168.1.5/api', 'http://192.168.1.50/api'],
+    ['https://api.example.com/api', 'https://api.example.com:8443/api'],
+    ['http://localhost', 'http://localhost:4007/api'],
+  ]) {
+    await t.test(`${previousUrl} -> ${nextUrl}`, (t) => {
+      const { nextDir, chunk, manifest } = fixture(t);
+      const first = run(nextDir, previousUrl);
+      assert.equal(first.status, 0, first.stderr);
+
+      const second = run(nextDir, nextUrl);
+      assert.equal(second.status, 0, second.stderr);
+      assert.equal(
+        readFileSync(chunk, 'utf8'),
+        `const api = "${nextUrl}"; const value = null;\n`,
+      );
+      assert.equal(
+        readFileSync(manifest, 'utf8'),
+        `{"csp":"connect-src 'self' ${new URL(nextUrl).origin}"}\n`,
+      );
+    });
+  }
+});
+
 test('hostname dots in saved URLs do not match lookalike origins', (t) => {
   const { nextDir, chunk } = fixture(t);
   const first = run(nextDir, 'https://api.example.com');
