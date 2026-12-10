@@ -10,9 +10,7 @@
  * as `unknown` to avoid inventing contracts.
  */
 
-export interface CreatePostDto {
-  type: 'draft' | 'schedule' | 'now' | 'update';
-  date: string;
+interface CreatePostBaseDto {
   shortLink: boolean;
   tags: Array<{ value: string; label: string }>;
   posts: unknown[];
@@ -22,6 +20,12 @@ export interface CreatePostDto {
   brandId?: string;
   inter?: number;
 }
+
+export type CreatePostDto = CreatePostBaseDto &
+  (
+    | { type: 'draft'; date?: string }
+    | { type: 'schedule' | 'now' | 'update'; date: string }
+  );
 
 export interface GetPostsDto {
   startDate: string;
