@@ -40,7 +40,9 @@ const aspectRatio = (width: number, height: number) => {
 export const ComposerMediaViewer: FC<{
   items: ComposerMediaItem[];
   initialIndex: number;
-  onChange: (items: ComposerMediaItem[]) => void;
+  onChange: (
+    update: (items: ComposerMediaItem[]) => ComposerMediaItem[]
+  ) => void;
   onRemove: (index: number) => void;
   onOpenDesigner: (
     media: ComposerMediaItem,
@@ -79,9 +81,9 @@ export const ComposerMediaViewer: FC<{
   const currentDimensions = dimensions?.src === src ? dimensions : null;
 
   const commit = useCallback(
-    (next: ComposerMediaItem[]) => {
-      setItems(next);
-      onChange(next);
+    (update: (items: ComposerMediaItem[]) => ComposerMediaItem[]) => {
+      setItems(update);
+      onChange(update);
     },
     [onChange]
   );
@@ -96,7 +98,7 @@ export const ComposerMediaViewer: FC<{
             onClose={closeSettings}
             onSelect={(selectedValue: any) => {
               commit(
-                items.map((item, index) =>
+                (items) => items.map((item, index) =>
                   index === currentIndex
                     ? normalizeComposerMedia({
                         ...item,
@@ -117,7 +119,7 @@ export const ComposerMediaViewer: FC<{
         }, 0);
       }
     },
-    [commit, current, currentIndex, items, modals, t]
+    [commit, current, currentIndex, modals, t]
   );
 
   const replacementPicker = useMediaPicker({
@@ -127,7 +129,7 @@ export const ComposerMediaViewer: FC<{
     onSelect: (item: MediaSelectorItem) => {
       if (!item.fileId) return;
       commit(
-        items.map((existing, index) =>
+        (items) => items.map((existing, index) =>
           index === currentIndex
             ? normalizeComposerMedia({
                 id: item.fileId!,
