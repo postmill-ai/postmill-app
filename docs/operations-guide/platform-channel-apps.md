@@ -601,8 +601,9 @@ from the Facebook Pages credentials.
 1. Open [Meta for Developers → My Apps](https://developers.facebook.com/apps)
    and create an app (or reuse an existing one).
 2. Add the **Threads API** use case and the permissions `threads_basic`,
-   `threads_content_publish`, `threads_manage_replies`,
-   `threads_manage_insights`.
+   `threads_content_publish`, `threads_delete`, `threads_manage_replies`,
+   `threads_manage_insights`. `threads_delete` lets Postmill delete published
+   posts from Threads.
 3. Add the OAuth redirect URI
    `https://<your-domain>/integrations/social/threads`, and under the Threads
    use case settings the **Deauthorize** / **Data Deletion** callback URLs
