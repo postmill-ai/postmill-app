@@ -1,5 +1,6 @@
 'use client';
 
+import { useCallback } from 'react';
 import {
   PostComment,
   withProvider,
@@ -40,6 +41,15 @@ const whoCanReply = [
 const SettingsComponent = () => {
   const t = useT();
   const { register, watch, setValue } = useSettings();
+  const onPollChange = useCallback(
+    (poll: { options: string[]; duration: number } | undefined) =>
+      setValue('poll', poll, {
+        shouldValidate: true,
+        shouldDirty: true,
+        shouldTouch: true,
+      }),
+    [setValue]
+  );
 
   return (
     <>
@@ -81,13 +91,7 @@ const SettingsComponent = () => {
 
       <PollBuilder
         value={watch('poll')}
-        onChange={(poll) =>
-          setValue('poll', poll, {
-            shouldValidate: true,
-            shouldDirty: true,
-            shouldTouch: true,
-          })
-        }
+        onChange={onPollChange}
         maxOptions={4}
         minOptions={2}
         maxDuration={168}

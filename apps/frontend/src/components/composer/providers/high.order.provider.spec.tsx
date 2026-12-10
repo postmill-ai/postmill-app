@@ -397,6 +397,46 @@ describe('withProvider selection lifecycle', () => {
     expect(ref.current.getValues().settings.firstComment).toBe('#launch #product');
   });
 
+  it.each([
+    { state: 'invalid', secondOption: '' },
+    { state: 'valid', secondOption: 'No' },
+  ])(
+    'stops re-rendering after $state poll validation settles',
+    async ({ secondOption }) => {
+      act(() => useLaunchStore.getState().setCurrent(channel.id));
+      const ref = React.createRef<any>();
+      let commits = 0;
+      render(
+        <React.Profiler
+          id="poll-settings"
+          onRender={() => {
+            commits++;
+          }}
+        >
+          <div id="social-settings" />
+          <XProvider ref={ref} id={channel.id} />
+        </React.Profiler>
+      );
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Add Poll' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 1' }), {
+        target: { value: 'Yes' },
+      });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Poll option 2' }), {
+        target: { value: secondOption },
+      });
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      const settledCommits = commits;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      });
+      expect(commits).toBe(settledCommits);
+    }
+  );
+
   it('marks the provider invalid when a visible poll option is cleared below the minimum', async () => {
     act(() => useLaunchStore.getState().setCurrent(channel.id));
     const ref = React.createRef<any>();
