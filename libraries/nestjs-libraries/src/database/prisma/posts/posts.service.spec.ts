@@ -719,6 +719,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     findById: vi.fn(),
     ...overrides.campaignsRepository,
   };
+  const brandsService = {
+    getBrandOwnedStrict: vi.fn().mockResolvedValue({ id: 'brand-1' }),
+    ...overrides.brandsService,
+  };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
     ...overrides.subscriptionService,
@@ -743,9 +747,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     campaignsRepository as any, // _campaignsRepository
     {} as any, // _auditService
     subscriptionService as any, // _subscriptionService
+    brandsService as any, // _brandsService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, brandsService, subscriptionService, ragService };
 }
 
 describe('connected channel provider resolution', () => {
@@ -863,6 +868,65 @@ describe('connected channel provider resolution', () => {
       expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('post relation ownership', () => {
+  const body = (relations: Record<string, string> = {}, channels = 1) => ({
+    type: 'draft',
+    shortLink: false,
+    tags: [],
+    ...relations,
+    posts: Array.from({ length: channels }, () => ({
+      settings: {},
+      value: [{ content: 'Draft text', image: [] }],
+    })),
+  }) as any;
+
+  const createdPost = {
+    posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
+  };
+
+  it('rejects a missing or foreign campaign before writing', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue(null);
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost('org-1', body({ campaignId: 'foreign' }), 'WEB')
+    ).rejects.toMatchObject({ status: 404, message: 'Campaign not found' });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing or foreign brand before writing', async () => {
+    const { service, postRepository, brandsService } = makePostsService();
+    brandsService.getBrandOwnedStrict.mockRejectedValue(
+      new NotFoundException('Brand not found')
+    );
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost('org-1', body({ brandId: 'foreign' }), 'WEB')
+    ).rejects.toMatchObject({ status: 404, message: 'Brand not found' });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('validates same-org relations once for a multi-channel request', async () => {
+    const { service, postRepository, campaignsRepository, brandsService } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', utmEnabled: false });
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost(
+        'org-1',
+        body({ campaignId: 'campaign-1', brandId: 'brand-1' }, 2),
+        'WEB'
+      )
+    ).resolves.toHaveLength(2);
+    expect(campaignsRepository.findById).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.findById).toHaveBeenCalledWith('campaign-1', 'org-1');
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledTimes(1);
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledWith('org-1', 'brand-1');
+  });
 });
 
 describe('internal post comments', () => {
