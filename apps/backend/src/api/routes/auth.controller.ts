@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpException,
   Logger,
@@ -38,6 +39,37 @@ const clearInviteCookie = (response: Response) =>
     path: '/',
   });
 
+const parseOrigin = (value?: string | string[]) => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+};
+
+const assertInviteOrigin = (req: Request) => {
+  if (!req.cookies?.org) {
+    return;
+  }
+
+  const sourceOrigin = parseOrigin(
+    req.headers.origin ?? req.headers.referer
+  );
+  const trusted = [process.env.FRONTEND_URL, process.env.MAIN_URL].some(
+    (origin) => parseOrigin(origin) === sourceOrigin
+  );
+
+  if (!sourceOrigin || !trusted) {
+    throw new ForbiddenException(
+      'Invite authentication requires a same-origin request'
+    );
+  }
+};
+
 @ApiTags('Auth')
 @Controller('/auth')
 export class AuthController {
@@ -69,6 +101,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertInviteOrigin(req);
     try {
       const getOrgFromCookie = this._authService.getOrgFromCookie(
         req?.cookies?.org
@@ -159,6 +192,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertInviteOrigin(req);
     try {
       const getOrgFromCookie = this._authService.getOrgFromCookie(
         req?.cookies?.org
@@ -337,6 +371,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertInviteOrigin(req);
     // Invite links park the signed org payload in an httpOnly cookie. Read it
     // here like register/login do; an existing OAuth account never reaches the
     // register form, so this is its only chance to join the inviting org.

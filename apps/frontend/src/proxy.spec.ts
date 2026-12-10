@@ -67,6 +67,29 @@ describe('proxy federation discovery', () => {
   });
 });
 
+describe('proxy invite cookie', () => {
+  it.each([false, true])(
+    'sets SameSite=Lax when NOT_SECURED is %s',
+    async (notSecured) => {
+      process.env.FRONTEND_URL = 'https://app.example.com';
+      if (notSecured) {
+        process.env.NOT_SECURED = 'true';
+      } else {
+        delete process.env.NOT_SECURED;
+      }
+
+      const response = await proxy(
+        new NextRequest('https://app.example.com/auth/login?org=pending-invite')
+      );
+
+      expect(response.cookies.get('org')).toMatchObject({
+        value: 'pending-invite',
+        sameSite: 'lax',
+      });
+    }
+  );
+});
+
 describe('proxy template-store callback', () => {
   it.each([undefined, 'true'])(
     'preserves the callback through login without a login provider when generic OAuth is %s',
