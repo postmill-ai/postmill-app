@@ -24,7 +24,7 @@ function resolveRange(rangePreset?: string): { from: string; to: string } {
   const days =
     rangePreset === '7d' ? 7 : rangePreset === '90d' ? 90 : 30; // default 30d
   const to = dayjs().format('YYYY-MM-DD');
-  const from = dayjs().subtract(days, 'day').format('YYYY-MM-DD');
+  const from = dayjs().subtract(days - 1, 'day').format('YYYY-MM-DD');
   return { from, to };
 }
 
