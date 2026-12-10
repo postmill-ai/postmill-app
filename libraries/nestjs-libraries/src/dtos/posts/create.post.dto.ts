@@ -169,12 +169,12 @@ export class CreatePostDto {
   shortLink: boolean;
 
   @ApiPropertyOptional({
-    description: 'Repeat interval in whole days, if recurring.',
-    minimum: 1,
+    description: 'Repeat interval in whole days, if recurring. 0 means no repeat.',
+    minimum: 0,
   })
   @IsOptional()
   @IsInt()
-  @Min(1)
+  @Min(0)
   inter?: number;
 
   @ApiPropertyOptional({

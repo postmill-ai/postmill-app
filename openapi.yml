@@ -12197,8 +12197,8 @@ components:
           description: Whether to shorten links in the content.
         inter:
           type: number
-          minimum: 1
-          description: Repeat interval in whole days, if recurring.
+          minimum: 0
+          description: Repeat interval in whole days, if recurring. 0 means no repeat.
         date:
           type: string
           description: Publish date (ISO 8601). Optional only for drafts.
