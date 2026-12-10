@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -22,6 +22,9 @@ const mocks = vi.hoisted(() => ({
   retryPost: vi.fn(),
   reconnectChannel: vi.fn(),
   cardProps: undefined as any,
+  push: vi.fn(),
+  sets: [] as any[],
+  integrations: [] as any[],
 }));
 
 vi.mock('react-dnd', () => ({
@@ -33,7 +36,7 @@ vi.mock('react-dnd', () => ({
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }));
 
 vi.mock('@mantine/hooks', () => ({
@@ -84,7 +87,7 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
 
 vi.mock('./context', () => ({
   useCalendar: () => ({
-    integrations: [],
+    integrations: mocks.integrations,
     platformNames: {},
     campaigns: [],
     posts: mocks.posts,
@@ -92,7 +95,7 @@ vi.mock('./context', () => ({
     clearDateOverride: mocks.clearDateOverride,
     display: mocks.display,
     reloadCalendarView: mocks.reloadCalendarView,
-    sets: [],
+    sets: mocks.sets,
     signature: undefined,
     loading: false,
   }),
@@ -120,6 +123,10 @@ vi.mock('./card', () => ({
     mocks.cardProps = props;
     return null;
   },
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
+  Composer: () => null,
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -396,5 +403,70 @@ describe('CalendarColumn drag rollback', () => {
     expect(mocks.changeDate).toHaveBeenCalledWith('post-1', expect.anything());
     expect(mocks.clearDateOverride).not.toHaveBeenCalled();
     expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CalendarColumn set selection', () => {
+  const channel = {
+    id: 'channel-1',
+    identifier: 'x',
+    name: 'Test channel',
+    picture: null,
+  };
+  const slotDate = dayjs('2030-01-02T10:00:00.000Z');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.dropOptions = undefined;
+    mocks.posts = [];
+    mocks.display = 'day';
+    mocks.integrations = [channel];
+    mocks.sets = [
+      {
+        id: 'set-1',
+        name: 'Weekly launch',
+        content: JSON.stringify({
+          inter: 7,
+          posts: [
+            {
+              integration: { id: channel.id },
+              settings: { some: 'setting' },
+              value: [{ content: 'Weekly launch body', delay: 0 }],
+            },
+          ],
+        }),
+      },
+    ];
+  });
+
+  afterEach(() => {
+    mocks.integrations = [];
+    mocks.sets = [];
+  });
+
+  it('opens the composer with the set\u2019s channels, repeat interval and slot date', async () => {
+    render(<CalendarColumn getDate={slotDate} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /New post at/ }));
+
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
+    render(<>{mocks.openModal.mock.calls[0][0].children}</>);
+    fireEvent.click(screen.getByRole('button', { name: /Weekly launch/ }));
+
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(2));
+    const composer = mocks.openModal.mock.calls[1][0].children;
+
+    expect(composer.props.set).toEqual({
+      inter: 7,
+      posts: [
+        {
+          integration: { id: channel.id },
+          settings: { some: 'setting' },
+          value: [{ content: 'Weekly launch body', delay: 0 }],
+        },
+      ],
+    });
+    expect(composer.props.date.valueOf()).toBe(slotDate.valueOf());
+    expect(mocks.push).not.toHaveBeenCalled();
   });
 });

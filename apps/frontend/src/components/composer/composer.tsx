@@ -270,6 +270,13 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       );
     } else {
       setEditor('normal');
+      // Sets store their repeat interval at the top level (Settings → Content →
+      // Sets saves the composer payload). Restore a positive one; older sets
+      // have no `inter` and keep whatever the composer currently has.
+      const savedInterval = Number(props.set?.inter);
+      if (Number.isInteger(savedInterval) && savedInterval > 0) {
+        setRepeater(savedInterval);
+      }
     }
 
     if (props.focusedChannel) {
