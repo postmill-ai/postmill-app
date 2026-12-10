@@ -4,10 +4,84 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
-import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import {
+  interpolateClipWithMotionPath,
+  splitMotionPath,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import { interpolateClipKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
+type FreezeKeyframe = NonNullable<VideoClip['keyframes']>[number];
+
+const KEYFRAME_PROPS = [
+  'x', 'y', 'width', 'height', 'rotation', 'opacity', 'fontSize', 'volume',
+] as const;
+
+const splitKeyframeGroup = (
+  clip: VideoClip,
+  frames: FreezeKeyframe[],
+  cutOffsetMs: number,
+  resumed: boolean
+): FreezeKeyframe[] => {
+  const preset = frames[0]?.animationPreset;
+  if (preset?.category === 'emphasis' && preset.loop) {
+    return frames.map((frame) => ({ ...frame, props: { ...frame.props } }));
+  }
+  if (resumed && preset?.category === 'entrance') return [];
+
+  const sorted = frames
+    .map((frame, order) => ({ frame, order }))
+    .sort((a, b) => a.frame.tMs - b.frame.tMs || a.order - b.order)
+    .map(({ frame }) => frame);
+  const exact = sorted.find((frame) => frame.tMs === cutOffsetMs);
+  const previous = sorted.filter((frame) => frame.tMs < cutOffsetMs);
+  const next = sorted.filter((frame) => frame.tMs > cutOffsetMs);
+  const evaluated = interpolateClipKeyframes({
+    ...clip,
+    ...preset?.base,
+    keyframes: frames,
+  }, cutOffsetMs);
+  const props = Object.fromEntries(
+    KEYFRAME_PROPS
+      .filter((prop) => !preset || frames.some((frame) => frame.props[prop] !== undefined))
+      .map((prop) => [prop, evaluated[prop]])
+  ) as FreezeKeyframe['props'];
+  const boundary: FreezeKeyframe = {
+    tMs: resumed ? 0 : cutOffsetMs,
+    props,
+    ease: exact?.ease ?? (resumed ? previous.at(-1)?.ease : next[0]?.ease),
+    animationPreset: preset,
+  };
+  const retained = sorted
+    .filter((frame) => resumed ? frame.tMs > cutOffsetMs : frame.tMs < cutOffsetMs)
+    .map((frame) => ({
+      ...frame,
+      tMs: resumed ? frame.tMs - cutOffsetMs : frame.tMs,
+      props: { ...frame.props },
+    }));
+  return [...retained, boundary].sort((a, b) => a.tMs - b.tMs);
+};
+
+const splitFreezeKeyframes = (
+  clip: VideoClip,
+  cutOffsetMs: number
+): { first: FreezeKeyframe[] | undefined; second: FreezeKeyframe[] | undefined } => {
+  const frames = clip.keyframes ?? [];
+  if (!frames.length) return { first: undefined, second: undefined };
+  const groups = [
+    frames.filter((frame) => !frame.animationPreset),
+    ...(['entrance', 'emphasis', 'exit'] as const).map((category) =>
+      frames.filter((frame) => frame.animationPreset?.category === category)
+    ),
+  ].filter((group) => group.length);
+  const first = groups.flatMap((group) => splitKeyframeGroup(clip, group, cutOffsetMs, false));
+  const second = groups.flatMap((group) => splitKeyframeGroup(clip, group, cutOffsetMs, true));
+  return {
+    first: first.length ? first : undefined,
+    second: second.length ? second : undefined,
+  };
+};
 
 export const freezeFrameAt = (
   store: StoreApi,
@@ -30,11 +104,22 @@ export const freezeFrameAt = (
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
   const freezeDuration = Math.min(2000, original.endMs - splitPoint);
   const resumePoint = splitPoint + freezeDuration;
+  const durationMs = original.endMs - original.startMs;
+  const cutOffsetMs = splitPoint - original.startMs;
+  const resumeOffsetMs = resumePoint - original.startMs;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
-  const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
-  const resumeCurveSplit = splitSpeedCurveForClip(original, resumePoint - original.startMs);
+  const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
+  const resumeCurveSplit = splitSpeedCurveForClip(original, resumeOffsetMs);
+  const firstKeyframes = splitFreezeKeyframes(original, cutOffsetMs).first;
+  const resumedKeyframes = resumePoint < original.endMs
+    ? splitFreezeKeyframes(original, resumeOffsetMs).second
+    : undefined;
+  const firstMotionPath = splitMotionPath(original.motionPath, cutOffsetMs, durationMs).first;
+  const resumedMotionPath = resumePoint < original.endMs
+    ? splitMotionPath(original.motionPath, resumeOffsetMs, durationMs).second
+    : undefined;
   const frozenSourceMs = curveSplit
     ? sourceTimeForClipTime(original, splitPoint - original.startMs)
     : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
@@ -46,6 +131,10 @@ export const freezeFrameAt = (
     ...original,
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
+    keyframes: firstKeyframes,
+    motionPath: firstMotionPath,
+    fadeOutMs: undefined,
+    transitionOut: undefined,
     ...(curveSplit
       ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs }
       : {}),
@@ -83,6 +172,10 @@ export const freezeFrameAt = (
       ...original,
       id: `el-${Date.now()}-${counter + 2}`,
       startMs: resumePoint,
+      keyframes: resumedKeyframes,
+      motionPath: resumedMotionPath,
+      fadeInMs: undefined,
+      transitionIn: undefined,
       ...(resumeCurveSplit
         ? {
             speedCurve: resumeCurveSplit.second.speedCurve,

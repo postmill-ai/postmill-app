@@ -5,6 +5,7 @@ import {
   sourceTimeForClipTime,
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
+import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 
 const videoStore = (patch: Partial<VideoClip> = {}) => {
   const store = createDesignerStore();
@@ -110,6 +111,66 @@ describe('video output actions', () => {
     expect(hold.x).toBeCloseTo(47.5);
     expect(hold.y).toBeCloseTo(95);
     expect(hold.motionPath).toBeUndefined();
+  });
+
+  it('splits timed properties at both Freeze Frame boundaries', () => {
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      fadeInMs: 300,
+      fadeOutMs: 400,
+      transitionIn: { type: 'fade', durationMs: 300 },
+      transitionOut: { type: 'dissolve', durationMs: 400 },
+      keyframes: [
+        { tMs: 0, props: { x: 0, opacity: 0 } },
+        { tMs: 2000, props: { x: 200, opacity: 1 } },
+        { tMs: 4000, props: { x: 400, opacity: 0.5 } },
+      ],
+      motionPath: {
+        points: [
+          { x: 0, y: 0, tMs: 0 },
+          { x: 100, y: 200, tMs: 4000 },
+        ],
+      },
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const [first, hold, resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(first.keyframes?.map((frame) => frame.tMs)).toEqual([0, 1500]);
+    expect(resumed.keyframes?.map((frame) => frame.tMs)).toEqual([0, 500]);
+    expect(first.keyframes?.[1].props).toMatchObject({ x: 150, opacity: 0.75 });
+    expect(resumed.keyframes?.[0].props).toMatchObject({ x: 350, opacity: 0.625 });
+    expect(first.motionPath?.points.map((point) => point.tMs)).toEqual([0, 1500]);
+    expect(resumed.motionPath).toMatchObject({
+      timeOffsetMs: 3500,
+      startDx: 87.5,
+      startDy: 175,
+    });
+    expect(resumed.motionPath?.points.map((point) => point.tMs)).toEqual([3500, 4000]);
+    expect(first).toMatchObject({ fadeInMs: 300, transitionIn: { type: 'fade' } });
+    expect(first.fadeOutMs).toBeUndefined();
+    expect(first.transitionOut).toBeUndefined();
+    expect(resumed).toMatchObject({ fadeOutMs: 400, transitionOut: { type: 'dissolve' } });
+    expect(resumed.fadeInMs).toBeUndefined();
+    expect(resumed.transitionIn).toBeUndefined();
+    expect(hold.keyframes).toBeUndefined();
+    expect(hold.motionPath).toBeUndefined();
+
+    for (const timeMs of [0, 500, 1000, 1499]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(first, timeMs);
+      expect(actual.x).toBeCloseTo(expected.x);
+      expect(actual.opacity).toBeCloseTo(expected.opacity);
+    }
+    for (const timeMs of [3500, 3750, 4000]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 3500);
+      expect(actual.x).toBeCloseTo(expected.x);
+      expect(actual.opacity).toBeCloseTo(expected.opacity);
+    }
   });
 
   it('splits the resumed curve at the resume point instead of the initial cut', () => {

@@ -641,7 +641,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   half. Split is a labeled transport action. Freeze Frame uses fixed-duration replacement: it holds
   the source frame for up to 2 seconds with the original crop/fit/focal/filter/mask/blend state,
   bakes any keyframed or motion-path transform at the cut, and carries no fades, transitions,
-  keyframes, motion path or ramp. It then resumes at the source mapping for the cut plus the hold.
+  keyframes, motion path or ramp. The first and resumed segments split keyframes and motion paths
+  at their boundaries with interpolated boundary values, and retain only the original outer fades
+  and transitions. It then resumes at the source mapping for the cut plus the hold.
   Near the clip end the hold consumes
   the remaining tail without creating an empty resumed segment; output duration stays unchanged.
   Consecutive clips follow the renderer's
