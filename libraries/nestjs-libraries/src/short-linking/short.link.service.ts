@@ -6,6 +6,20 @@ import { type ShortLinkContext } from '@postmill-ai/nestjs-libraries/short-linki
 import { uniq } from 'lodash';
 import striptags from 'striptags';
 
+const URL_REGEX = /https?:\/\/[^\s<]+/g;
+const TRAILING_URL_PUNCTUATION = /[)\].,!?'"<]+$/;
+
+const trimTrailingPunctuation = (url: string) => url.replace(TRAILING_URL_PUNCTUATION, '');
+
+const extractUrls = (text: string) =>
+  (text.match(URL_REGEX) ?? []).map(trimTrailingPunctuation);
+
+const replaceUrls = (text: string, replacementMap: Record<string, string>) =>
+  text.replace(URL_REGEX, (matchedUrl) => {
+    const url = trimTrailingPunctuation(matchedUrl);
+    return `${replacementMap[url] ?? url}${matchedUrl.slice(url.length)}`;
+  });
+
 @Injectable()
 export class ShortLinkService {
   private readonly _logger = new Logger(ShortLinkService.name);
@@ -90,9 +104,8 @@ export class ShortLinkService {
     if (!domain || domain === 'empty') return { ask: false };
 
     const mergeMessages = messages.join(' ');
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
-    const urls = mergeMessages.match(urlRegex);
-    const ask = urls ? urls.some((url) => url.indexOf(domain) === -1) : false;
+    const urls = extractUrls(mergeMessages);
+    const ask = urls.some((url) => url.indexOf(domain) === -1);
 
     return {
       ask,
@@ -118,11 +131,10 @@ export class ShortLinkService {
         .replace(/&amp;/g, '&');
     });
 
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = uniq(text.match(urlRegex));
-        if (!urls) return text;
+        const urls = uniq(extractUrls(text));
+        if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
         await Promise.all(
@@ -152,7 +164,7 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return replaceUrls(text, replacementMap);
       })
     );
   }
@@ -165,11 +177,10 @@ export class ShortLinkService {
 
     if (!adapter.expandShortLink) return messages;
 
-    const urlRegex = /https?:\/\/[^\s/$.?#].[^\s]*/g;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = text.match(urlRegex);
-        if (!urls) return text;
+        const urls = extractUrls(text);
+        if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
         await Promise.all(
@@ -186,7 +197,7 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return replaceUrls(text, replacementMap);
       })
     );
   }
@@ -200,9 +211,10 @@ export class ShortLinkService {
     if (!adapter.linkStatistics) return [];
 
     const mergeMessages = messages.join(' ');
-    const regex = new RegExp(`https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^\\s]*`, 'g');
-    const urls = striptags(mergeMessages).match(regex);
-    if (!urls) return [];
+    const domainRegex = new RegExp(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
+    const textWithSpaces = mergeMessages.replace(/<[^>]*>/g, ' ');
+    const urls = extractUrls(striptags(textWithSpaces)).filter((url) => domainRegex.test(url));
+    if (!urls.length) return [];
 
     let statistics;
     try {
