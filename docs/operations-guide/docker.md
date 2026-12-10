@@ -198,7 +198,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-        # Forward WebSocket upgrades for collaboration and the AI Designer.
+        # Forward WebSocket upgrades for designer collaboration.
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         # Idle collaboration sockets outlive nginx's 60-second default.
@@ -207,13 +207,12 @@ server {
 }
 ```
 
-**WebSocket requirements.** Postmill serves its real-time features over WebSockets: Designer
-collaboration connects to `/api/collaboration`, and the AI Designer connects to
-`/api/socket.io/`. Your reverse proxy must speak HTTP/1.1 and forward the `Upgrade` and
-`Connection` headers as shown above, and it must not close idle connections before the user's next
-edit. Collaboration has no polling fallback, so a proxy that strips the upgrade headers (or uses a
-short read timeout) leaves those features unable to connect. Caddy and Traefik forward WebSocket
-upgrades by default; for nginx, use the configuration above.
+**WebSocket requirements.** Designer collaboration uses a WebSocket at `/api/collaboration`. Other
+real-time features, such as the AI Designer, also use WebSockets. Your reverse proxy must speak
+HTTP/1.1 and forward the `Upgrade` and `Connection` headers as shown above, and it must not close
+idle connections before the user's next edit. Collaboration has no polling fallback, so a proxy
+that strips the upgrade headers (or uses a short read timeout) leaves it unable to connect. Caddy
+and Traefik forward WebSocket upgrades by default; for nginx, use the configuration above.
 
 ### Secrets management
 
