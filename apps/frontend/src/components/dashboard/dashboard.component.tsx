@@ -17,6 +17,7 @@ import { DashboardHeader } from './dashboard.header';
 import { DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
 import { dayjsForLanguage } from './dayjs-locale';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { KpiStrip } from './widgets/kpi.strip';
 import { ScheduleTimeline } from './widgets/schedule.timeline';
 import { CampaignsWidget } from './widgets/campaigns.widget';
@@ -122,8 +123,10 @@ export const DashboardComponent = () => {
     [integrations]
   );
 
-  const from = dayjs().subtract(7, 'day').format('YYYY-MM-DD');
-  const to = dayjs().format('YYYY-MM-DD');
+  // Home and Analytics share one "today": the configured timezone, not the
+  // browser's. The brief window resolves the same zone server-side.
+  const from = newDayjs().subtract(7, 'day').format('YYYY-MM-DD');
+  const to = newDayjs().format('YYYY-MM-DD');
 
   const {
     data: overviewData,
