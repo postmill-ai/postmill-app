@@ -597,6 +597,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   >(null);
   const canUpdate =
     !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canMarkCommentsRead = permissions.hasPermission('comments', 'update');
 
   const {
     data: postData,
@@ -743,6 +744,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     // the calendar SWR cache.
     const main = detailsPost;
     if (
+      !canMarkCommentsRead ||
       !main ||
       main.state !== 'PUBLISHED' ||
       !main.releaseId ||
@@ -781,7 +783,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         (key: any) => typeof key === 'string' && key.startsWith('/posts-'),
       );
     })().catch(() => {});
-  }, [activePostId, detailsPost, mutate, fetch]);
+  }, [activePostId, canMarkCommentsRead, detailsPost, mutate, fetch]);
 
   // Producer for the `/agents` view context (2.3): while this post's detail is
   // open, expose its id (merged on top of the launches keys) so the agent
