@@ -104,3 +104,29 @@ describe('proxy template-store callback', () => {
     expect(location.searchParams.get('provider')).toBe('GITHUB');
   });
 });
+
+describe('proxy registration gate with an invite', () => {
+  beforeEach(() => {
+    process.env.DISABLE_REGISTRATION = 'true';
+  });
+
+  it('redirects /auth/register to login without an invite', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth/register')
+    );
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(
+      'https://app.example.com/auth/login'
+    );
+  });
+
+  it('lets an invitee through to /auth/register when an invite cookie is present', async () => {
+    const request = new NextRequest('https://app.example.com/auth/register');
+    request.cookies.set('org', 'signed-invite');
+    const response = await proxy(request);
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+});

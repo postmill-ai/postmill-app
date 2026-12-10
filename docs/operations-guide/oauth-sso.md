@@ -380,11 +380,15 @@ and revoke these sign-ins on the approved-apps page.
 ## Disable registration
 
 To restrict who can sign up, set `DISABLE_REGISTRATION=true`. New users cannot self-register via
-`LOCAL` (email/password) or any OAuth provider (Google, GitHub, Facebook, X, LinkedIn, Apple) — with two
-exceptions: the very first
-user of an empty instance can always register (so the operator can bootstrap), and **`GENERIC`
-OIDC sign-ins are exempt** (users authenticated by your identity provider still provision).
-Existing users can still log in. Create new users through the Teams settings page.
+`LOCAL` (email/password) or any OAuth provider (Google, GitHub, Facebook, X, LinkedIn, Apple) — with
+three exceptions: the very first
+user of an empty instance can always register (so the operator can bootstrap), **`GENERIC`
+OIDC sign-ins are exempt** (users authenticated by your identity provider still provision), and a
+**valid, unused invite** still admits the invitee. An invite is an explicit admission to the
+inviting organization, so when the invitee opens the invite link and registers with email/password
+or any enabled provider, the account is created in that organization; the same sign-up without an
+invite is still refused. Existing users can still log in. Otherwise, create new users through the
+Teams settings page.
 
 ## Related
 

@@ -149,7 +149,12 @@ export class AuthService {
           throw new Error('Email already exists');
         }
 
-        if (!(await this.canRegister(provider))) {
+        // A valid, unused invite is an explicit admission to the inviting org,
+        // so it bypasses DISABLE_REGISTRATION. Without one, the gate stands.
+        if (
+          !(addToOrg && typeof addToOrg !== 'boolean') &&
+          !(await this.canRegister(provider))
+        ) {
           throw new Error('Registration is disabled');
         }
 
@@ -274,7 +279,11 @@ export class AuthService {
       return { user, addedOrg: false as const };
     }
 
-    if (!(await this.canRegister(provider))) {
+    const invited = addToOrg && typeof addToOrg !== 'boolean' ? addToOrg : undefined;
+
+    // Same rule as LOCAL registration: an invite admits the user even when
+    // self-registration is disabled; all other new provider users are gated.
+    if (!invited && !(await this.canRegister(provider))) {
       throw new Error('Registration is disabled');
     }
 
@@ -299,7 +308,6 @@ export class AuthService {
       lastName: body.lastName || undefined,
       preferredLanguage: body.preferredLanguage,
     };
-    const invited = addToOrg && typeof addToOrg !== 'boolean' ? addToOrg : undefined;
     let newUser: User;
     let addedOrg: UserOrganization | false = false;
     let registrationOrgId: string;

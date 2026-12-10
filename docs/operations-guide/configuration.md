@@ -64,7 +64,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_SMTP_USER` | — | SMTP authentication username (optional for open relays) |
 | `EMAIL_SMTP_PASS` | — | SMTP authentication password |
 | `EMAIL_LOG_RETENTION_DAYS` | `90` | Days to keep email log metadata before pruning |
-| `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, and `GENERIC` OIDC sign-ins still provision |
+| `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, `GENERIC` OIDC sign-ins still provision, and a valid unused invite still admits the invitee to the inviting org |
 | `DISALLOW_PLUS` | `false` | Set to `true` to reject email/password (`LOCAL`) registrations whose address contains a `+` |
 
 The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn.
