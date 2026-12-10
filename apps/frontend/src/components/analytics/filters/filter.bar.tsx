@@ -45,7 +45,7 @@ interface AnalyticsFilterBarProps {
 // filter counts as "applied" and what "Clear" resets to.
 function defaultRange() {
   return {
-    from: dayjs().subtract(30, 'day').format(FMT),
+    from: dayjs().subtract(29, 'day').format(FMT),
     to: dayjs().format(FMT),
   };
 }

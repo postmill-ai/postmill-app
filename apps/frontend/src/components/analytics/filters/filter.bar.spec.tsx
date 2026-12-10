@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
@@ -24,11 +24,11 @@ vi.mock(
 
 import { AnalyticsFilterBar } from './filter.bar';
 
-// Must track the component's defaultRange() (today-30d → today): hardcoded
-// dates count as applied as soon as real time moves past them, which changes
-// the Filter button's aria-label and breaks the queries below.
+// Must track the component's inclusive defaultRange() (today-29d → today):
+// hardcoded dates count as applied as soon as real time moves past them, which
+// changes the Filter button's aria-label and breaks the queries below.
 const props = {
-  from: dayjs().subtract(30, 'day').format('YYYY-MM-DD'),
+  from: dayjs().subtract(29, 'day').format('YYYY-MM-DD'),
   to: dayjs().format('YYYY-MM-DD'),
   compare: false,
   onRangeChange: vi.fn(),
@@ -41,6 +41,10 @@ const props = {
 };
 
 describe('AnalyticsFilterBar', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // Mantine throws "MantineProvider was not found in component tree" when its
   // components render outside a provider — the app tree has none, so the
   // custom-range picker carries its own. This spec deliberately does NOT mock
@@ -75,7 +79,9 @@ describe('AnalyticsFilterBar', () => {
     ).toBeTruthy();
   });
 
-  it('enables Clear all for a date-only filter and resets the date range', () => {
+  it('enables Clear all for a date-only filter and resets to an inclusive 30-day range', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
     const onRangeChange = vi.fn();
     const view = render(
       <AnalyticsFilterBar
@@ -88,8 +94,8 @@ describe('AnalyticsFilterBar', () => {
 
     fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
     expect(onRangeChange).toHaveBeenCalledWith({
-      from: props.from,
-      to: props.to,
+      from: '2024-01-02',
+      to: '2024-01-31',
       compare: false,
     });
 

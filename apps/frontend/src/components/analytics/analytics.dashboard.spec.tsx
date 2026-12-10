@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { AnalyticsDashboard } from './analytics.dashboard';
 import { useOverview } from './hooks/useOverview';
@@ -151,6 +151,30 @@ beforeEach(() => {
 });
 
 describe('AnalyticsDashboard', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('requests an inclusive 30-day default window ending today', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
+    mockSearchParams = new URLSearchParams();
+
+    render(<AnalyticsDashboard />);
+
+    expect(mockUseOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ from: '2024-01-02', to: '2024-01-31' })
+    );
+  });
+
+  it('leaves an explicit date range unchanged', () => {
+    render(<AnalyticsDashboard />);
+
+    expect(mockUseOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ from: '2024-01-01', to: '2024-01-07' })
+    );
+  });
+
   it('renders the timeframe filter controls', () => {
     render(<AnalyticsDashboard />);
 
