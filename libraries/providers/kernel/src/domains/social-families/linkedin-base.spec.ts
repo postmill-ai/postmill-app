@@ -23,3 +23,59 @@ describe('LinkedinProvider.fetchComments', () => {
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
 });
+
+describe('LinkedinProvider comment creation IDs', () => {
+  const parentUrn = 'urn:li:share:parent';
+  const integration = {
+    internalId: 'person',
+    name: 'Person',
+    profile: 'person',
+    picture: '',
+  } as any;
+  const commentResponse = (headerId?: string) =>
+    new Response(
+      JSON.stringify({ id: 'comment-body-id', object: parentUrn }),
+      {
+        status: 201,
+        headers: headerId ? { 'x-restli-id': headerId } : undefined,
+      }
+    );
+
+  it.each([
+    ['x-restli-id', 'comment-header-id'],
+    ['body id', undefined],
+  ])('uses the scheduled comment %s', async (_source, headerId) => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(commentResponse(headerId));
+
+    const [result] = await provider.comment(
+      'person',
+      parentUrn,
+      undefined,
+      'token',
+      [{ id: 'local-comment', message: 'Reply', settings: {} }],
+      integration
+    );
+
+    expect(result.postId).toBe(headerId || 'comment-body-id');
+  });
+
+  it.each([
+    ['x-restli-id', 'comment-header-id'],
+    ['body id', undefined],
+  ])('uses the inbox reply %s', async (_source, headerId) => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(commentResponse(headerId));
+
+    const result = await provider.replyToComment(
+      'person',
+      'token',
+      parentUrn,
+      undefined,
+      'Reply',
+      integration
+    );
+
+    expect(result.platformCommentId).toBe(headerId || 'comment-body-id');
+  });
+});
