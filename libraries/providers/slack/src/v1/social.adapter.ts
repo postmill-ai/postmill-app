@@ -20,7 +20,7 @@ import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { metadata as providerMetadata } from './metadata';
 
 // Slack reports these as HTTP 200 with `ok: false`, so SocialAbstract.fetch
-// never sees them as auth failures.
+// never sees them as auth failures. Nothing was posted in either case.
 const SLACK_AUTH_ERRORS = [
   'invalid_auth',
   'not_authed',
@@ -153,7 +153,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
   ): void {
     // Slack reports API-level failures as HTTP 200 with `ok: false`, so
     // SocialAbstract.fetch never classifies them. Treating those as success
-    // leaves the caller mapping over an undefined `channels` array.
+    // leaves a post marked PUBLISHED with no release id. Nothing was posted in
+    // any of these branches, so a retried rate-limit attempt cannot double-post.
     if (json?.ok !== false) {
       return;
     }
@@ -165,7 +166,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       throw new RefreshToken('slack', detail, {} as BodyInit, message);
     }
     if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
-      // Retryable; do not count a transient limit toward the circuit breaker.
+      // Retryable. Like any non-BadBody failure, it counts toward the
+      // circuit breaker in PostActivity.postSocial.
       throw new Error(message);
     }
     // Permanent rejection: non-retriable and must not trip the breaker.
@@ -333,7 +335,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     });
 
     // Post the main message
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -363,6 +365,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'post');
+    const { ts, channel: responseChannel } = posted;
 
     // Get permalink for the message
     const { permalink } = await (
@@ -400,7 +404,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     const threadTs = lastCommentId || postId;
 
     // Post the threaded reply
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -431,6 +435,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'comment');
+    const { ts, channel: responseChannel } = posted;
 
     // Get permalink for the comment
     const { permalink } = await (
