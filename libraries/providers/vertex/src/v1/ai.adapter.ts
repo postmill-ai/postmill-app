@@ -2,7 +2,7 @@ import { createVertex } from '@ai-sdk/google-vertex';
 import { ChatVertexAI } from '@langchain/google-vertexai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
-import { GoogleAuth, type GoogleAuthOptions } from 'google-auth-library';
+import { GoogleAuth } from 'google-auth-library';
 import { metadata as providerMetadata } from './metadata';
 import {
   type AiCapability as AIProviderAdapter,
@@ -52,7 +52,7 @@ export class VertexAdapter implements AIProviderAdapter {
     description: 'Google Vertex AI — enterprise Gemini and Imagen models via GCP',
   };
 
-  private _googleAuthOptions(creds: Record<string, string>): GoogleAuthOptions | undefined {
+  private _googleAuthOptions(creds: Record<string, string>) {
     if (!creds.googleCredentials) return undefined;
     // 2.2: THROW on unparseable service-account JSON. Previously this fell
     // through to `googleAuthOptions: undefined`, which resolves platform
@@ -113,6 +113,8 @@ export class VertexAdapter implements AIProviderAdapter {
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new ChatVertexAI({
       model: modelId,
+      // Prevent LangChain from falling back to the deployment's GOOGLE_API_KEY.
+      apiKey: '',
       location: creds.location,
       authOptions: {
         ...this._googleAuthOptions(creds),

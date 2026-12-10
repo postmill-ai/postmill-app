@@ -185,8 +185,7 @@ export class CopilotController {
       });
 
       // No service adapter: with an explicit agents map the runtime ignores it
-      // (the Mastra agent owns its model), and building one 500'd the providers
-      // without a LangChain integration (azure, bedrock, vertex).
+      // because the Mastra agent owns its model.
       const runtime = new CopilotRuntime({
         agents: agents as any,
       });

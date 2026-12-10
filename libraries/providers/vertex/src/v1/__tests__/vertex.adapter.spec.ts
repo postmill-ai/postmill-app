@@ -182,6 +182,7 @@ describe('VertexAdapter', () => {
       expect(model).toBeDefined();
       expect(ChatVertexAI).toHaveBeenCalledWith({
         model: 'gemini-2.5-flash',
+        apiKey: '',
         location: 'us-central1',
         authOptions: {
           projectId: 'my-gcp-project',

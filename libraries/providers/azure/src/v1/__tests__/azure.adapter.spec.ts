@@ -136,12 +136,24 @@ describe('AzureAdapter', () => {
         azureOpenAIApiKey: 'test-key',
         azureOpenAIApiInstanceName: 'my-resource',
         azureOpenAIApiDeploymentName: 'gpt-4o',
+        azureOpenAIBasePath: 'https://my-resource.openai.azure.com/openai/deployments',
         azureOpenAIApiVersion: '2024-10-01-preview',
         model: 'gpt-4o',
         temperature: 0.7,
         topP: 0.8,
         maxTokens: 123,
       });
+    });
+
+    it('uses the GA API version when none is configured', () => {
+      adapter.createLangchainModel(
+        { apiKey: 'test-key', resourceName: 'my-resource', apiVersion: '' },
+        'gpt-4o',
+      );
+
+      expect(AzureChatOpenAI).toHaveBeenCalledWith(
+        expect.objectContaining({ azureOpenAIApiVersion: '2024-10-21' }),
+      );
     });
   });
 
