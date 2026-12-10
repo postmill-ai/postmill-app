@@ -225,6 +225,28 @@ describe('ShortLinkService', () => {
       ]);
     });
 
+    it('keeps balanced parentheses that belong to a URL', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        'See https://en.wikipedia.org/wiki/Mercury_(planet) and (https://en.wikipedia.org/wiki/Mercury_(planet)).',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledTimes(1);
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://en.wikipedia.org/wiki/Mercury_(planet)',
+      );
+      expect(result).toEqual([
+        'See https://bit.ly/short1 and (https://bit.ly/short1).',
+      ]);
+    });
+
     it('preserves query parameters while trimming trailing punctuation', async () => {
       const adapter = createMockAdapter('bitly', {
         domain: 'bit.ly',
