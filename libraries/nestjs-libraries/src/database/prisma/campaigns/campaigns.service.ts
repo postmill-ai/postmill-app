@@ -193,7 +193,12 @@ export class CampaignsService {
       data.startDate === undefined ? campaign?.startDate : data.startDate,
       data.endDate === undefined ? campaign?.endDate : data.endDate,
     );
-    return this._campaignsRepository.update(id, organizationId, { ...data, goals });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      ...data,
+      goals,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   remove(id: string, organizationId: string) {
