@@ -14,6 +14,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { decryptIntegrationTokens, decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
@@ -26,6 +27,7 @@ import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analyt
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
 // I-02: the fields required by the per-integration fan-out event and by
 // collectChannelSnapshotForIntegration. Matches the 'analytics/sync-integration'
@@ -748,7 +750,7 @@ export class AnalyticsActivity {
     if (links.length === 0) return;
 
     const batchSize = 20;
-    const today = dayjs().startOf('day').toDate();
+    const today = dayjs.utc().startOf('day').toDate();
 
     try {
       for (let i = 0; i < links.length; i += batchSize) {
