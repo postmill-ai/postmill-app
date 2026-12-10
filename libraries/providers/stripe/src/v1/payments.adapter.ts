@@ -375,17 +375,23 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
   }
 
-  private async _activeSubscriptions(customer: string, expandPrice = false) {
+  private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
+    const expand = [
+      ...(expandPrice ? ['data.items.data.price'] : []),
+      ...(expandDiscounts ? ['data.discounts'] : []),
+    ];
     const list = await this.stripe.subscriptions.list({
       customer,
       status: 'all',
-      ...(expandPrice ? { expand: ['data.items.data.price'] } : {}),
+      ...(expand.length ? { expand } : {}),
     });
     return list.data.filter((f) => f.status === 'active' || f.status === 'trialing');
   }
 
-  private async _getBaseSubscription(customer: string) {
-    return (await this._activeSubscriptions(customer, true)).find((s) => !s.metadata?.addon);
+  private async _getBaseSubscription(customer: string, expandDiscounts = false) {
+    return (await this._activeSubscriptions(customer, true, expandDiscounts)).find(
+      (s) => !s.metadata?.addon,
+    );
   }
 
   private async _getAddonSubscriptions(customer: string) {
@@ -497,9 +503,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
     if (request.direction === 'upgrade') {
       const price = await this._getOrCreatePrice(request.plan, request.period);
-      const current = await this._activeSubscriptions(customer);
+      const baseSub = await this._getBaseSubscription(customer);
+      if (!baseSub) {
+        throw new Error('No active base subscription to upgrade');
+      }
       try {
-        await this.stripe.subscriptions.update(current[0].id, {
+        await this.stripe.subscriptions.update(baseSub.id, {
           cancel_at_period_end: false,
           metadata: {
             ...request.metadata,
@@ -511,7 +520,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
             ud: request.identifier,
           },
           proration_behavior: 'always_invoice',
-          items: [{ id: current[0].items.data[0].id, price: price.id, quantity: 1 }],
+          items: [{ id: baseSub.items.data[0].id, price: price.id, quantity: 1 }],
         });
         return { kind: 'applied' };
       } catch (err) {
@@ -569,15 +578,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     period: PaymentsPeriod;
   }): Promise<{ amountCents: number }> {
     const price = await this._getOrCreatePrice(input.plan, input.period);
-    const current = await this._activeSubscriptions(input.customerRef);
+    const baseSub = await this._getBaseSubscription(input.customerRef);
+    if (!baseSub) {
+      return { amountCents: 0 };
+    }
     try {
       const preview = await this.stripe.invoices.createPreview({
         customer: input.customerRef,
-        subscription: current?.[0]?.id,
+        subscription: baseSub.id,
         subscription_details: {
           proration_behavior: 'create_prorations',
           billing_cycle_anchor: 'now',
-          items: [{ id: current?.[0]?.items?.data?.[0]?.id, price: price.id, quantity: 1 }],
+          items: [{ id: baseSub.items.data[0]?.id, price: price.id, quantity: 1 }],
           proration_date: Math.floor(Date.now() / 1000),
         },
       });
@@ -647,14 +659,20 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
     }
-    await this.stripe.subscriptions.cancel(subscriptions[0].id);
+    if (!subscriptions.some((s) => !s.metadata?.addon)) {
+      throw new Error('No active base subscription found');
+    }
+    await Promise.all(subscriptions.map((s) => this.stripe.subscriptions.cancel(s.id)));
   }
 
   async finishTrial(customerRef: string): Promise<void> {
-    const trialing = (
+    const baseSub = (
       await this.stripe.subscriptions.list({ customer: customerRef })
-    ).data.filter((f) => f.status === 'trialing');
-    await this.stripe.subscriptions.update(trialing[0].id, { trial_end: 'now' });
+    ).data.find((f) => f.status === 'trialing' && !f.metadata?.addon);
+    if (!baseSub) {
+      throw new Error('No trialing base subscription found');
+    }
+    await this.stripe.subscriptions.update(baseSub.id, { trial_end: 'now' });
   }
 
   async checkDiscount(customerRef: string): Promise<boolean> {
@@ -665,13 +683,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!charges.data.filter((f) => f.amount > 1000).length) {
       return false;
     }
-    const current = (
-      await this.stripe.subscriptions.list({
-        customer: customerRef,
-        status: 'all',
-        expand: ['data.discounts'],
-      })
-    ).data.find((f) => f.status === 'active' || f.status === 'trialing');
+    const current = await this._getBaseSubscription(customerRef, true);
     if (!current) {
       return false;
     }
@@ -686,14 +698,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!(await this.checkDiscount(customerRef))) {
       return false;
     }
-    const current = (
-      await this.stripe.subscriptions.list({
-        customer: customerRef,
-        status: 'all',
-        expand: ['data.discounts'],
-      })
-    ).data.find((f) => f.status === 'active' || f.status === 'trialing');
-    await this.stripe.subscriptions.update(current!.id, {
+    const current = await this._getBaseSubscription(customerRef, true);
+    if (!current) {
+      return false;
+    }
+    await this.stripe.subscriptions.update(current.id, {
       discounts: [{ coupon: process.env.STRIPE_DISCOUNT_ID! }],
     });
     return true;
