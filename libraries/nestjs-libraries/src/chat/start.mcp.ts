@@ -151,6 +151,71 @@ function checkIdempotencyFallback(key: string): boolean {
   return true;
 }
 
+type McpIdempotencyMiddleware = NonNullable<
+  ReturnType<IdempotencyFactory['getMiddleware']>
+>;
+
+type McpCaller = {
+  org: { id: string };
+  userId?: string;
+};
+
+async function runMcpIdempotency(
+  idempotencyMiddleware: McpIdempotencyMiddleware | null,
+  req: Request,
+  res: Response,
+  entrypoint: string,
+  caller: McpCaller,
+  credential: string,
+): Promise<boolean> {
+  const header = req.headers['x-idempotency-key'];
+  const idempotencyKey = Array.isArray(header) ? header[0] : header;
+  if (!idempotencyKey) return true;
+
+  const scopedKey = createHash('sha256')
+    .update(
+      [entrypoint, caller.org.id, caller.userId ?? credential, idempotencyKey].join('\0'),
+    )
+    .digest('hex');
+
+  if (!idempotencyMiddleware) {
+    if (checkIdempotencyFallback(scopedKey)) return true;
+    res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
+    return false;
+  }
+
+  req.headers['idempotency-key'] = `mcp:${scopedKey}`;
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => res.off('finish', onFinish);
+    const settle = (proceed: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(proceed);
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    // Cache hits and idempotency errors send a response without calling next().
+    const onFinish = () => settle(false);
+    const next = (err?: any) => {
+      if (err) fail(err);
+      else settle(true);
+    };
+
+    res.once('finish', onFinish);
+    try {
+      Promise.resolve(idempotencyMiddleware(req, res, next)).catch(fail);
+    } catch (err) {
+      fail(err);
+    }
+  });
+}
+
 // ── CORS helper ──
 // Restricts Access-Control-Allow-Origin to the configured frontend URL.
 // In development (NODE_ENV=development) a fallback of '*' is used.
@@ -286,8 +351,7 @@ export const startMcp = async (app: INestApplication) => {
 
   // IdempotencyFactory is not registered in every Nest context. app.get() throws
   // UnknownElementException (even with strict:false) when a provider is absent, so
-  // resolve it defensively and fall back to the in-memory idempotency cache below —
-  // the design already guards every `if (idempotencyMiddleware)` usage for this case.
+  // resolve it defensively and let runMcpIdempotency use the in-memory cache.
   let idempotencyFactory: IdempotencyFactory | null = null;
   try {
     idempotencyFactory = app.get(IdempotencyFactory, { strict: false });
@@ -483,22 +547,6 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpOauthIdempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (mcpOauthIdempotencyKey) {
-      if (idempotencyMiddleware) {
-        let idempRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) { idempRejected = true; reject(err); } else { resolve(); }
-          });
-        });
-        if (idempRejected) return;
-      } else if (!checkIdempotencyFallback(mcpOauthIdempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
-    }
-
     const url = new URL('/mcp-oauth', backendUrl);
 
     const result = await oauthMiddleware(req, res, url);
@@ -535,6 +583,10 @@ export const startMcp = async (app: INestApplication) => {
         error: 'PaymentRequired',
         message: mcpAccess.reason,
       });
+      return;
+    }
+
+    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp-oauth', auth, token))) {
       return;
     }
 
@@ -584,28 +636,6 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    // Idempotency check (Redis-backed via IdempotencyFactory, fallback to in-memory)
-    const idempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (idempotencyKey) {
-      if (idempotencyMiddleware) {
-        let middlewareRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) {
-              middlewareRejected = true;
-              reject(err);
-            } else {
-              resolve();
-            }
-          });
-        });
-        if (middlewareRejected) return;
-      } else if (!checkIdempotencyFallback(idempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
-    }
-
     const rateLimitKey = mcpRateLimitKey('mcp', req);
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
@@ -646,6 +676,10 @@ export const startMcp = async (app: INestApplication) => {
         error: 'PaymentRequired',
         message: mcpAccess.reason,
       });
+      return;
+    }
+
+    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp', req.auth, token))) {
       return;
     }
 
@@ -696,22 +730,6 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpIdIdempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (mcpIdIdempotencyKey) {
-      if (idempotencyMiddleware) {
-        let idempRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) { idempRejected = true; reject(err); } else { resolve(); }
-          });
-        });
-        if (idempRejected) return;
-      } else if (!checkIdempotencyFallback(mcpIdIdempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
-    }
-
     const id = req.params.id as string;
     const hash = createHash('sha256').update(id).digest('hex');
     const apiKey = await apiKeysService.findActiveByHash(hash);
@@ -750,6 +768,10 @@ export const startMcp = async (app: INestApplication) => {
         error: 'PaymentRequired',
         message: mcpAccess.reason,
       });
+      return;
+    }
+
+    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp-id', req.auth, id))) {
       return;
     }
 
@@ -804,28 +826,6 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    // Idempotency check (Redis-backed via IdempotencyFactory, fallback to in-memory)
-    const idempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (idempotencyKey) {
-      if (idempotencyMiddleware) {
-        let middlewareRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) {
-              middlewareRejected = true;
-              reject(err);
-            } else {
-              resolve();
-            }
-          });
-        });
-        if (middlewareRejected) return;
-      } else if (!checkIdempotencyFallback(idempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
-    }
-
     const hash = createHash('sha256').update(id).digest('hex');
     const apiKey = await apiKeysService.findActiveByHash(hash);
     if (!apiKey) {
@@ -859,6 +859,10 @@ export const startMcp = async (app: INestApplication) => {
         error: 'PaymentRequired',
         message: mcpAccess.reason,
       });
+      return;
+    }
+
+    if (!(await runMcpIdempotency(idempotencyMiddleware, req, res, 'mcp-sse', req.auth, id))) {
       return;
     }
 

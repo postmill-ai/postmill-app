@@ -1,11 +1,26 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import express from 'express';
+import type { Server } from 'http';
+import { MemoryAdapter } from '@reaatech/idempotency-middleware';
+import { RedisAdapter } from '@reaatech/idempotency-middleware-adapter-redis';
+import { idempotentExpress } from '@reaatech/idempotency-middleware-express';
+import { createHash, randomUUID } from 'crypto';
+import Redis from 'ioredis';
 
-const mcpServerConfigs = vi.hoisted(() => ({ captured: [] as any[] }));
+const mcpServerConfigs = vi.hoisted(() => ({
+  captured: [] as any[],
+  executions: 0,
+}));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
     constructor(config: any) {
       mcpServerConfigs.captured.push(config);
+    }
+
+    async startHTTP({ res }: any) {
+      mcpServerConfigs.executions++;
+      res.status(200).json({ execution: mcpServerConfigs.executions });
     }
   },
 }));
@@ -57,7 +72,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 }));
 
 vi.mock('./async.storage', () => ({
-  runWithContext: vi.fn(),
+  runWithContext: vi.fn(async (_context, callback) => callback()),
 }));
 
 vi.mock('./oauth-middleware', () => ({
@@ -79,6 +94,9 @@ import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service
 import { LoadToolsService } from '@postmill-ai/nestjs-libraries/chat/load.tools.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { requireWrite } from './tools/tool.helpers';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
@@ -246,5 +264,159 @@ describe('mapPersistedScopes (OAuth granted-scope mapping)', () => {
     expect(result).toContain('mcp:read');
     expect(result).toContain('mcp:posts:write');
     expect(result).not.toContain('bogus:scope');
+  });
+});
+
+describe('startMcp idempotency', () => {
+  const servers: Server[] = [];
+  const adapters: Array<MemoryAdapter | RedisAdapter> = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map(
+        (server) =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            server.closeAllConnections();
+          })
+      )
+    );
+    await Promise.all(adapters.splice(0).map((adapter) => adapter.disconnect()));
+    mcpServerConfigs.executions = 0;
+    vi.unstubAllEnvs();
+  });
+
+  async function mountMcp() {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    vi.mocked(ioRedis.incr).mockResolvedValue(1);
+    vi.mocked(ioRedis.pexpire).mockResolvedValue(1);
+
+    // Set MCP_TEST_REDIS_URL to exercise this same spec against a real Redis.
+    const redisUrl = process.env.MCP_TEST_REDIS_URL;
+    const adapter = redisUrl
+      ? new RedisAdapter(new Redis(redisUrl, { maxRetriesPerRequest: 1 }))
+      : new MemoryAdapter();
+    await adapter.connect();
+    adapters.push(adapter);
+    const middleware = idempotentExpress(adapter, { ttl: 86_400_000 });
+    const idempotencyKey = randomUUID();
+    const apiKeys = new Map(
+      ['token-1', 'token-2'].map((token, index) => {
+        const organizationId = 'org-1';
+        const userId = `user-${index + 1}`;
+        return [
+          createHash('sha256').update(token).digest('hex'),
+          {
+            organizationId,
+            organization: { id: organizationId },
+            user: {
+              id: userId,
+              isSuperAdmin: false,
+              organizations: [
+                { organizationId, roleRef: { key: 'owner' } },
+              ],
+            },
+          },
+        ];
+      })
+    );
+
+    const expressApp = express();
+    expressApp.use(express.json());
+    const app = {
+      get: (token: any) => {
+        if (token === FeatureFlagsService) return { isDisabled: () => false };
+        if (token === MastraService) {
+          return {
+            mastra: async () => ({
+              getAgent: () => ({ __getStaticAgents: () => ({}) }),
+            }),
+          };
+        }
+        if (token === AiSettingsManager) return { getSettings: async () => ({}) };
+        if (token === LoadToolsService) return { loadTools: async () => ({}) };
+        if (token === IdempotencyFactory) {
+          return { getMiddleware: () => middleware };
+        }
+        if (token === ApiKeysService) {
+          return { findActiveByHash: async (hash: string) => apiKeys.get(hash) ?? null };
+        }
+        if (token === SubscriptionService) {
+          return {
+            getSubscriptionByOrganizationId: async () => ({
+              subscriptionTier: 'AGENCY',
+            }),
+          };
+        }
+        return {};
+      },
+      use: expressApp.use.bind(expressApp),
+    } as any;
+
+    await startMcp(app);
+    const server = await new Promise<Server>((resolve) => {
+      const listening = expressApp.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    servers.push(server);
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('MCP test server did not bind a TCP port');
+    }
+
+    return async (token: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'x-idempotency-key': idempotencyKey,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      const text = await response.text();
+      let body: any = text;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        // Plain-text auth failures are asserted by status.
+      }
+      return { status: response.status, body };
+    };
+  }
+
+  it('executes once and replays the response for two calls with the same caller and key', async () => {
+    const call = await mountMcp();
+
+    const first = await call('token-1');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const repeated = await call('token-1');
+
+    expect(first).toEqual({ status: 200, body: { execution: 1 } });
+    expect(repeated).toEqual(first);
+    expect(mcpServerConfigs.executions).toBe(1);
+  });
+
+  it('does not replay the same key to a different caller', async () => {
+    const call = await mountMcp();
+
+    const first = await call('token-1');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const otherCaller = await call('token-2');
+
+    expect(first.status).toBe(200);
+    expect(otherCaller).toEqual({ status: 200, body: { execution: 2 } });
+    expect(mcpServerConfigs.executions).toBe(2);
+  });
+
+  it('authenticates before replaying a cached response', async () => {
+    const call = await mountMcp();
+
+    const first = await call('token-1');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const unauthenticated = await call('invalid-token');
+
+    expect(first.status).toBe(200);
+    expect(unauthenticated.status).toBe(403);
+    expect(mcpServerConfigs.executions).toBe(1);
   });
 });

@@ -63,10 +63,10 @@ Keys are per-entrypoint (e.g. `mcp-oauth:{ip}`, `mcp:{ip}`, `mcp-id:{apiKey}`, `
 
 ## Idempotency
 
-Requests can include an `x-idempotency-key` header. Duplicate keys within 24h return `409 idempotency_conflict`.
+Authenticated requests can include an `x-idempotency-key` header. Keys are scoped to the entrypoint, organization, and caller, and authentication always runs before a cached response can be replayed.
 
-- **Redis-backed**: via `IdempotencyFactory` from the AI governance module when available.
-- **In-memory fallback**: 24h TTL `Map` when the factory is unavailable.
+- **Redis-backed**: via `IdempotencyFactory` from the AI governance module when available. Once the first request completes, a duplicate within 24h replays its response without executing the request again; an in-flight duplicate can receive a `409` instead.
+- **In-memory fallback**: a 24h TTL `Map` when the factory is unavailable. Duplicate keys return `409 idempotency_conflict`.
 
 ## CORS
 
