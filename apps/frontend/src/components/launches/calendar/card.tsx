@@ -279,6 +279,10 @@ export const CalendarItem: FC<{
     }
   };
 
+  const unreadComments = cardPosts.reduce(
+    (total, candidate) => total + (candidate.unreadComments || 0),
+    0
+  );
   const hasStats =
     (post.lastViews !== undefined && post.lastViews !== null) ||
     (post.lastLikes !== undefined && post.lastLikes !== null) ||
@@ -320,15 +324,15 @@ export const CalendarItem: FC<{
           !
         </div>
       )}
-      {(post.unreadComments || 0) > 0 && (
+      {unreadComments > 0 && (
         <div
           className="absolute top-[-6px] inset-e-[-6px] z-20 bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1"
           data-tooltip-id="tooltip"
           data-tooltip-content={t('unread_comments', '{{count}} unread reply', {
-            count: post.unreadComments,
+            count: unreadComments,
           })}
         >
-          {post.unreadComments > 99 ? '99+' : post.unreadComments}
+          {unreadComments > 99 ? '99+' : unreadComments}
         </div>
       )}
       {showCreationMethodBadge && (

@@ -582,7 +582,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   const permissions = usePermissions();
 
   const fetch = useFetch();
-  const hasMarkedRef = useRef(false);
+  const markedPostIdsRef = useRef(new Set<string>());
   const [dateRange, setDateRange] = useState(30);
   const [channelIndex, setChannelIndex] = useState(0);
   const [bestTimeRequested, setBestTimeRequested] = useState<string | null>(
@@ -737,23 +737,21 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   }, [detailsPost, teamData]);
 
   useEffect(() => {
-    if (hasMarkedRef.current) {
-      return;
-    }
     // Only PUBLISHED posts with a real release id can have synced social
     // comments to mark read — firing the POST + global calendar mutate on every
     // modal open (drafts/queued included) was wasteful and needlessly churned
     // the calendar SWR cache.
-    const main = postData?.posts?.[0];
+    const main = detailsPost;
     if (
       !main ||
       main.state !== 'PUBLISHED' ||
       !main.releaseId ||
-      main.releaseId === 'missing'
+      main.releaseId === 'missing' ||
+      markedPostIdsRef.current.has(activePostId)
     ) {
       return;
     }
-    hasMarkedRef.current = true;
+    markedPostIdsRef.current.add(activePostId);
     // The mark-read POST always upserts a read timestamp regardless of whether
     // anything was actually unread (its response carries no unread signal), and
     // postData has no unread count — so probe the unread count first and only
@@ -763,7 +761,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
       let hadUnread = true;
       try {
         const countRes = await fetch(
-          `/posts/${postId}/social-comments/unread-count`,
+          `/posts/${activePostId}/social-comments/unread-count`,
         );
         if (countRes.ok) {
           const { unreadCount } = await countRes.json();
@@ -773,7 +771,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         // fall through — treat as possibly-unread so we don't drop a real update
       }
 
-      const res = await fetch(`/posts/${postId}/social-comments/read`, {
+      const res = await fetch(`/posts/${activePostId}/social-comments/read`, {
         method: 'POST',
       });
       if (!res.ok || !hadUnread) {
@@ -783,7 +781,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         (key: any) => typeof key === 'string' && key.startsWith('/posts-'),
       );
     })().catch(() => {});
-  }, [postId, postData, mutate, fetch]);
+  }, [activePostId, detailsPost, mutate, fetch]);
 
   // Producer for the `/agents` view context (2.3): while this post's detail is
   // open, expose its id (merged on top of the launches keys) so the agent
