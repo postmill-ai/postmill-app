@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "Waktu pembuatan video habis",
   "failed_to_save_prompt": "Gagal menyimpan prompt",
   "failed_to_delete_prompt": "Gagal menghapus prompt",
+  "delete_prompt": "Hapus prompt",
   "compliance_check_failed": "Pemeriksaan kepatuhan gagal",
   "search_unavailable": "Pencarian tidak tersedia",
   "like_failed": "Gagal menyukai",

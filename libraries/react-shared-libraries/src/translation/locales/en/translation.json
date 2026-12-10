@@ -4831,6 +4831,7 @@
   "video_generation_timed_out": "Video generation timed out",
   "failed_to_save_prompt": "Failed to save prompt",
   "failed_to_delete_prompt": "Failed to delete prompt",
+  "delete_prompt": "Delete prompt",
   "compliance_check_failed": "Compliance check failed",
   "search_unavailable": "Search unavailable",
   "like_failed": "Like failed",

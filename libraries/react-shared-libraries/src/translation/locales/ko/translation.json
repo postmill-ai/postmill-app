@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "비디오 생성 시간 초과",
   "failed_to_save_prompt": "프롬프트 저장 실패",
   "failed_to_delete_prompt": "프롬프트 삭제 실패",
+  "delete_prompt": "프롬프트 삭제",
   "compliance_check_failed": "컴플라이언스 확인 실패",
   "search_unavailable": "검색을 사용할 수 없음",
   "like_failed": "좋아요 실패",

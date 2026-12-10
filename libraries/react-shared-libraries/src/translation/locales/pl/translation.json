@@ -4830,6 +4830,7 @@
   "video_generation_timed_out": "Przekroczono limit czasu generowania wideo",
   "failed_to_save_prompt": "Nie udało się zapisać promptu",
   "failed_to_delete_prompt": "Nie udało się usunąć promptu",
+  "delete_prompt": "Usuń prompt",
   "compliance_check_failed": "Sprawdzenie zgodności nie powiodło się",
   "search_unavailable": "Wyszukiwanie niedostępne",
   "like_failed": "Nie udało się polubić",

@@ -4818,6 +4818,7 @@
   "video_generation_timed_out": "Se agotó el tiempo de generación del video",
   "failed_to_save_prompt": "Error al guardar el prompt",
   "failed_to_delete_prompt": "Error al eliminar el prompt",
+  "delete_prompt": "Eliminar prompt",
   "compliance_check_failed": "Error en la verificación de cumplimiento",
   "search_unavailable": "Búsqueda no disponible",
   "like_failed": "Error al dar me gusta",

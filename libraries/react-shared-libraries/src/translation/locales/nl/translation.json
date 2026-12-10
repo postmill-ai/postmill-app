@@ -4814,6 +4814,7 @@
   "video_generation_timed_out": "Video genereren duurde te lang",
   "failed_to_save_prompt": "Prompt opslaan mislukt",
   "failed_to_delete_prompt": "Prompt verwijderen mislukt",
+  "delete_prompt": "Prompt verwijderen",
   "compliance_check_failed": "Nalevingscontrole mislukt",
   "search_unavailable": "Zoeken niet beschikbaar",
   "like_failed": "Liken mislukt",

@@ -4818,6 +4818,7 @@
   "video_generation_timed_out": "Délai de génération de la vidéo dépassé",
   "failed_to_save_prompt": "Échec de l'enregistrement de l'invite",
   "failed_to_delete_prompt": "Échec de la suppression de l'invite",
+  "delete_prompt": "Supprimer l'invite",
   "compliance_check_failed": "Échec de la vérification de conformité",
   "search_unavailable": "Recherche indisponible",
   "like_failed": "Échec du j'aime",

@@ -4818,6 +4818,7 @@
   "video_generation_timed_out": "Tempo esgotado para geração do vídeo",
   "failed_to_save_prompt": "Falha ao salvar prompt",
   "failed_to_delete_prompt": "Falha ao excluir prompt",
+  "delete_prompt": "Excluir prompt",
   "compliance_check_failed": "Falha na verificação de conformidade",
   "search_unavailable": "Pesquisa indisponível",
   "like_failed": "Falha ao curtir",
