@@ -335,6 +335,7 @@ export function RegisterAfter({
             })}
           </div>
           <SsoStatusLine status={ssoStatus} />
+          <InviteNotice inviteError={ssoStatus.inviteError} />
         </SsoStatusContext.Provider>
       );
     }
