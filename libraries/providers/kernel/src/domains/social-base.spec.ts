@@ -20,11 +20,15 @@ class TestBadBodyError extends Error {
   }
 }
 
-function setPorts(undiciFetch: any) {
+function setPorts(
+  undiciFetch: any,
+  vpnDispatcher?: any,
+  isSafePublicHttpsUrl: (url: string) => Promise<boolean> = async () => true
+) {
   setSocialFetchPorts({
-    getVpnDispatcher: () => undefined,
+    getVpnDispatcher: () => vpnDispatcher,
     ssrfSafeDispatcher: undefined,
-    isSafePublicHttpsUrl: async () => true,
+    isSafePublicHttpsUrl,
     undiciFetch,
     RefreshTokenError: class RefreshTokenError extends Error {} as any,
     BadBodyError: TestBadBodyError as any,
@@ -101,6 +105,122 @@ describe('SocialAbstract.fetch', () => {
     expect(init.timeoutMs).toBeUndefined();
     expect(init.headers).toEqual({ 'x-test': '1' });
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('validates every redirect hop and preserves the VPN dispatcher', async () => {
+    const vpnDispatcher = { vpn: true };
+    const targetUrl = 'https://cdn.example.com/image.png';
+    const isSafePublicHttpsUrl = vi.fn(async () => true);
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: targetUrl },
+        })
+      )
+      .mockResolvedValueOnce(new Response('image', { status: 200 }));
+    setPorts(undiciFetch, vpnDispatcher, isSafePublicHttpsUrl);
+
+    const response = await new TestProvider().fetch(
+      'https://media.example.com/image.png',
+      { validateRedirects: true } as any
+    );
+
+    expect(response.status).toBe(200);
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(
+      1,
+      'https://media.example.com/image.png'
+    );
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(2, targetUrl);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of undiciFetch.mock.calls) {
+      expect(init).toMatchObject({
+        dispatcher: vpnDispatcher,
+        redirect: 'manual',
+      });
+      expect(init.validateRedirects).toBeUndefined();
+    }
+    expect(undiciFetch.mock.calls[1][0]).toBe(targetUrl);
+  });
+
+  it('strips credential headers on a cross-origin redirect hop', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://b.example.com/y' },
+        })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://a.example.com/x', {
+      validateRedirects: true,
+      headers: { Authorization: 'secret', 'x-trace': '1' },
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[0][1].headers).toEqual({
+      Authorization: 'secret',
+      'x-trace': '1',
+    });
+    expect(undiciFetch.mock.calls[1][0]).toBe('https://b.example.com/y');
+    expect(undiciFetch.mock.calls[1][1].headers).toEqual({ 'x-trace': '1' });
+  });
+
+  it.each([
+    [
+      'a Headers instance',
+      () => new Headers({ Authorization: 'secret', 'x-trace': '1' }),
+    ],
+    [
+      'an array of pairs',
+      () => [['Authorization', 'secret'], ['x-trace', '1']] as [string, string][],
+    ],
+  ])(
+    'strips credential headers from %s on a cross-origin hop',
+    async (_label, makeHeaders) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://b.example.com/y' },
+          })
+        )
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+      setPorts(undiciFetch);
+
+      await new TestProvider().fetch('https://a.example.com/x', {
+        validateRedirects: true,
+        headers: makeHeaders(),
+      } as any);
+
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+      expect(undiciFetch.mock.calls[1][1].headers).toEqual({ 'x-trace': '1' });
+    }
+  );
+
+  it('keeps credential headers on a same-origin redirect hop', async () => {    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: '/y' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://a.example.com/x', {
+      validateRedirects: true,
+      headers: { authorization: 'secret' },
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[1][0]).toBe('https://a.example.com/y');
+    expect(undiciFetch.mock.calls[1][1].headers).toEqual({
+      authorization: 'secret',
+    });
   });
 });
 

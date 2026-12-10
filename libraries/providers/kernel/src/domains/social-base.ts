@@ -76,9 +76,8 @@ export function safeFetch(url: string, init?: any): Promise<Response> {
  * Port-bound `isSafePublicHttpsUrl`. Providers use it to pre-validate
  * user-influenced destination URLs (post media, connect flows) before routing
  * them through `SocialAbstract.fetch`. That transport applies connect-time SSRF
- * protection and per-channel VPN egress, but unlike `safeFetch` it does not
- * itself require HTTPS or re-validate redirect hops — so the public-HTTPS
- * guarantee has to be established here first.
+ * protection and per-channel VPN egress. Its `validateRedirects` option adds
+ * public-HTTPS validation at the initial URL and every redirect hop.
  */
 export function isSafePublicHttpsUrl(url: string): Promise<boolean> {
   return _ports!.isSafePublicHttpsUrl(url);
@@ -170,6 +169,43 @@ export class NotEnoughScopes {
     public message = 'Not enough scopes, when choosing a provider, please add all the scopes',
     public expected = true
   ) {}
+}
+
+// Credential-class headers that must NOT survive a cross-origin redirect. Manual
+// redirect following bypasses undici's own stripping, so `validateRedirects`
+// replicates it here. Mirrors safeFetch's list (`safe.fetch.ts`).
+const CREDENTIAL_HEADER_NAMES = [
+  'authorization',
+  'cookie',
+  'x-api-key',
+  'api-key',
+  'apikey',
+  'x-goog-api-key',
+  'x-amz-security-token',
+];
+
+// Return the caller's headers without the credential-class entries. Accepts the
+// same shapes as fetch: a `Headers` instance, an array of pairs, or a plain
+// object (case-insensitive match on the header name).
+function stripCredentialHeaders(
+  headers: HeadersInit | undefined | null
+): Record<string, string> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  const entries: Iterable<[string, string]> =
+    headers instanceof Headers
+      ? (headers as any).entries()
+      : Array.isArray(headers)
+        ? (headers as [string, string][])
+        : Object.entries(headers as Record<string, string>);
+  for (const [key, value] of entries) {
+    if (!CREDENTIAL_HEADER_NAMES.includes(key.toLowerCase())) {
+      out[key] = value as string;
+    }
+  }
+  return out;
 }
 
 function safeStringify(obj: any) {
@@ -326,18 +362,16 @@ export abstract class SocialAbstract {
     // 1H defense-in-depth: every integration call gets connect-time SSRF
     // protection (private-IP blocking, incl. redirect hops) via the undici
     // dispatcher. Callers may override `dispatcher` for trusted first-party
-    // hosts. The heavier `safeFetch` (HTTPS + isSafePublicHttpsUrl pre-check +
-    // per-hop re-validation) is reserved for the dedicated user-URL paths
-    // (mastodon `uploadFile`, provider connect flows). Providers that route
-    // user media through this transport (e.g. bluesky image/video downloads)
-    // must call `isSafePublicHttpsUrl` themselves before fetching.
+    // hosts. User-influenced media can additionally set `validateRedirects` to
+    // require public HTTPS at the initial URL and every manually followed hop.
     //
     // When a per-channel VPN dispatcher is active (set by PostActivity for a
     // VPN-enabled channel), it replaces the SSRF Agent for this leg. Proxying
     // bypasses the connect-time DNS pin, so restore the guarantee the proxy
     // stripped by pre-validating the destination is public HTTPS before dispatch.
+    const validateRedirects = (options as any).validateRedirects === true;
     const vpnDispatcher = (options as any).dispatcher ? undefined : _ports!.getVpnDispatcher();
-    if (vpnDispatcher && !(await _ports!.isSafePublicHttpsUrl(url))) {
+    if (vpnDispatcher && !validateRedirects && !(await _ports!.isSafePublicHttpsUrl(url))) {
       throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', 'Blocked non-public destination over VPN');
     }
     // D1: bound every outbound provider call by a timeout so one slow platform
@@ -359,10 +393,15 @@ export abstract class SocialAbstract {
       : timeoutSignal;
     let request: Response;
     try {
-      // `timeoutMs` is a transport-level option, not a fetch/undici one — strip
-      // it before dispatch so it never reaches the HTTP client.
-      const { timeoutMs: _timeoutMs, ...requestOptions } = options as RequestInit & {
+      // Transport-level options are not fetch/undici options — strip them
+      // before dispatch so they never reach the HTTP client.
+      const {
+        timeoutMs: _timeoutMs,
+        validateRedirects: _validateRedirects,
+        ...requestOptions
+      } = options as RequestInit & {
         timeoutMs?: number;
+        validateRedirects?: boolean;
       };
       // Multipart normalization — see formDataToMultipart. Converted BEFORE
       // the port call so any FormData implementation reaches the wire as a
@@ -377,14 +416,48 @@ export abstract class SocialAbstract {
           'content-type': multipart.contentType,
         } as any;
       }
-      request = (await _ports!.undiciFetch(url, {
-        ...(requestOptions as any),
-        body,
-        headers,
-        signal,
-        // dispatcher is an undici-only RequestInit option, absorbed by the cast below
-        dispatcher: (options as any).dispatcher ?? vpnDispatcher ?? _ports!.ssrfSafeDispatcher,
-      } as any)) as unknown as Response;
+      let currentUrl = url;
+      for (let redirectCount = 0; ; redirectCount++) {
+        if (
+          validateRedirects &&
+          !(await _ports!.isSafePublicHttpsUrl(currentUrl))
+        ) {
+          throw new Error('Blocked URL');
+        }
+        request = (await _ports!.undiciFetch(currentUrl, {
+          ...(requestOptions as any),
+          ...(validateRedirects ? { redirect: 'manual' } : {}),
+          body,
+          headers,
+          signal,
+          // dispatcher is an undici-only RequestInit option, absorbed by the cast below
+          dispatcher: (options as any).dispatcher ?? vpnDispatcher ?? _ports!.ssrfSafeDispatcher,
+        } as any)) as unknown as Response;
+        if (
+          !validateRedirects ||
+          request.status < 300 ||
+          request.status >= 400
+        ) {
+          break;
+        }
+        const location = request.headers.get('location');
+        if (!location) {
+          throw new Error('Redirect without Location');
+        }
+        if (redirectCount >= 5) {
+          throw new Error('Too many redirects');
+        }
+        try {
+          currentUrl = new URL(location, currentUrl).toString();
+        } catch {
+          throw new Error('Invalid redirect target');
+        }
+        // Manual redirect following skips undici's credential handling: drop
+        // credential-class headers as soon as a hop leaves the original origin.
+        if (new URL(currentUrl).origin !== new URL(url).origin) {
+          headers = stripCredentialHeaders(headers);
+        }
+      }
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw new Error(`Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`);
