@@ -1188,7 +1188,6 @@
   "generated_by_ai": "Được tạo bởi AI",
   "regenerate": "Tạo lại",
   "could_not_regenerate_brief": "Không thể tạo lại bản tóm tắt",
-  "ai_budget_exceeded_resume": "Đã vượt quá ngân sách AI. Bản tóm tắt sẽ tiếp tục sau khi ngân sách được đặt lại.",
   "no_brief_yet_today": "Chưa có bản tóm tắt cho hôm nay. Nhấp vào bên trên để tạo một bản.",
   "n_unread": "{{count}} chưa đọc",
   "showing_4": "hiển thị 4",

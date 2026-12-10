@@ -1188,7 +1188,6 @@
   "generated_by_ai": "AI生成",
   "regenerate": "再生成",
   "could_not_regenerate_brief": "ブリーフを再生成できませんでした",
-  "ai_budget_exceeded_resume": "AI予算の上限に達しました。予算がリセットされるとブリーフが再開されます。",
   "no_brief_yet_today": "本日のブリーフはまだありません。上のボタンをクリックして生成してください。",
   "n_unread": "未読{{count}}件",
   "showing_4": "4件を表示中",

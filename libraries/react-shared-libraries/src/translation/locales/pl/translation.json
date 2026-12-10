@@ -1196,7 +1196,6 @@
   "generated_by_ai": "Wygenerowane przez AI",
   "regenerate": "Wygeneruj ponownie",
   "could_not_regenerate_brief": "Nie udało się ponownie wygenerować podsumowania",
-  "ai_budget_exceeded_resume": "Przekroczono budżet AI. Podsumowania wrócą po zresetowaniu budżetu.",
   "no_brief_yet_today": "Brak podsumowania na dziś. Kliknij powyżej, aby je wygenerować.",
   "n_unread": "Nieprzeczytane: {{count}}",
   "showing_4": "wyświetlono 4",

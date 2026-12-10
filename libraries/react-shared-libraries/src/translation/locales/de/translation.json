@@ -1188,7 +1188,6 @@
   "generated_by_ai": "Von KI erstellt",
   "regenerate": "Neu generieren",
   "could_not_regenerate_brief": "Überblick konnte nicht neu generiert werden",
-  "ai_budget_exceeded_resume": "KI-Budget überschritten. Übersichten werden fortgesetzt, sobald dein Budget zurückgesetzt wird.",
   "no_brief_yet_today": "Noch keine Übersicht für heute. Klicke oben, um eine zu erstellen.",
   "n_unread": "{{count}} ungelesen",
   "showing_4": "zeigt 4",

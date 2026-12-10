@@ -1188,7 +1188,6 @@
   "generated_by_ai": "Gegenereerd door AI",
   "regenerate": "Opnieuw genereren",
   "could_not_regenerate_brief": "Kan briefing niet opnieuw genereren",
-  "ai_budget_exceeded_resume": "AI-budget overschreden. Briefings worden hervat zodra je budget is gereset.",
   "no_brief_yet_today": "Nog geen briefing voor vandaag. Klik hierboven om er een te genereren.",
   "n_unread": "{{count}} ongelezen",
   "showing_4": "4 getoond",

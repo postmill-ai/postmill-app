@@ -1191,7 +1191,6 @@
   "generated_by_ai": "Generato dall'AI",
   "regenerate": "Rigenera",
   "could_not_regenerate_brief": "Impossibile rigenerare il riepilogo",
-  "ai_budget_exceeded_resume": "Budget AI superato. I riepiloghi riprenderanno dopo il ripristino del budget.",
   "no_brief_yet_today": "Nessun riepilogo per oggi. Fai clic sopra per generarne uno.",
   "n_unread": "{{count}} non letti",
   "showing_4": "ne mostra 4",
