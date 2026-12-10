@@ -146,6 +146,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         headers: options.headers,
         body,
         signal: options.signal,
+        ...(options.timeout > 0 ? { timeoutMs: options.timeout } : {}),
         ...(body === undefined || body === null ? {} : { duplex: 'half' }),
       } as RequestInit,
       this.identifier
@@ -560,7 +561,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const { settings }: { settings: YoutubeSettingsDto } = firstPost;
 
     const mediaPath = firstPost?.media?.[0]?.path;
-    const mediaResponse = await safeFetch(mediaPath);
+    const mediaResponse = await safeFetch(mediaPath, { timeoutMs: 300_000 });
     if (!mediaResponse.ok) {
       throw new Error(
         `Failed to fetch media: ${mediaResponse.status} ${mediaResponse.statusText}`
@@ -569,44 +570,52 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     const all: GaxiosResponse<Schema$Video> = await this.runInConcurrent(
       async () =>
-        youtubeClient.videos.insert({
-          part: ['id', 'snippet', 'status'],
-          notifySubscribers: true,
-          requestBody: {
-            snippet: {
-              title: settings.title,
-              description: firstPost?.message,
-              ...(settings?.tags?.length
-                ? { tags: settings.tags.map((p) => p.label) }
-                : {}),
+        youtubeClient.videos.insert(
+          {
+            part: ['id', 'snippet', 'status'],
+            notifySubscribers: true,
+            requestBody: {
+              snippet: {
+                title: settings.title,
+                description: firstPost?.message,
+                ...(settings?.tags?.length
+                  ? { tags: settings.tags.map((p) => p.label) }
+                  : {}),
+              },
+              status: {
+                privacyStatus: settings.type,
+                selfDeclaredMadeForKids:
+                  settings.selfDeclaredMadeForKids === 'yes',
+              },
             },
-            status: {
-              privacyStatus: settings.type,
-              selfDeclaredMadeForKids:
-                settings.selfDeclaredMadeForKids === 'yes',
+            media: {
+              body: Readable.fromWeb(mediaResponse.body as any),
             },
           },
-          media: {
-            body: Readable.fromWeb(mediaResponse.body as any),
-          },
-        }),
+          { timeout: 300_000 }
+        ),
       true
     );
 
     if (settings?.thumbnail?.path) {
-      const thumbnailResponse = await safeFetch(settings.thumbnail.path);
+      const thumbnailResponse = await safeFetch(settings.thumbnail.path, {
+        timeoutMs: 300_000,
+      });
       if (!thumbnailResponse.ok) {
         throw new Error(
           `Failed to fetch thumbnail: ${thumbnailResponse.status} ${thumbnailResponse.statusText}`
         );
       }
       await this.runInConcurrent(async () =>
-        youtubeClient.thumbnails.set({
-          videoId: all?.data?.id!,
-          media: {
-            body: Readable.fromWeb(thumbnailResponse.body as any),
+        youtubeClient.thumbnails.set(
+          {
+            videoId: all?.data?.id!,
+            media: {
+              body: Readable.fromWeb(thumbnailResponse.body as any),
+            },
           },
-        })
+          { timeout: 300_000 }
+        )
       );
     }
 
