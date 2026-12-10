@@ -1,4 +1,5 @@
 import React from 'react';
+import dayjs from 'dayjs';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,6 +41,10 @@ describe('ComposerLibraryModal templates', () => {
     useLaunchStore.getState().addOrRemoveSelectedIntegration(otherChannel, {});
     useLaunchStore.getState().setBrandId('brand-1');
     useLaunchStore.getState().setCampaignId('campaign-1');
+    useLaunchStore.getState().setDate(dayjs.utc('2027-03-09T15:00:00Z'));
+    useLaunchStore
+      .getState()
+      .setTags([{ label: 'Launch', value: 'Launch' }]);
     fetchMock.mockImplementation(async (url: string) => ({
       ok: true,
       json: async () => {
@@ -76,7 +81,7 @@ describe('ComposerLibraryModal templates', () => {
     vi.clearAllMocks();
   });
 
-  it('preserves available channels and brand/campaign context when applying a template', async () => {
+  it('preserves composer session context when applying a template', async () => {
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
         <ComposerLibraryModal onLoadDraft={vi.fn()} onClose={vi.fn()} />
@@ -90,6 +95,8 @@ describe('ComposerLibraryModal templates', () => {
     expect(state.integrations).toEqual([channel, otherChannel]);
     expect(state.brandId).toBe('brand-1');
     expect(state.campaignId).toBe('campaign-1');
+    expect(state.date.toISOString()).toBe('2027-03-09T15:00:00.000Z');
+    expect(state.tags).toEqual([{ label: 'Launch', value: 'Launch' }]);
     expect(state.selectedIntegrations).toHaveLength(1);
     expect(state.selectedIntegrations[0]).toMatchObject({
       integration: channel,
