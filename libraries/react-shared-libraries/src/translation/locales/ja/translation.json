@@ -172,6 +172,7 @@
   "composer_no_channels_title": "チャンネルが接続されていません",
   "composer_no_channels_desc_drafts": "投稿をスケジュールまたは公開するにはチャンネルを接続してください。下書きとして保存することはできます。",
   "composer_no_channels_desc_drafts_no_permission": "投稿をスケジュールまたは公開するチャンネルの接続を管理者に依頼してください。下書きとして保存することはできます。",
+  "post_create_permission_denied": "投稿を作成する権限がありません。",
   "connect_your_accounts": "ソーシャルアカウントを連携して、スケジューリング、投稿、分析をすべて一か所で始めましょう。",
   "notifications": "通知",
   "no_notifications": "通知はありません",

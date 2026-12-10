@@ -172,6 +172,7 @@
   "composer_no_channels_title": "Chưa có kênh nào được kết nối",
   "composer_no_channels_desc_drafts": "Kết nối một kênh để lên lịch hoặc xuất bản. Bạn vẫn có thể lưu bài viết này dưới dạng bản nháp.",
   "composer_no_channels_desc_drafts_no_permission": "Yêu cầu quản trị viên kết nối một kênh để lên lịch hoặc xuất bản. Bạn vẫn có thể lưu bài viết này dưới dạng bản nháp.",
+  "post_create_permission_denied": "Bạn không có quyền tạo bài đăng.",
   "connect_your_accounts": "Kết nối các tài khoản mạng xã hội của bạn để bắt đầu lên lịch, đăng bài và phân tích — tất cả trong một nơi.",
   "notifications": "Thông báo",
   "no_notifications": "Không có thông báo nào",

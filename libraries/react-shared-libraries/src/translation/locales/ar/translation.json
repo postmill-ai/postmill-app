@@ -184,6 +184,7 @@
   "composer_no_channels_title": "لا توجد قنوات متصلة",
   "composer_no_channels_desc_drafts": "قم بتوصيل قناة لجدولة أو نشر المنشور. لا يزال بإمكانك حفظ هذا كمسودة.",
   "composer_no_channels_desc_drafts_no_permission": "اطلب من المسؤول توصيل قناة لجدولة أو نشر المنشور. لا يزال بإمكانك حفظ هذا كمسودة.",
+  "post_create_permission_denied": "ليس لديك إذن لإنشاء المنشورات.",
   "connect_your_accounts": "قم بربط حساباتك الاجتماعية لبدء الجدولة، النشر، والتحليل — كل ذلك في مكان واحد.",
   "notifications": "الإشعارات",
   "no_notifications": "لا توجد إشعارات",

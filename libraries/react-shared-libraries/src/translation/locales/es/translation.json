@@ -175,6 +175,7 @@
   "composer_no_channels_title": "No hay canales conectados",
   "composer_no_channels_desc_drafts": "Conecta un canal para programar o publicar. Aún puedes guardar esto como borrador.",
   "composer_no_channels_desc_drafts_no_permission": "Pide a un administrador que conecte un canal para programar o publicar. Aún puedes guardar esto como borrador.",
+  "post_create_permission_denied": "No tienes permiso para crear publicaciones.",
   "connect_your_accounts": "Conecta tus cuentas sociales para empezar a programar, publicar y analizar, todo en un solo lugar.",
   "notifications": "Notificaciones",
   "no_notifications": "Sin notificaciones",
