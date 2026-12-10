@@ -538,7 +538,7 @@ export class FilesController {
         );
         // Licensed downloads can be SVG (provider-chosen format); the service
         // rasterizes them to PNG rather than rejecting — never storing raw SVG.
-        return this._fileService.importFromUrl(org.id, {
+        return await this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
           rasterizeSvg: true,
