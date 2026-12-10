@@ -68,8 +68,8 @@ test('error states and edge cases', async ({ page }) => {
         }
       }
 
-      // Close composer
-      const closeBtn = page.locator('[aria-label*="close" i], button:text("×")').first();
+      // Close composer (the old glyph-only div had no accessible name)
+      const closeBtn = page.getByRole('button', { name: 'Close', exact: true }).first();
       await closeBtn.click({ timeout: 5000 }).catch(() => {});
     }
   } catch (e: any) {
