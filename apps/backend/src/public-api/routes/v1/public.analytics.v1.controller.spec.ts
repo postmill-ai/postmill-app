@@ -672,6 +672,48 @@ describe('PublicAnalyticsV1Controller', () => {
     });
   });
 
+  describe('shortlink date validation', () => {
+    it.each(['getShortLinks', 'getShortLinkTimeseries'] as const)(
+      '%s rejects invalid, reversed, and excessive ranges before delegation',
+      async (method) => {
+        const serviceMethod = method === 'getShortLinks'
+          ? service.getShortLinks
+          : service.getShortLinkTimeseries;
+
+        for (const [from, to] of [
+          ['not-a-date', '2024-01-07'],
+          ['2024-01-01', 'not-a-date'],
+          ['2024-01-07', '2024-01-01'],
+          ['2020-01-01', '2024-01-01'],
+        ]) {
+          await expect(controller[method](mockOrg, from, to)).rejects.toThrow(
+            BadRequestException,
+          );
+        }
+        expect(serviceMethod).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['getShortLinks', 'getShortLinkTimeseries'] as const)(
+      '%s preserves defaults for omitted dates',
+      async (method) => {
+        const serviceMethod = method === 'getShortLinks'
+          ? service.getShortLinks
+          : service.getShortLinkTimeseries;
+        (serviceMethod as any).mockResolvedValue([]);
+        const now = new Date().toISOString();
+
+        await controller[method](mockOrg, now, undefined);
+        await controller[method](mockOrg, undefined, now);
+
+        expect(serviceMethod).toHaveBeenCalledTimes(2);
+        expect(serviceMethod).toHaveBeenCalledWith(
+          'test-org-id', expect.any(Date), expect.any(Date),
+        );
+      },
+    );
+  });
+
   describe('getShortLinkTimeseries', () => {
     it('delegates to analytics service and returns daily click timeseries', async () => {
       (service.getShortLinkTimeseries as any).mockResolvedValue([
