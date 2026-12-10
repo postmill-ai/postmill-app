@@ -300,6 +300,18 @@ export class UsersRepository {
     return this._session.model.session.findUnique({ where: { id } });
   }
 
+  async extendSession(id: string, userId: string, expiresAt: Date) {
+    return this._session.model.session.updateMany({
+      where: {
+        id,
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      data: { expiresAt },
+    });
+  }
+
   async findSessionByTokenHash(tokenHash: string) {
     return this._session.model.session.findUnique({ where: { tokenHash } });
   }

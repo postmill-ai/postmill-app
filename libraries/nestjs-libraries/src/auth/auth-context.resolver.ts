@@ -3,6 +3,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Organization, User } from '@prisma/client';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
 /**
  * Lightweight membership row returned by org-resolution queries.
@@ -36,6 +37,8 @@ export interface ResolvedAuthContext {
    * transports can perform sliding re-issue without verifying twice.
    */
   expiresAt?: number;
+  /** Backing session expiry in milliseconds, used to bound sliding renewal. */
+  sessionExpiresAt?: number;
   sessionId?: string;
   /**
    * True when the caller is a super-admin impersonating another user/org.
@@ -91,16 +94,11 @@ export class AuthContextResolver {
       return { ok: false, reason: 'invalid_jwt' };
     }
 
-    if (payload.sid) {
-      const session = await this._users.getSessionById(payload.sid);
-      if (
-        !session ||
-        session.userId !== payload.id ||
-        session.revokedAt ||
-        session.expiresAt <= new Date()
-      ) {
-        return { ok: false, reason: 'invalid_jwt' };
-      }
+    const session = payload.sid
+      ? await getValidSession(this._users, payload.id, payload.sid)
+      : null;
+    if (payload.sid && !session) {
+      return { ok: false, reason: 'invalid_jwt' };
     }
 
     let user: User | null = await this._users.getUserById(payload.id);
@@ -153,6 +151,7 @@ export class AuthContextResolver {
         isSuperAdmin,
         roleKey,
         expiresAt: payload.exp,
+        sessionExpiresAt: session?.expiresAt.getTime(),
         sessionId: payload.sid,
         impersonated,
       },

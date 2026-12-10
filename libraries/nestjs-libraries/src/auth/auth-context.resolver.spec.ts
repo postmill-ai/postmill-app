@@ -80,6 +80,7 @@ describe('AuthContextResolver', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -294,7 +295,30 @@ describe('AuthContextResolver', () => {
 
     expect(result.ok).toBe(true);
     expect((result as any).context.sessionId).toBe('session-1');
+    expect((result as any).context.sessionExpiresAt).toEqual(expect.any(Number));
     expect(users.getSessionById).toHaveBeenCalledWith('session-1');
+  });
+
+  it('resolves an extended session after its original 30-day expiry', async () => {
+    const issuedAt = new Date('2026-01-01T00:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(issuedAt.getTime() + 31 * 24 * 60 * 60 * 1000);
+    const { resolver, users, orgs } = makeServices();
+    users.getSessionById.mockResolvedValue({
+      id: 'session-1',
+      userId: 'user-1',
+      revokedAt: null,
+      expiresAt: new Date(issuedAt.getTime() + 60 * 24 * 60 * 60 * 1000),
+    });
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const result = await resolver.resolve({ jwt: 'bound-token' });
+
+    expect(result.ok).toBe(true);
+    expect((result as any).context.sessionExpiresAt).toBe(
+      issuedAt.getTime() + 60 * 24 * 60 * 60 * 1000
+    );
   });
 
   it.each([

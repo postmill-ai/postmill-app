@@ -5,6 +5,10 @@ import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-con
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 import { issueCsrfToken } from '@postmill-ai/backend/services/auth/csrf.middleware';
+import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
+
+const SESSION_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
+const RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const removeAuth = (res: Response) => {
   res.cookie('auth', '', {
@@ -32,7 +36,10 @@ const NO_WORKSPACE_ROUTES = new Set([
 
 @Injectable()
 export class AuthMiddleware implements NestMiddleware {
-  constructor(private _authContextResolver: AuthContextResolver) {}
+  constructor(
+    private _authContextResolver: AuthContextResolver,
+    private _usersService: UsersService
+  ) {}
 
   async use(req: Request, res: Response, next: NextFunction) {
     const auth = req.headers.auth || req.cookies.auth;
@@ -80,29 +87,38 @@ export class AuthMiddleware implements NestMiddleware {
       return;
     }
 
-    // Sliding re-issue preserves the session binding. Legacy unbound tokens are
-    // left to their existing expiry instead of being renewed without a session.
-    // Only the HTTP middleware re-issues; sockets do not.
+    // Renew whichever expires first: the JWT or its backing session. Legacy
+    // unbound tokens retain their existing expiry and are never renewed.
     const expMs = result.context.expiresAt;
-    if (
-      sessionId &&
-      expMs &&
-      expMs * 1000 - Date.now() < 7 * 24 * 60 * 60 * 1000
-    ) {
-      const newJwt = AuthService.signJWT({ ...user, sid: sessionId });
-      res.cookie('auth', newJwt, {
-        domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        // Dev-only NOT_SECURED relaxation, same as removeAuth above.
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
-          ? {
-              secure: true,
-              httpOnly: true,
-              sameSite: 'none',
-            }
-          : {}),
-        expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30),
-      });
-      issueCsrfToken(res);
+    const sessionExpiresAt = result.context.sessionExpiresAt;
+    if (sessionId && expMs) {
+      const renewalAt = Math.min(
+        expMs * 1000,
+        sessionExpiresAt ?? Number.POSITIVE_INFINITY
+      );
+      if (renewalAt - Date.now() < RENEWAL_WINDOW_MS) {
+        const extension = await this._usersService.extendSession(
+          user.id,
+          sessionId,
+          new Date(Date.now() + SESSION_DURATION_MS)
+        );
+        if (extension.count === 1) {
+          const newJwt = AuthService.signJWT({ ...user, sid: sessionId });
+          res.cookie('auth', newJwt, {
+            domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+            // Dev-only NOT_SECURED relaxation, same as removeAuth above.
+            ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+              ? {
+                  secure: true,
+                  httpOnly: true,
+                  sameSite: 'none',
+                }
+              : {}),
+            expires: new Date(Date.now() + SESSION_DURATION_MS),
+          });
+          issueCsrfToken(res);
+        }
+      }
     }
 
     next();
