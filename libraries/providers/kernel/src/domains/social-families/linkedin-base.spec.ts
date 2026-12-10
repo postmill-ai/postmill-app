@@ -58,6 +58,9 @@ describe('LinkedinProvider comment creation IDs', () => {
     );
 
     expect(result.postId).toBe(headerId || 'comment-body-id');
+    expect(result.releaseURL).toBe(
+      'https://www.linkedin.com/embed/feed/update/urn:li:share:parent'
+    );
   });
 
   it.each([

@@ -9,6 +9,7 @@ import { PostDeletionService } from './post-deletion.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { LinkedinProvider } from '@postmill-ai/provider-kernel/domains/social-families';
 
 const integration = (overrides: Record<string, any> = {}) => ({
   id: 'integration-1',
@@ -231,6 +232,47 @@ describe('PostDeletionService', () => {
           failedCount: 0,
         }),
       })
+    );
+  });
+
+  it('deletes a nested LinkedIn comment against the thread root URN', async () => {
+    const linkedinProvider = new LinkedinProvider();
+    const fetchMock = vi.spyOn(linkedinProvider, 'fetch').mockResolvedValue(
+      new Response(null, { status: 204 })
+    );
+    provider.deletePost.mockImplementation((...args: any[]) =>
+      (linkedinProvider.deletePost as any)(...args)
+    );
+    const root = post({
+      integration: integration({ providerIdentifier: 'linkedin' }),
+      releaseId: 'urn:li:share:parent',
+    });
+    const firstComment = post({
+      id: 'post-2',
+      integration: integration({ providerIdentifier: 'linkedin' }),
+      parentPostId: 'post-1',
+      releaseId: 'comment-1',
+    });
+    const secondComment = post({
+      id: 'post-3',
+      integration: integration({ providerIdentifier: 'linkedin' }),
+      parentPostId: 'post-2',
+      releaseId: 'comment-2',
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      root,
+      firstComment,
+      secondComment,
+    ]);
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(result.outcome).toBe('deleted');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      'https://api.linkedin.com/rest/socialActions/urn%3Ali%3Ashare%3Aparent/comments/comment-2',
+      expect.objectContaining({ method: 'DELETE' })
     );
   });
 
