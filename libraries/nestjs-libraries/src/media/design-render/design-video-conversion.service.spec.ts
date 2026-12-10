@@ -117,6 +117,21 @@ describe('DesignVideoConversionService', () => {
     expect(renderService.renderPage).not.toHaveBeenCalled();
   });
 
+  it('rasterizes active auto-fit text and discloses the fallback', async () => {
+    source.doc.outputs[0].children = [baseLayer('auto-fit', 'text', {
+      text: 'A long title that must shrink', autoFit: true,
+    })] as DesignerOutput['children'];
+
+    const result = await service.convertDesignToVideo('org-1', 'user-1', 'source-1', 5000);
+
+    expect(renderService.renderPage).toHaveBeenCalled();
+    expect(result.design.doc.outputs[0].tracks[0].type).toBe('raster');
+    expect(result.summary.totalFallbacks).toBe(1);
+    expect(result.summary.outputs[0].fallbacks[0]).toMatchObject({
+      sourceIds: ['auto-fit'], sourceTypes: ['text'], reason: 'auto-fit text',
+    });
+  });
+
   it('rasterizes an unsupported icon into an internal asset and discloses it', async () => {
     source.doc.outputs[0].children = [baseLayer('icon-1', 'icon', {
       src: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
