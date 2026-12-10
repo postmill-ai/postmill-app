@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { Button } from '@postmill-ai/react/form/button';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -33,6 +34,9 @@ export const CampaignTemplatesSection: FC<{
   const fetch = useFetch();
   const toaster = useToaster();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const [removingId, setRemovingId] = useState<string | null>(null);
   const setLaunchCampaignId = useLaunchStore((state) => state.setCampaignId);
 
@@ -140,9 +144,11 @@ export const CampaignTemplatesSection: FC<{
             <span className="text-[12px] text-newTableText">({templates.length})</span>
           )}
         </div>
-        <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
-          {t('add', 'Add')}
-        </Button>
+        {canUpdate && (
+          <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('add', 'Add')}
+          </Button>
+        )}
       </div>
 
       {templates.length === 0 ? (
@@ -160,8 +166,9 @@ export const CampaignTemplatesSection: FC<{
               t={t}
               item={item}
               onRemove={remove}
+              canRemove={canUpdate}
               busy={removingId === item.id}
-              onOpen={() => openTemplate(item.id)}
+              onOpen={canCreate ? () => openTemplate(item.id) : undefined}
             />
           ))}
         </div>

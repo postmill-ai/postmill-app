@@ -128,11 +128,12 @@ export const CampaignsPage: FC = () => {
       openingNewCampaign.current = false;
       return;
     }
+    if (!permissions.isResolved) return;
     if (openingNewCampaign.current) return;
     openingNewCampaign.current = true;
     openCreateModal();
     router.replace(pathname);
-  }, [newParam, openCreateModal, router, pathname]);
+  }, [newParam, openCreateModal, router, pathname, permissions.isResolved]);
 
   const openCopyModal = useCallback((campaign: Campaign) => {
     if (!canCreate) return;

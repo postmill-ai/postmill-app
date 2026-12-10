@@ -5,6 +5,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Button } from '@postmill-ai/react/form/button';
 import Link from 'next/link';
@@ -55,6 +56,10 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   const toast = useToaster();
   const t = useT();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
   const [shareEnabled, setShareEnabled] = useState(!!campaign.shareEnabled);
   const [shareToken, setShareToken] = useState(campaign.shareToken || '');
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -160,37 +165,45 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   return (
     <div className="relative flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
       <div className="flex flex-wrap items-center justify-end gap-[8px]">
-        <Button
-          secondary
-          onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
-          className="h-[36px]! px-[12px]! text-[13px]"
-        >
-          {t('share_report', 'Share report')}
-        </Button>
-        <Button
-          onClick={onNewPost}
-          loading={newPostLoading}
-          className="h-[36px]! px-[12px]! text-[13px]"
-        >
-          <span aria-hidden="true">+&nbsp;</span>
-          {t('campaign_new_post', 'New post')}
-        </Button>
+        {(canUpdate || (shareEnabled && publicUrl)) && (
+          <Button
+            secondary
+            onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
+            className="h-[36px]! px-[12px]! text-[13px]"
+          >
+            {t('share_report', 'Share report')}
+          </Button>
+        )}
+        {canCreate && (
+          <Button
+            onClick={onNewPost}
+            loading={newPostLoading}
+            className="h-[36px]! px-[12px]! text-[13px]"
+          >
+            <span aria-hidden="true">+&nbsp;</span>
+            {t('campaign_new_post', 'New post')}
+          </Button>
+        )}
         <KebabMenu
           ariaLabel={t('campaign_actions', 'Campaign actions')}
           width={190}
           items={[
-            { label: t('edit', 'Edit'), onClick: openEditModal },
-            { label: t('copy', 'Copy'), onClick: openCopyModal },
+            ...(canUpdate ? [{ label: t('edit', 'Edit'), onClick: openEditModal }] : []),
+            ...(canCreate ? [{ label: t('copy', 'Copy'), onClick: openCopyModal }] : []),
             { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
-            { label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign },
-            ...(shareEnabled && publicUrl
+            ...(canUpdate
+              ? [{ label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign }]
+              : []),
+            ...(canUpdate && shareEnabled && publicUrl
               ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
               : []),
             { divider: true },
             { label: t('download_csv', 'Download CSV'), href: exportUrl('csv'), download: true },
             { label: t('download_pdf', 'Download PDF'), href: exportUrl('pdf'), download: true },
             { divider: true },
-            { label: t('delete', 'Delete'), onClick: removeCampaign, danger: true },
+            ...(canDelete
+              ? [{ label: t('delete', 'Delete'), onClick: removeCampaign, danger: true }]
+              : []),
           ]}
         />
       </div>

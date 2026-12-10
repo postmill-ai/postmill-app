@@ -53,8 +53,9 @@ export const PanelItem: FC<{
   onRemove: (entityType: CampaignEntitySlug, entityId: string) => void;
   busy: boolean;
   onOpen?: () => void;
+  canRemove?: boolean;
   t: (key: string, fallback: string) => string;
-}> = ({ item, onRemove, busy, onOpen, t }) => {
+}> = ({ item, onRemove, busy, onOpen, canRemove = true, t }) => {
   const iconSrc = item.icon || undefined;
   const inner = (
     <>
@@ -87,15 +88,17 @@ export const PanelItem: FC<{
       ) : (
         <div className="flex items-center gap-[8px] min-w-0">{inner}</div>
       )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => onRemove(item.entityType as CampaignEntitySlug, item.id)}
-        className="text-[12px] text-newTableText hover:text-dangerText shrink-0 px-[6px] py-[2px] rounded-[4px] hover:bg-red-500/10 transition-colors disabled:opacity-40"
-        aria-label={t('remove', 'Remove')}
-      >
-        ×
-      </button>
+      {canRemove && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onRemove(item.entityType as CampaignEntitySlug, item.id)}
+          className="text-[12px] text-newTableText hover:text-dangerText shrink-0 px-[6px] py-[2px] rounded-[4px] hover:bg-red-500/10 transition-colors disabled:opacity-40"
+          aria-label={t('remove', 'Remove')}
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 };
@@ -252,6 +255,7 @@ export const TaggedItemsPanels: FC<{
   const modal = useModals();
   const router = useRouter();
   const { hasPermission, isAdmin, isSuperAdmin, isResolved } = usePermissions();
+  const canUpdate = !isResolved || hasPermission('posts', 'update');
   const user = useUser();
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [activeType, setActiveType] = useState<CampaignEntitySlug | null>(null);
@@ -396,9 +400,11 @@ export const TaggedItemsPanels: FC<{
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
       <div className="flex items-center justify-between mb-[12px]">
         <h3 className="text-[16px] font-semibold text-textColor">{t('tagged_items', 'Tagged Items')}</h3>
-        <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
-          {t('add_items', 'Add items')}
-        </Button>
+        {canUpdate && (
+          <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('add_items', 'Add items')}
+          </Button>
+        )}
       </div>
 
       {availableTypes.length === 0 ? (
@@ -434,6 +440,7 @@ export const TaggedItemsPanels: FC<{
                 t={t}
                 item={item}
                 onRemove={remove}
+                canRemove={canUpdate}
                 busy={removingKey === `${item.entityType}:${item.id}`}
                 onOpen={
                   active === 'brand'

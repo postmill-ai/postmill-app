@@ -8,6 +8,7 @@ const mockCampaignCard = vi.fn();
 let searchParams = new URLSearchParams();
 let campaigns: any[] = [];
 let permissions: Record<string, boolean> = {};
+let permissionsResolved = true;
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -27,7 +28,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({ deleteDialog: vi.fn() }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
-    isResolved: true,
+    isResolved: permissionsResolved,
     hasPermission: (resource: string, action: string) => permissions[`${resource}:${action}`] === true,
   }),
 }));
@@ -67,6 +68,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   searchParams = new URLSearchParams();
   campaigns = [];
+  permissionsResolved = true;
   permissions = {
     'posts:create': true,
     'posts:update': true,
@@ -120,6 +122,37 @@ describe('CampaignsPage RBAC', () => {
 
 
 describe('CampaignsPage new query', () => {
+  it('waits for a denied permission to resolve without opening or stripping the query', async () => {
+    permissionsResolved = false;
+    searchParams = new URLSearchParams('new=1');
+    const view = render(<CampaignsPage />);
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    permissions = {};
+    permissionsResolved = true;
+    view.rerender(<CampaignsPage />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/campaigns'));
+    expect(mockOpenModal).not.toHaveBeenCalled();
+  });
+
+  it('waits for an allowed permission to resolve before opening once', async () => {
+    permissionsResolved = false;
+    searchParams = new URLSearchParams('new=1');
+    const view = render(<CampaignsPage />);
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    permissionsResolved = true;
+    view.rerender(<CampaignsPage />);
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockReplace).toHaveBeenCalledWith('/campaigns');
+  });
+
   it('opens once across rerenders and opens once again after the query is cleared', async () => {
     searchParams = new URLSearchParams('new=1');
     const view = render(<CampaignsPage />);

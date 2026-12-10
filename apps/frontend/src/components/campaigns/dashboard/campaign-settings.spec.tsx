@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 const addChannelMock = vi.fn();
 const openModalMock = vi.fn();
 let permissions = { isResolved: true, isAdmin: false, isSuperAdmin: false };
+let permissionMap: Record<string, boolean> = {};
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -13,7 +14,11 @@ vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () =
   useAddProvider: () => addChannelMock,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ ...permissions, hasPermission: () => true }),
+  usePermissions: () => ({
+    ...permissions,
+    hasPermission: (resource: string, action: string) =>
+      permissionMap[`${resource}:${action}`] !== false,
+  }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ tier: { current: 'STARTER' } }),
@@ -27,9 +32,18 @@ vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () =>
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.fn() }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('swr', () => ({ default: () => ({ data: [] }) }));
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({ Composer: () => null }));
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: Object.assign(
+    (selector: any) => selector({ setCampaignId: vi.fn() }),
+    { getState: () => ({ setCampaignId: vi.fn() }) }
+  ),
+}));
 
 import { CampaignChannelsSection } from './campaign-channels-section';
 import { AddItemsModal, TaggedItemsPanels } from './tagged-items-panels';
+import { CampaignTemplatesSection } from './campaign-templates-section';
 
 const items = {
   brand: [{ id: 'b1', name: 'Brand', entityType: 'brand' as const }],
@@ -41,6 +55,7 @@ const items = {
 
 beforeEach(() => {
   permissions = { isResolved: true, isAdmin: false, isSuperAdmin: false };
+  permissionMap = {};
   addChannelMock.mockClear();
   openModalMock.mockClear();
 });
@@ -74,6 +89,58 @@ describe('campaign Settings sections', () => {
     for (const label of ['VPN', 'AI Providers', 'Storage']) {
       expect(screen.getByRole('tab', { name: new RegExp(label) })).toBeTruthy();
     }
+  });
+
+  it('keeps Settings content read-only without the required mutation permissions', () => {
+    permissionMap = {
+      'channels:create': false,
+      'posts:create': false,
+      'posts:update': false,
+    };
+    const templates = [{ id: 'set1', name: 'Launch template', entityType: 'set' as const }];
+    render(
+      <>
+        <CampaignChannelsSection campaignId="c1" channels={[]} onMutate={vi.fn()} />
+        <CampaignTemplatesSection campaignId="c1" templates={templates} onMutate={vi.fn()} />
+        <TaggedItemsPanels campaignId="c1" items={items} onMutate={vi.fn()} />
+      </>
+    );
+
+    expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Channel actions' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add items' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Launch template/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.getByText('Launch template')).toBeTruthy();
+    expect(screen.getByText('Brand')).toBeTruthy();
+  });
+
+  it('offers Add channel to a role with channels:create but not posts:update', () => {
+    permissionMap = { 'channels:create': true, 'posts:update': false };
+    render(<CampaignChannelsSection campaignId="c1" channels={[]} onMutate={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Add channel' })).toBeTruthy();
+  });
+
+  it('separates template creation from tagged-item update permission', () => {
+    permissionMap = { 'posts:create': true, 'posts:update': false };
+    const templates = [{ id: 'set1', name: 'Launch template', entityType: 'set' as const }];
+    const view = render(
+      <CampaignTemplatesSection campaignId="c1" templates={templates} onMutate={vi.fn()} />
+    );
+
+    expect(screen.getByRole('button', { name: /Launch template/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+
+    permissionMap = { 'posts:create': false, 'posts:update': true };
+    view.rerender(
+      <CampaignTemplatesSection campaignId="c1" templates={templates} onMutate={vi.fn()} />
+    );
+
+    expect(screen.queryByRole('button', { name: /Launch template/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Add', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
   });
 
   it('uses plain No results wording in empty entity searches', () => {
