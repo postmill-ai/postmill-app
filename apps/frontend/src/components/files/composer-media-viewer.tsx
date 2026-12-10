@@ -171,7 +171,9 @@ export const ComposerMediaViewer: FC<{
         viewerRef.current?.closest('[role="dialog"]') ?? viewerRef.current;
       if (!scope?.contains(target)) return;
       if (
-        ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+        ['INPUT', 'TEXTAREA', 'SELECT', 'VIDEO', 'AUDIO'].includes(
+          target.tagName
+        ) ||
         target.isContentEditable
       ) {
         return;
