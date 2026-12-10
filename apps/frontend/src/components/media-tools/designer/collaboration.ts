@@ -49,7 +49,14 @@ const Y_VERSION = 'version';
 const Y_ATTRIBUTION = 'attribution';
 const Y_DATA = 'data';
 const Y_OUTPUTS = 'outputs';
-const PERMANENT_REFUSAL_CLOSE_CODES = new Set([4001, 4002, 4003]);
+const PERMANENT_REFUSAL_CLOSE_CODES = new Set([
+  1009, // message too big (oversized frame or pre-auth buffer)
+  4001, // authentication required
+  4002, // invalid token
+  4003, // forbidden: origin, design access, or deleted design
+  4004, // room full
+  4005, // organization full
+]);
 const RECONNECT_INITIAL_DELAY_MS = 2000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 
@@ -717,7 +724,6 @@ export function useCollaboration({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        reconnectAttempt = 0;
         wsConnectedRef.current = true;
         recompute();
         // Push our local Yjs state so the server/room catches up with any
@@ -729,6 +735,11 @@ export function useCollaboration({
       };
 
       ws.onmessage = (event) => {
+        // The socket upgrades before the server authenticates it, so `onopen`
+        // also fires for connections that are refused later. Reset the backoff
+        // only once the server's first frame (the room state sent after the
+        // join) arrives, otherwise early refusals keep retrying at 2 s.
+        reconnectAttempt = 0;
         if (event.data instanceof ArrayBuffer && ydocRef.current) {
           Y.applyUpdate(ydocRef.current, new Uint8Array(event.data));
         }

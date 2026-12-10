@@ -135,6 +135,15 @@ describe('CollaborationGateway socket auth', () => {
     expect(orgs.getOrgsByUserId).not.toHaveBeenCalled();
   });
 
+  it('closes with a retryable code when the user lookup fails', async () => {
+    users.getUserById.mockRejectedValue(new Error('connection pool timeout'));
+
+    const { socket, closed } = connect({ token: 'valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 1011 });
+  });
+
   it("does not join an org room when the member's membership is disabled", async () => {
     users.getUserById.mockResolvedValue(makeUser());
     orgs.getOrgsByUserId.mockResolvedValue([
@@ -197,6 +206,19 @@ describe('CollaborationGateway socket auth', () => {
       'missing-design'
     );
     expect(gateway.getConnectedCount('org-1:design_missing-design')).toBe(0);
+  });
+
+  it('closes with a retryable code when the design lookup fails', async () => {
+    mockDesignMembers();
+    designs.getDesign.mockRejectedValue(new Error('connection pool timeout'));
+
+    const { socket, closed } = connect({
+      token: 'valid-token',
+      room: 'design_d1',
+    });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 1011 });
   });
 
   it('refuses a design room without media read permission', async () => {

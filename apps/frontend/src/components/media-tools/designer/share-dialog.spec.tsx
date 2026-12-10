@@ -114,6 +114,27 @@ describe('design sharing', () => {
     expect(screen.queryByText('0 connected')).toBeNull();
   });
 
+  it('clears the unavailable state when collaboration is re-enabled', () => {
+    const onToggleCollaboration = vi.fn();
+    render(
+      <ShareDialog
+        designId="design-123"
+        initialCollabEnabled
+        collaborationUnavailable
+        connectedCount={0}
+        onToggleCollaboration={onToggleCollaboration}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop Sharing' }));
+    expect(onToggleCollaboration).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Enable collaboration' }));
+
+    expect(onToggleCollaboration).toHaveBeenLastCalledWith(true);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('0 connected')).toBeTruthy();
+  });
+
   it('switches the team link to the read-only preview route', () => {
     renderDialog();
     fireEvent.change(screen.getByLabelText('Team access'), { target: { value: 'view' } });
