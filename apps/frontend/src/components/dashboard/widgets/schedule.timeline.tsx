@@ -2,6 +2,7 @@
 
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
 import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
@@ -138,8 +139,8 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
           {schedule.days.map((day) => {
             const isGap = schedule.gaps.includes(day.date);
             const dayPosts = postsByDay.get(day.date) ?? [];
-            const label = dayjs(day.date).format(t('schedule_day_abbrev_format', 'ddd'));
-            const dateNum = dayjs(day.date).format(t('schedule_day_number_format', 'D'));
+            const label = formatDateForLanguage(day.date, t('schedule_day_abbrev_format', 'ddd'));
+            const dateNum = formatDateForLanguage(day.date, t('schedule_day_number_format', 'D'));
             return (
               <div
                 key={day.date}

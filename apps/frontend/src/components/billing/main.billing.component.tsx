@@ -27,6 +27,7 @@ import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { FinishTrial } from '@postmill-ai/frontend/components/billing/finish.trial';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useDubClickId } from '@postmill-ai/frontend/components/layout/dubAnalytics';
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
@@ -691,9 +692,10 @@ export const MainBillingComponent: FC<{
             'your_subscription_will_be_canceled_at',
             'Your subscription will be canceled at'
           )}{' '}
-          {newDayjs(subscription.cancelAt)
-            .local()
-            .format(t('billing_date_format', 'D MMM, YYYY'))}
+          {formatDateForLanguage(
+            newDayjs(subscription.cancelAt).local(),
+            t('billing_date_format', 'D MMM, YYYY')
+          )}
           <br />
           {t(
             'you_will_never_be_charged_again',

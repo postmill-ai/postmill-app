@@ -7,7 +7,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const useApprovedApps = () => {
   const fetch = useFetch();
@@ -139,7 +139,7 @@ export const ApprovedAppsComponent: FC = () => {
                     )}
                     <div className="text-newTableText text-[12px]">
                       {t('authorized_on', 'Authorized on')}{' '}
-                      {dayjs(app.createdAt).format(t('approved_app_date_format', 'MMM D, YYYY'))}
+                      {formatDateForLanguage(app.createdAt, t('approved_app_date_format', 'MMM D, YYYY'))}
                     </div>
                   </div>
                 </div>
@@ -178,7 +178,7 @@ export const ApprovedAppsComponent: FC = () => {
                     </div>
                     <div className="text-newTableText text-[12px]">
                       {t('authorized_on', 'Authorized on')}{' '}
-                      {dayjs(grant.createdAt).format(t('approved_app_date_format', 'MMM D, YYYY'))}
+                      {formatDateForLanguage(grant.createdAt, t('approved_app_date_format', 'MMM D, YYYY'))}
                     </div>
                   </div>
                 </div>

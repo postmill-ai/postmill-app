@@ -3,7 +3,7 @@
 import { FC, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -318,7 +318,7 @@ export const PlanningWorkspace: FC<{
             </div>
             <div className="text-[12px] text-newTableText">
               {post.publishDate
-                ? dayjs(post.publishDate).format(t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))
+                ? formatDateForLanguage(post.publishDate, t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))
                 : t('unscheduled', 'Unscheduled')}
             </div>
           </div>
@@ -370,7 +370,7 @@ export const PlanningWorkspace: FC<{
             render: (post) =>
               post.publishDate ? (
                 <span className="text-[13px] text-newTableText">
-                  {dayjs(post.publishDate).format(t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))}
+                  {formatDateForLanguage(post.publishDate, t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))}
                 </span>
               ) : (
                 '—'

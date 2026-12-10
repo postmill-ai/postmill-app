@@ -5,7 +5,7 @@ import { useParams } from 'next/navigation';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 interface MemberProfileData {
   id: string;
@@ -73,7 +73,7 @@ export const MemberProfile: FC = () => {
                 </span>
               )}
               <span className="text-[12px] text-newTableText">
-                {t('member_since', 'Member since')} {dayjs(data.joinedAt).format(t('member_since_date_format', 'MMM D, YYYY'))}
+                {t('member_since', 'Member since')} {formatDateForLanguage(data.joinedAt, t('member_since_date_format', 'MMM D, YYYY'))}
               </span>
             </div>
           </div>

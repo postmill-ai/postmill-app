@@ -5,7 +5,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { BarChart } from '@postmill-ai/frontend/components/analytics/charts/bar.chart';
@@ -128,7 +128,7 @@ const formatNumber = (value: number | null | undefined): string => {
 
 const formatDate = (value: string | Date | null | undefined, format: string): string => {
   if (!value) return '—';
-  return dayjs(value).format(format);
+  return formatDateForLanguage(value, format);
 };
 
 const DownloadIcon: FC<{ className?: string }> = ({ className }) => (
@@ -303,7 +303,7 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
       >
         <h1 className="text-[28px] font-[600]">{campaign.name}</h1>
         <p className="text-[14px]">
-          {t('campaign_report', 'Campaign Report')} &bull; {dayjs().format(t('campaign_report_header_date_format', 'MMM D, YYYY'))}
+          {t('campaign_report', 'Campaign Report')} &bull; {formatDateForLanguage(new Date(), t('campaign_report_header_date_format', 'MMM D, YYYY'))}
         </p>
         {campaign.description && <p className="text-[13px] max-w-[720px]">{campaign.description}</p>}
         {(campaign.startDate || campaign.endDate) && (

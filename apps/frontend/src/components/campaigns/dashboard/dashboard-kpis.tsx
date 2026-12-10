@@ -1,7 +1,7 @@
 'use client';
 
 import { FC, useMemo } from 'react';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { StatTile } from '@postmill-ai/frontend/components/analytics/kit/stat-tile';
 import { CHART_PALETTE } from '@postmill-ai/frontend/components/analytics/kit/palette';
@@ -108,7 +108,7 @@ export const DashboardKpis: FC<DashboardKpisProps> = ({ dashboard, onSelectPosts
     }
     return latest || analytics?.window?.to || '';
   }, [analytics]);
-  const asOfLabel = asOf ? dayjs(asOf).format(t('campaign_kpis_asof_format', 'MMM D')) : '';
+  const asOfLabel = asOf ? formatDateForLanguage(asOf, t('campaign_kpis_asof_format', 'MMM D')) : '';
 
   const states: {
     key: string;

@@ -7,7 +7,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 interface ApiKey {
   id: string;
@@ -283,9 +283,9 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
                 <tr key={key.id} className="border-b border-newBorder last:border-b-0">
                   <td className="px-[16px] py-[12px]">{key.name}</td>
                   <td className="px-[16px] py-[12px] font-mono">{key.prefix}&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</td>
-                  <td className="px-[16px] py-[12px]">{dayjs(key.createdAt).format(t('api_key_date_format', 'MMM D, YYYY'))}</td>
-                  <td className="px-[16px] py-[12px]">{key.lastUsedAt ? dayjs(key.lastUsedAt).format(t('api_key_date_format', 'MMM D, YYYY')) : '-'}</td>
-                  <td className="px-[16px] py-[12px]">{key.expiresAt ? dayjs(key.expiresAt).format(t('api_key_date_format', 'MMM D, YYYY')) : '-'}</td>
+                  <td className="px-[16px] py-[12px]">{formatDateForLanguage(key.createdAt, t('api_key_date_format', 'MMM D, YYYY'))}</td>
+                  <td className="px-[16px] py-[12px]">{key.lastUsedAt ? formatDateForLanguage(key.lastUsedAt, t('api_key_date_format', 'MMM D, YYYY')) : '-'}</td>
+                  <td className="px-[16px] py-[12px]">{key.expiresAt ? formatDateForLanguage(key.expiresAt, t('api_key_date_format', 'MMM D, YYYY')) : '-'}</td>
                   <td className="px-[16px] py-[12px]">
                     {key.revokedAt ? (
                       <span className="text-dangerText">{t('revoked', 'Revoked')}</span>
