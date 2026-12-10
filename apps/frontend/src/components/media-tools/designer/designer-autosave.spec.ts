@@ -1376,21 +1376,52 @@ describe('createAutosaveSubscription', () => {
     unsubscribe();
   });
 
-  it('stops scheduling after unsubscribe', async () => {
+  it.each([
+    { designId: null, method: 'POST', url: '/media/designs' },
+    { designId: 'design-spa', method: 'PUT', url: '/media/designs/design-spa' },
+  ])('flushes a pending $method save before teardown resets the store', async ({ designId, method, url }) => {
     const store = createDesignerStore(1080, 1080);
-    const fetchMock = vi.fn(() => Promise.resolve(okJson({})));
+    if (designId) store.getState().setDesignId(designId);
+    const fetchMock = vi.fn((requestUrl: string) => Promise.resolve(okJson(
+      requestUrl === '/media/designs' ? { id: 'created-spa-design' } : {}
+    )));
     const autosave = createDesignAutosave({
       store,
       fetchFn: fetchMock,
       uploadPreview: vi.fn().mockResolvedValue({}),
     });
-    const unsubscribe = createAutosaveSubscription(store, autosave, 5);
+    const unsubscribe = createAutosaveSubscription(store, autosave, 2000);
 
-    addText(store, 'First edit');
+    addText(store, 'Pending SPA edit');
+    store.getState().renameDesign('Pending SPA name');
+    const sentDoc = store.getState().doc;
+    const sentName = store.getState().designName;
     unsubscribe();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    store.getState().reset();
+    await flush();
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    const requests = callsTo(fetchMock, method, url);
+    expect(requests).toHaveLength(1);
+    const payload = JSON.parse((requests[0][1] as RequestInit).body as string);
+    expect(payload.doc).toEqual(sentDoc);
+    expect(payload.name).toBe(sentName);
+  });
+
+  it('does not flush an active gesture on unsubscribe', () => {
+    const store = createDesignerStore(1080, 1080);
+    const save = vi.fn();
+    const unsubscribe = createAutosaveSubscription(store, {
+      save,
+      saveNow: vi.fn(),
+      ensureCreated: vi.fn(),
+      createInFlight: () => null,
+    }, 2000);
+
+    store.getState().beginGesture();
+    addText(store, 'Incomplete gesture');
+    unsubscribe();
+
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('saves the dirty base document during preview and re-arms on preview end', async () => {
