@@ -6,6 +6,7 @@ import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/databas
 import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-seed.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
+import { recoverLegacySkoolCookieJson } from '@postmill-ai/nestjs-libraries/integrations/legacy-extension-credentials';
 import { stat } from 'node:fs/promises';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
@@ -91,6 +92,76 @@ export class BackfillService {
       (tx) => this.reencryptLegacySecrets(tx),
       true,
     );
+
+    // Must run AFTER "legacy secret re-encryption": pre-v1.0 the Skool connect
+    // path stored the cookie with the AES-CBC writer, which this step cannot
+    // recognize as a signed JWT. Running first would flag (and look like) an
+    // unrecoverable row before the legacy step had a chance to re-encrypt it.
+    // A reconciliation step (oneTime = false) so a rolling deploy where an
+    // older binary still writes the signed-JWT shape self-heals on the next
+    // boot. Rewrites are idempotent.
+    await this._runStep('skool legacy cookie rows', (tx) =>
+      this.repairLegacySkoolCookieRows(tx),
+    );
+  }
+
+  // Pre-v1.7 Skool extension refreshes signed the cookie JSON instead of
+  // encrypting it (see recoverLegacySkoolCookieJson). Recover those rows in
+  // place so a channel whose extension is gone keeps working and organization
+  // export no longer has to ship an unreadable JWT. A row that cannot prove it
+  // was minted here (rotated JWT_SECRET, tampered value, or a different
+  // provider) is left alone; for Skool it is flagged for reconnect and the
+  // stored value is kept (the UI already asks for a reconnect on that flag, so
+  // clearing it would only lose evidence for a manual recovery).
+  private async repairLegacySkoolCookieRows(tx: Prisma.TransactionClient) {
+    const rows = await tx.integration.findMany({
+      where: {
+        AND: [
+          { customInstanceDetails: { not: null } },
+          { NOT: { customInstanceDetails: { startsWith: 'v2:' } } },
+        ],
+      },
+      select: {
+        id: true,
+        providerIdentifier: true,
+        customInstanceDetails: true,
+      },
+    });
+
+    let repaired = 0;
+    let flagged = 0;
+    for (const row of rows) {
+      const stored = row.customInstanceDetails;
+      if (typeof stored !== 'string' || !stored) continue;
+
+      const recovered = recoverLegacySkoolCookieJson(stored);
+      if (recovered) {
+        await tx.integration.updateMany({
+          // Compare-and-set: an extension refresh may have written a fresh
+          // `v2:` cookie between the scan and this write (rolling deploys are
+          // exactly when both binaries run). Never overwrite that newer value.
+          where: { id: row.id, customInstanceDetails: stored },
+          data: { customInstanceDetails: AuthService.fixedEncryption(recovered) },
+        });
+        repaired++;
+        continue;
+      }
+
+      if (row.providerIdentifier === 'skool') {
+        await tx.integration.updateMany({
+          where: { id: row.id, customInstanceDetails: stored },
+          data: { refreshNeeded: true },
+        });
+        flagged++;
+      }
+    }
+
+    if (repaired || flagged) {
+      this._logger.log(
+        `skool legacy cookie rows: ${repaired} re-encrypted, ` +
+          `${flagged} flagged for reconnect (${rows.length} non-v2: rows scanned)`,
+      );
+    }
   }
 
   // v1.0.0 cut-over guard: AuthService.fixedDecryption is GCM-only now — any

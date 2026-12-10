@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -24,7 +24,10 @@ type Tx = {
   organization: { updateMany: ReturnType<typeof vi.fn> };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
-  integration: { findMany: ReturnType<typeof vi.fn> };
+  integration: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   orgProviderConfiguration: { findMany: ReturnType<typeof vi.fn> };
   contentPackConfig: { findMany: ReturnType<typeof vi.fn> };
   orgVpnConfig: { findMany: ReturnType<typeof vi.fn> };
@@ -51,7 +54,10 @@ const makeTx = (): Tx => ({
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-  integration: { findMany: vi.fn().mockResolvedValue([]) },
+  integration: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
   orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]) },
@@ -326,6 +332,63 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     expect(delegate.update).not.toHaveBeenCalled();
   });
 
+  it('re-encrypts a pre-v1 CBC Skool cookie row instead of flagging it (step order)', async () => {
+    const cookiesJson = JSON.stringify({
+      client_id: 'client-1',
+      auth_token: 'cookie-secret',
+    });
+    const row: Record<string, unknown> = {
+      id: 'int-cbc',
+      token: 'v2:already-encrypted-token',
+      refreshToken: '',
+      providerIdentifier: 'skool',
+      customInstanceDetails: encryptLegacyCbc(cookiesJson),
+      refreshNeeded: false,
+    };
+    // Stateful delegate: the legacy step scans one column at a time
+    // (where.AND[1].NOT names it), and both steps write through update/updateMany.
+    const integration = {
+      findMany: vi.fn(async (args: any) => {
+        const column = Object.keys(args.where.AND[1].NOT)[0];
+        const value = row[column];
+        // Return the shape the Skool step selects, including providerIdentifier:
+        // without it the step treats every row as non-Skool and silently skips
+        // it, so this spec would pass even with the wrong step order.
+        return typeof value === 'string' && value && !value.startsWith('v2:')
+          ? [
+              {
+                id: row.id,
+                providerIdentifier: row.providerIdentifier,
+                [column]: value,
+              },
+            ]
+          : [];
+      }),
+      update: vi.fn(async (args: any) => {
+        Object.assign(row, args.data);
+        return {};
+      }),
+      updateMany: vi.fn(async (args: any) => {
+        const matches = Object.entries(args.where).every(
+          ([key, value]) => row[key] === value,
+        );
+        if (matches) Object.assign(row, args.data);
+        return { count: matches ? 1 : 0 };
+      }),
+    };
+    const tx = { ...makeTx(), integration };
+
+    await makeService(tx).backfill();
+
+    // The CBC row is not a signed JWT: if the Skool reconciliation ran first it
+    // would flag it. It must be re-encrypted by the legacy step and left clean.
+    expect(row.refreshNeeded).toBe(false);
+    expect(String(row.customInstanceDetails).startsWith('v2:')).toBe(true);
+    expect(AuthService.fixedDecryption(row.customInstanceDetails as string)).toBe(
+      cookiesJson,
+    );
+  });
+
   it('is ledger-gated under the "backfill:legacy secret re-encryption" key', async () => {
     const tx = makeTx();
     const prisma = {
@@ -339,6 +402,90 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     expect(ledger.markApplied).toHaveBeenCalledWith(
       'backfill:legacy secret re-encryption',
     );
+  });
+});
+
+describe('BackfillService — skool legacy cookie rows', () => {
+  const JWT_SECRET = 'test-jwt-secret-for-skool-cookie-repair';
+  const previousSecret = process.env.JWT_SECRET;
+
+  beforeEach(() => {
+    process.env.JWT_SECRET = JWT_SECRET;
+  });
+
+  afterEach(() => {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  });
+
+  const runStep = (rows: Array<Record<string, unknown>>) => {
+    const integration = {
+      findMany: vi.fn().mockResolvedValue(rows),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const tx = { integration };
+    const service = new BackfillService({} as never);
+    return (service as any).repairLegacySkoolCookieRows(tx).then(() => integration);
+  };
+
+  it('re-encrypts a signed cookie JWT written by the old refresh', async () => {
+    const legacy = AuthService.signJWT({
+      client_id: 'client-1',
+      auth_token: 'cookie-secret',
+    });
+    const integration = await runStep([
+      {
+        id: 'int-1',
+        providerIdentifier: 'skool',
+        customInstanceDetails: legacy,
+      },
+    ]);
+
+    expect(integration.updateMany).toHaveBeenCalledTimes(1);
+    const update = integration.updateMany.mock.calls[0][0];
+    // Compare-and-set on the value that was scanned, so a concurrent extension
+    // refresh (fresh `v2:` cookie) is never clobbered.
+    expect(update.where).toEqual({ id: 'int-1', customInstanceDetails: legacy });
+    expect(update.data.customInstanceDetails.startsWith('v2:')).toBe(true);
+    expect(
+      JSON.parse(AuthService.fixedDecryption(update.data.customInstanceDetails))
+    ).toEqual({ client_id: 'client-1', auth_token: 'cookie-secret' });
+    expect(update.data.refreshNeeded).toBeUndefined();
+  });
+
+  it('flags a Skool row that cannot be recovered and keeps its value', async () => {
+    const integration = await runStep([
+      {
+        id: 'int-2',
+        providerIdentifier: 'skool',
+        customInstanceDetails: 'not-a-signed-cookie-jwt',
+      },
+    ]);
+
+    expect(integration.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'int-2',
+        customInstanceDetails: 'not-a-signed-cookie-jwt',
+      },
+      data: { refreshNeeded: true },
+    });
+  });
+
+  it('leaves an unrecoverable non-Skool value untouched', async () => {
+    const integration = await runStep([
+      {
+        id: 'int-3',
+        providerIdentifier: 'mastodon',
+        customInstanceDetails: 'legacy-value-for-another-provider',
+      },
+    ]);
+
+    expect(integration.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when every row is already v2: (query filters them out)', async () => {
+    const integration = await runStep([]);
+    expect(integration.updateMany).not.toHaveBeenCalled();
   });
 });
 
