@@ -209,9 +209,10 @@ export class UsersController {
   @Post('/personal')
   async changePersonal(
     @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() org: Organization,
     @Body() body: UserDetailDto
   ) {
-    return this._userService.changePersonal(user.id, body);
+    return this._userService.changePersonal(user.id, org.id, body);
   }
 
   @Post('/preferred-language')

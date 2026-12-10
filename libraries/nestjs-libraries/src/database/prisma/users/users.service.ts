@@ -4,12 +4,14 @@ import { Provider } from '@prisma/client';
 import { UserDetailDto } from '@postmill-ai/nestjs-libraries/dtos/users/user.details.dto';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 
 @Injectable()
 export class UsersService {
   constructor(
     private _usersRepository: UsersRepository,
-    private _organizationService: OrganizationService
+    private _organizationService: OrganizationService,
+    private _fileService: FileService
   ) {}
 
   getUserByEmail(email: string) {
@@ -55,7 +57,10 @@ export class UsersService {
     return this._usersRepository.getPersonal(userId);
   }
 
-  changePersonal(userId: string, body: UserDetailDto) {
+  async changePersonal(userId: string, orgId: string, body: UserDetailDto) {
+    if (body.picture) {
+      await this._fileService.assertFileAvailable(orgId, body.picture.id);
+    }
     return this._usersRepository.changePersonal(userId, body);
   }
 
