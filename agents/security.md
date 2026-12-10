@@ -113,7 +113,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `AuthService.DUMMY_PASSWORD_HASH` (a fixed cost-12 hash,
   `apps/backend/src/services/auth/auth.service.ts`) when the email is unknown, so
   the bcrypt work is not skipped and response timing does not reveal registration.
-  Both routes return the same body/status for every case. Specs:
+- `POST /auth/forgot` responds `{ forgot: true }` for unknown, provider-backed and
+  LOCAL addresses. Only a LOCAL account enqueues reset mail, and the request does
+  not await the enqueue; failures are logged without changing the response.
+  These routes return the same body/status for every case. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
 ## JWT
