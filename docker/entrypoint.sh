@@ -25,8 +25,9 @@ STATE_FILE="$NEXT_DIR/.backend-url-state"
 PLACEHOLDER_URL='https://backend-url-not-set.postmill.invalid/api'
 PLACEHOLDER_ORIGIN='https://backend-url-not-set.postmill.invalid'
 
-# Escape sed replacement specials (& | \) in runtime values.
-esc() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
+# Escape sed search and replacement specials in runtime values.
+esc_search() { printf '%s' "$1" | sed -e 's/[][\.*^$|]/\\&/g'; }
+esc_replacement() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
 
 # connect-src holds the bare ORIGIN (no /api path) — compute it the same way
 # apps/frontend/next.config.ts does. Only HTTP(S) URLs have a usable origin.
@@ -62,13 +63,15 @@ if [ -f "$STATE_FILE" ]; then
 fi
 
 if [ "$PREV_URL" != "$NEXT_PUBLIC_BACKEND_URL" ] && [ -n "$PREV_ORIGIN" ] && grep -rlqF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null; then
-  url_esc="$(esc "$NEXT_PUBLIC_BACKEND_URL")"
-  origin_esc="$(esc "$BACKEND_ORIGIN")"
+  url_esc="$(esc_replacement "$NEXT_PUBLIC_BACKEND_URL")"
+  origin_esc="$(esc_replacement "$BACKEND_ORIGIN")"
   # Full URL first (its occurrences also contain the origin string), then the
-  # bare origin that remains in the baked CSP.
-  grep -rlF -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc "$PREV_URL")|$url_esc|g"
+  # bare origin that remains in the baked CSP. The manifest only takes the
+  # origin: a pathless previous URL is identical to it, so replacing the full
+  # URL there would leak the new API path into connect-src.
+  grep -rlF --exclude=routes-manifest.json -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_URL")|$url_esc|g"
   if [ -n "$BACKEND_ORIGIN" ]; then
-    grep -rlF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc "$PREV_ORIGIN")|$origin_esc|g"
+    grep -rlF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_ORIGIN")|$origin_esc|g"
   fi
 fi
 

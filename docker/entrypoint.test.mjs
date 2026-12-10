@@ -20,11 +20,10 @@ function fixture(t) {
   const nextDir = mkdtempSync(join(tmpdir(), 'postmill-entrypoint-'));
   t.after(() => rmSync(nextDir, { recursive: true, force: true }));
   const chunk = join(nextDir, 'chunk.js');
-  writeFileSync(
-    chunk,
-    `const api = "${placeholderUrl}"; const csp = "${placeholderOrigin}"; const value = null;\n`,
-  );
-  return { nextDir, chunk };
+  const manifest = join(nextDir, 'routes-manifest.json');
+  writeFileSync(chunk, `const api = "${placeholderUrl}"; const value = null;\n`);
+  writeFileSync(manifest, `{"csp":"connect-src 'self' ${placeholderOrigin}"}\n`);
+  return { nextDir, chunk, manifest };
 }
 
 function run(nextDir, backendUrl) {
@@ -48,7 +47,7 @@ test('rejects invalid backend URLs before changing chunks or state', (t) => {
     assert.equal(result.status, 1, backendUrl);
     assert.match(result.stderr, /valid absolute HTTP\(S\) URL/);
     assert.equal(readFileSync(chunk, 'utf8'), before, backendUrl);
-    assert.deepEqual(readdirSync(nextDir), ['chunk.js'], backendUrl);
+    assert.deepEqual(readdirSync(nextDir), ['chunk.js', 'routes-manifest.json'], backendUrl);
   }
 });
 
@@ -72,6 +71,46 @@ test('substitutes valid URLs on first boot and changed-URL restart without touch
     readFileSync(join(nextDir, '.backend-url-state'), 'utf8'),
     'https://api.example.com/v1/api\nhttps://api.example.com\n',
   );
+
+  const unchanged = run(nextDir, 'https://api.example.com/v1/api');
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.equal(readFileSync(chunk, 'utf8'), contents);
+});
+
+test('changed-URL restarts keep API paths out of CSP for pathless and IPv6 backends', async (t) => {
+  for (const previousUrl of [
+    'http://localhost:3000',
+    'https://api.example.com',
+    'http://[::1]:4007',
+  ]) {
+    await t.test(previousUrl, (t) => {
+      const { nextDir, chunk, manifest } = fixture(t);
+      const first = run(nextDir, previousUrl);
+      assert.equal(first.status, 0, first.stderr);
+
+      const second = run(nextDir, 'https://backend.example.com/api');
+      assert.equal(second.status, 0, second.stderr);
+      assert.equal(
+        readFileSync(chunk, 'utf8'),
+        'const api = "https://backend.example.com/api"; const value = null;\n',
+      );
+      assert.equal(
+        readFileSync(manifest, 'utf8'),
+        '{"csp":"connect-src \'self\' https://backend.example.com"}\n',
+      );
+    });
+  }
+});
+
+test('hostname dots in saved URLs do not match lookalike origins', (t) => {
+  const { nextDir, chunk } = fixture(t);
+  const first = run(nextDir, 'https://api.example.com');
+  assert.equal(first.status, 0, first.stderr);
+  writeFileSync(chunk, 'const unrelated = "https://apiXexample.com";\n', { flag: 'a' });
+
+  const second = run(nextDir, 'https://backend.example.com/api');
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(readFileSync(chunk, 'utf8'), /https:\/\/apiXexample\.com/);
 });
 
 test('refuses invalid saved origins instead of replacing every null literal', (t) => {
