@@ -4,7 +4,10 @@ import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import {
+  AuthService as AuthChecker,
+  AUTH_TOKEN_PURPOSE,
+} from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -13,6 +16,8 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
+
+const ACTIVATION_TTL = '7d';
 
 @Injectable()
 export class AuthService {
@@ -29,6 +34,14 @@ export class AuthService {
 
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  private activationToken(user: Pick<User, 'id' | 'email'>): string {
+    return AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.ACTIVATION,
+      { id: user.id, email: user.email, activated: false },
+      ACTIVATION_TTL
+    );
   }
 
   async createSession(userId: string, ip: string, userAgent: string) {
@@ -180,7 +193,7 @@ export class AuthService {
         await this._notificationService.sendEmail(
           body.email,
           'Activate your account',
-          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user)}">here</a> to activate your account`
         );
         return { addedOrg, jwt, refreshToken };
       }
@@ -419,12 +432,29 @@ export class AuthService {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string };
+    let user: {
+      id: string;
+      activated: boolean;
+      email: string;
+      purpose?: string;
+    };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
       return null;
     }
+
+    // Links mailed before purpose claims existed remain usable, but reset and
+    // session tokens must fail before they can select or activate a user.
+    const legacyActivationLink =
+      user.purpose === undefined && user.activated === false;
+    if (
+      user.purpose !== AUTH_TOKEN_PURPOSE.ACTIVATION &&
+      !legacyActivationLink
+    ) {
+      return null;
+    }
+
     if (user.id && !user.activated) {
       // The activation token identifies the account by id: the email may have
       // been reused by a newly registered user after this account was deleted.
@@ -471,12 +501,10 @@ export class AuthService {
       throw new Error('Account is already activated');
     }
 
-    const jwt = await this.jwt(user);
-
     await this._notificationService.sendEmail(
       user.email,
       'Activate your account',
-      `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+      `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user)}">here</a> to activate your account`
     );
 
     return true;

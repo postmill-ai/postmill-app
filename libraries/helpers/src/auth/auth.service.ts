@@ -1,4 +1,4 @@
-import { sign, verify } from 'jsonwebtoken';
+import { sign, verify, SignOptions } from 'jsonwebtoken';
 import { hashSync, compareSync } from 'bcrypt';
 import crypto from 'crypto';
 
@@ -52,6 +52,14 @@ function decryptGcm(stored: string): string {
   return out.toString('utf8');
 }
 
+export const AUTH_TOKEN_PURPOSE = {
+  PASSWORD_RESET: 'password_reset',
+  ACTIVATION: 'activation',
+} as const;
+
+export type AuthTokenPurpose =
+  (typeof AUTH_TOKEN_PURPOSE)[keyof typeof AUTH_TOKEN_PURPOSE];
+
 export class AuthService {
   static hashPassword(password: string) {
     return hashSync(password, 12);
@@ -59,11 +67,22 @@ export class AuthService {
   static comparePassword(password: string, hash: string) {
     return compareSync(password, hash);
   }
-  static signJWT(value: object) {
-    return sign(value, process.env.JWT_SECRET!, { expiresIn: '30d' });
+  static signJWT(
+    value: object,
+    expiresIn: SignOptions['expiresIn'] = '30d'
+  ) {
+    return sign(value, process.env.JWT_SECRET!, { expiresIn });
   }
   static verifyJWT(token: string) {
     return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
+  }
+
+  static signPurposeJWT(
+    purpose: AuthTokenPurpose,
+    value: object,
+    expiresIn: SignOptions['expiresIn']
+  ) {
+    return AuthService.signJWT({ ...value, purpose }, expiresIn);
   }
 
   static fixedEncryption(value: string) {
