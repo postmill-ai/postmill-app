@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as Y from 'yjs';
-import { createDesignerStore, type DesignerDoc, type VideoOutput } from './designer.store';
+import { createDesignerStore, type DesignerDoc, type VideoClip, type VideoOutput } from './designer.store';
 import {
   applyRemoteDoc,
   createCollaborationSubscription,
@@ -209,6 +209,122 @@ describe('collaboration Yjs contract', () => {
       .tracks[0].clips;
     expect(reloadedClips[0].textReveal).toEqual(clips[0].textReveal);
     expect(reloadedClips[1].captionStyle).toEqual(clips[1].captionStyle);
+  });
+
+  it('round-trips every optional clip field to a peer', () => {
+    const author = new Y.Doc();
+    const peer = new Y.Doc();
+    const doc = makeVideoDoc();
+    const clips = (doc.outputs[0] as VideoOutput).tracks[0].clips;
+    const everyField: VideoClip = {
+      id: clips[0].id,
+      startMs: clips[0].startMs,
+      endMs: clips[0].endMs,
+      trimInMs: 100,
+      trimOutMs: 200,
+      originId: 'origin-1',
+      groupId: 'group-1',
+      src: '/uploads/acme/source.mp4',
+      fileId: 'file-1',
+      mediaType: 'video',
+      maskSrc: '/uploads/acme/mask.png',
+      maskFileId: 'mask-file-1',
+      maskEnabled: true,
+      originalSrc: '/uploads/acme/original.mp4',
+      originalFileId: 'original-file-1',
+      qr: {
+        value: 'https://postmill.ai',
+        foreground: '#000000',
+        background: '#ffffff',
+        errorCorrection: 'M',
+        margin: 4,
+      },
+      smartFilters: [{ id: 'brightness', params: { amount: 0.2 }, enabled: true }],
+      motionBlur: { enabled: true, shutterAngle: 180, samples: 8 },
+      x: 12,
+      y: 24,
+      width: 320,
+      height: 180,
+      rotation: 15,
+      opacity: 0.9,
+      text: 'Hello collaborators',
+      textOrientation: 'vertical',
+      fontFamily: 'Inter',
+      fontSize: 48,
+      fontWeight: 700,
+      fontStyle: 'italic',
+      textExtrusion: { depth: 12, angle: 45, color: '#111111', opacity: 0.6 },
+      textStroke: { color: '#ffffff', width: 2 },
+      fill: '#111827',
+      fillGradient: {
+        type: 'linear',
+        angle: 90,
+        stops: [
+          { offset: 0, color: '#111827' },
+          { offset: 1, color: '#f9fafb' },
+        ],
+      },
+      align: 'center',
+      volume: 0.7,
+      fadeInMs: 250,
+      fadeOutMs: 500,
+      keyframes: [
+        { tMs: 0, props: { x: 0, opacity: 1 }, ease: 'linear' },
+        { tMs: 1000, props: { x: 100, opacity: 0.5 }, ease: 'easeInOut' },
+      ],
+      textReveal: { mode: 'chars', durationMs: 1600, offsetMs: 800 },
+      naturalWidth: 1920,
+      naturalHeight: 1080,
+      transitionIn: { type: 'fade', durationMs: 300 },
+      transitionOut: { type: 'slide', durationMs: 300, direction: 'left' },
+      speed: 1.25,
+      speedCurve: [
+        { atMs: 0, speed: 1 },
+        { atMs: 1000, speed: 2 },
+      ],
+      reverse: true,
+      freezeAtMs: 1200,
+      filters: ['blur(2px)'],
+      blendMode: 'multiply',
+      frames: [{ url: '/uploads/acme/frame.png', durationMs: 100 }],
+      words: [{ word: 'Hello', startMs: 0, endMs: 300 }],
+      wordsOffsetMs: 400,
+      captionStyle: {
+        preset: 'karaoke',
+        activeColor: '#facc15',
+        spokenColor: '#facc15',
+        inactiveColor: '#94a3b8',
+        highlightColor: '#111827',
+      },
+      beats: [0, 500, 1000],
+      voiceover: {
+        script: 'Hello there',
+        voice: 'alloy',
+        instructions: 'warm',
+        provider: 'openai',
+      },
+      shape: 'rect',
+      sides: 6,
+      innerRatio: 0.5,
+      stroke: '#000000',
+      strokeWidth: 3,
+      borderRadius: [4, 8, 12, 16],
+      crop: { x: 0, y: 0, width: 100, height: 100 },
+      fitMode: 'cover',
+      focalPoint: { x: 0.5, y: 0.5 },
+    };
+    clips[0] = everyField;
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+
+    Y.applyUpdate(peer, sendUpdate(author, doc, lastAuthor));
+    const rebuilt = (rebuildDocFromY(peer.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips[0];
+
+    for (const key of Object.keys(everyField) as (keyof VideoClip)[]) {
+      expect(deepEqual(rebuilt[key], everyField[key]), `${String(key)} survived the peer rebuild`).toBe(
+        true
+      );
+    }
   });
 
   it('synchronizes timed text changes and removals while keeping legacy maps fieldless', () => {
