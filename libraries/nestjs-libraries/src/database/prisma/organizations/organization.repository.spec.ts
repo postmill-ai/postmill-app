@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 
+const mockExecuteRaw = vi.fn();
 const mockOrganization = {
   organization: {
     update: vi.fn(),
@@ -10,6 +11,7 @@ const mockOrganization = {
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
+      $executeRaw: mockExecuteRaw,
     })),
   },
 };
@@ -142,6 +144,7 @@ describe('OrganizationRepository', () => {
         data: { inviteId: 'invite-1' },
       });
       expect(result).toEqual({ organizationId: 'org-1' });
+      expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
     });
 
     it('returns the existing row if a concurrent membership insert wins the race', async () => {
@@ -241,6 +244,7 @@ describe('OrganizationRepository', () => {
         user: { id: 'u-1', email: 'new@example.com' },
         membership: { id: 'uo-1', organizationId: 'org-1' },
       });
+      expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
     });
 
     it('rejects a consumed invite before creating anything', async () => {

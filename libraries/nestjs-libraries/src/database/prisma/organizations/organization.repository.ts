@@ -311,6 +311,23 @@ export class OrganizationRepository {
 
     try {
       return await this._transaction.model.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+        const inviteConsumed = await tx.user.findFirst({
+          where: { inviteId: id },
+          select: { id: true },
+        });
+        if (inviteConsumed) {
+          if (inviteConsumed.id !== userId) {
+            return false;
+          }
+          const membership = await tx.userOrganization.findUnique({
+            where: {
+              userId_organizationId: { userId, organizationId: orgId },
+            },
+          });
+          return membership ?? false;
+        }
+
         const existingMembership = await tx.userOrganization.findUnique({
           where: {
             userId_organizationId: { userId, organizationId: orgId },
@@ -369,6 +386,7 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
       const inviteConsumed = await tx.user.findFirst({
         where: { inviteId: invite.id },
         select: { id: true },
