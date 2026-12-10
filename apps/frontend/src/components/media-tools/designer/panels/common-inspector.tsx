@@ -13,7 +13,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
 import { alignBox, alignmentFrame, distribute } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
-import { selectionGeometryTargets, selectionTargetGeometryPatches, type SelectionGeometryTarget } from '../group-selection';
+import { applySelectionTargetGeometry, selectionGeometryTargets, type SelectionGeometryTarget } from '../group-selection';
 
 interface CommonInspectorProps {
   selected: DesignerElement[];
@@ -51,8 +51,6 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   const isSingleGroup = selected.length === 1 && primary.type === 'group';
   const derivedBounds = isSingleGroup ? groupBounds(activeChildren, primary.id) : null;
   const geometryPrimary = derivedBounds ? { ...primary, ...derivedBounds } : primary;
-  const canvasW = output.width;
-  const canvasH = output.height;
 
   const [aspectLocked, setAspectLocked] = useState(false);
   const aspectRatio =
@@ -86,85 +84,49 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
 
   const isMulti = selected.length > 1;
   const geometryTargets = selectionGeometryTargets(activeChildren, ids);
-  const updateGeometryTarget = (target: SelectionGeometryTarget, updates: Partial<DesignerElement>) => {
-    const patches = selectionTargetGeometryPatches(activeChildren, target, updates);
-    for (const patch of patches) updateElement(patch.id, patch.updates);
-  };
+  const updateGeometryTarget = (target: SelectionGeometryTarget, updates: Partial<DesignerElement>) =>
+    applySelectionTargetGeometry(activeChildren, target, updates, updateElement);
 
   const alignH = (pos: 'left' | 'center' | 'right') => {
-    if (isSingleGroup && derivedBounds) {
-      const x = pos === 'left'
-        ? 0
-        : pos === 'right'
-          ? canvasW - derivedBounds.width
-          : Math.round((canvasW - derivedBounds.width) / 2);
-      setGeometry({ x });
-      pushHistory('align_layers');
-      return;
-    }
-    if (isMulti) {
-      const frame = alignmentFrame(geometryTargets, output);
-      geometryTargets.forEach((target) => {
-        const update = alignBox(target, pos, frame);
-        if (update.x !== undefined) updateGeometryTarget(target, { x: Math.round(update.x) });
-      });
-    } else {
-      selected.forEach((el) => {
-        let x: number;
-        if (pos === 'left') x = 0;
-        else if (pos === 'right') x = canvasW - el.width;
-        else x = Math.round((canvasW - el.width) / 2);
-        updateElement(el.id, { x });
-      });
-    }
-    pushHistory('align_layers');
+    const frame = alignmentFrame(geometryTargets, output);
+    let updated = false;
+    geometryTargets.forEach((target) => {
+      const update = alignBox(target, pos, frame);
+      if (update.x === undefined) return;
+      updated = updateGeometryTarget(target, { x: pos === 'center' ? Math.round(update.x) : update.x }) || updated;
+    });
+    if (updated) pushHistory('align_layers');
   };
 
   const alignV = (pos: 'top' | 'middle' | 'bottom') => {
-    if (isSingleGroup && derivedBounds) {
-      const y = pos === 'top'
-        ? 0
-        : pos === 'bottom'
-          ? canvasH - derivedBounds.height
-          : Math.round((canvasH - derivedBounds.height) / 2);
-      setGeometry({ y });
-      pushHistory('align_layers');
-      return;
-    }
-    if (isMulti) {
-      const frame = alignmentFrame(geometryTargets, output);
-      geometryTargets.forEach((target) => {
-        const update = alignBox(target, pos, frame);
-        if (update.y !== undefined) updateGeometryTarget(target, { y: Math.round(update.y) });
-      });
-    } else {
-      selected.forEach((el) => {
-        let y: number;
-        if (pos === 'top') y = 0;
-        else if (pos === 'bottom') y = canvasH - el.height;
-        else y = Math.round((canvasH - el.height) / 2);
-        updateElement(el.id, { y });
-      });
-    }
-    pushHistory('align_layers');
+    const frame = alignmentFrame(geometryTargets, output);
+    let updated = false;
+    geometryTargets.forEach((target) => {
+      const update = alignBox(target, pos, frame);
+      if (update.y === undefined) return;
+      updated = updateGeometryTarget(target, { y: pos === 'middle' ? Math.round(update.y) : update.y }) || updated;
+    });
+    if (updated) pushHistory('align_layers');
   };
 
   const distributeHorizontal = () => {
     const moves = distribute(geometryTargets, 'horizontal-gaps');
+    let updated = false;
     for (const target of geometryTargets) {
       const update = moves[target.id];
-      if (update) updateGeometryTarget(target, update);
+      if (update) updated = updateGeometryTarget(target, update) || updated;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
     const moves = distribute(geometryTargets, 'vertical-gaps');
+    let updated = false;
     for (const target of geometryTargets) {
       const update = moves[target.id];
-      if (update) updateGeometryTarget(target, update);
+      if (update) updated = updateGeometryTarget(target, update) || updated;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const resetToOriginal = () => {

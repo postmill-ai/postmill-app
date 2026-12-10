@@ -237,6 +237,112 @@ describe('CommonInspector group geometry', () => {
 });
 
 describe('CommonInspector geometry history', () => {
+  it('aligns a single layer flush with the canvas edges like release', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element('shape'), id: 'a', x: 10, y: 10, width: 100.4, height: 50.6,
+    });
+    const ids = ['a'];
+    store.getState().setSelectedIds(ids);
+    const { rerender } = render(<CommonInspector selected={children(store)} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align right' }));
+    rerender(<CommonInspector selected={children(store)} ids={ids} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Align bottom' }));
+
+    expect(children(store)[0]).toMatchObject({ x: 1080 - 100.4, y: 1080 - 50.6 });
+  });
+
+  it('adds no history when aligning fractional left edges that already match', () => {
+    const store = createDesignerStore();
+    for (const [id, y] of [['a', 0], ['b', 200]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x: 100.5, y, width: 100, height: 100,
+      });
+    }
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align left edges' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('adds no history when aligning layers that are already aligned', () => {
+    const store = createDesignerStore();
+    for (const [id, y] of [['a', 0], ['b', 200]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x: 100, y, width: 100, height: 100,
+      });
+    }
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align left edges' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('does not move a locked layer when aligning', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element('shape'), id: 'free', x: 100, y: 0, width: 100, height: 100,
+    });
+    store.getState().addElement({
+      ...element('shape'), id: 'locked', x: 300, y: 200, width: 100, height: 100,
+    });
+    store.getState().updateElement('locked', { locked: true });
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align left edges' }));
+
+    expect(children(store).find((el) => el.id === 'locked')).toMatchObject({ x: 300 });
+    expect(children(store).find((el) => el.id === 'free')).toMatchObject({ x: 100 });
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves a locked middle layer in place when distributing', () => {
+    const store = createDesignerStore();
+    for (const [id, x] of [['a', 0], ['locked', 10], ['c', 300]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x, y: 0, width: 100, height: 100,
+      });
+    }
+    store.getState().updateElement('locked', { locked: true });
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+
+    expect(children(store).find((el) => el.id === 'locked')).toMatchObject({ x: 10 });
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('commits a typed width once on blur so one Undo restores the original width', () => {
     const store = createDesignerStore();
     store.getState().addElement({ ...element('image'), width: 486, height: 864 });
