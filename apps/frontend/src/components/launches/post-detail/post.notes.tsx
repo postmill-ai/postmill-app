@@ -7,6 +7,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { Textarea } from '@postmill-ai/react/form/textarea';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface InternalNote {
   id: string;
@@ -17,6 +18,9 @@ export const PostNotes: FC<{ postId: string }> = ({ postId }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
+  const permissions = usePermissions();
+  const canCreateComments =
+    !permissions.isResolved || permissions.hasPermission('comments', 'create');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const loadNotes = useCallback(async () => {
@@ -70,19 +74,21 @@ export const PostNotes: FC<{ postId: string }> = ({ postId }) => {
           ))}
         </div>
       )}
-      <form onSubmit={save} className="flex flex-col gap-[8px]">
-        <Textarea
-          label={t('add_note', 'Add a note')}
-          name="note"
-          disableForm
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          className="min-h-[80px] text-[13px]"
-        />
-        <Button type="submit" loading={saving} secondary className="self-start">
-          {t('save_note', 'Save note')}
-        </Button>
-      </form>
+      {canCreateComments && (
+        <form onSubmit={save} className="flex flex-col gap-[8px]">
+          <Textarea
+            label={t('add_note', 'Add a note')}
+            name="note"
+            disableForm
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            className="min-h-[80px] text-[13px]"
+          />
+          <Button type="submit" loading={saving} secondary className="self-start">
+            {t('save_note', 'Save note')}
+          </Button>
+        </form>
+      )}
     </div>
   );
 };

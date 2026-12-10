@@ -636,6 +636,31 @@ describe('PostDetailModal', () => {
     );
   });
 
+  it('hides Retry after permissions resolve without posts:update', () => {
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          state: 'ERROR',
+          error: 'Publishing failed',
+        },
+      ],
+    });
+    stubData({
+      postData: data,
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.getByText('Publishing failed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   it('renders KPI strip with metric labels and totals', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
