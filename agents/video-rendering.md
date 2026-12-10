@@ -218,9 +218,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      dropped from the first half), so finished presets stay recognisable to
      the inspector. An entrance that finishes by the cut stays on the first
      half (so it cannot replay); a straddled entrance continues from its
-     boundary frame. A looping emphasis preset keeps the unchanged cycle on
-     the first half and a phase-rotated cycle on the second, so it resumes at
-     `cutOffsetMs % cycleMs` instead of restarting.
+     boundary frame. A finished entrance or an exit that has not started is
+     dropped only when that changes nothing: presets write absolute opacity, so
+     if the held opacity still replaces the clip's own, that half keeps one
+     held boundary frame instead. A looping emphasis preset keeps the
+     unchanged cycle on the first half and a phase-rotated cycle on the second,
+     so it resumes at `cutOffsetMs % cycleMs` instead of restarting.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per
