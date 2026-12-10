@@ -1,5 +1,5 @@
 'use client';
-import { FC, useCallback, useState } from 'react';
+import { FC, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import { DatePicker as MantineDatePicker, TimeInput } from '@mantine/dates';
@@ -44,6 +44,9 @@ export const DatePicker: FC<{
     showNoDate,
   } = props;
   const [open, setOpen] = useState(false);
+  const popoverId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const t = useT();
   const userTimezone = getTimezone();
   // Re-read the instant in each zone instead of trusting `date.tz()`: dayjs's
@@ -54,6 +57,24 @@ export const DatePicker: FC<{
   const changeShow = useCallback(() => {
     setOpen((prev) => !prev);
   }, []);
+  const close = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    popoverRef.current
+      ?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled])')
+      ?.focus();
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, close]);
   const ref = useClickOutside<HTMLDivElement>(() => {
     setOpen(false);
   });
@@ -70,9 +91,9 @@ export const DatePicker: FC<{
           timezone
         )
       );
-      if (type === 'date' && !showTime) setOpen(false);
+      if (type === 'date' && !showTime) close();
     },
-    [zonedDate, onChange, showTime, timezone]
+    [zonedDate, onChange, showTime, timezone, close]
   );
   return (
     <div
@@ -80,33 +101,42 @@ export const DatePicker: FC<{
         'px-[12px] lg:px-[16px] border border-newTextColor/10 rounded-[8px] justify-center flex gap-[8px] items-center relative h-[36px] lg:h-[44px] text-[13px] lg:text-[15px] font-[600] ml-[7px] select-none flex-1',
         className
       )}
-      onClick={changeShow}
       ref={ref}
     >
-      <div className="cursor-pointer">
-        <CalendarIcon />
-      </div>
-      <div className="cursor-pointer flex items-center gap-[4px] flex-wrap">
-        {showNoDate
-          ? t('no_date', 'No date')
-          : date
-            ? showTime
-              ? formatDisplayDateTime(zonedDate!)
-              : formatDisplayDate(zonedDate!)
-            : placeholder || t('pick_date', 'Pick date')}
-        {!showNoDate && date && showTimezone && (
-          <>
-            <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
-              {getTimezoneLabel(zonedDate!, timezone)}
-            </span>
-            {timezone !== userTimezone && (
-              <span className="text-[11px] text-newTableText font-[400] whitespace-nowrap">
-                {formatDisplayDateTime(userDate!)} {t('your_time_suffix', 'your time')}
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={open}
+        aria-controls={popoverId}
+        aria-haspopup="dialog"
+        onClick={changeShow}
+        className="cursor-pointer flex flex-1 items-center justify-center gap-[8px] text-start"
+      >
+        <span>
+          <CalendarIcon />
+        </span>
+        <span className="flex items-center gap-[4px] flex-wrap">
+          {showNoDate
+            ? t('no_date', 'No date')
+            : date
+              ? showTime
+                ? formatDisplayDateTime(zonedDate!)
+                : formatDisplayDate(zonedDate!)
+              : placeholder || t('pick_date', 'Pick date')}
+          {!showNoDate && date && showTimezone && (
+            <>
+              <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
+                {getTimezoneLabel(zonedDate!, timezone)}
               </span>
-            )}
-          </>
-        )}
-      </div>
+              {timezone !== userTimezone && (
+                <span className="text-[11px] text-newTableText font-[400] whitespace-nowrap">
+                  {formatDisplayDateTime(userDate!)} {t('your_time_suffix', 'your time')}
+                </span>
+              )}
+            </>
+          )}
+        </span>
+      </button>
       {onClear && date && (
         <Button
           secondary
@@ -128,7 +158,10 @@ export const DatePicker: FC<{
         // whole page ("MantineProvider was not found in component tree").
         <MantineProvider>
           <div
-            onClick={(e) => e.stopPropagation()}
+            ref={popoverRef}
+            id={popoverId}
+            role="dialog"
+            aria-label={t('pick_date', 'Pick date')}
             className={clsx(
               'animate-fadeIn absolute bg-newBgColorInner border border-newTableBorder text-textColor rounded-[16px] z-300 p-[16px] flex flex-col',
               popoverBelow
@@ -164,7 +197,7 @@ export const DatePicker: FC<{
                 defaultValue={zonedDate?.format('HH:mm') || '00:00'}
               />
             )}
-            <Button secondary={secondaryClose} className="mt-[12px]" onClick={changeShow}>
+            <Button secondary={secondaryClose} className="mt-[12px]" onClick={close}>
               {t('close', 'Close')}
             </Button>
           </div>

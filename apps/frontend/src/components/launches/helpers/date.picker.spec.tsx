@@ -75,6 +75,32 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(view.getByText('Close')).toBeTruthy();
   });
 
+  it('exposes a native trigger and restores focus after Escape', () => {
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        showTime={false}
+        showTimezone={false}
+      />
+    );
+
+    const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
+    expect(trigger.tabIndex).toBe(0);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    trigger.focus();
+    fireEvent.click(trigger);
+    const popover = document.getElementById(trigger.getAttribute('aria-controls')!);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(popover).toBeTruthy();
+    expect(popover!.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(popover!, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('uses the shared month-first date and US time display by default', () => {
     const view = render(
       <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />
