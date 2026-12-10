@@ -26,7 +26,7 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
       {}, // aiDefaults
       {}, // aiMediaService
     );
-    return { ctrl, all };
+    return { ctrl, all, postsService };
   };
 
   const make = (count: number) =>
@@ -67,6 +67,17 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toEqual(all);
     expect(res.cursor).toBeNull();
+  });
+
+  it('pages beyond 1,000 posts using the complete-window repository path', async () => {
+    const { ctrl, all, postsService } = make(1001);
+    const pageQuery = query({ limit: 100, cursor: 1000 });
+
+    const res = await ctrl.getPosts(org, pageQuery);
+
+    expect(res.posts).toEqual([all[1000]]);
+    expect(res.cursor).toBeNull();
+    expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, { complete: true });
   });
 
   it('omits channel-less drafts from the stable public response', async () => {

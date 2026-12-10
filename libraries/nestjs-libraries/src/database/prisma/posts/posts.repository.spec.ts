@@ -705,6 +705,7 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
 
       await repository.getPosts('org-1', query);
 
+      expect(findMany.mock.calls[0][0].take).toBe(1000);
       const clauses = findMany.mock.calls[0][0].where.AND;
       expect(clauses).toContainEqual({ publishDate: { not: null } });
       expect(clauses).toContainEqual({
@@ -741,6 +742,47 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         null,
       ]);
       expect(posts[0]).not.toHaveProperty('campaign');
+    });
+
+    it('loads a complete public window with stable post-expansion ordering', async () => {
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          ...basePost,
+          id: 'recurring',
+          publishDate: new Date('2026-06-01T12:00:00.000Z'),
+          intervalInDays: 7,
+        },
+        {
+          ...basePost,
+          id: 'ordinary',
+          publishDate: new Date('2026-06-10T12:00:00.000Z'),
+        },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      const posts = await repository.getPosts(
+        'org-1',
+        {
+          startDate: '2026-06-08T00:00:00.000Z',
+          endDate: '2026-06-30T00:00:00.000Z',
+        } as any,
+        undefined,
+        { complete: true },
+      );
+
+      expect(findMany.mock.calls[0][0].take).toBeUndefined();
+      expect(findMany.mock.calls[0][0].orderBy).toEqual([
+        { publishDate: 'asc' },
+        { id: 'asc' },
+      ]);
+      expect(posts.map((post: any) => [post.id, post.publishDate.toISOString()])).toEqual([
+        ['recurring', '2026-06-08T12:00:00.000Z'],
+        ['ordinary', '2026-06-10T12:00:00.000Z'],
+        ['recurring', '2026-06-15T12:00:00.000Z'],
+        ['recurring', '2026-06-22T12:00:00.000Z'],
+        ['recurring', '2026-06-29T12:00:00.000Z'],
+      ]);
     });
 
     it('returns a null thumb when there is no usable media path', async () => {
