@@ -507,10 +507,15 @@ export class NoAuthIntegrationsController {
       integration.organizationId
     ).catch(() => undefined);
 
-    const authResult = await integrationProvider.authenticate({
-      code: body.cookies,
-      codeVerifier: '',
-    }, clientInformation);
+    const authResult = await this._runWithChannelEgress(integration, () =>
+      integrationProvider.authenticate(
+        {
+          code: body.cookies,
+          codeVerifier: '',
+        },
+        clientInformation
+      )
+    );
 
     if (typeof authResult === 'string') {
       throw new HttpException(authResult, 400);
