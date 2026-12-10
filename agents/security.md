@@ -245,6 +245,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   **429** with `{ error: 'BudgetExceeded', message: <reason> }` so the frontend's
   `ai-error-display` recognises it.
 
+## Disk-spooled uploads
+
+Large uploads (`/media/designs/import`, `/federation/install-template`, `/files/upload-server`)
+spool to `os.tmpdir()/postmill-uploads` through `FileInterceptor` + `diskStorage`. The route
+handler unlinks the file in its `finally`, and `TempUploadCleanupInterceptor`
+(`libraries/nestjs-libraries/src/upload/temp-upload-cleanup.interceptor.ts`) unlinks it when a
+param pipe or the body `ValidationPipe` rejects the request before the handler runs — without
+both, a rejected 1 GB upload is never reclaimed. Deletion is confined to the OS temp dir; any
+new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
+
 ## NOT_SECURED — dev-only toggle
 
 - `NOT_SECURED` relaxes transport hardening **only when
