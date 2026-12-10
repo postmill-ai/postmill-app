@@ -30,6 +30,9 @@ const SLACK_AUTH_ERRORS = [
   'account_inactive',
 ];
 const SLACK_RATE_LIMIT_ERRORS = ['ratelimited', 'rate_limited'];
+// Slack returns 100 conversations per page; this is a hard stop so a
+// pathological cursor chain can never loop forever.
+const SLACK_CHANNELS_MAX_PAGES = 100;
 
 export class SlackProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Slack has moderate API limits
@@ -251,22 +254,39 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     dataSchema: [],
   })
   async channels(accessToken: string, params: any, id: string) {
-    const list = await (
-      await this.fetch(
-        `https://slack.com/api/conversations.list?types=public_channel,private_channel`,
-        {
+    const channels: { id: string; name: string }[] = [];
+    let cursor: string | undefined;
+    let page = 0;
+
+    do {
+      let url = `https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=100`;
+      if (cursor) {
+        url += `&cursor=${encodeURIComponent(cursor)}`;
+      }
+
+      const list = await (
+        await this.fetch(url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
-        }
-      )
-    ).json();
+        })
+      ).json();
 
-    return list.channels.map((p: any) => ({
-      id: p.id,
-      name: p.name,
-    }));
+      this._assertSlackOk(list, 'channels');
+
+      for (const channel of list.channels || []) {
+        channels.push({
+          id: channel.id,
+          name: channel.name,
+        });
+      }
+
+      cursor = list.response_metadata?.next_cursor || undefined;
+      page++;
+    } while (cursor && page < SLACK_CHANNELS_MAX_PAGES);
+
+    return channels;
   }
 
   async deletePost(
