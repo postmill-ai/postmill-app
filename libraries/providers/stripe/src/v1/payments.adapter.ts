@@ -632,7 +632,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
 
     // A failed latest payment means there is nothing to keep alive — cancel now.
-    const latestInvoice = baseSub.latest_invoice as Stripe.Invoice | null;
+    const latestInvoice =
+      typeof baseSub.latest_invoice === 'string'
+        ? await this.stripe.invoices.retrieve(baseSub.latest_invoice)
+        : baseSub.latest_invoice;
     const hasFailedPayment =
       baseSub.status === 'past_due' ||
       latestInvoice?.status === 'open' ||

@@ -424,9 +424,11 @@ describe('cancel', () => {
   });
 
   it('cancels immediately when the latest payment already failed', async () => {
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: { status: 'open' } })] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'open' });
     const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
     expect(r.canceledNow).toBe(true);
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledWith('in_1');
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
