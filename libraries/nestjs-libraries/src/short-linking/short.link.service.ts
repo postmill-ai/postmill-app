@@ -216,8 +216,8 @@ export class ShortLinkService {
       });
     }
 
-    if (statistics?.length !== urls.length) {
-      this._logger.warn('The short-link provider did not return readable statistics for every requested link');
+    if (!statistics?.length) {
+      this._logger.warn('The short-link provider did not return readable statistics for any requested link');
       throw new BadGatewayException({
         statusCode: 502,
         error: 'SHORT_LINK_STATISTICS_FAILED',

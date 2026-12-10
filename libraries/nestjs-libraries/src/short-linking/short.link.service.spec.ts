@@ -405,7 +405,7 @@ describe('ShortLinkService', () => {
       });
     });
 
-    it('surfaces a failure when only one requested link is omitted as unreadable', async () => {
+    it('keeps readable links when only one requested link is omitted as unreadable', async () => {
       const adapter = createMockAdapter('bitly', {
         domain: 'bit.ly',
         statsResult: [{ short: 'https://bit.ly/a', original: '', clicks: '42' }],
@@ -415,10 +415,7 @@ describe('ShortLinkService', () => {
 
       await expect(
         service.getStatistics(orgId, ['check https://bit.ly/a and https://bit.ly/b']),
-      ).rejects.toMatchObject({
-        status: 502,
-        response: { error: 'SHORT_LINK_STATISTICS_FAILED' },
-      });
+      ).resolves.toEqual([{ short: 'https://bit.ly/a', original: '', clicks: '42' }]);
     });
 
     // N3: regex escaping for multi-dot domains (e.g. "app.link")
