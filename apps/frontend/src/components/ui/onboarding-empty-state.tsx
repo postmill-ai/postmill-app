@@ -19,6 +19,7 @@ interface OnboardingEmptyStateProps {
   filtered?: boolean;
   onClearFilters?: () => void;
   clearFiltersLabel?: string;
+  isInboxPage?: boolean;
   panel?: boolean;
   className?: string;
 }
@@ -31,6 +32,7 @@ export const OnboardingEmptyState: FC<OnboardingEmptyStateProps> = ({
   filtered,
   onClearFilters,
   clearFiltersLabel,
+  isInboxPage,
   panel,
   className,
 }) => {
@@ -72,7 +74,7 @@ export const OnboardingEmptyState: FC<OnboardingEmptyStateProps> = ({
           {t('create_your_first_post', 'Create your first post')}
         </EmptyStateAction>
       );
-    } else if (topic === 'inbox') {
+    } else if (topic === 'inbox' && !isInboxPage) {
       action = (
         <EmptyStateAction onClick={() => router.push('/replies')}>
           {t('open_inbox', 'Open inbox')}

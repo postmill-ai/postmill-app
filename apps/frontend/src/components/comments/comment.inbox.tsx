@@ -466,6 +466,7 @@ export const CommentInbox: FC = () => {
               'Comments on your published posts will show up here.'
             )}
             topic="inbox"
+            isInboxPage
           />
         ))}
 
