@@ -3,6 +3,8 @@ import * as http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
+import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
 interface RoomClients {
   clients: Set<WebSocket>;
@@ -10,9 +12,15 @@ interface RoomClients {
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
+// HTTP re-runs its guards on every request. A long-lived design socket re-checks
+// its membership and design access on this interval so a demoted member or a
+// design deleted elsewhere stops participating within a minute, not on reconnect.
+const REAUTHZ_INTERVAL_MS = 60_000;
+
 export interface CollaborationIdentity {
   userId: string;
   orgId: string;
+  isSuperAdmin: boolean;
 }
 
 @Injectable()
@@ -22,7 +30,11 @@ export class CollaborationGateway {
   private rooms = new Map<string, RoomClients>();
   private clientRoom = new WeakMap<WebSocket, string>();
 
-  constructor(private readonly _authContext: AuthContextResolver) {}
+  constructor(
+    private readonly _authContext: AuthContextResolver,
+    private readonly _designService: DesignService,
+    private readonly _rolesService: RolesService
+  ) {}
 
   initialize(server: http.Server) {
     this.wss = new WebSocketServer({ server, path: '/collaboration' });
@@ -37,12 +49,22 @@ export class CollaborationGateway {
         return;
       }
 
-      this._authenticate(token, req, cookies).then((identity) => {
+      this._authenticate(token, req, cookies).then(async (identity) => {
         if (!identity) {
           socket.close(4002, 'Invalid token');
           return;
         }
-        this._handleConnection(socket, req, url, identity.orgId);
+        const rawRoom = url.searchParams.get('room') || 'default';
+        const access = await this._authorizeRoom(rawRoom, identity);
+        if (!access) {
+          socket.close(4003, 'Design access denied');
+          return;
+        }
+        // The client may have disconnected while the authorization lookups ran.
+        // Its `close` event has already fired, so joining now would leak a room
+        // member (and its re-authorization timer) that is never cleaned up.
+        if (socket.readyState !== WebSocket.OPEN) return;
+        this._handleConnection(socket, url, identity, access.canWrite);
       }).catch(() => {
         socket.close(4002, 'Invalid token');
       });
@@ -72,6 +94,37 @@ export class CollaborationGateway {
     return {
       userId: result.context.user.id,
       orgId: result.context.org.id,
+      isSuperAdmin: result.context.isSuperAdmin,
+    };
+  }
+
+  private async _authorizeRoom(
+    rawRoom: string,
+    identity: CollaborationIdentity
+  ): Promise<{ canWrite: boolean } | null> {
+    if (!rawRoom.startsWith('design_')) return { canWrite: true };
+
+    const designId = rawRoom.slice('design_'.length);
+    if (!designId) return null;
+
+    const [design, effective] = await Promise.all([
+      this._designService.getDesign(identity.orgId, designId),
+      identity.isSuperAdmin
+        ? Promise.resolve(null)
+        : this._rolesService.getEffectivePermissions(
+            identity.orgId,
+            identity.userId
+          ),
+    ]);
+    if (!design) return null;
+    if (identity.isSuperAdmin) return { canWrite: true };
+
+    const permissions = effective?.permissions ?? [];
+    const canManage = permissions.includes('media:manage');
+    if (!canManage && !permissions.includes('media:read')) return null;
+
+    return {
+      canWrite: canManage || permissions.includes('media:update'),
     };
   }
 
@@ -85,9 +138,16 @@ export class CollaborationGateway {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
 
-  private _handleConnection(socket: WebSocket, req: http.IncomingMessage, url: URL, orgId: string) {
+  private _handleConnection(
+    socket: WebSocket,
+    url: URL,
+    identity: CollaborationIdentity,
+    initialCanWrite: boolean
+  ) {
       const rawRoom = url.searchParams.get('room') || 'default';
-      const roomName = `${orgId}:${rawRoom}`;
+      const roomName = `${identity.orgId}:${rawRoom}`;
+      let canWrite = initialCanWrite;
+      let reauthzTimer: ReturnType<typeof setInterval> | undefined;
 
       this.logger.log(`Collaboration: client joined room=${roomName}`);
 
@@ -105,10 +165,28 @@ export class CollaborationGateway {
       room.clients.add(socket);
       this.clientRoom.set(socket, roomName);
 
+      if (rawRoom.startsWith('design_')) {
+        reauthzTimer = setInterval(() => {
+          this._authorizeRoom(rawRoom, identity)
+            .then((access) => {
+              if (!access) {
+                socket.close(4003, 'Design access denied');
+                return;
+              }
+              canWrite = access.canWrite;
+            })
+            .catch(() => {
+              // A transient lookup failure keeps the last known access rather
+              // than dropping a valid collaborator mid-session.
+            });
+        }, REAUTHZ_INTERVAL_MS);
+      }
+
       const initialState = Y.encodeStateAsUpdate(room.ydoc);
       socket.send(initialState);
 
       socket.on('message', (data) => {
+        if (!canWrite) return;
         try {
           const update = new Uint8Array(data as ArrayBuffer);
           const currentRoom = this.clientRoom.get(socket);
@@ -128,6 +206,10 @@ export class CollaborationGateway {
       });
 
       socket.on('close', () => {
+        if (reauthzTimer) {
+          clearInterval(reauthzTimer);
+          reauthzTimer = undefined;
+        }
         const currentRoom = this.clientRoom.get(socket);
         if (!currentRoom) return;
         const r = this.rooms.get(currentRoom);
