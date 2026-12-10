@@ -47,10 +47,10 @@ export class CampaignNoteRepository {
     });
   }
 
-  updateContent(id: string, organizationId: string, content: string) {
+  updateContent(id: string, organizationId: string, content: string, mentions: string[]) {
     return this._prisma.campaignNote.updateMany({
       where: { id, organizationId, deletedAt: null },
-      data: { content, editedAt: new Date() },
+      data: { content, mentions, editedAt: new Date() },
     });
   }
 

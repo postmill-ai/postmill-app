@@ -244,7 +244,20 @@ export class CampaignNoteService {
     if (this._isEmpty(clean)) {
       throw new BadRequestException('Note content is empty');
     }
-    await this._notes.updateContent(note.id, organizationId, clean);
+    const previousMentions = new Set(
+      Array.isArray(note.mentions)
+        ? note.mentions.filter((id): id is string => typeof id === 'string')
+        : []
+    );
+    const memberIds = await this._orgMemberIds(organizationId);
+    const mentions = this._extractMentionIds(clean).filter((id) => memberIds.has(id));
+    await this._notes.updateContent(note.id, organizationId, clean, mentions);
+
+    const addedMentions = mentions.filter((id) => !previousMentions.has(id));
+    await this._notifyMentionsAndReply(
+      { campaignId, organizationId, userId },
+      addedMentions
+    ).catch((err) => this._logger.warn(`campaign-note notify failed: ${err?.message}`));
     return { success: true };
   }
 
