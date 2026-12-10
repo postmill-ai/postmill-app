@@ -2,14 +2,14 @@ import { test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
-import { openComposer, openSaveAsMenu, selectFirstChannel } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 
 /**
  * Composer CRUD walkthrough (one sequential test, never hard-fails).
  *
  * Drives the real "Create Post" composer on /launches end to end: open → pick a channel →
  * type unique content → capture the POST /api/posts/valid + /api/posts/preflight calls
- * (headline bug #7: these must be 200, a 400 is the regression) → Save as Draft → verify the
+ * (headline bug #7: these must be 200, a 400 is the regression) → Save draft → verify the
  * draft persists on the calendar after reload → open it and delete it again.
  *
  * Every interaction is wrapped in try/catch with timeouts. Findings are written to
@@ -145,19 +145,18 @@ test('composer CRUD lifecycle', async ({ page }) => {
     // Give debounced valid/preflight calls a moment to fire.
     await page.waitForTimeout(2500);
 
-    // ---- 5. Save as Draft ----
+    // ---- 5. Save draft ----
     try {
-      await openSaveAsMenu(page);
-      const draftBtn = page.getByRole('button', { name: /save as draft/i }).first();
+      const draftBtn = page.getByRole('button', { name: /save draft/i }).first();
       if (await draftBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
         if (await draftBtn.isEnabled().catch(() => true)) {
           await draftBtn.click({ timeout: 5000 }).catch(() => {});
           await page.waitForTimeout(4000);
         } else {
-          findings.flags.push('DEAD_ACTION: "Save as Draft" present but disabled');
+          findings.flags.push('DEAD_ACTION: "Save draft" present but disabled');
         }
       } else {
-        findings.flags.push('MISSING_ACTION: "Save as Draft" button not found');
+        findings.flags.push('MISSING_ACTION: "Save draft" button not found');
       }
     } catch (e: any) {
       findings.errors.push('save-draft: ' + String(e.message).slice(0, 80));
