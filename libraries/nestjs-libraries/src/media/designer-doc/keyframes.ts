@@ -536,7 +536,10 @@ const easeObject = (ease: Keyframe['ease']): EaseHandles =>
  * it makes a cut inside one segment exactly subdividable while leaving the
  * segments either side of it untouched.
  */
-const toExplicitEases = (frames: Keyframe[]): Keyframe[] => {
+const toExplicitEases = (
+  frames: Keyframe[],
+  valueAt: (ms: number) => KeyframeProps
+): Keyframe[] => {
   if (frames.length < 2) return frames.map((frame) => ({ ...frame }));
 
   const out: Keyframe[] = [{ ...frames[0], ease: easeObject(frames[0].ease) }];
@@ -557,7 +560,7 @@ const toExplicitEases = (frames: Keyframe[]): Keyframe[] => {
       const midMs = (prev.tMs + next.tMs) / 2;
       const mid: Keyframe = {
         tMs: midMs,
-        props: interpolateKeyframeGroup(frames, midMs),
+        props: valueAt(midMs),
         ...(prev.animationPreset
           ? { animationPreset: clonePreset(prev.animationPreset) }
           : {}),
@@ -677,7 +680,10 @@ const splitGroupAtCut = (
   // A segment crosses the cut: give it explicit handles so each half can be
   // the exact sub-curve instead of a re-stretched copy.
   if (!hasAt && before.length && after.length) {
-    frames = toExplicitEases(frames);
+    const authored = frames;
+    frames = toExplicitEases(frames, (ms) =>
+      boundaryFrame(clip, group, authored, ms, ms).props
+    );
   }
 
   const beforeFrames = frames.filter((frame) => frame.tMs < cutOffsetMs);
@@ -693,7 +699,7 @@ const splitGroupAtCut = (
   if (!dropFromFirst) {
     const firstFrames = [...beforeFrames, ...atFrames].map((frame) => ({
       ...frame,
-      ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+      ...(typeof frame.ease === 'object' ? { ease: { ...frame.ease } } : {}),
     }));
     first.push(...firstFrames);
 
@@ -730,12 +736,12 @@ const splitGroupAtCut = (
       ...atFrames.map((frame) => ({
         ...frame,
         tMs: 0,
-        ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+        ...(typeof frame.ease === 'object' ? { ease: { ...frame.ease } } : {}),
       })),
       ...afterFrames.map((frame) => ({
         ...frame,
         tMs: frame.tMs - cutOffsetMs,
-        ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+        ...(typeof frame.ease === 'object' ? { ease: { ...frame.ease } } : {}),
       })),
     ];
     second.push(...secondFrames);
