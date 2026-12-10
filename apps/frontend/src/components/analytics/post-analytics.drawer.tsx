@@ -11,7 +11,8 @@ import { PostDetailChart } from './post.detail.chart';
 import { Drawer } from './kit/drawer';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { ErrorState } from './kit/states';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import i18next from 'i18next';
+import { zonedDayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(localizedFormat);
 
@@ -98,7 +99,10 @@ export const PostDetailBody: FC<PostDetailBodyProps> = ({
                 size={24}
               />
               <div className="text-[11px] text-newTableText mt-[4px]">
-                {newDayjs(postDetail.publishedAt).format('L LT')}
+                {zonedDayjsForLanguage(
+                  postDetail.publishedAt,
+                  i18next.resolvedLanguage
+                ).format('L LT')}
               </div>
             </div>
             <div className="text-[13px] leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-y-auto">
