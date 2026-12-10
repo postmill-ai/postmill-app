@@ -36,6 +36,7 @@ import {
 import { Post, Integration } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 const CommentStatus = {
   NEEDS_REPLY: 'needs_reply',
@@ -83,7 +84,20 @@ export class SocialCommentsService {
     private _defaultsResolution?: DefaultsResolutionService,
     @Optional()
     private _aiModelProvider?: AIModelProvider,
+    @Optional()
+    private _channelEgressService?: ChannelEgressService,
   ) {}
+
+  // Inbox replies (and the token refresh they can trigger) are channel egress,
+  // so they must use the channel VPN exactly like publishing does.
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   // The org's output guardrail is ALWAYS enforced on outward replies — enforcement
   // decided by the caller is not enforcement. It is a no-op for orgs with no output
@@ -285,7 +299,9 @@ export class SocialCommentsService {
   ): Promise<{ token: string; integration: typeof integration }> {
     let token = integration.token;
     if (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs())) {
-      const refreshed = await this._refreshIntegrationService.refresh(integration);
+      const refreshed = await this._runWithChannelEgress(integration, () =>
+        this._refreshIntegrationService.refresh(integration)
+      );
       if (!refreshed || !refreshed.accessToken) {
         await this._integrationService.disconnectChannel(integration.organizationId, integration);
         throw new BadRequestException('Token expired — please reconnect this channel');
@@ -350,14 +366,18 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        comment.platformCommentId,
-        message,
+      const result = await this._runWithChannelEgress(
         post.integration,
-        clientInformation,
+        () =>
+          provider.replyToComment(
+            post.integration.internalId,
+            token,
+            post.releaseId,
+            comment.platformCommentId,
+            message,
+            post.integration,
+            clientInformation,
+          )
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -423,14 +443,18 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
-      const result = await provider.likeComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        comment.platformCommentId,
-        like,
+      const result = await this._runWithChannelEgress(
         post.integration,
-        clientInformation,
+        () =>
+          provider.likeComment(
+            post.integration.internalId,
+            token,
+            post.releaseId,
+            comment.platformCommentId,
+            like,
+            post.integration,
+            clientInformation,
+          )
       );
 
       await this._socialCommentsRepository.upsertComment({
@@ -1037,14 +1061,18 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        post.releaseId,
-        message,
+      const result = await this._runWithChannelEgress(
         post.integration,
-        clientInformation,
+        () =>
+          provider.replyToComment(
+            post.integration.internalId,
+            token,
+            post.releaseId,
+            post.releaseId,
+            message,
+            post.integration,
+            clientInformation,
+          )
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call

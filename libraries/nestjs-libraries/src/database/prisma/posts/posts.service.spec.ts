@@ -85,6 +85,8 @@ import {
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 describe('PostsService.enrichPostsWithLatestStats', () => {
   let service: PostsService;
@@ -2632,5 +2634,82 @@ describe('PostsService.preflightCheck structured findings', () => {
     ]);
     expect(response.passed).toBe(false);
     expect(response.blocking).toHaveLength(0);
+  });
+});
+
+describe('PostsService.checkPostAnalytics VPN egress', () => {
+  it('runs the token refresh and post analytics fetch on the channel dispatcher', async () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+    let refreshSeenDispatcher: unknown;
+    let analyticsSeenDispatcher: unknown;
+
+    const post = {
+      id: 'post-1',
+      releaseId: 'release-1',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics: vi.fn(async () => {
+          analyticsSeenDispatcher = getVpnDispatcher();
+          return [];
+        }),
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    const refresh = vi.fn(async () => {
+      refreshSeenDispatcher = getVpnDispatcher();
+      return { accessToken: 'fresh-token' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+          identifier: 'custom-proxy',
+          regionId: 'region-1',
+          vpnVersion: 'v1',
+        }),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+    );
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      egress
+    );
+
+    await service.checkPostAnalytics('org-1', 'post-1', Date.now(), true);
+
+    expect(refreshSeenDispatcher).toBe(vpnDispatcher);
+    expect(analyticsSeenDispatcher).toBe(vpnDispatcher);
+    expect(getVpnDispatcher()).toBeUndefined();
   });
 });

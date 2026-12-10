@@ -14,6 +14,8 @@ import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 describe('SocialCommentsService — controller-moved logic', () => {
   let service: SocialCommentsService;
@@ -649,6 +651,141 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('inbox replies VPN egress', () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+
+    const build = () => {
+      const seen: {
+        refresh?: unknown;
+        reply?: unknown;
+        like?: unknown;
+      } = {};
+      const integration = {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'x',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: new Date(Date.now() - 60_000),
+      };
+      const provider = {
+        refreshWait: false,
+        replyToComment: vi.fn(async () => {
+          seen.reply = getVpnDispatcher();
+          return {
+            platformCommentId: 'platform-new',
+            author: {
+              id: 'me',
+              name: 'Me',
+              username: 'me',
+              picture: null,
+            },
+            content: 'reply',
+            likeCount: 0,
+            replyCount: 0,
+            likedByMe: false,
+            createdAt: new Date(),
+          };
+        }),
+        likeComment: vi.fn(async () => {
+          seen.like = getVpnDispatcher();
+          return { liked: true, likeCount: 1 };
+        }),
+      };
+      const repository = {
+        getCommentById: vi.fn().mockResolvedValue({
+          id: 'c-1',
+          postId: 'post-1',
+          integrationId: 'int-1',
+          platformCommentId: 'platform-1',
+          authorId: 'author-1',
+          authorName: 'Author',
+          authorPicture: null,
+          content: 'hello',
+          likeCount: 0,
+          platformCreatedAt: new Date(),
+        }),
+        upsertComment: vi.fn().mockResolvedValue({}),
+      };
+      const posts = {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          releaseId: 'release-1',
+          integrationId: 'int-1',
+          integration,
+        }),
+      };
+      const manager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      const refresh = vi.fn(async () => {
+        seen.refresh = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      const egress = new ChannelEgressService(
+        {
+          getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+            identifier: 'custom-proxy',
+            regionId: 'region-1',
+            vpnVersion: 'v1',
+          }),
+        } as any,
+        {
+          resolveProxyForChannel: vi
+            .fn()
+            .mockResolvedValue({ region: { id: 'region-1' } }),
+        } as any,
+        { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+      );
+      const egressService = new SocialCommentsService(
+        repository,
+        posts,
+        manager,
+        { refresh },
+        { disconnectChannel: vi.fn() },
+        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+        egress
+      );
+      return { service: egressService, seen };
+    };
+
+    it('runs an inbox comment reply on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'c-1', 'reply');
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.reply).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('runs an inbox post reply on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.replyToPost('org-1', 'user-1', 'post-1', 'reply');
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.reply).toBe(vpnDispatcher);
+    });
+
+    it('runs an inbox comment like on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.likeComment('org-1', 'user-1', 'post-1', 'c-1', true);
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.like).toBe(vpnDispatcher);
     });
   });
 });

@@ -4,6 +4,8 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const redis = vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -311,7 +313,11 @@ describe('IntegrationService.checkAnalytics', () => {
     vi.clearAllMocks();
   });
 
-  const build = (analytics = vi.fn(), refresh = vi.fn()) => {
+  const build = (
+    analytics = vi.fn(),
+    refresh = vi.fn(),
+    channelEgressService?: ChannelEgressService
+  ) => {
     const repository = {
       getIntegrationById: vi.fn().mockResolvedValue({
         id: 'i1',
@@ -337,7 +343,8 @@ describe('IntegrationService.checkAnalytics', () => {
       {} as any,
       { refresh } as any,
       {} as any,
-      {} as any
+      {} as any,
+      channelEgressService
     );
     return { service, analytics, refresh };
   };
@@ -426,6 +433,42 @@ describe('IntegrationService.checkAnalytics', () => {
     );
     await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
     expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
+  });
+
+  it('runs the analytics fetch on the channel VPN dispatcher', async () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+    let seenDispatcher: unknown;
+    let refreshSeenDispatcher: unknown;
+    const analytics = vi.fn(async () => {
+      seenDispatcher = getVpnDispatcher();
+      return [];
+    });
+    const refresh = vi.fn(async () => {
+      refreshSeenDispatcher = getVpnDispatcher();
+      return { accessToken: 'fresh' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+          identifier: 'custom-proxy',
+          regionId: 'region-1',
+          vpnVersion: 'v1',
+        }),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+    );
+    const { service } = build(analytics, refresh, egress);
+
+    await service.checkAnalytics({ id: 'org-1' } as any, 'i1', '30', true);
+
+    expect(refreshSeenDispatcher).toBe(vpnDispatcher);
+    expect(seenDispatcher).toBe(vpnDispatcher);
+    expect(getVpnDispatcher()).toBeUndefined();
   });
 });
 

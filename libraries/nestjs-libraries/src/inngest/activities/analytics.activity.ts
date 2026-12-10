@@ -24,6 +24,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(isoWeek);
 
@@ -89,7 +90,19 @@ export class AnalyticsActivity {
     private readonly _resolution: ProviderResolutionService,
     private readonly _emailLogService: EmailLogService,
     private readonly _notificationService: NotificationService,
+    private readonly _channelEgressService?: ChannelEgressService,
   ) {}
+
+  // Analytics cron fetches (and the refresh they can trigger) are channel
+  // egress, so they must use the channel VPN exactly like publishing does.
+  private _runWithChannelEgress<T>(
+    integration: ChannelSnapshotIntegrationRef | Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration as Integration, operation)
+      : operation();
+  }
 
   async getAllOrganizationIds(): Promise<string[]> {
     const orgs = await this._organizationService.getAllIds();
@@ -157,8 +170,8 @@ export class AnalyticsActivity {
       integration.tokenExpiration &&
       dayjs(integration.tokenExpiration).isBefore(dayjs())
     ) {
-      const refreshed = await this._refreshIntegrationService.refresh(
-        integration as Integration
+      const refreshed = await this._runWithChannelEgress(integration, () =>
+        this._refreshIntegrationService.refresh(integration as Integration)
       );
       if (!refreshed || !refreshed.accessToken) return;
       token = refreshed.accessToken;
@@ -185,11 +198,13 @@ export class AnalyticsActivity {
         ).catch(() => undefined)
       );
 
-      const data = await provider.analytics(
-        integration.internalId,
-        token,
-        daysBack,
-        clientInformation
+      const data = await this._runWithChannelEgress(integration, () =>
+        provider.analytics(
+          integration.internalId,
+          token,
+          daysBack,
+          clientInformation
+        )
       );
 
       for (const entry of data) {
@@ -272,8 +287,9 @@ export class AnalyticsActivity {
           post.integration.tokenExpiration &&
           dayjs(post.integration.tokenExpiration).isBefore(dayjs())
         ) {
-          const refreshed = await this._refreshIntegrationService.refresh(
-            post.integration
+          const refreshed = await this._runWithChannelEgress(
+            post.integration,
+            () => this._refreshIntegrationService.refresh(post.integration)
           );
           if (!refreshed || !refreshed.accessToken) continue;
           token = refreshed.accessToken;
@@ -291,12 +307,16 @@ export class AnalyticsActivity {
           ).catch(() => undefined)
         );
 
-        const data = await provider.postAnalytics(
-          post.integration.internalId,
-          token,
-          post.releaseId,
-          2,
-          clientInformation
+        const data = await this._runWithChannelEgress(
+          post.integration,
+          () =>
+            provider.postAnalytics(
+              post.integration.internalId,
+              token,
+              post.releaseId,
+              2,
+              clientInformation
+            )
         );
 
         for (const entry of data) {
@@ -619,8 +639,8 @@ export class AnalyticsActivity {
       integration.tokenExpiration &&
       dayjs(integration.tokenExpiration).isBefore(dayjs())
     ) {
-      const refreshed = await this._refreshIntegrationService.refresh(
-        integration
+      const refreshed = await this._runWithChannelEgress(integration, () =>
+        this._refreshIntegrationService.refresh(integration)
       );
       if (!refreshed || !refreshed.accessToken) return;
       token = refreshed.accessToken;
@@ -647,7 +667,9 @@ export class AnalyticsActivity {
         ).catch(() => undefined)
       );
 
-      const data = await provider.analytics(integration.internalId, token, 90, clientInformation);
+      const data = await this._runWithChannelEgress(integration, () =>
+        provider.analytics(integration.internalId, token, 90, clientInformation)
+      );
 
       for (const entry of data) {
         const canonical = normalizeMetric(

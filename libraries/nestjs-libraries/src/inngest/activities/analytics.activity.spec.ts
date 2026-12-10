@@ -85,12 +85,16 @@ import type { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/
 import type { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
 describe('AnalyticsActivity', () => {
   let activity: AnalyticsActivity;
   let analyticsRepository: any;
+  const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+  let egressConfig: { getVpnSelectionForIntegration: ReturnType<typeof vi.fn> };
   let integrationManager: Mocked<IntegrationManager>;
   let providerConfigManager: { ensureFresh: ReturnType<typeof vi.fn> };
   let organizationService: Mocked<OrganizationService>;
@@ -187,6 +191,20 @@ describe('AnalyticsActivity', () => {
       notificationService as any,
     );
 
+    egressConfig = {
+      // Default: no VPN selection, so every existing test keeps direct egress.
+      getVpnSelectionForIntegration: vi.fn().mockResolvedValue(null),
+    };
+    const channelEgressService = new ChannelEgressService(
+      egressConfig as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+    );
+
     activity = new AnalyticsActivity(
       analyticsService,
       integrationManager as any,
@@ -205,9 +223,17 @@ describe('AnalyticsActivity', () => {
       {
         recordSent: vi.fn().mockResolvedValue(undefined),
       } as unknown as EmailLogService,
-      notificationService as any
+      notificationService as any,
+      channelEgressService
     );
   });
+
+  const enableVpnSelection = () =>
+    egressConfig.getVpnSelectionForIntegration.mockResolvedValue({
+      identifier: 'custom-proxy',
+      regionId: 'region-1',
+      vpnVersion: 'v1',
+    });
 
   // ---------------------------------------------------------------------------
   // getAllOrganizationIds
@@ -2010,6 +2036,121 @@ describe('AnalyticsActivity', () => {
 
       expect(summary!.hasData).toBe(false);
       expect(notificationService.notifyWeeklyAnalyticsSummary).not.toHaveBeenCalled();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // VPN channel egress — the cron/backfill fetches must run on the channel proxy
+  // ---------------------------------------------------------------------------
+  describe('VPN channel egress', () => {
+    const vpnIntegration = {
+      id: 'int-vpn',
+      type: 'social',
+      disabled: false,
+      deletedAt: null,
+      providerIdentifier: 'instagram',
+      providerVersion: 'v1',
+      organizationId: 'org-1',
+      providerConfigId: 'cfg-1',
+      internalId: 'ig-1',
+      token: 'ig-token',
+      tokenExpiration: null,
+      refreshToken: 'ig-refresh',
+      name: 'VPN channel',
+      picture: null,
+      rootInternalId: 'ig-1',
+    } as any;
+
+    it('fetches channel analytics inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      const provider = {
+        identifier: 'instagram',
+        refreshWait: false,
+        analytics: vi.fn(async () => {
+          seen = getVpnDispatcher();
+          return [];
+        }),
+      };
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider);
+
+      await activity.collectChannelSnapshotForIntegration('org-1', {
+        ...vpnIntegration,
+      });
+
+      expect(seen).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('refreshes an expired channel token inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      refreshIntegrationService.refresh.mockImplementation(async () => {
+        seen = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue({
+        identifier: 'instagram',
+        refreshWait: false,
+        analytics: vi.fn().mockResolvedValue([]),
+      });
+
+      await activity.collectChannelSnapshotForIntegration('org-1', {
+        ...vpnIntegration,
+        tokenExpiration: dayjs().subtract(1, 'day').toDate(),
+      });
+
+      expect(seen).toBe(vpnDispatcher);
+    });
+
+    it('fetches post analytics inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue({
+        identifier: 'instagram',
+        refreshWait: false,
+        postAnalytics: vi.fn(async () => {
+          seen = getVpnDispatcher();
+          return [];
+        }),
+      });
+      analyticsRepository.findPostsForSnapshots.mockResolvedValue([
+        {
+          id: 'post-1',
+          organizationId: 'org-1',
+          releaseId: 'release-1',
+          publishDate: new Date(),
+          integrationId: 'int-vpn',
+          integration: { ...vpnIntegration },
+        },
+      ]);
+
+      await activity.collectPostSnapshotsPage('org-1', 7);
+
+      expect(seen).toBe(vpnDispatcher);
+    });
+
+    it('backfills channel analytics inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      analyticsRepository.findIntegrationByIdRaw.mockResolvedValue({
+        ...vpnIntegration,
+      });
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue({
+        identifier: 'instagram',
+        refreshWait: false,
+        analytics: vi.fn(async () => {
+          seen = getVpnDispatcher();
+          return [];
+        }),
+      });
+
+      await activity.backfillIntegration({
+        integrationId: 'int-vpn',
+        organizationId: 'org-1',
+      });
+
+      expect(seen).toBe(vpnDispatcher);
     });
   });
 });
