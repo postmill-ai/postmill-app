@@ -84,6 +84,9 @@ type PostWithConditionals = Post & {
 // ambiguous 502/504 must not mint a second group (or publish twice). The
 // completed response is replayed for the same org+key for a bounded day.
 const POST_CREATE_IDEMPOTENCY_TTL_SECONDS = 86400;
+// An in-flight claim is held for a short time so a process that dies mid-create
+// (or a restart) does not block the key for the full completed-response TTL.
+const POST_CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
 const POST_CREATE_IDEMPOTENCY_MAX_KEY_LENGTH = 200;
 const POST_CREATE_IDEMPOTENCY_PREFIX = 'idem:posts';
 
@@ -1464,10 +1467,11 @@ export class PostsService {
 
   /**
    * Redis-backed replay guard for POST /posts. The first request claims the key
-   * with a `pending` record, then stores the completed result; a concurrent
-   * duplicate gets 409 and a later retry gets the stored result. The key is
-   * released when the create throws, so a definite failure stays retryable.
-   * Redis outages fail open (no dedup) rather than blocking post creation.
+   * with a `pending` record (short TTL, so a crashed create stays retryable),
+   * then stores the completed result for the full TTL; a concurrent duplicate
+   * gets 409 and a later retry gets the stored result. The key is released when
+   * the create throws, so a definite failure stays retryable. Redis outages fail
+   * open (no dedup) rather than blocking post creation.
    */
   private async _withCreateIdempotency(
     orgId: string,
@@ -1493,7 +1497,7 @@ export class PostsService {
           key,
           JSON.stringify({ status: 'pending', fingerprint }),
           'EX',
-          POST_CREATE_IDEMPOTENCY_TTL_SECONDS,
+          POST_CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS,
           'NX'
         )) === 'OK';
     } catch {

@@ -1512,6 +1512,24 @@ describe('KAN-656 — POST /posts idempotency', () => {
     expect(startSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('uses a short TTL for the in-flight claim and the full TTL for the completed result', async () => {
+    const { service } = setup();
+
+    await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+
+    const setCalls = vi.mocked(ioRedis.set).mock.calls;
+    // A crashed create must stop blocking the key after 15 minutes, not 24h.
+    expect(setCalls[0].slice(2)).toEqual(['EX', 900, 'NX']);
+    expect(setCalls[1].slice(2)).toEqual(['EX', 86400]);
+  });
+
   it('scopes the key to the organization', async () => {
     const { service, postRepository } = setup();
 
