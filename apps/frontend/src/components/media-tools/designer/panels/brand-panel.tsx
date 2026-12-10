@@ -128,7 +128,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     [doc, brandEnforcement, brandAdminOverride, palette, brandFontList]
   );
 
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
 
   const referencedFileIds = useMemo(() => [...new Set([
     ...logoFileIds,
