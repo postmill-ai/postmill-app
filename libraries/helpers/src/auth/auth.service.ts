@@ -66,6 +66,31 @@ export class AuthService {
     return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
   }
 
+  /**
+   * Read-only recovery for credentials that older releases persisted as a
+   * signed JWT instead of a `v2:`-encrypted value (the pre-v1.7 Skool
+   * extension cookie refresh). This is NOT an authentication path: it accepts
+   * expired tokens because the row only has to prove it was minted by this
+   * deployment. Callers must only use the payload to migrate the stored value.
+   * Returns the payload without registered claims, or null when the signature
+   * or shape is invalid.
+   */
+  static recoverLegacySignedJWT(token: string): Record<string, unknown> | null {
+    try {
+      const payload = verify(token, process.env.JWT_SECRET!, {
+        algorithms: ['HS256'],
+        ignoreExpiration: true,
+      });
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return null;
+      }
+      const { iat: _iat, exp: _exp, ...rest } = payload as Record<string, unknown>;
+      return rest;
+    } catch {
+      return null;
+    }
+  }
+
   static fixedEncryption(value: string) {
     return encryptGcm(value);
   }

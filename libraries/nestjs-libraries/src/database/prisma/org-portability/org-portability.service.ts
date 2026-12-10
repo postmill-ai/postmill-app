@@ -49,6 +49,7 @@ import {
   type OrgPortabilityManifest,
   type OrgPortabilitySecretRef,
 } from './org-portability.types';
+import { recoverLegacySkoolCookieJson } from '@postmill-ai/nestjs-libraries/integrations/legacy-extension-credentials';
 
 const DOWNLOAD_TTL_SECONDS = 300;
 const downloadKey = (token: string) => `org-portability:download:${token}`;
@@ -248,9 +249,24 @@ export class OrgPortabilityService {
       }
       let value: string;
       try {
-        value = stored.startsWith('v2:') ? this._encryption.decrypt(stored) : stored;
+        if (stored.startsWith('v2:')) {
+          value = this._encryption.decrypt(stored);
+        } else if (model === 'Integration' && field === 'customInstanceDetails') {
+          // A pre-v1.7 Skool refresh stored this secret as a signed JWT. Export
+          // the recovered cookie JSON so an import writes a usable credential,
+          // not the unreadable token.
+          value = recoverLegacySkoolCookieJson(stored) ?? stored;
+        } else {
+          value = stored;
+        }
       } catch {
-        throw new Error(`Could not decrypt ${model}.${field} for organization export`);
+        // One unreadable secret must not fail the whole export. Skip the field
+        // (it is empty in the domain file) and leave a warning for operators.
+        this._logger.warn(
+          `Organization export skipped unreadable secret ${model}.${field} for row ${row.id}`
+        );
+        clean[field] = null;
+        continue;
       }
       secrets.push({ model, id: row.id, field, value });
       clean[field] = null;
