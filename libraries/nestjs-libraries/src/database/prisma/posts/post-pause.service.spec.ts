@@ -215,13 +215,51 @@ describe('PostPauseService', () => {
 
     await service.resume('org-1', 'admin');
 
+    // The window occurrence is not replayed (it would double-publish when the
+    // chain kept running). The series resumes at the next occurrence instead.
     expect(postsService.startRepeatWorkflow).toHaveBeenCalledWith(
       'x',
       'repeat-window',
       'org-1',
-      '2026-06-10T12:00:00.010Z',
+      '2026-06-11T12:00:00.010Z',
       'v1'
     );
+  });
+
+  it('resumes a published series after the transition, not at its window occurrence', async () => {
+    // A series whose occurrence T lands in (resumedAt, transitionedAt] has
+    // already published T (its chain did not stop). Restart it after the
+    // transition commit, otherwise the replay publishes T a second time.
+    const pausedAt = new Date('2026-06-10T11:00:00.000Z');
+    const recurring = {
+      id: 'repeat-published',
+      publishDate: new Date('2026-06-10T12:00:00.010Z'),
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, organization, organizationService, postsService } = build({
+      organization: { pausedAt },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+    organizationService.resume.mockImplementation(async () => {
+      organization.pausedAt = null;
+      organization.pausedById = null;
+      vi.setSystemTime(new Date('2026-06-10T12:00:00.050Z'));
+      return 1;
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledTimes(1);
+    const scheduledAt = new Date(
+      postsService.startRepeatWorkflow.mock.calls[0][3]
+    );
+    expect(scheduledAt.getTime()).toBeGreaterThan(
+      new Date('2026-06-10T12:00:00.050Z').getTime()
+    );
+    expect(scheduledAt.toISOString()).toBe('2026-06-11T12:00:00.010Z');
   });
 
   it('skips a post already claimed by its original run before redispatch', async () => {

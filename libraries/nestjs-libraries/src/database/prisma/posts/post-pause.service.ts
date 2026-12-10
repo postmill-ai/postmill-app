@@ -167,10 +167,15 @@ export class PostPauseService {
         orgId,
         organization.pausedAt
       );
+      // KAN-442: schedule the restart after the transition commit, not after
+      // `resumedAt`. An occurrence in `(resumedAt, transitionedAt]` is already
+      // in the past; replaying it would double-publish when its chain did not
+      // actually stop. Skipping it resumes the series at the next occurrence,
+      // while `markPostPaused` above still surfaces it as missed.
       const nextOccurrence = this._nextOccurrence(
         post.publishDate,
         post.intervalInDays!,
-        resumedAt
+        transitionedAt
       );
       await this._postsService
         .startRepeatWorkflow(
