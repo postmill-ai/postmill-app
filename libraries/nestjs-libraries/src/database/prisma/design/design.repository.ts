@@ -200,14 +200,14 @@ export class DesignRepository {
     if (expectedUpdatedAt) {
       if (data.doc === undefined) {
         const result = await this._design.model.design.updateMany({
-          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt },
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt, deletedAt: null },
           data,
         });
         return result.count === 1 ? this.findById(orgId, id) : null;
       }
       const updated = await this._transaction.model.$transaction(async (tx) => {
         const result = await tx.design.updateMany({
-          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt },
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt, deletedAt: null },
           data,
         });
         if (result.count !== 1) return false;
