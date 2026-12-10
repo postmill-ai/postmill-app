@@ -223,6 +223,7 @@ export class AnalyticsRepository {
     take?: number,
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
+    publishDateDirection: Prisma.SortOrder = 'desc',
   ) {
     return this._post.model.post.findMany({
       where: {
@@ -231,7 +232,7 @@ export class AnalyticsRepository {
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
-      orderBy: { publishDate: 'desc' },
+      orderBy: { publishDate: publishDateDirection },
       ...(skip !== undefined ? { skip } : {}),
       ...(take !== undefined ? { take } : {}),
     });
@@ -381,6 +382,7 @@ export class AnalyticsRepository {
     take?: number,
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
+    publishDateDirection: Prisma.SortOrder = 'desc',
   ) {
     return this._post.model.post.findMany({
       where: {
@@ -389,7 +391,7 @@ export class AnalyticsRepository {
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
-      orderBy: { publishDate: 'desc' },
+      orderBy: { publishDate: publishDateDirection },
       ...(skip !== undefined ? { skip } : {}),
       ...(take !== undefined ? { take } : {}),
     });
