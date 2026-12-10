@@ -10,7 +10,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import type { SelectedIntegrations } from '@postmill-ai/frontend/components/composer/store';
 import { PicksSocialsComponent } from '@postmill-ai/frontend/components/composer/picks.socials.component';
@@ -581,7 +581,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [videoCanvasHeight]
   );
 
-  const permissions = usePermissions();
+  const user = useUser();
   const brandColors = useBrandColors();
   const brandFonts = useBrandFonts();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
@@ -596,7 +596,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       }),
     [doc, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = permissions.isAdmin;
+  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
   const isBrandCompliant = brandViolations.length === 0 || brandAdminOverride;
 
   const selectedOutputs = useMemo(() => {

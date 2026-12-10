@@ -198,11 +198,11 @@ const DEFAULT_MCP_SCOPES = ['mcp:read'];
 const ORG_API_KEY_MCP_SCOPES = ['mcp:read', 'mcp:posts:write'];
 
 export function orgApiKeyMcpScopes(
-  role: { key?: string; isSystem?: boolean } | undefined,
+  role: { key?: string; isSystem?: boolean } | null | undefined,
   isSuperAdmin: boolean,
 ): string[] {
   const privileged = (!role && isSuperAdmin) ||
-    (role.isSystem === true && (role.key === 'owner' || role.key === 'admin'));
+    (role?.isSystem === true && (role.key === 'owner' || role.key === 'admin'));
   return privileged ? ORG_API_KEY_MCP_SCOPES : DEFAULT_MCP_SCOPES;
 }
 

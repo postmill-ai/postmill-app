@@ -30,6 +30,19 @@ describe('roleKeyFromName', () => {
     expect(roleKeyFromName('Content Manager')).toBe('content-manager');
     expect(roleKeyFromName('  Ops / Legal!  ')).toBe('ops-legal');
   });
+
+  it('prefixes slugs that collide with reserved system role keys', () => {
+    expect(roleKeyFromName('Admin')).toBe('custom-admin');
+    expect(roleKeyFromName(' Editor ')).toBe('custom-editor');
+    expect(roleKeyFromName('Owner')).toBe('custom-owner');
+    expect(roleKeyFromName('Viewer')).toBe('custom-viewer');
+    expect(roleKeyFromName('Member')).toBe('custom-member');
+  });
+
+  it('leaves slugs that only contain a reserved key alone', () => {
+    expect(roleKeyFromName('Admin Lead')).toBe('admin-lead');
+    expect(roleKeyFromName('Editorial')).toBe('editorial');
+  });
 });
 
 describe('RoleEditor', () => {
