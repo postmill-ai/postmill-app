@@ -131,6 +131,20 @@ describe('useLaunchStore', () => {
     });
   });
 
+  describe('reset', () => {
+    // Regression (KAN-748): `repeater` was absent from initialState, so
+    // `reset()` preserved the previous post's repeat interval and a new post
+    // could be created as repeating without the user choosing it.
+    it('clears the previous post repeat interval', () => {
+      useLaunchStore.getState().setRepeater(7);
+      expect(useLaunchStore.getState().repeater).toBe(7);
+
+      useLaunchStore.getState().reset();
+
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    });
+  });
+
   describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
     it('keeps ids pinned to slot position while content shifts up', () => {
       const store = useLaunchStore;

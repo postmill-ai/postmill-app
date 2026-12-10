@@ -173,6 +173,10 @@ const initialState = {
   comments: true,
   activateExitButton: true,
   date: newDayjs(),
+  // Per-post repeat interval. It must be part of the initial state so reset()
+  // clears the previous post's setting — otherwise a new post silently inherits
+  // the repeat interval of the post edited before it.
+  repeater: undefined as number | undefined,
   postComment: PostComment.ALL,
   tags: [] as { label: string; value: string }[],
   totalChars: 0,
