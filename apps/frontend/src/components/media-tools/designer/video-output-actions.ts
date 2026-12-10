@@ -5,6 +5,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
 import { withCaptionClips } from './captions';
+import { canSplitClipAt } from './timeline-split';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 
@@ -19,7 +20,8 @@ export const freezeFrameAt = (
   if (!output) return false;
   const track = output.tracks.find((candidate) => candidate.id === trackId);
   const clipIndex = track?.clips.findIndex((clip) => clip.id === clipId);
-  if (clipIndex == null || clipIndex < 0 || !track || track.locked) return false;
+  if (clipIndex == null || clipIndex < 0 || !track) return false;
+  if (!canSplitClipAt(output, trackId, clipId, state.playheadMs)) return false;
 
   const original = track.clips[clipIndex];
   const freezeDuration = 2000;
