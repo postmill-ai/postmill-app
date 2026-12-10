@@ -19,6 +19,7 @@ i18next
     lng: undefined,
     fallbackNS: defaultNS,
     defaultNS,
+    interpolation: { escapeValue: false },
     detection: {
       order: ['cookie', 'header'],
     },

@@ -59,6 +59,7 @@ interface ProviderCapability {
   linkPreview: boolean;
   refreshToken: boolean;
   watchlist: boolean;
+  deletePost?: boolean;
   richText?: boolean;
 }
 ```
@@ -70,6 +71,8 @@ Key call-outs:
 - `maxMedia: 0` means the provider does not accept uploaded media (e.g. Kick, Nostr).
 - `richText: false` suppresses the rich-text toolbar for providers whose markup flavour lacks links/bullets/headings (e.g. Telegram).
 - `analytics: true` means the provider feeds the analytics surface; for some providers this is post-level only.
+- `deletePost: true` means the adapter implements `deletePost`, so a published post can be removed from the platform (`GET /posts/group/:group/deletion-capabilities` previews support per channel; `DELETE /posts/:group/remote` deletes every release, then the local group). A conformance spec keeps the flag and the method in sync.
+- Adapters may also implement the optional `listPublishedPosts` method (X, Threads, Bluesky, and the Mastodon family: Mastodon, GoToSocial, Akkoma, Friendica). On connect or reconnect, the `post-import-published` Inngest function imports up to 50 posts from the last 30 days as `PUBLISHED` posts with `creationMethod = IMPORT`, deduplicated by channel and release id.
 
 ## OAuth vs token/cookie auth
 
@@ -107,6 +110,7 @@ An `OrgProviderConfiguration` can opt into routing **all outbound posting reques
 - The channel config stores the non-secret `vpnSelection` JSON: `{ enabled, identifier, regionId, vpnVersion }`.
 - At publish time, `PostActivity.postSocial` resolves the selection and calls `VpnDispatcherService.get`, which returns a pooled undici dispatcher.
 - The provider's `post()` runs inside `runWithVpnDispatcher` (AsyncLocalStorage). `SocialAbstract.fetch()` reads `getVpnDispatcher()` and uses it in place of the default `ssrfSafeDispatcher`.
+- Vendor SDKs are wired into the same transport: Bluesky creates every `@atproto/api` agent with a custom `fetch` hook that delegates to `SocialAbstract.fetch()`, and the YouTube and Google My Business adapters give their Google OAuth2/Gaxios clients a fetch implementation built on `SocialAbstract.fetchRaw()` (same dispatcher, but non-2xx responses go back to the SDK).
 
 ### Security posture
 
@@ -115,7 +119,7 @@ An `OrgProviderConfiguration` can opt into routing **all outbound posting reques
 - The destination URL is re-checked with `isSafePublicHttpsUrl` before dispatch.
 - Dispatchers are keyed by `(org, provider, region, creds-fingerprint)` and invalidated on any VPN config change.
 
-Only **SOCKS5 / HTTP-CONNECT** providers route per-request. WireGuard/OpenVPN tunnels are out of scope. Providers that bypass `SocialAbstract.fetch()` with raw `fetch` or `axios` (e.g. parts of Medium, LinkedIn auth, Bluesky) are not currently proxied.
+Only **SOCKS5 / HTTP-CONNECT** providers route per-request. WireGuard/OpenVPN tunnels are out of scope. Calls that bypass the `SocialAbstract` transport with raw `fetch`, `axios` or `safeFetch` are not proxied.
 
 ## Controllers and routes
 
@@ -138,6 +142,8 @@ Key routes:
 | `POST` | `/integrations/:id/time` | Set posting schedule for a channel |
 | `POST` | `/integrations/enable` / `/disable` / `DELETE /` | Toggle or remove a channel |
 
+Channel rows from `GET /integrations/list` and catalog entries from `GET /integrations/` carry `providerName`, the platform display name from `IntegrationManager.getSocialProviderName` (the provider's `name`, falling back to `Unavailable platform`), which the frontend uses as the platform label; `identifier` stays the key for filtering and OAuth flows.
+
 Tool dispatch is whitelisted: only methods decorated with `@Tool` plus the special `mention` helper can be invoked through `/integrations/function`.
 
 ## Caching
@@ -153,4 +159,4 @@ Tool dispatch is whitelisted: only methods decorated with `@Tool` plus the speci
 - [Public API](./public-api.md)
 - [Operations: configuration](../operations-guide/configuration.md)
 
-> Verified against v1.6.0
+> Verified against v1.7.0

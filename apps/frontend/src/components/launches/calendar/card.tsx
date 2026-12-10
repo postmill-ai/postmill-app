@@ -1,10 +1,11 @@
 'use client';
 
-import React, { FC, memo, useCallback } from 'react';
+import React, { FC, memo, useState } from 'react';
 import clsx from 'clsx';
 import Image from 'next/image';
 import { useDrag } from 'react-dnd';
-import { Post, State, Tags, Integration } from '@prisma/client';
+import { State } from '@prisma/client';
+import { useCalendar } from './context';
 import type { Integrations } from './context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
@@ -28,39 +29,44 @@ import {
   KebabMenuItem,
 } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import dayjs from 'dayjs';
+import {
+  CalendarCardModel,
+  CalendarPost,
+  calendarPostStatus,
+  createCalendarCard,
+} from './model';
+import { Button } from '@postmill-ai/react/form/button';
+import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
 
 export const CalendarItem: FC<{
   date: dayjs.Dayjs;
   isBeforeNow: boolean;
   editPost: () => void;
+  editTags?: () => void;
   duplicatePost: () => void;
   copyDebugJson?: () => void;
-  deletePost: () => void;
+  deletePost?: () => void;
+  deletePostFromPlatforms?: () => void;
+  retryPost?: () => Promise<void>;
+  reconnectChannel?: () => Promise<void>;
   statistics: () => void;
   missingRelease?: () => void;
   openPostDetail: (e: React.MouseEvent) => void;
   changeColor: () => void;
-  integrations: Integrations[];
+  integrations: (Integrations & { refreshNeeded?: boolean })[];
   state: State;
   display: 'day' | 'week' | 'month';
   showTime?: boolean;
-  post: Post & {
-    integration: Integration;
-    color?: string | null;
-    tags: {
-      tag: Tags;
-    }[];
-    lastViews?: number | null;
-    lastLikes?: number | null;
-    lastComments?: number | null;
-    commentCount?: number;
-    unreadComments?: number;
-    thumb?: { path: string; count: number } | null;
-  };
+  card?: CalendarCardModel;
+  campaignName?: string;
+  platformNames?: Record<string, string>;
+  post: CalendarPost;
 }> = memo(function CalendarItem(props) {
   const t = useT();
+  const { timezone, userTimezone, pauseStatus } = useCalendar();
   const {
     editPost,
+    editTags,
     statistics,
     duplicatePost,
     copyDebugJson,
@@ -70,48 +76,105 @@ export const CalendarItem: FC<{
     state,
     display,
     deletePost,
+    deletePostFromPlatforms,
+    retryPost,
+    reconnectChannel,
     showTime,
     missingRelease,
     openPostDetail,
     changeColor,
   } = props;
-  // Per-post heading colour (falls back to a tag colour, then the default primary blue).
-  const headerColor = post.color || post?.tags?.[0]?.tag?.color;
+  const card = props.card || createCalendarCard(post);
+  const cardPosts = card.posts;
+  const statusPost =
+    cardPosts.find((candidate) => calendarPostStatus(candidate) === card.status) ||
+    post;
+  const platformName = (identifier: string) =>
+    props.platformNames?.[identifier] || identifier;
+  const isPaused =
+    state === 'QUEUE' && (!!pauseStatus?.paused || !!post.pausedAt);
+  // Post colour wins, then campaign colour, then the first tag colour.
+  const headerColor = post.color || post.campaignColor || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,
   // which could land on mid-contrast text).
   const headerTextColor = headerColor ? readableTextColor(headerColor) : '#ffffff';
   const mediaDir = useMediaDirectory();
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const isImported = post.creationMethod === 'IMPORT';
   const showCreationMethodBadge =
-    user?.impersonate &&
-    post.creationMethod &&
-    post.creationMethod !== 'UNKNOWN';
-  const preview = useCallback(() => {
-    window.open(`/p/` + post.id + '?share=true', '_blank');
-  }, [post]);
+    isImported ||
+    (user?.impersonate &&
+      post.creationMethod &&
+      post.creationMethod !== 'UNKNOWN');
+  const [recovering, setRecovering] = useState(false);
+  const isPublished = state === 'PUBLISHED';
+  const isMissedDraft =
+    state === 'DRAFT' && newDayjs(post.publishDate).isBefore(newDayjs());
+  const platform = getPostPlatformName(post.integration?.providerIdentifier);
+  const hasValidReleaseUrl =
+    !!post.releaseURL &&
+    post.releaseURL !== 'missing' &&
+    /^https?:\/\//i.test(post.releaseURL);
+  const channel = props.integrations.find((item) => item.id === post.integration?.id);
+  const needsReconnect = !!(
+    channel?.refreshNeeded || post.integration?.refreshNeeded
+  );
+  const runRecovery = async (action?: () => Promise<void>) => {
+    if (!action || recovering) return;
+    setRecovering(true);
+    try {
+      await action();
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
+      canDrag: () => !isImported && !isPublished,
       item: {
         id: post.id,
-        interval: !!post.intervalInDays,
+        group: card.group,
+        interval: cardPosts.some((candidate) => !!candidate.intervalInDays),
+        states: cardPosts.map((candidate) => ({
+          id: candidate.id,
+          state: candidate.state,
+          publishDate: candidate.publishDate,
+        })),
         date,
       },
       collect: (monitor) => ({
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    [post.id, post.intervalInDays, date]
+    [card, date, isImported, isPublished]
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
   const actionItems: KebabMenuItem[] = [
-    { label: t('edit_post', 'Edit Post'), onClick: editPost },
-    { label: t('duplicate_post', 'Duplicate Post'), onClick: duplicatePost },
-    { label: t('preview_post', 'Preview Post'), onClick: preview },
+    ...(!isImported && !isPublished
+      ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
+      : []),
+    {
+      label: isPublished
+        ? t('duplicate_as_new_post', 'Duplicate as new post')
+        : t('duplicate_post', 'Duplicate Post'),
+      onClick: duplicatePost,
+    },
+    ...(hasValidReleaseUrl
+      ? [
+          {
+            label: t('view_on_platform', 'View on {{platform}}', { platform }),
+            onClick: () =>
+              window.open(post.releaseURL!, '_blank', 'noopener,noreferrer'),
+          },
+        ]
+      : []),
   ];
   const analyticsHidden =
+    !post.integration ||
     (post.integration.providerIdentifier === 'x' && disableXAnalytics) ||
     !post.releaseId;
   if (!analyticsHidden) {
@@ -124,22 +187,40 @@ export const CalendarItem: FC<{
       actionItems.push({ label: t('statistics', 'Statistics'), onClick: statistics });
     }
   }
+  if (isImported && editTags) {
+    actionItems.push({ label: t('edit_tags', 'Edit tags'), onClick: editTags });
+  }
   if (copyDebugJson) {
     actionItems.push({
       label: t('copy_debug_json', 'Copy debug JSON'),
       onClick: copyDebugJson,
     });
   }
-  actionItems.push({
-    label: t('change_color', 'Change color'),
-    onClick: changeColor,
-  });
-  actionItems.push({ divider: true });
-  actionItems.push({
-    label: t('delete_post', 'Delete Post'),
-    onClick: deletePost,
-    danger: true,
-  });
+  if (!isImported) {
+    actionItems.push({
+      label: t('change_color', 'Change color'),
+      onClick: changeColor,
+    });
+    if (deletePost || deletePostFromPlatforms) {
+      actionItems.push({ divider: true });
+    }
+    if (deletePostFromPlatforms) {
+      actionItems.push({
+        label: t('delete_from_platforms_menu', 'Delete from platforms too'),
+        onClick: deletePostFromPlatforms,
+        danger: true,
+      });
+    }
+    if (deletePost) {
+      actionItems.push({
+        label: isPublished
+          ? t('remove_from_postmill_only', 'Remove from Postmill only')
+          : t('delete_post', 'Delete Post'),
+        onClick: deletePost,
+        danger: true,
+      });
+    }
+  }
 
   // Mini-post identity: the channel's real handle when it provides one. Page-style
   // profiles with whitespace (e.g. a Facebook page name) are shown as-is — they are
@@ -152,35 +233,49 @@ export const CalendarItem: FC<{
       : `@${profile}`
     : undefined;
 
-  // Publishing status as a coloured dot in the header band — green is published,
-  // red is failed (tooltip carries the error), blue is scheduled/publishing.
-  const statusDot = (() => {
-    switch (state) {
+  const status = (() => {
+    switch (card.status) {
       case 'PUBLISHED':
-        return { cls: 'bg-green-500', tip: t('published', 'Published') };
-      case 'QUEUE':
-        return { cls: 'bg-blue-500', tip: t('scheduled', 'Scheduled') };
+        return { cls: 'bg-green-500', label: t('published', 'Published') };
+      case 'SCHEDULED':
+        return { cls: 'bg-blue-500', label: t('scheduled', 'Scheduled') };
       case 'PUBLISHING':
         return {
           cls: 'bg-blue-500 animate-pulse',
-          tip: t('publishing', 'Publishing'),
+          label: t('publishing', 'Publishing'),
         };
-      case 'ERROR':
-        return {
-          cls: 'bg-red-500',
-          tip:
-            post.error ||
-            t(
-              'post_error_occurred',
-              'An error occurred while publishing this post'
-            ),
-        };
+      case 'FAILED':
+        return { cls: 'bg-red-500', label: t('failed', 'Failed') };
+      case 'IN_REVIEW':
+        return { cls: 'bg-amber-500', label: t('in_review', 'In review') };
       case 'DRAFT':
-        return { cls: 'bg-amber-500', tip: t('draft', 'Draft') };
-      default:
-        return null;
+        return { cls: 'bg-amber-500', label: t('draft', 'Draft') };
     }
   })();
+  const statusTip =
+    card.status === 'FAILED'
+      ? statusPost.error ||
+        t(
+          'post_error_occurred',
+          'An error occurred while publishing this post'
+        )
+      : status.label;
+  const statusLabelFor = (candidate: CalendarPost) => {
+    switch (calendarPostStatus(candidate)) {
+      case 'FAILED':
+        return t('failed', 'Failed');
+      case 'IN_REVIEW':
+        return t('in_review', 'In review');
+      case 'PUBLISHING':
+        return t('publishing', 'Publishing');
+      case 'SCHEDULED':
+        return t('scheduled', 'Scheduled');
+      case 'DRAFT':
+        return t('draft', 'Draft');
+      case 'PUBLISHED':
+        return t('published', 'Published');
+    }
+  };
 
   const hasStats =
     (post.lastViews !== undefined && post.lastViews !== null) ||
@@ -197,7 +292,11 @@ export const CalendarItem: FC<{
         // keep every row of the mini post left-aligned regardless. No
         // overflow-hidden here: the unread/error/creation badges hang over the
         // card edges; the band and body carry the rounding instead.
-        'w-full flex flex-col group relative rounded-[10px] text-left',
+        'w-full flex flex-col group relative rounded-[10px] text-left border',
+        cardPosts.some((candidate) => candidate.state === 'DRAFT') ||
+          state === 'DRAFT'
+          ? 'border-dashed border-priorityMedium'
+          : 'border-transparent',
         state === 'ERROR' && 'ring-2 ring-red-500'
       )}
       style={{
@@ -238,30 +337,59 @@ export const CalendarItem: FC<{
           />
         </div>
       )}
-      {/* Header band: tag names · status dot · time · actions. */}
+      {post.campaignColor && (
+        <div
+          aria-label={props.campaignName || t('campaign', 'Campaign')}
+          className="h-[5px] min-h-[5px] w-full rounded-tr-[9px] rounded-tl-[9px]"
+          style={{ backgroundColor: post.campaignColor }}
+        />
+      )}
+      {/* Header band: status · tag names · time · actions. */}
       <div
-        className="h-[20px] min-h-[20px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-between gap-[4px] ps-[6px] pe-[2px] bg-btnPrimary"
+        className={clsx(
+          'h-[22px] min-h-[22px] w-full flex items-center justify-between gap-[4px] ps-[6px] pe-[2px] bg-btnPrimary',
+          !post.campaignColor && 'rounded-tr-[9px] rounded-tl-[9px]'
+        )}
         style={{
           backgroundColor: headerColor,
           color: headerTextColor,
         }}
       >
-        <div className="truncate min-w-0 text-[9px] font-medium leading-[20px]">
-          {post.tags.map((p) => p.tag.name).join(', ')}
+        <div className="flex items-center gap-[4px] min-w-0 text-[9px] font-medium leading-[20px]">
+          <span className="flex items-center gap-[3px] shrink-0 rounded-[4px] bg-black/15 px-[4px] py-[1px] leading-[12px]">
+            <span
+              className={clsx('w-[6px] h-[6px] rounded-full', status.cls)}
+              data-tooltip-id="tooltip"
+              data-tooltip-content={statusTip}
+            />
+            <span>{status.label}</span>
+          </span>
+          <span className="truncate min-w-0">
+            {post.tags.map((p) => p.tag.name).join(', ')}
+          </span>
         </div>
         <div className="flex items-center gap-[3px] shrink-0">
-          {statusDot && (
-            <span
-              className={clsx('w-[6px] h-[6px] rounded-full', statusDot.cls)}
-              data-tooltip-id="tooltip"
-              data-tooltip-content={statusDot.tip}
-            />
+          {isPaused && (
+            <span className="text-[8px] font-[600] uppercase leading-none">
+              {t('paused', 'Paused')}
+            </span>
           )}
-          {showTime && (
-            <span className="text-[9px] leading-none opacity-80 whitespace-nowrap">
-              {newDayjs(post.publishDate)
-                .local()
-                .format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
+          {(showTime || timezone !== userTimezone) && post.publishDate && (
+            <span className="flex flex-col items-end text-[9px] leading-none opacity-80 whitespace-nowrap">
+              <span>
+                {newDayjs(post.publishDate, timezone).format(
+                  isUSCitizen() ? 'hh:mm A' : 'HH:mm'
+                )}
+              </span>
+              {timezone !== userTimezone && (
+                <span className="mt-[2px] text-[8px]">
+                  {t('your_time', '{{time}} your time', {
+                    time: newDayjs(post.publishDate, userTimezone).format(
+                      isUSCitizen() ? 'hh:mm A' : 'HH:mm'
+                    ),
+                  })}
+                </span>
+              )}
             </span>
           )}
           <KebabMenu
@@ -287,38 +415,143 @@ export const CalendarItem: FC<{
           'w-full flex flex-col gap-[3px] p-[5px] rounded-br-[10px] rounded-bl-[10px] bg-newColColor cursor-pointer',
           // Muted style only for missed QUEUE/DRAFT slots — published and
           // failed posts keep full colour.
-          isBeforeNow && (state === 'QUEUE' || state === 'DRAFT') && 'grayscale!'
+          (isBeforeNow || isMissedDraft) &&
+            (state === 'QUEUE' || state === 'DRAFT') &&
+            'grayscale!',
+          isPaused && 'grayscale! opacity-70',
+          isPublished && 'opacity-75'
         )}
       >
-        <div className="flex items-center gap-[4px] min-w-0">
-          <div className="relative shrink-0 w-[18px] h-[18px]">
-            {/* eslint-disable-next-line @next/next/no-img-element -- external channel avatar */}
-            <img
-              alt=""
-              className="w-[18px] h-[18px] rounded-full"
-              src={post.integration.picture! || '/no-picture.jpg'}
-            />
-            <Image
-              alt=""
-              className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
-              src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
-              width={9}
-              height={9}
-            />
+        <div className="flex items-center gap-[5px] min-w-0 text-[10px] font-semibold leading-[14px]">
+          <div className="flex items-center shrink-0">
+            {cardPosts.map((candidate, index) => {
+              const identifier = candidate.integration?.providerIdentifier;
+              if (!identifier) return null;
+              const name = platformName(identifier);
+              const tooltip = `${name}: ${statusLabelFor(candidate)}${
+                candidate.state === 'ERROR' && candidate.error
+                  ? ` — ${candidate.error}`
+                  : ''
+              }`;
+              return (
+                <Image
+                  key={candidate.id}
+                  alt={name}
+                  className={clsx(
+                    'w-[16px] h-[16px] rounded-[4px] border border-newTableBorder bg-newBgColorInner',
+                    index > 0 && '-ms-[5px]'
+                  )}
+                  src={`/icons/platforms/${identifier}.${
+                    identifier === 'youtube' ? 'svg' : 'png'
+                  }`}
+                  width={16}
+                  height={16}
+                  data-tooltip-id="tooltip"
+                  data-tooltip-content={tooltip}
+                />
+              );
+            })}
           </div>
-          <div className="shrink-0 max-w-[55%] truncate text-[10px] font-semibold leading-[12px]">
-            {post.integration.name}
-          </div>
-          {handle && (
-            <div className="flex-1 min-w-0 truncate text-[9px] leading-[12px] text-textColor/60">
-              {handle}
-            </div>
+          <span className="truncate min-w-0">
+            {[
+              ...new Set(
+                cardPosts.map((candidate) =>
+                  candidate.integration
+                    ? platformName(candidate.integration.providerIdentifier)
+                    : t('no_channel', 'No channel')
+                )
+              ),
+            ].join(', ')}
+          </span>
+          {cardPosts.length > 1 && (
+            <span className="shrink-0 text-[9px] font-medium text-textColor/65">
+              {t('channel_count', '{{count}} channels', {
+                count: cardPosts.length,
+              })}
+            </span>
           )}
         </div>
+        {cardPosts.length === 1 && (
+          <div className="flex items-center gap-[4px] min-w-0">
+            <div className="relative shrink-0 w-[18px] h-[18px]">
+              {/* eslint-disable-next-line @next/next/no-img-element -- external channel avatar */}
+              <img
+                alt=""
+                className="w-[18px] h-[18px] rounded-full"
+                src={post.integration?.picture || '/no-picture.jpg'}
+              />
+              {post.integration?.providerIdentifier && (
+                <Image
+                  alt=""
+                  className="w-[9px] h-[9px] rounded-full absolute z-10 bottom-[-2px] inset-e-[-2px] border border-newTableBorder"
+                  src={`/icons/platforms/${post.integration.providerIdentifier}.png`}
+                  width={9}
+                  height={9}
+                />
+              )}
+            </div>
+            <div className="shrink-0 max-w-[55%] truncate text-[10px] font-semibold leading-[12px]">
+              {post.integration?.name || t('no_channel', 'No channel')}
+            </div>
+            {handle && (
+              <div className="flex-1 min-w-0 truncate text-[9px] leading-[12px] text-textColor/60">
+                {handle}
+              </div>
+            )}
+          </div>
+        )}
         <div className="min-w-0 text-[10px] leading-[13px] whitespace-pre-wrap wrap-break-word line-clamp-3">
           {stripHtmlValidation('none', post.content, false, true, false) ||
             t('no_content', 'no content')}
         </div>
+        {props.campaignName && (
+          <div className="truncate text-[9px] leading-[12px] font-medium text-textColor/65">
+            {props.campaignName}
+          </div>
+        )}
+        {state === 'ERROR' && (
+          <div className="flex flex-col gap-[5px] rounded-[6px] border border-dangerText/30 bg-dangerText/10 p-[5px] text-[9px] leading-[12px] text-dangerText">
+            <span className="wrap-break-word">
+              {post.error ||
+                t(
+                  'post_error_occurred',
+                  'An error occurred while publishing this post'
+                )}
+            </span>
+            <div className="flex flex-wrap gap-[4px]">
+              <Button
+                secondary
+                disabled={recovering}
+                onClick={() => runRecovery(retryPost)}
+                className="px-[6px] py-[2px] text-[9px]"
+              >
+                {t('retry', 'Retry')}
+              </Button>
+              {needsReconnect && (
+                <Button
+                  secondary
+                  disabled={recovering}
+                  onClick={() => runRecovery(reconnectChannel)}
+                  className="px-[6px] py-[2px] text-[9px]"
+                >
+                  {t('reconnect', 'Reconnect')}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+        {isMissedDraft && (
+          <div className="flex flex-col gap-[4px] rounded-[6px] border border-newTableBorder bg-newTableHeader p-[5px] text-[9px] leading-[12px] text-newTableText">
+            <span>{t('never_posted_pick_date', 'Never posted · pick a new date')}</span>
+            <Button
+              secondary
+              onClick={editPost}
+              className="self-start px-[6px] py-[2px] text-[9px]"
+            >
+              {t('pick_new_date', 'Pick a new date')}
+            </Button>
+          </div>
+        )}
         {post.thumb && (
           <div className="relative shrink-0 w-full h-[56px] rounded-[6px] overflow-hidden border border-newTableBorder">
             <VideoOrImage
@@ -342,6 +575,33 @@ export const CalendarItem: FC<{
                 +{post.thumb.count - 1}
               </div>
             )}
+          </div>
+        )}
+        {isPublished && (
+          <div className="hidden group-hover:flex group-focus-within:flex flex-col gap-[5px] border-t border-newTableBorder pt-[5px] text-[9px] leading-[12px]">
+            <span className="text-newTableText">
+              {t('published_cannot_move', "Already published. It can't be moved.")}
+            </span>
+            <div className="flex flex-wrap gap-[4px]">
+              {hasValidReleaseUrl && (
+                <a
+                  href={post.releaseURL!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => event.stopPropagation()}
+                  className="px-[6px] py-[2px] rounded-[4px] border border-newTableBorder text-btnPrimaryAccent hover:underline"
+                >
+                  {t('view_on_platform', 'View on {{platform}}', { platform })}
+                </a>
+              )}
+              <Button
+                secondary
+                onClick={duplicatePost}
+                className="px-[6px] py-[2px] text-[9px]"
+              >
+                {t('duplicate', 'Duplicate')}
+              </Button>
+            </div>
           </div>
         )}
         {hasStats && (
@@ -409,6 +669,9 @@ function arePropsEqual(
 ) {
   return (
     prev.post === next.post &&
+    prev.card === next.card &&
+    prev.campaignName === next.campaignName &&
+    prev.platformNames === next.platformNames &&
     prev.state === next.state &&
     prev.display === next.display &&
     prev.isBeforeNow === next.isBeforeNow &&

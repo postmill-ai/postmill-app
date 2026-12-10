@@ -166,7 +166,7 @@ count. Without this, OAuth fails with **"Insufficient Developer Role"** (or
 Note: this adapter enforces that `FRONTEND_URL` is a public HTTPS origin —
 private/loopback origins are rejected for OAuth redirects.
 
-## X (Twitter)
+## X
 
 1. Open the [X Developer Portal](https://developer.x.com/en/portal/dashboard)
    and create a project + app (or pick an existing one).
@@ -560,7 +560,8 @@ PINTEREST_CLIENT_SECRET: '<your-app-secret>'
    **create app** — choose type **web app**.
 2. Set the redirect URI to
    `https://<your-domain>/integrations/social/reddit`. The app requests the
-   scopes `read`, `identity`, `submit`, `flair`.
+   scopes `read`, `identity`, `submit`, `flair`, `edit`. `edit` lets Postmill delete
+   published posts from Reddit.
 3. Copy the client ID (shown under the app name) and the secret:
 
 ```yaml
@@ -765,4 +766,4 @@ steps), **PeerTube**, **Skool**, **Hashnode**, **Medium**, **WordPress**,
 - [Configuration](./configuration.md#channel-oauth-apps-platform-click-connect) — the full env var table
 - [OAuth / SSO](./oauth-sso.md) — login providers, callback routing, registration policy
 
-> Verified against v1.6.0
+> Verified against v1.7.0
