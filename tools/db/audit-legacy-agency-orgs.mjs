@@ -23,7 +23,7 @@
  * store it in an access-controlled location and do not paste it into tickets.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pg from 'pg';
@@ -222,6 +222,8 @@ async function main(argv = process.argv.slice(2)) {
         mode: 0o600,
         flag: options.force ? 'w' : 'wx',
       });
+      // `mode` only applies on creation; force-restrict an existing evidence file too.
+      chmodSync(outputPath, 0o600);
     } catch (error) {
       if (error?.code === 'EEXIST') {
         throw new Error(
