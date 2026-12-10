@@ -35,3 +35,72 @@ describe('splitClip guards', () => {
     ]);
   });
 });
+
+describe('splitClip animation', () => {
+  const splitAt = (atMs: number) => {
+    const { store, trackId } = setup();
+    store.getState().splitClip(0, trackId, 'clip', atMs);
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    return { first, second };
+  };
+
+  it('keeps each fade on the half that owns that edge of the clip', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', { fadeInMs: 300, fadeOutMs: 400 });
+    store.getState().splitClip(0, trackId, 'clip', 1000);
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+    // A copy on both halves would dip out and back in at the cut.
+    expect(first.fadeInMs).toBe(300);
+    expect(first.fadeOutMs).toBeUndefined();
+    expect(second.fadeOutMs).toBe(400);
+    expect(second.fadeInMs).toBeUndefined();
+  });
+
+  it('keeps only the keyframes inside each half and rebases the second half', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', {
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 } },
+        { tMs: 500, props: { opacity: 1 } },
+        { tMs: 1200, props: { opacity: 0.5 } },
+        { tMs: 1800, props: { opacity: 1 } },
+      ],
+    });
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
+      [0, 0], [500, 1],
+    ]);
+    expect(second.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
+      [400, 0.5], [1000, 1],
+    ]);
+  });
+
+  it('does not replay an entrance preset on the second half', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', {
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, animationPreset: { name: 'Pop', category: 'entrance' } },
+        { tMs: 600, props: { opacity: 1 }, animationPreset: { name: 'Pop', category: 'entrance' } },
+      ],
+    });
+    store.getState().splitClip(0, trackId, 'clip', 400); // 200ms into the clip
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([[0, 0]]);
+    // The 600ms entrance frame would otherwise fire again 400ms into the new half.
+    expect(second.keyframes).toBeUndefined();
+  });
+
+  it('leaves clips without fades or keyframes unchanged by the split', () => {
+    const { first, second } = splitAt(1000);
+    expect(first.fadeInMs).toBeUndefined();
+    expect(first.fadeOutMs).toBeUndefined();
+    expect(first.keyframes).toBeUndefined();
+    expect(second.fadeInMs).toBeUndefined();
+    expect(second.fadeOutMs).toBeUndefined();
+    expect(second.keyframes).toBeUndefined();
+  });
+});
