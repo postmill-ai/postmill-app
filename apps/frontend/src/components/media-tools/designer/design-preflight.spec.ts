@@ -456,6 +456,60 @@ describe('analyzeDesignerPreflight', () => {
     const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
     expect(result.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
   });
+
+  it('detects video text overlap during a freeze tail', () => {
+    const clip = (id: string, value: string, startMs: number, endMs: number, freezeAtMs?: number) => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1, startMs, endMs, freezeAtMs,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 10000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Welcome', 0, 5000, 2000)] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
+        ],
+      }],
+    };
+
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([
+      expect.objectContaining({ clip: { trackId: 'track-two', clipId: 'clip-two' } }),
+    ]);
+  });
+
+  it('detects video text overlap during a transition lead-in', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 10000,
+        tracks: [{
+          id: 'track-one',
+          type: 'text',
+          clips: [
+            {
+              id: 'clip-one', text: 'Welcome', x: 100, y: 100, width: 200, height: 100,
+              fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 0, endMs: 5000,
+              transitionOut: { type: 'dissolve', durationMs: 500 },
+            },
+            {
+              id: 'clip-two', text: 'Buy now', x: 100, y: 100, width: 200, height: 100,
+              fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 5000, endMs: 10000,
+              transitionIn: { type: 'dissolve', durationMs: 500 },
+            },
+          ],
+        }],
+      }],
+    };
+
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([
+      expect.objectContaining({ clip: { trackId: 'track-one', clipId: 'clip-two' } }),
+    ]);
+  });
 });
 
 describe('KAN-111 format consistency preflight', () => {
