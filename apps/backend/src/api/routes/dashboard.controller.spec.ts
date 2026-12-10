@@ -144,6 +144,28 @@ describe('DashboardController', () => {
     expect(dashboardService.getSummary).toHaveBeenCalledWith(org, user);
   });
 
+  it('returns the complete summary for manage permissions', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'owner',
+      permissions: ['posts:manage', 'comments:manage'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual(summaryFixture);
+  });
+
+  it('returns the complete summary for a super-admin without an org role', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue(null);
+
+    const result = await controller.getSummary(org, {
+      ...user,
+      isSuperAdmin: true,
+    });
+
+    expect(result).toEqual(summaryFixture);
+  });
+
   it('removes post data from the summary without posts:read', async () => {
     rolesService.getEffectivePermissions.mockResolvedValue({
       role: 'custom',

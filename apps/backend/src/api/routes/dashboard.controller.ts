@@ -58,10 +58,14 @@ export class DashboardController {
       this._rolesService.getEffectivePermissions(org.id, user.id),
     ]);
     const permissions = new Set(effective?.permissions ?? []);
+    const canRead = (resource: string) =>
+      !!user?.isSuperAdmin ||
+      permissions.has(`${resource}:read`) ||
+      permissions.has(`${resource}:manage`);
 
     return {
       ...summary,
-      ...(permissions.has('posts:read')
+      ...(canRead('posts')
         ? {}
         : {
             totalPosts: 0,
@@ -70,7 +74,7 @@ export class DashboardController {
             drafts: 0,
             upcomingPosts: [],
           }),
-      ...(permissions.has('comments:read') ? {} : { commentUnreadCount: 0 }),
+      ...(canRead('comments') ? {} : { commentUnreadCount: 0 }),
     };
   }
 
