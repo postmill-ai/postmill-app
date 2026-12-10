@@ -32,9 +32,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
   video-render.service.ts) and `MediaJobsActivity.processRenderJob` skips
   `recordCredit` for it. The sentinel exists because every other local render
   (design exports and merges, both `video_export`) IS charged — never switch to
-  a null-means-free rule. The VIDEO_EXPORTS in-flight gate
-  (`countInFlightVideoExports`) counts only `creditType = 'video_export'` rows,
-  so previews hold no entitlement slot.
+  a null-means-free rule. Template Store replacement renders also use `NO_CREDIT`
+  when their previous job completed, because that job already consumed the export
+  credit; their reservation skips a second allowance check. The VIDEO_EXPORTS
+  in-flight gate (`countInFlightVideoExports`) counts only `creditType = 'video_export'`
+  rows, so previews and these replacements hold no entitlement slot.
 - **Completion links the thumbnail.** The payload's `templateId` routes the
   completion in `processVideoRender`: the animated WebP is stored via
   `completeJobWithBuffer` with `metadata.internal = 'design-preview'` (hidden

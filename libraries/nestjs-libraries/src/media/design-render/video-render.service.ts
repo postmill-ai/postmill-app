@@ -314,6 +314,7 @@ export class VideoRenderService {
       sourceDesignName?: string;
       templateStoreSubmissionId?: string;
       idempotencyKey?: string;
+      uncharged?: boolean;
     },
   ) {
     const inputComposition = body.composition || {};
@@ -352,7 +353,7 @@ export class VideoRenderService {
       provider: 'chromium-ffmpeg',
       operation: 'video',
       costUsd: 0,
-      creditType: 'video_export',
+      creditType: body.uncharged ? NO_CREDIT : 'video_export',
       idempotencyKey: body.idempotencyKey,
     });
     if (body.idempotencyKey && (
