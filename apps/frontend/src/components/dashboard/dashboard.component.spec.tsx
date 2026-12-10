@@ -202,7 +202,7 @@ describe('DashboardComponent shell', () => {
 
   it('requests an inclusive seven-day engagement window ending today', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-01-31T12:00:00Z'));
+    vi.setSystemTime(new Date(2026, 0, 31, 12));
 
     render(<DashboardComponent />);
 

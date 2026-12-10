@@ -81,7 +81,7 @@ describe('AnalyticsFilterBar', () => {
 
   it('enables Clear all for a date-only filter and resets to an inclusive 30-day range', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2024-01-31T12:00:00Z'));
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
     const onRangeChange = vi.fn();
     const view = render(
       <AnalyticsFilterBar

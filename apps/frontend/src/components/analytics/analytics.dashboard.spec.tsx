@@ -157,7 +157,7 @@ describe('AnalyticsDashboard', () => {
 
   it('requests an inclusive 30-day default window ending today', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2024-01-31T12:00:00Z'));
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
     mockSearchParams = new URLSearchParams();
 
     render(<AnalyticsDashboard />);
