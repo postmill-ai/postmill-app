@@ -693,6 +693,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
     createOrUpdatePost: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
+    countExistingPostsByIds: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
     getAvailablePostingDates: vi.fn().mockResolvedValue([]),
@@ -719,8 +720,13 @@ function makePostsService(overrides: Record<string, any> = {}) {
     findById: vi.fn(),
     ...overrides.campaignsRepository,
   };
+  const auditService = {
+    create: vi.fn().mockResolvedValue(undefined),
+    ...overrides.auditService,
+  };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+    getOrganizationCreatedAt: vi.fn().mockResolvedValue(new Date()),
     ...overrides.subscriptionService,
   };
   const fileService = {
@@ -741,11 +747,11 @@ function makePostsService(overrides: Record<string, any> = {}) {
     ragService as any, // _ragService
     {} as any, // _storageService
     campaignsRepository as any, // _campaignsRepository
-    {} as any, // _auditService
+    auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, subscriptionService, ragService };
 }
 
 describe('connected channel provider resolution', () => {
@@ -1180,6 +1186,296 @@ describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
         ],
       } as any),
     ).rejects.toMatchObject({ status: 402 });
+  });
+});
+
+describe('queue-producing batches enforce the remaining monthly budget', () => {
+  const prev = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+  });
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+    else process.env.STRIPE_PUBLISHABLE_KEY = prev;
+  });
+
+  const atOneRemainingPost = () => ({
+    subscriptionService: {
+      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+        subscriptionTier: 'STARTER',
+        createdAt: new Date(),
+        totalChannels: 3,
+      }),
+    },
+    postRepository: {
+      countPostsFromDay: vi.fn().mockResolvedValue(99),
+    },
+  });
+
+  const scheduledBody = (
+    posts: Array<{ integrationId: string; postId?: string }>,
+  ) => ({
+    type: 'schedule',
+    date: '2999-01-01T00:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: posts.map(({ integrationId, postId }) => ({
+      group: postId ? 'existing-group' : undefined,
+      integration: { id: integrationId },
+      settings: { __type: 'x' },
+      value: [{ id: postId, content: 'Scheduled text', image: [] }],
+    })),
+  }) as any;
+
+  const allowChannelCreation = (ctx: ReturnType<typeof makePostsService>) => {
+    ctx.integrationManager.getSocialIntegration.mockResolvedValue({
+      stripLinks: vi.fn().mockReturnValue(false),
+    });
+    ctx.postRepository.createOrUpdatePost.mockImplementation(
+      async (_type, _orgId, _date, post) => ({
+        posts: [{
+          id: `post-${post.integration.id}`,
+          state: 'QUEUE',
+          integration: { providerVersion: 'v1' },
+        }],
+      }),
+    );
+    vi.spyOn(ctx.service, 'startWorkflow').mockResolvedValue(undefined);
+  };
+
+  it('rejects a multi-channel create before writing any channel', async () => {
+    const { service, postRepository } = makePostsService(atOneRemainingPost());
+
+    await expect(
+      service.createPost('org-1', {
+        type: 'schedule',
+        date: '2999-01-01T00:00:00.000Z',
+        shortLink: false,
+        tags: [],
+        posts: ['int-1', 'int-2'].map((id) => ({
+          integration: { id },
+          settings: { __type: 'x' },
+          value: [{ content: 'Scheduled text', image: [] }],
+        })),
+      } as any, 'WEB'),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('includes extraPosts in the effective monthly allowance', async () => {
+    const ctx = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+          subscriptionTier: 'STARTER',
+          createdAt: new Date(),
+          totalChannels: 3,
+          extraPosts: 500,
+        }),
+      },
+      postRepository: {
+        countPostsFromDay: vi.fn().mockResolvedValue(150),
+      },
+    });
+    allowChannelCreation(ctx);
+
+    await expect(
+      ctx.service.createPost(
+        'org-1',
+        scheduledBody([{ integrationId: 'int-1' }]),
+        'WEB',
+      ),
+    ).resolves.toEqual([{ postId: 'post-int-1', integration: 'int-1' }]);
+  });
+
+  it('uses the STARTER cap when no subscription row exists', async () => {
+    const { service } = makePostsService({
+      postRepository: {
+        countPostsFromDay: vi.fn().mockResolvedValue(100),
+      },
+    });
+
+    await expect(
+      service.createPost(
+        'org-1',
+        scheduledBody([{ integrationId: 'int-1' }]),
+        'WEB',
+      ),
+    ).rejects.toMatchObject({ status: 402 });
+  });
+
+  it('does not count existing QUEUE or PUBLISHED rows as new when editing', async () => {
+    const base = atOneRemainingPost();
+    const ctx = makePostsService({
+      ...base,
+      postRepository: {
+        ...base.postRepository,
+        countExistingPostsByIds: vi.fn().mockResolvedValue(2),
+      },
+    });
+    allowChannelCreation(ctx);
+
+    await expect(
+      ctx.service.createPost(
+        'org-1',
+        scheduledBody([
+          { integrationId: 'int-1', postId: 'existing-1' },
+          { integrationId: 'int-2', postId: 'existing-2' },
+        ]),
+        'WEB',
+      ),
+    ).resolves.toHaveLength(2);
+
+    expect(ctx.postRepository.countExistingPostsByIds).toHaveBeenCalledWith(
+      'org-1',
+      ['existing-1', 'existing-2'],
+    );
+    expect(ctx.postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an over-budget promotion before promoting any draft', async () => {
+    const { service, postRepository } = makePostsService(atOneRemainingPost());
+    postRepository.getPostById.mockImplementation(async (id: string) => ({
+      id,
+      state: 'DRAFT',
+      campaignId: 'campaign-1',
+      approvalStatus: 'approved',
+    }));
+    const changeStatus = vi.spyOn(service, 'changePostStatus');
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-2']),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(changeStatus).not.toHaveBeenCalled();
+  });
+
+  it('counts only eligible approved drafts when checking promotion budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(atOneRemainingPost());
+    postRepository.getPostById.mockImplementation(async (id: string) => {
+      if (id === 'missing') return null;
+      return {
+        id,
+        state: 'DRAFT',
+        campaignId: 'campaign-1',
+        approvalStatus: id === 'eligible' ? 'approved' : 'pending',
+      };
+    });
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['eligible', 'pending', 'missing']),
+    ).resolves.toEqual([
+      { id: 'eligible', status: 'promoted' },
+      { id: 'pending', status: 'blocked', reason: 'Draft must be approved before promotion' },
+      { id: 'missing', status: 'not_found' },
+    ]);
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+    expect(changeStatus).toHaveBeenCalledWith('org-1', 'eligible', 'schedule');
+  });
+
+  it('re-reads duplicate promotion ids so only the first is promoted', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+          subscriptionTier: 'STARTER',
+          createdAt: new Date(),
+          totalChannels: 3,
+        }),
+      },
+    });
+    let state = 'DRAFT';
+    postRepository.getPostById.mockImplementation(async (id: string) => ({
+      id,
+      state,
+      campaignId: 'campaign-1',
+      approvalStatus: 'approved',
+    }));
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    const changeStatus = vi.spyOn(service, 'changePostStatus').mockImplementation(
+      async () => {
+        state = 'QUEUE';
+        return {} as any;
+      },
+    );
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
+    ).resolves.toEqual([
+      { id: 'post-1', status: 'promoted' },
+      { id: 'post-1', status: 'not_found' },
+    ]);
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  describe('billing window alignment', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-28T12:00:00.000Z'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('counts from the organization anniversary when no subscription exists', async () => {
+      const ctx = makePostsService({
+        subscriptionService: {
+          getOrganizationCreatedAt: vi
+            .fn()
+            .mockResolvedValue(new Date('2026-11-25T12:00:00.000Z')),
+        },
+      });
+      allowChannelCreation(ctx);
+
+      await expect(
+        ctx.service.createPost(
+          'org-1',
+          scheduledBody([{ integrationId: 'int-1' }]),
+          'WEB',
+        ),
+      ).resolves.toEqual([{ postId: 'post-int-1', integration: 'int-1' }]);
+      expect(ctx.postRepository.countPostsFromDay).toHaveBeenCalledWith(
+        'org-1',
+        new Date('2026-12-25T12:00:00.000Z'),
+      );
+    });
+
+    it('uses STARTER limits and the organization anniversary after grace lapses', async () => {
+      const ctx = makePostsService({
+        subscriptionService: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'PRO',
+            createdAt: new Date('2026-11-01T12:00:00.000Z'),
+            gracePeriodEnd: new Date('2026-12-01T12:00:00.000Z'),
+          }),
+          getOrganizationCreatedAt: vi
+            .fn()
+            .mockResolvedValue(new Date('2026-11-25T12:00:00.000Z')),
+        },
+        postRepository: {
+          countPostsFromDay: vi.fn().mockResolvedValue(100),
+        },
+      });
+      allowChannelCreation(ctx);
+
+      await expect(
+        ctx.service.createPost(
+          'org-1',
+          scheduledBody([{ integrationId: 'int-1' }]),
+          'WEB',
+        ),
+      ).rejects.toMatchObject({ status: 402 });
+      expect(ctx.postRepository.countPostsFromDay).toHaveBeenCalledWith(
+        'org-1',
+        new Date('2026-12-25T12:00:00.000Z'),
+      );
+      expect(ctx.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    });
   });
 });
 
