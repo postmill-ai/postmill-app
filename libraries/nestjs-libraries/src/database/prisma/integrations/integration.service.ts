@@ -720,7 +720,8 @@ export class IntegrationService {
 
     const getAllInternalPlugs = (
       await this._integrationManager.getInternalPlugs(
-        getIntegration.providerIdentifier
+        getIntegration.providerIdentifier,
+        data.orgId
       )
     ).internalPlugs.find((p: any) => p.identifier === data.plugName);
 

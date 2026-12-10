@@ -102,8 +102,11 @@ export class IntegrationsController {
   }
 
   @Get('/:identifier/internal-plugs')
-  async getInternalPlugs(@Param('identifier') identifier: string) {
-    return this._integrationManager.getInternalPlugs(identifier);
+  async getInternalPlugs(
+    @Param('identifier') identifier: string,
+    @GetOrgFromRequest() org: Organization
+  ) {
+    return this._integrationManager.getInternalPlugs(identifier, org.id);
   }
 
   @Get('/list')

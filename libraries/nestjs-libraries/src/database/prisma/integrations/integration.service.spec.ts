@@ -563,3 +563,46 @@ describe('IntegrationService published-post import enqueue', () => {
     await expect(connect(service)).resolves.toEqual({ id: 'int-1' });
   });
 });
+
+
+describe('IntegrationService.processInternalPlug', () => {
+  it('resolves internal plugs in the organization context', async () => {
+    const run = vi.fn().mockResolvedValue(undefined);
+    const repository = {
+      getIntegrationById: vi.fn(async (_orgId: string, id: string) =>
+        id === 'target'
+          ? { id: 'target', providerIdentifier: 'x' }
+          : { id: 'original', providerIdentifier: 'x' }
+      ),
+    } as any;
+    const manager = {
+      getInternalPlugs: vi.fn().mockResolvedValue({
+        internalPlugs: [{ identifier: 'plug', methodName: 'run' }],
+      }),
+      getSocialIntegration: vi.fn().mockResolvedValue({ run }),
+      getClientInformation: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await service.processInternalPlug({
+      post: 'post-1',
+      originalIntegration: 'original',
+      integration: 'target',
+      plugName: 'plug',
+      orgId: 'org-1',
+      delay: 0,
+      information: {},
+    });
+
+    expect(manager.getInternalPlugs).toHaveBeenCalledWith('x', 'org-1');
+    expect(run).toHaveBeenCalled();
+  });
+});
