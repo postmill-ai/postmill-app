@@ -379,6 +379,20 @@ describe('runPostPublish handler', () => {
     ).toBe(false);
   });
 
+  it('KAN-442 — a duplicate event on a PUBLISHING post leaves the in-flight run alone', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => rootPost({ state: 'PUBLISHING' })),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+  });
+
   it('4.4d — records the first-comment marker by merging against FRESH settings', async () => {
     const snapshot = rootPost({ settings: JSON.stringify({ firstComment: 'hi' }) });
     const fresh = rootPost({

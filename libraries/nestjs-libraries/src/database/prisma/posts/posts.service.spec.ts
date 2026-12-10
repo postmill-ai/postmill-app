@@ -569,6 +569,23 @@ describe('PostsService Inngest dispatch', () => {
     });
   });
 
+  it('startWorkflow can skip the cancel when redispatching after resume', async () => {
+    await service.startWorkflow(
+      'linkedin',
+      'post-789',
+      'org-3',
+      'QUEUE' as State,
+      undefined,
+      { cancelExisting: false }
+    );
+
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(inngest.send).mock.calls[0][0]).toMatchObject({
+      name: 'post/publish',
+      data: { postId: 'post-789' },
+    });
+  });
+
   it('startWorkflow returns early for DRAFT state after sending cancel', async () => {
     await service.startWorkflow('youtube', 'post-draft', 'org-4', 'DRAFT' as State);
 

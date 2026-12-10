@@ -990,27 +990,34 @@ export class PostsService {
     postId: string,
     orgId: string,
     state: State,
-    providerVersion?: string
+    providerVersion?: string,
+    options: { cancelExisting?: boolean } = {}
   ) {
     if (!providerIdentifier && state !== 'DRAFT') {
       throw new BadRequestException('A channel is required before publishing');
     }
 
-    try {
-      if (isInngestEnabled()) {
-        await inngest.send({
-          name: 'post/cancel',
-          data: { postId },
-        });
-      } else {
-        this._warnInngestDisabledOnce();
+    // KAN-442: resume redispatch passes `cancelExisting: false`. The post may
+    // be publishing right now; cancelling its original run would interrupt a
+    // publish that a fresh run then refuses to take over. The atomic claim
+    // de-duplicates the extra event instead.
+    if (options.cancelExisting !== false) {
+      try {
+        if (isInngestEnabled()) {
+          await inngest.send({
+            name: 'post/cancel',
+            data: { postId },
+          });
+        } else {
+          this._warnInngestDisabledOnce();
+        }
+      } catch (err) {
+        Logger.error(
+          `Failed to send post/cancel event for post ${postId}: ${
+            (err as Error)?.message
+          }`
+        );
       }
-    } catch (err) {
-      Logger.error(
-        `Failed to send post/cancel event for post ${postId}: ${
-          (err as Error)?.message
-        }`
-      );
     }
 
     if (state === 'DRAFT') {

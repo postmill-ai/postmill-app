@@ -103,8 +103,13 @@ const runPostPublish = (postActivity: PostActivity) =>
 
     if (!postNow && (firstPost as any).state !== 'QUEUE') {
       // 4.4c — a duplicate/stale event on an already-PUBLISHED post is a no-op;
-      // never flip a live post back to ERROR. Only QUEUE/DRAFT are unexpected here.
-      if ((firstPost as any).state === 'PUBLISHED') {
+      // never flip a live post back to ERROR. PUBLISHING is also a no-op: that
+      // row is already owned by an in-flight run (KAN-442 — a resume redispatch
+      // can race the original run's claim). Only DRAFT is unexpected here.
+      if (
+        (firstPost as any).state === 'PUBLISHED' ||
+        (firstPost as any).state === 'PUBLISHING'
+      ) {
         return;
       }
       await step.run('mark-error-already-posted', () =>
