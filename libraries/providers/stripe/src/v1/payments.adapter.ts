@@ -505,7 +505,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       const price = await this._getOrCreatePrice(request.plan, request.period);
       const baseSub = await this._getBaseSubscription(customer);
       if (!baseSub) {
-        throw new Error('No active base subscription to upgrade');
+        return { kind: 'portal', url: await this.manageUrl(customer, request.metadata.returnUrl || '') };
       }
       try {
         await this.stripe.subscriptions.update(baseSub.id, {
@@ -655,12 +655,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   async cancelNow(customerRef: string): Promise<void> {
     const subscriptions = (
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled');
+    ).data.filter((f) => f.status !== 'canceled' && f.status !== 'incomplete_expired');
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
-    }
-    if (!subscriptions.some((s) => !s.metadata?.addon)) {
-      throw new Error('No active base subscription found');
     }
     await Promise.all(subscriptions.map((s) => this.stripe.subscriptions.cancel(s.id)));
   }

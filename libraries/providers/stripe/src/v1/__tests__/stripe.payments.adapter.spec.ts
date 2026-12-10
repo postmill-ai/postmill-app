@@ -399,14 +399,17 @@ describe('plan changes', () => {
     expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_addon', expect.anything());
   });
 
-  it('refuses to upgrade an add-on when no base subscription exists', async () => {
+  it('falls back to the portal without modifying an add-on when no base subscription exists', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [{ id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } }],
     });
+    const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
 
-    await expect(adapter.changePlan({ customerRef: 'cus_1', currentTier: 'STARTER', plan: PLAN, period: 'MONTHLY', direction: 'upgrade', identifier: 'id-1', userId: 'u', metadata: {} })).rejects.toThrow('No active base subscription to upgrade');
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
     expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
   });
 
@@ -494,6 +497,20 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_base');
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_canceled');
+  });
+
+  it('cancelNow tears down remaining add-ons without a base and skips terminal subscriptions', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'storage' } },
+      ],
+    });
+
+    await adapter.cancelNow('cus_1');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
   });
 
   it('cancelNow throws without a live subscription', async () => {
