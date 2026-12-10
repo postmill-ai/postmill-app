@@ -141,7 +141,7 @@ describe('VecteezyContentPack', () => {
     expect(res.totalPages).toBe(3);
   });
 
-  it('does not declare the videos capability (the v1 API exposes no video URL)', () => {
+  it('does not declare the videos capability (search results carry only still previews)', () => {
     expect(pack.capabilities).not.toContain('videos');
     expect(vecteezyContentPackModule.manifest.capabilities).not.toContain('videos');
   });
@@ -176,6 +176,45 @@ describe('VecteezyContentPack', () => {
       requiresAttribution: true,
       attributionUrl: 'https://www.vecteezy.com/photo/123456?utm_source=api',
     });
+  });
+
+  it('falls back to an importable vector type when SVG is unavailable', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 1, file_types: ['eps', 'png'] }))
+      .mockResolvedValueOnce(jsonResponse(DOWNLOAD_RESPONSE));
+
+    await pack.resolveDownload('1', 'vectors');
+    const [downloadUrl] = mockFetch.mock.calls[1];
+    expect(downloadUrl).toBe('https://api.vecteezy.com/v1/resources/1/download?file_type=png');
+  });
+
+  it('rejects a resource with no importable file type before calling /download', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ id: 1, file_types: ['ai', 'eps'] }));
+
+    await expect(pack.resolveDownload('1', 'vectors')).rejects.toThrow(
+      'Vecteezy resource has no importable file type (ai, eps)'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps a 402 on /download to ContentPackDailyCapError', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 1, file_types: ['jpg'] }))
+      .mockResolvedValueOnce(jsonResponse({}, 402));
+
+    await expect(pack.resolveDownload('1', 'photos')).rejects.toBeInstanceOf(
+      ContentPackDailyCapError
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('maps a 402 on the resource lookup to ContentPackDailyCapError', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({}, 402));
+
+    await expect(pack.resolveDownload('1', 'photos')).rejects.toBeInstanceOf(
+      ContentPackDailyCapError
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('omits attribution when the download does not require it', async () => {

@@ -20,10 +20,11 @@ import {
 //   GET /v1/resources/{id}/download?file_type=
 //     -> { url, requires_attribution, required_attribution_url, … }
 //
-// The v1 search/download contract has no contributor field and no video file URL:
-// results credit "Vecteezy" and link to the public resource page, the download's
-// attribution requirement is carried into the imported file, and only photos +
-// vectors are declared (free stock videos serve the videos capability).
+// The v1 search contract has no contributor field, and its results carry only still
+// image previews with nothing playable, so only photos + vectors are declared (free
+// stock videos serve the videos capability). Results credit "Vecteezy" and link to
+// the public resource page, and the download's attribution requirement is carried
+// into the imported file.
 const BASE_URL = 'https://api.vecteezy.com/v1';
 const PER_PAGE = 20;
 const PUBLIC_URL = 'https://www.vecteezy.com';
@@ -42,12 +43,13 @@ const PAGE_SEGMENT: Record<string, string> = {
   svg: 'vector-art',
 };
 
-// Preferred download file_type per capability. Vecteezy requires `file_type` when a
-// resource has more than one; SVG is the right vector source and the import pipeline
-// rasterizes it instead of storing raw SVG.
+// Download file_type per capability, ranked. Vecteezy requires `file_type` when a
+// resource has more than one. Only importable types are listed: the import pipeline
+// accepts raster/video/audio plus SVG (rasterized instead of stored raw), so EPS, AI
+// and PSD downloads would burn a quota call and then fail with 415.
 const PREFERRED_FILE_TYPES: Record<string, string[]> = {
-  photos: ['jpg', 'jpeg', 'png', 'psd'],
-  vectors: ['svg', 'eps', 'png', 'psd'],
+  photos: ['jpg', 'jpeg', 'png'],
+  vectors: ['svg', 'png', 'jpg', 'jpeg'],
 };
 
 export class VecteezyContentPack implements ContentPackCapabilityContract {
@@ -127,8 +129,12 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
     const res = await this._fetch(`${BASE_URL}/resources/${safeId}/download${query}`, {
       headers: this._headers,
     });
-    if (res.status === 429) {
-      throw new ContentPackDailyCapError('Vecteezy rate limit reached. Check your Vecteezy plan.');
+    // The published spec documents 402 Quota Exceeded on this call; 429 is kept for
+    // rate limiting. Both surface as the UI's "limit reached" 402, not a generic 502.
+    if (res.status === 402 || res.status === 429) {
+      throw new ContentPackDailyCapError(
+        'Vecteezy quota or rate limit reached. Check your Vecteezy plan.'
+      );
     }
     if (!res.ok) {
       const text = await res.text().catch(() => 'Unknown error');
@@ -156,8 +162,12 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
 
   private async _resourceFileTypes(id: string): Promise<string[]> {
     const res = await this._fetch(`${BASE_URL}/resources/${id}`, { headers: this._headers });
-    if (res.status === 429) {
-      throw new ContentPackDailyCapError('Vecteezy rate limit reached. Check your Vecteezy plan.');
+    // The published spec documents 402 Quota Exceeded on this call; 429 is kept for
+    // rate limiting. Both surface as the UI's "limit reached" 402, not a generic 502.
+    if (res.status === 402 || res.status === 429) {
+      throw new ContentPackDailyCapError(
+        'Vecteezy quota or rate limit reached. Check your Vecteezy plan.'
+      );
     }
     if (!res.ok) {
       const text = await res.text().catch(() => 'Unknown error');
@@ -170,10 +180,14 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
   }
 
   private _pickFileType(capability: ContentPackCapability, available: string[]): string | undefined {
+    // No declared types: omit file_type and let the API pick its default.
+    if (!available.length) return undefined;
     const byLower = new Map(available.map((type) => [type.toLowerCase(), type]));
     const preferred = PREFERRED_FILE_TYPES[capability] || [];
     const match = preferred.find((type) => byLower.has(type));
-    return match ? byLower.get(match) : available[0];
+    if (match) return byLower.get(match);
+    // Types exist but none can be imported: fail before spending a Download quota call.
+    throw new Error(`Vecteezy resource has no importable file type (${available.join(', ')})`);
   }
 
   private _mapperFor(capability: ContentPackCapability): (item: any) => any {
