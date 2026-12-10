@@ -3835,6 +3835,77 @@ describe('static clipboard paste placement', () => {
   });
 });
 
+describe('product-scene and reflow-group references on paste and duplicate', () => {
+  const addScenePair = (store: ReturnType<typeof createDesignerStore>) => {
+    store.getState().addElement({
+      id: 'scene-background', name: 'AI product background', type: 'image',
+      src: '/background.png', x: 0, y: 0, width: 1080, height: 1080,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      productSceneId: 'scene-1', productSceneProductId: 'scene-product',
+    });
+    store.getState().addElement({
+      id: 'scene-product', name: 'Product', type: 'image',
+      src: '/product.png', x: 340, y: 340, width: 400, height: 400,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      productSceneId: 'scene-1',
+    });
+  };
+
+  it('remaps a same-size pasted background to the pasted product', () => {
+    const store = createDesignerStore(1080, 1080);
+    addScenePair(store);
+    store.getState().setSelectedIds(['scene-background', 'scene-product']);
+    store.getState().copySelection();
+
+    store.getState().paste();
+
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const pasted = children.filter((child) => child.id !== 'scene-background' && child.id !== 'scene-product');
+    expect(pasted).toHaveLength(2);
+    const pastedBackground = pasted.find((child) => child.productSceneProductId)!;
+    const pastedProduct = pasted.find((child) => child.id !== pastedBackground.id)!;
+    expect(pastedBackground.productSceneProductId).toBe(pastedProduct.id);
+    expect(pastedBackground.productSceneProductId).not.toBe('scene-product');
+    expect(children.find((child) => child.id === 'scene-background')?.productSceneProductId)
+      .toBe('scene-product');
+  });
+
+  it('leaves a pasted background reference untouched when its product is not pasted', () => {
+    const store = createDesignerStore(1080, 1080);
+    addScenePair(store);
+    store.getState().setSelectedIds(['scene-background']);
+    store.getState().copySelection();
+
+    store.getState().paste();
+
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const pastedBackground = children.find(
+      (child) => child.productSceneProductId && child.id !== 'scene-background'
+    )!;
+    expect(pastedBackground.productSceneProductId).toBe('scene-product');
+  });
+
+  it('gives copies of elements that shared a reflow group one new group id', () => {
+    const store = createDesignerStore();
+    for (const id of ['grouped-one', 'grouped-two']) {
+      store.getState().addElement({
+        id, type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+        groupId: 'reflow-group',
+      });
+    }
+
+    store.getState().duplicateElements(['grouped-one', 'grouped-two']);
+
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const copies = children.filter((child) => child.id !== 'grouped-one' && child.id !== 'grouped-two');
+    expect(copies).toHaveLength(2);
+    expect(copies[0].groupId).toBeTruthy();
+    expect(copies[1].groupId).toBe(copies[0].groupId);
+    expect(copies[0].groupId).not.toBe('reflow-group');
+  });
+});
+
 describe('frozen output read-only clipboard actions', () => {
   it('copies clips and animation while still rejecting paste mutations', () => {
     const store = createDesignerStore();
