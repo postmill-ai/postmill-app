@@ -612,8 +612,15 @@ export function useCollaboration({
   const AWARENESS_STALE_MS = 30_000;
 
   useEffect(() => {
+    // Only the effect that actually owns a connection may set `mountedRef`.
+    // Setting it before the early return let an old socket's asynchronous
+    // `onclose` (which fires after the next effect ran) see `mountedRef` true
+    // and reconnect with a stale closure after Stop Sharing / a design switch.
+    if (!enabled || !designId) {
+      mountedRef.current = false;
+      return;
+    }
     mountedRef.current = true;
-    if (!enabled || !designId) return;
     onUnavailableChange?.(false);
 
     const roomName = `design_${designId}`;
@@ -708,15 +715,24 @@ export function useCollaboration({
     const wsUrl = `${protocol}//${wsHost}/collaboration?room=${roomName}`;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectAttempt = 0;
+    // Per-connection generation. Bumped for every socket and again in cleanup,
+    // so callbacks from a socket that is no longer the current one (an async
+    // `onclose` after Stop Sharing, or after switching design A → B) are
+    // ignored and can never touch the new design's socket/doc/room.
+    let connectionGeneration = 0;
 
     const connect = () => {
       if (!mountedRef.current) return;
+
+      const generation = ++connectionGeneration;
+      const isCurrentConnection = () => generation === connectionGeneration;
 
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (!isCurrentConnection()) return;
         reconnectAttempt = 0;
         wsConnectedRef.current = true;
         recompute();
@@ -729,20 +745,26 @@ export function useCollaboration({
       };
 
       ws.onmessage = (event) => {
+        if (!isCurrentConnection()) return;
         if (event.data instanceof ArrayBuffer && ydocRef.current) {
           Y.applyUpdate(ydocRef.current, new Uint8Array(event.data));
         }
       };
 
       ws.onerror = () => {
+        if (!isCurrentConnection()) return;
         // no-op: onclose handles permanent refusals and reconnects
       };
 
       ws.onclose = (event) => {
+        // A connection that the effect has already moved on from (or whose
+        // effect was torn down) must not clear the current socket, reset
+        // awareness/counts for the new room, or schedule a reconnect.
+        if (!isCurrentConnection()) return;
         wsConnectedRef.current = false;
         onConnectedChange?.(0);
         awarenessMapRef.current.clear();
-        wsRef.current = null;
+        if (wsRef.current === ws) wsRef.current = null;
         if (PERMANENT_REFUSAL_CLOSE_CODES.has(event.code)) {
           onUnavailableChange?.(true);
           return;
@@ -765,7 +787,14 @@ export function useCollaboration({
 
     return () => {
       mountedRef.current = false;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      // Invalidate the current connection before closing: the browser fires
+      // `onclose` asynchronously, potentially after the next effect has already
+      // opened the new design's socket.
+      connectionGeneration += 1;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       // 4.4: delete our own awareness BEFORE closing so peers prune us
       // immediately (the local-origin delta rides out on the still-open socket).
       try {
@@ -776,7 +805,9 @@ export function useCollaboration({
         // ignore
       }
       wsConnectedRef.current = false;
-      wsRef.current?.close();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      ws?.close();
       ydoc.off('update', handleYUpdate);
       ydoc.destroy();
       onConnectedChange?.(0);

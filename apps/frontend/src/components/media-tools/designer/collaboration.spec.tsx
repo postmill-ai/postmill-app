@@ -7,6 +7,10 @@ import type { DesignerDoc } from './designer.store';
 class MockWS {
   static instances: MockWS[] = [];
   static OPEN = 1;
+  // When true, `close()` delivers `onclose` on a timer, like a browser where
+  // the close event lands after the next effect has already run.
+  static asyncClose = false;
+  static closeDelayMs = 50;
   readyState = 1;
   binaryType = '';
   sent: any[] = [];
@@ -22,6 +26,10 @@ class MockWS {
   }
   close() {
     this.readyState = 3;
+    if (MockWS.asyncClose) {
+      setTimeout(() => this.onclose?.({ code: 1000 }), MockWS.closeDelayMs);
+      return;
+    }
     this.onclose?.({ code: 1000 });
   }
 }
@@ -35,6 +43,7 @@ const imageDoc: DesignerDoc = {
 describe('useCollaboration (4.4)', () => {
   beforeEach(() => {
     MockWS.instances = [];
+    MockWS.asyncClose = false;
     (globalThis as any).WebSocket = MockWS as any;
   });
   afterEach(() => {
@@ -131,5 +140,79 @@ describe('useCollaboration (4.4)', () => {
       act(() => vi.advanceTimersByTime(1));
       expect(MockWS.instances).toHaveLength(socketCount + 1);
     }
+  });
+
+  it('does not reconnect when Stop Sharing closes the socket asynchronously', () => {
+    vi.useFakeTimers();
+    MockWS.asyncClose = true;
+    const cbs = {
+      onRemoteDoc: vi.fn(),
+      onConnectedChange: vi.fn(),
+      onUnavailableChange: vi.fn(),
+    };
+    const { rerender } = renderHook(
+      (props: { enabled?: boolean }) =>
+        useCollaboration({
+          designId: 'a',
+          enabled: true,
+          ...cbs,
+          ...props,
+        }),
+      { initialProps: {} },
+    );
+    expect(MockWS.instances).toHaveLength(1);
+
+    // Stop Sharing: the effect tears the connection down, but the browser's
+    // close event arrives only after the disabled effect has already run.
+    rerender({ enabled: false });
+    act(() => vi.advanceTimersByTime(MockWS.closeDelayMs));
+    act(() => vi.advanceTimersByTime(60_000));
+
+    expect(MockWS.instances).toHaveLength(1);
+  });
+
+  it('never sends design B state to design A room when A closes asynchronously', () => {
+    vi.useFakeTimers();
+    MockWS.asyncClose = true;
+    const cbs = {
+      onRemoteDoc: vi.fn(),
+      onConnectedChange: vi.fn(),
+    };
+    const { result, rerender } = renderHook(
+      (props: { designId?: string }) =>
+        useCollaboration({
+          designId: 'a',
+          enabled: true,
+          ...cbs,
+          ...props,
+        }),
+      { initialProps: {} },
+    );
+    const socketA = MockWS.instances[0];
+    expect(socketA.url).toContain('room=design_a');
+
+    // Switch A → B. The A socket's close event lands after B's socket exists.
+    rerender({ designId: 'b' });
+    expect(MockWS.instances).toHaveLength(2);
+    const socketB = MockWS.instances[1];
+    expect(socketB.url).toContain('room=design_b');
+    act(() => socketB.onopen?.());
+    const sentAfterOpenB = socketB.sent.length;
+
+    act(() => vi.advanceTimersByTime(MockWS.closeDelayMs));
+    // A queued open from the old connection must not push B's full state to A.
+    act(() => socketA.onopen?.());
+    expect(socketA.sent).toHaveLength(0);
+    expect(MockWS.instances).toHaveLength(2);
+
+    // B's edits still go to B's room, not a stale `wsRef`.
+    act(() => result.current.sendUpdate({ ...imageDoc, version: 3 } as DesignerDoc));
+    expect(socketB.sent.length).toBeGreaterThan(sentAfterOpenB);
+    expect(socketA.sent).toHaveLength(0);
+
+    // And the stale close must not schedule a ghost reconnect to A.
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(MockWS.instances).toHaveLength(2);
+    expect(socketA.sent).toHaveLength(0);
   });
 });
