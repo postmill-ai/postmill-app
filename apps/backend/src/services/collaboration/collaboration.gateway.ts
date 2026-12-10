@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as http from 'http';
-import { WebSocket, WebSocketServer } from 'ws';
+import { RawData, WebSocket, WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
@@ -16,6 +16,18 @@ interface RoomClients {
 // its membership and design access on this interval so a demoted member or a
 // design deleted elsewhere stops participating within a minute, not on reconnect.
 const REAUTHZ_INTERVAL_MS = 60_000;
+
+// A client may push its full document while authentication is still running.
+// Cap that pre-auth buffer so an unauthenticated peer cannot make the server
+// hold an unbounded amount of memory; crossing the cap closes the socket.
+const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+
+const rawDataBytes = (data: RawData): number => {
+  if (Array.isArray(data)) {
+    return data.reduce((total, chunk) => total + chunk.length, 0);
+  }
+  return Buffer.isBuffer(data) ? data.length : data.byteLength;
+};
 
 export interface CollaborationIdentity {
   userId: string;
@@ -49,25 +61,79 @@ export class CollaborationGateway {
         return;
       }
 
-      this._authenticate(token, req, cookies).then(async (identity) => {
-        if (!identity) {
+      // Frames can arrive while authentication and room authorization run. The
+      // client pushes its full Yjs state immediately on connect, so dropping
+      // them loses offline edits. Keep them in arrival order and replay them
+      // through the permission-checked handler once access is granted.
+      const pendingMessages: RawData[] = [];
+      let pendingBytes = 0;
+
+      const discardBuffer = () => {
+        pendingMessages.length = 0;
+        pendingBytes = 0;
+      };
+
+      function onPendingClose() {
+        stopBuffering();
+        discardBuffer();
+      }
+
+      function bufferMessage(data: RawData) {
+        pendingBytes += rawDataBytes(data);
+        if (pendingBytes > MAX_PENDING_BYTES) {
+          stopBuffering();
+          discardBuffer();
+          socket.close(1009, 'Message too big');
+          return;
+        }
+        pendingMessages.push(data);
+      }
+
+      function stopBuffering() {
+        socket.off('message', bufferMessage);
+        socket.off('close', onPendingClose);
+      }
+
+      socket.on('message', bufferMessage);
+      socket.on('close', onPendingClose);
+
+      this._authenticate(token, req, cookies)
+        .then(async (identity) => {
+          if (!identity) {
+            stopBuffering();
+            discardBuffer();
+            socket.close(4002, 'Invalid token');
+            return;
+          }
+          const rawRoom = url.searchParams.get('room') || 'default';
+          const access = await this._authorizeRoom(rawRoom, identity);
+          if (!access) {
+            stopBuffering();
+            discardBuffer();
+            socket.close(4003, 'Design access denied');
+            return;
+          }
+          stopBuffering();
+          // The client may have disconnected while the authorization lookups ran.
+          // Its `close` event has already fired, so joining now would leak a room
+          // member (and its re-authorization timer) that is never cleaned up.
+          // Drop the buffered frames in that case too.
+          const replay = pendingMessages.slice();
+          discardBuffer();
+          if (socket.readyState !== WebSocket.OPEN) return;
+          this._handleConnection(
+            socket,
+            url,
+            identity,
+            access.canWrite,
+            replay
+          );
+        })
+        .catch(() => {
+          stopBuffering();
+          discardBuffer();
           socket.close(4002, 'Invalid token');
-          return;
-        }
-        const rawRoom = url.searchParams.get('room') || 'default';
-        const access = await this._authorizeRoom(rawRoom, identity);
-        if (!access) {
-          socket.close(4003, 'Design access denied');
-          return;
-        }
-        // The client may have disconnected while the authorization lookups ran.
-        // Its `close` event has already fired, so joining now would leak a room
-        // member (and its re-authorization timer) that is never cleaned up.
-        if (socket.readyState !== WebSocket.OPEN) return;
-        this._handleConnection(socket, url, identity, access.canWrite);
-      }).catch(() => {
-        socket.close(4002, 'Invalid token');
-      });
+        });
     });
   }
 
@@ -142,7 +208,8 @@ export class CollaborationGateway {
     socket: WebSocket,
     url: URL,
     identity: CollaborationIdentity,
-    initialCanWrite: boolean
+    initialCanWrite: boolean,
+    pendingMessages: RawData[]
   ) {
       const rawRoom = url.searchParams.get('room') || 'default';
       const roomName = `${identity.orgId}:${rawRoom}`;
@@ -185,7 +252,7 @@ export class CollaborationGateway {
       const initialState = Y.encodeStateAsUpdate(room.ydoc);
       socket.send(initialState);
 
-      socket.on('message', (data) => {
+      const handleMessage = (data: RawData) => {
         if (!canWrite) return;
         try {
           const update = new Uint8Array(data as ArrayBuffer);
@@ -203,7 +270,11 @@ export class CollaborationGateway {
         } catch (err) {
           this.logger.warn(`Failed to apply Yjs update: ${(err as Error).message}`);
         }
-      });
+      };
+      socket.on('message', handleMessage);
+      for (const data of pendingMessages) {
+        handleMessage(data);
+      }
 
       socket.on('close', () => {
         if (reauthzTimer) {

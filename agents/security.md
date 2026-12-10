@@ -127,8 +127,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
 - Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
   member who loses read access, or whose design is deleted, is closed with `4003`.
-  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
-  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
+- Frames received while socket authentication and room authorization are pending are buffered in
+  arrival order and replayed only after access succeeds; refused sockets discard them without
+  joining a room. The pre-auth buffer is capped at 4 MiB per connection (crossing it closes with
+  `1009`) and is discarded when the client disconnects before authentication resolves.
+  Enforcement: `CollaborationGateway.initialize`, `CollaborationGateway._authorizeRoom`, and the
+  authorized message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)
 
