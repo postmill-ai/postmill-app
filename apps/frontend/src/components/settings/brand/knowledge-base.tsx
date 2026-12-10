@@ -761,7 +761,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
               <div className="flex flex-col gap-[8px]">
                 <input
                   type="file"
-                  accept=".txt,.pdf,.md,.csv"
+                  accept=".txt,.md,.csv"
                   className="bg-newBgColor border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px] file:mr-[12px] file:bg-btnPrimary file:text-white file:border-0 file:rounded-[4px] file:px-[12px] file:py-[6px] file:text-[13px] file:cursor-pointer cursor-pointer"
                   onChange={(e) => {
                     const file = e.target.files?.[0];

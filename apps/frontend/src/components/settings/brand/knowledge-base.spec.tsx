@@ -252,6 +252,17 @@ describe('KnowledgeBase', () => {
     expect(await screen.findByText('A useful answer')).toBeTruthy();
   });
 
+  it('offers only supported plain-text formats for file content', async () => {
+    renderKnowledge();
+    expect(await screen.findByText('item-1')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.accept).toBe('.txt,.md,.csv');
+  });
+
   it('preserves Unassigned Knowledge wording and enabled deletion', async () => {
     renderKnowledge(false, true);
 
