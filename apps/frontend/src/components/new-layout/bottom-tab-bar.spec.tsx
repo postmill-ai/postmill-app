@@ -112,6 +112,13 @@ vi.mock('@postmill-ai/frontend/components/media-tools/use-fullscreen', () => ({
 
 import { BottomTabBar } from './bottom-tab-bar';
 
+Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+  configurable: true,
+  get() {
+    return this.parentElement;
+  },
+});
+
 const renderBar = () =>
   render(
     <SWRConfig
@@ -327,6 +334,99 @@ describe('BottomTabBar', () => {
       </SWRConfig>
     );
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['Create', 'More'])('traps focus and makes the background inert while %s is open', (label) => {
+    const { container } = render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <div className="blurMe">
+          <button type="button">Background action</button>
+        </div>
+        <BottomTabBar />
+      </SWRConfig>
+    );
+    const opener = screen.getByRole('button', { name: label });
+    const background = screen.getByRole('button', { name: 'Background action' })
+      .parentElement as HTMLElement & { inert: boolean };
+    const initialInert = background.inert;
+    opener.focus();
+    fireEvent.click(opener);
+
+    const dialog = screen.getByRole('dialog', { name: label });
+    const nav = container.querySelector('nav') as HTMLElement & { inert: boolean };
+    expect(background.inert).toBe(true);
+    expect(nav.hasAttribute('inert')).toBe(true);
+
+    const focusable = Array.from(
+      dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')
+    );
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(background.inert).toBe(initialInert);
+    expect(nav.hasAttribute('inert')).toBe(false);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('closes an open sheet and releases the background when the window widens past the mobile breakpoint', () => {
+    let matches = true;
+    const listeners = new Set<EventListener>();
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        get matches() {
+          return matches;
+        },
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn((type: string, listener: EventListener) => {
+          if (type === 'change') listeners.add(listener);
+        }),
+        removeEventListener: vi.fn((type: string, listener: EventListener) => {
+          if (type === 'change') listeners.delete(listener);
+        }),
+        dispatchEvent: vi.fn(),
+      }))
+    );
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <div className="blurMe">
+          <button type="button">Background action</button>
+        </div>
+        <BottomTabBar />
+      </SWRConfig>
+    );
+    const background = screen.getByRole('button', { name: 'Background action' })
+      .parentElement as HTMLElement & { inert: boolean };
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(background.inert).toBe(true);
+    expect(background.classList.contains('pointer-events-none')).toBe(true);
+    expect(document.body.classList.contains('overflow-hidden')).toBe(true);
+
+    act(() => {
+      matches = false;
+      listeners.forEach((listener) =>
+        listener({ matches } as MediaQueryListEvent)
+      );
+    });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(background.inert).toBeFalsy();
+    expect(background.classList.contains('pointer-events-none')).toBe(false);
+    expect(document.body.classList.contains('overflow-hidden')).toBe(false);
   });
 
   it('highlights Home as active on /dashboard', () => {
