@@ -6,6 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import clsx from 'clsx';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { BarChart } from '@postmill-ai/frontend/components/analytics/charts/bar.chart';
@@ -15,6 +16,8 @@ import {
   formatGoalValue,
 } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
+
+dayjs.extend(utc);
 
 const stripHtml = (html?: string | null): string =>
   (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -129,6 +132,14 @@ const formatNumber = (value: number | null | undefined): string => {
 const formatDate = (value: string | Date | null | undefined, format: string): string => {
   if (!value) return '—';
   return dayjs(value).format(format);
+};
+
+const formatCampaignDate = (
+  value: string | Date | null | undefined,
+  format: string
+): string => {
+  if (!value) return '—';
+  return dayjs.utc(value).format(format);
 };
 
 const DownloadIcon: FC<{ className?: string }> = ({ className }) => (
@@ -308,9 +319,9 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
         {campaign.description && <p className="text-[13px] max-w-[720px]">{campaign.description}</p>}
         {(campaign.startDate || campaign.endDate) && (
           <p className="text-[13px]">
-            {campaign.startDate ? formatDate(campaign.startDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
+            {campaign.startDate ? formatCampaignDate(campaign.startDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
             {campaign.startDate && campaign.endDate ? ' — ' : ''}
-            {campaign.endDate ? formatDate(campaign.endDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
+            {campaign.endDate ? formatCampaignDate(campaign.endDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
           </p>
         )}
       </div>

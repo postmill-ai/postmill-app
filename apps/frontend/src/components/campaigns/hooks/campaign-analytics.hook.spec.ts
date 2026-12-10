@@ -68,6 +68,24 @@ describe('resolveCampaignAnalyticsRange', () => {
     expect(to).toBe(today);
   });
 
+  it('keeps UTC campaign dates unchanged in a negative-offset browser timezone', () => {
+    const previousTimezone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-03T12:00:00Z'));
+    try {
+      expect(
+        resolveCampaignAnalyticsRange(
+          '2026-06-01T00:00:00.000Z',
+          '2026-06-02T00:00:00.000Z'
+        )
+      ).toEqual({ from: '2026-06-01', to: '2026-06-02' });
+    } finally {
+      vi.useRealTimers();
+      process.env.TZ = previousTimezone;
+    }
+  });
+
   it('keeps an in-window start/end unchanged', () => {
     const start = dayjs().subtract(20, 'day').format('YYYY-MM-DD');
     const end = dayjs().subtract(2, 'day').format('YYYY-MM-DD');

@@ -152,6 +152,33 @@ describe('CampaignsWidget', () => {
     expect(screen.getByText(/\d+d left/)).toBeTruthy();
   });
 
+  it('counts down to campaign end dates by UTC calendar day', () => {
+    const previousTimezone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-02T06:00:00Z'));
+    try {
+      mockHook.mockReturnValue({
+        data: [
+          makeCampaign({
+            id: 'campaign-utc',
+            name: 'UTC Campaign',
+            endDate: '2026-06-03T00:00:00.000Z',
+          }),
+        ],
+        isLoading: false,
+      });
+
+      render(<CampaignsWidget />);
+
+      expect(screen.getByText('1d left')).toBeTruthy();
+      expect(screen.queryByText('Ends today')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      process.env.TZ = previousTimezone;
+    }
+  });
+
   it('navigates to the campaign detail page when a campaign card is clicked', () => {
     const campaigns = [makeCampaign({ id: 'abc-123', name: 'Clickable Campaign' })];
     mockHook.mockReturnValue({ data: campaigns, isLoading: false });
