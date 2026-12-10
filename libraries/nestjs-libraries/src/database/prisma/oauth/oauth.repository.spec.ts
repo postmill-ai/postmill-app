@@ -99,15 +99,15 @@ describe('OAuthRepository refresh-token rotation', () => {
   const makeRepo = () => {
     const upsert = vi.fn().mockResolvedValue({});
     const findFirst = vi.fn().mockResolvedValue(null);
-    const update = vi.fn().mockResolvedValue({});
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const oauthAuth = {
-      model: { oAuthAuthorization: { upsert, findFirst, update } },
+      model: { oAuthAuthorization: { upsert, findFirst, updateMany } },
     } as any;
     const repo = new OAuthRepository(
       { model: { oAuthApp: {} } } as any,
       oauthAuth
     );
-    return { repo, upsert, findFirst, update };
+    return { repo, upsert, findFirst, updateMany };
   };
 
   it('clears every issued token when an authorization is re-approved', async () => {
@@ -143,7 +143,7 @@ describe('OAuthRepository refresh-token rotation', () => {
   });
 
   it('persists the previous refresh hash during rotation', async () => {
-    const { repo, update } = makeRepo();
+    const { repo, updateMany } = makeRepo();
     const tokenExpiresAt = new Date();
     const refreshTokenExpiresAt = new Date();
     await repo.updateTokens('auth-1', 'org-1', 'user-1', {
@@ -154,8 +154,14 @@ describe('OAuthRepository refresh-token rotation', () => {
       refreshTokenExpiresAt,
     });
 
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'auth-1', organizationId: 'org-1', userId: 'user-1' },
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'auth-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        refreshToken: 'old-refresh-hash',
+        revokedAt: null,
+      },
       data: {
         accessToken: 'new-access-hash',
         refreshToken: 'new-refresh-hash',

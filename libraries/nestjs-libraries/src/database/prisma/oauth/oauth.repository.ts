@@ -291,8 +291,14 @@ export class OAuthRepository {
       refreshTokenExpiresAt: Date;
     },
   ) {
-    return this._oauthAuth.model.oAuthAuthorization.update({
-      where: { id, organizationId, userId },
+    return this._oauthAuth.model.oAuthAuthorization.updateMany({
+      where: {
+        id,
+        organizationId,
+        userId,
+        refreshToken: data.previousRefreshToken,
+        revokedAt: null,
+      },
       data: {
         accessToken: data.accessToken,
         refreshToken: data.refreshToken,

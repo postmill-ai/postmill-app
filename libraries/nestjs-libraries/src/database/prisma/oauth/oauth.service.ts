@@ -302,13 +302,20 @@ export class OAuthService {
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000);
     const refreshTokenExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000);
 
-    await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
+    const rotation = await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
       accessToken: encryptedNewToken,
       refreshToken: encryptedNewRefresh,
       previousRefreshToken: encryptedRefresh,
       tokenExpiresAt,
       refreshTokenExpiresAt,
     });
+
+    if (!rotation.count) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     return {
       access_token: newToken,

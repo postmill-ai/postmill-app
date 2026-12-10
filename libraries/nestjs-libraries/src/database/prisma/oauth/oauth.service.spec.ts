@@ -23,7 +23,7 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       }),
       findByRefreshToken: vi.fn(),
       findByPreviousRefreshToken: vi.fn(),
-      updateTokens: vi.fn().mockResolvedValue({}),
+      updateTokens: vi.fn().mockResolvedValue({ count: 1 }),
       revokeAuthorization: vi.fn().mockResolvedValue({}),
     };
     service = new OAuthService(repository);
@@ -207,6 +207,20 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
         }
       );
       expect(repository.findByPreviousRefreshToken).not.toHaveBeenCalled();
+    });
+
+    it('rejects the loser of a concurrent refresh without revoking the authorization', async () => {
+      repository.updateTokens.mockResolvedValue({ count: 0 });
+      repository.findByPreviousRefreshToken.mockResolvedValue(storedAuth);
+
+      await expect(
+        service.refreshAccessToken('old-refresh', 'client-1', 'pcs_secret')
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
+      expect(repository.findByPreviousRefreshToken).not.toHaveBeenCalled();
+      expect(repository.revokeAuthorization).not.toHaveBeenCalled();
     });
 
     it('revokes the authorization when a rotated-out token is replayed', async () => {
