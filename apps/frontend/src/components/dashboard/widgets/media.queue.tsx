@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useMediaJobs, MediaJob } from '../hooks/useMediaJobs';
 import { MEDIA_QUEUE_HREF } from '../destinations';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -142,9 +142,17 @@ const MediaJobRow: FC<{ job: MediaJob }> = ({ job }) => {
 
 export const MediaQueueWidget: FC = () => {
   const t = useT();
-  const { data, isLoading } = useMediaJobs();
+  const { data, error, isLoading, mutate } = useMediaJobs();
 
   if (isLoading) return <TabSkeleton variant="list" />;
+  if (error && !data) {
+    return (
+      <ErrorState
+        title={t('media_jobs_fetch_failed', 'Failed to load media jobs')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
   if (!data?.jobs.length) {
     return (
       <OnboardingEmptyState

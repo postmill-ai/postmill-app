@@ -96,6 +96,21 @@ describe('MediaQueueWidget', () => {
     expect(screen.getByText('Render jobs from media studios will show here.')).toBeTruthy();
   });
 
+  it('shows a retryable error instead of no media jobs after an initial failure', () => {
+    const mutate = vi.fn();
+    mockMediaJobs = {
+      data: undefined,
+      error: new Error('Failed to load media jobs'),
+      isLoading: false,
+      mutate,
+    };
+    render(<MediaQueueWidget />);
+
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('renders counts and job rows when data is available', () => {
     mockMediaJobs = { data: makeJobs(), isLoading: false };
     render(<MediaQueueWidget />);
