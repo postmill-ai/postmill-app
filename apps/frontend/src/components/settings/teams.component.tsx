@@ -167,8 +167,8 @@ export const TeamsComponent = () => {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
   });
 
-  const members = useMemo(() => {
-    if (!data) return [];
+  const { members, totalMembers, currentPage } = useMemo(() => {
+    if (!data) return { members: [], totalMembers: 0, currentPage: 0 };
     let list = data.map((m, idx) => ({ ...m, _sortIdx: idx }));
 
     if (search) {
@@ -184,11 +184,15 @@ export const TeamsComponent = () => {
       list.sort((a, b) => (a.user.profile?.name || a.user.email).localeCompare(b.user.profile?.name || b.user.email));
     }
 
-    const start = page * PAGE_SIZE;
-    return list.slice(start, start + PAGE_SIZE);
+    const totalMembers = list.length;
+    const currentPage = Math.min(page, Math.max(0, Math.ceil(totalMembers / PAGE_SIZE) - 1));
+    const start = currentPage * PAGE_SIZE;
+    return {
+      members: list.slice(start, start + PAGE_SIZE),
+      totalMembers,
+      currentPage,
+    };
   }, [data, search, roleFilter, sortBy, page]);
-
-  const totalPages = data ? Math.ceil((data.length || 0) / PAGE_SIZE) : 0;
 
   const openInvite = useCallback(() => {
     modals.openModal({
@@ -387,8 +391,8 @@ export const TeamsComponent = () => {
               keyExtractor={(m: any) => m.user.id}
               selectedIds={Array.from(selected)}
               onSelectionChange={(ids) => setSelected(new Set(ids))}
-              page={page + 1}
-              total={data.length}
+              page={currentPage + 1}
+              total={totalMembers}
               limit={PAGE_SIZE}
               onPageChange={(p) => setPage(p - 1)}
             />
