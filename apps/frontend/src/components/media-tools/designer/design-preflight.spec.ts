@@ -369,6 +369,30 @@ describe('analyzeDesignerPreflight', () => {
     ]));
   });
 
+  it('measures vertical video text as projected grapheme lines instead of horizontal source', () => {
+    const fixture = (height: number) => ({
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'text-track', type: 'text', clips: [{
+          id: 'text-clip', text: 'ABCD', textOrientation: 'vertical',
+          x: 100, y: 100, width: 24, height, fontSize: 20, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    });
+
+    const fitting = analyzeDesignerPreflight(fixture(100), [{ outputIndex: 0, pages: [0] }]);
+    expect(fitting.findings).toEqual([]);
+
+    const tooShort = analyzeDesignerPreflight(fixture(50), [{ outputIndex: 0, pages: [0] }]);
+    expect(tooShort.findings).toEqual([
+      expect.objectContaining({
+        rule: 'text-overflow', clip: { trackId: 'text-track', clipId: 'text-clip' },
+      }),
+    ]);
+  });
+
   it('skips hidden video tracks', () => {
     const fixture = {
       mode: 'video' as const,
