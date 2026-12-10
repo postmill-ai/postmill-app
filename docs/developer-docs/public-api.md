@@ -66,7 +66,7 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Idempotency
 
-Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating the same key within **24 hours** replays the first response instead of re-running the mutation. Keys are scoped per-org, so the same string from a different org is independent. Supported on:
+Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating the same key within **24 hours** replays the first successful response instead of re-running the mutation; a failed response (4xx/5xx) is not stored, so a retry with the same key runs again. Keys are scoped per-org, so the same string from a different org is independent. Supported on:
 
 - `POST /public/v1/posts`
 - `POST /public/v1/upload`
