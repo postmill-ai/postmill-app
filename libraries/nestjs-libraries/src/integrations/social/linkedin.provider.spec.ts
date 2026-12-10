@@ -106,7 +106,13 @@ describe('LinkedIn - comment capabilities', () => {
 
   describe('replyToComment', () => {
     it('returns a SocialCommentDTO with correct fields', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue(resp({ object: 'urn:li:comment:reply-123' }));
+      globalThis.fetch = vi.fn()
+        .mockResolvedValueOnce(resp({
+          id: 'parent-1',
+          object: 'urn:li:activity:999',
+          commentUrn: 'urn:li:comment:(urn:li:activity:999,parent-1)',
+        }))
+        .mockResolvedValueOnce(resp({ object: 'urn:li:comment:reply-123' }));
       const result = await provider.replyToComment('user-123', 'tok', 'post-123', 'parent-1', 'Thanks!', mockIntegration);
       expect(result.platformCommentId).toBe('urn:li:comment:reply-123');
       expect(result.parentPlatformCommentId).toBe('parent-1');
@@ -122,11 +128,17 @@ describe('LinkedIn - comment capabilities', () => {
     });
 
     it('sends POST with correct payload', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(resp({ object: 'urn:li:comment:reply-456' }));
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(resp({
+          id: 'parent-1',
+          object: 'urn:li:activity:999',
+          commentUrn: 'urn:li:comment:(urn:li:activity:999,parent-1)',
+        }))
+        .mockResolvedValueOnce(resp({ object: 'urn:li:comment:reply-456' }));
       globalThis.fetch = fetchMock;
       await provider.replyToComment('user-123', 'tok', 'post-123', 'parent-1', 'Nice!', mockIntegration);
       expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('api.linkedin.com/rest/socialActions/post-123/comments'),
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent('urn:li:comment:(urn:li:activity:999,parent-1)')}/comments`,
         expect.objectContaining({
           method: 'POST',
           body: expect.stringContaining('Nice!'),

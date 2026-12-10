@@ -70,11 +70,54 @@ describe('LinkedinProvider comment URNs', () => {
     expect((init as RequestInit).method).toBe('DELETE');
   });
 
-  it('replies to a comment with the full comment URN in object and parentComment', async () => {
+  it.each(['', postId])(
+    'posts a top-level comment when the parent is %s',
+    async (parentCommentId) => {
+      const provider = new LinkedinProvider();
+      const fetchMock = vi
+        .spyOn(provider, 'fetch')
+        .mockResolvedValue(new Response('{}', { status: 201 }));
+
+      await provider.replyToComment(
+        'user-1',
+        'token',
+        postId,
+        parentCommentId,
+        'Thanks!',
+        integration,
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postId,
+        )}/comments`,
+      );
+      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+        actor: 'urn:li:person:user-1',
+        object: postId,
+        message: { text: 'Thanks!' },
+      });
+    },
+  );
+
+  it('posts a nested reply to the activity-based parent comment URN', async () => {
     const provider = new LinkedinProvider();
+    const activityCommentUrn = 'urn:li:comment:(urn:li:activity:999,456)';
     const fetchMock = vi
       .spyOn(provider, 'fetch')
-      .mockResolvedValue(new Response('{}', { status: 201 }));
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: commentId,
+            object: 'urn:li:activity:999',
+            commentUrn: activityCommentUrn,
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 201 }));
 
     await provider.replyToComment(
       'user-1',
@@ -85,16 +128,22 @@ describe('LinkedinProvider comment URNs', () => {
       integration,
     );
 
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe(
       `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
         postId,
+      )}/comments/${commentId}`,
+    );
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe(
+      `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+        activityCommentUrn,
       )}/comments`,
     );
-    expect(JSON.parse((init as RequestInit).body as string)).toMatchObject({
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
       actor: 'urn:li:person:user-1',
-      object: commentUrn,
-      parentComment: commentUrn,
+      object: postId,
+      parentComment: activityCommentUrn,
       message: { text: 'Thanks!' },
     });
   });

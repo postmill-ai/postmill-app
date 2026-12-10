@@ -1026,6 +1026,41 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     return `urn:li:comment:(${parentUrn},${commentId})`;
   }
 
+  private async resolveCommentUrn(
+    postId: string,
+    commentId: string,
+    accessToken: string,
+  ): Promise<string> {
+    if (commentId.startsWith('urn:li:comment:')) {
+      return commentId;
+    }
+
+    const response = await this.fetch(
+      `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+        postId,
+      )}/comments/${encodeURIComponent(commentId)}`,
+      {
+        headers: {
+          'X-Restli-Protocol-Version': '2.0.0',
+          'LinkedIn-Version': '202601',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+    );
+    const comment = (await response.json()) as {
+      commentUrn?: string;
+      object?: string;
+    };
+
+    if (comment.commentUrn) {
+      return comment.commentUrn;
+    }
+    if (comment.object) {
+      return this.commentUrn(comment.object, commentId);
+    }
+    throw new Error('LinkedIn comment response is missing its comment and thread URNs');
+  }
+
   override get commentsCapabilities() {
     return { read: true, reply: true, like: true };
   }
@@ -1107,16 +1142,13 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ) {
     try {
-      // Both `object` and `parentComment` must carry the parent comment's full
-      // composite URN for LinkedIn to thread the reply; a bare numeric id is
-      // rejected. Top-level comments omit `parentComment` entirely.
-      const parentCommentUrn = parentCommentId
-        ? this.commentUrn(postId, parentCommentId)
+      const parentCommentUrn = parentCommentId && parentCommentId !== postId
+        ? await this.resolveCommentUrn(postId, parentCommentId, accessToken)
         : undefined;
 
       const response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postId
+          parentCommentUrn ?? postId,
         )}/comments`,
         {
           method: 'POST',
@@ -1128,7 +1160,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           },
           body: JSON.stringify({
             actor: this.actorUrn(id),
-            object: parentCommentUrn ?? postId,
+            object: postId,
             ...(parentCommentUrn ? { parentComment: parentCommentUrn } : {}),
             message: {
               text: this.fixText(message),
