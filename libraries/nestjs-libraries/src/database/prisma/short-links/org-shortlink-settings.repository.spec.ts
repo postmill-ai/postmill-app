@@ -237,6 +237,32 @@ describe('OrgShortLinkSettingsRepository', () => {
     });
   });
 
+  describe('findLinksByShortUrls', () => {
+    it('queries by org, provider and candidate short URLs', async () => {
+      const shortUrls = ['https://old.example/abc', 'https://old.example/def'];
+      const mockData = [{ id: 'l1', shortUrl: shortUrls[0] }];
+      link.model.shortLink.findMany.mockResolvedValue(mockData);
+
+      const result = await repo.findLinksByShortUrls(orgId, 'bitly', shortUrls);
+
+      expect(link.model.shortLink.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: orgId,
+          provider: 'bitly',
+          shortUrl: { in: shortUrls },
+        },
+      });
+      expect(result).toEqual(mockData);
+    });
+
+    it('does not query Prisma when there are no candidate URLs', async () => {
+      const result = await repo.findLinksByShortUrls(orgId, 'bitly', []);
+
+      expect(result).toEqual([]);
+      expect(link.model.shortLink.findMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getLinksForOrg', () => {
     it('queries by orgId ordered by createdAt desc', async () => {
       const mockData = [{ id: 'l1' }, { id: 'l2' }];

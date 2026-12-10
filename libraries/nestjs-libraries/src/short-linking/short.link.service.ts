@@ -213,12 +213,26 @@ export class ShortLinkService {
     const mergeMessages = messages.join(' ');
     const domainRegex = new RegExp(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
     const textWithSpaces = mergeMessages.replace(/<[^>]*>/g, ' ');
-    const urls = extractUrls(striptags(textWithSpaces)).filter((url) => domainRegex.test(url));
+    const urls = uniq(extractUrls(striptags(textWithSpaces)));
     if (!urls.length) return [];
+
+    // The active domain alone is not enough: a custom-domain change rewrites
+    // the config row in place, so links shortened on the previous domain stay
+    // in older posts. Resolve those against the org's short-link ledger
+    // instead of dropping them from the stats drawer.
+    const urlsOutsideActiveDomain = urls.filter((url) => !domainRegex.test(url));
+    const storedLinks = urlsOutsideActiveDomain.length
+      ? await this._repository.findLinksByShortUrls(orgId, adapter.identifier, urlsOutsideActiveDomain)
+      : [];
+    const storedShortUrls = new Set(storedLinks.map((link) => link.shortUrl));
+    const shortUrls = urls.filter(
+      (url) => domainRegex.test(url) || storedShortUrls.has(url),
+    );
+    if (!shortUrls.length) return [];
 
     let statistics;
     try {
-      statistics = await adapter.linkStatistics(ctx, urls);
+      statistics = await adapter.linkStatistics(ctx, shortUrls);
     } catch {
       this._logger.warn('Failed to get link statistics from the configured provider');
       throw new BadGatewayException({

@@ -90,6 +90,7 @@ describe('ShortLinkService', () => {
       delete: vi.fn(),
       setActive: vi.fn(),
       findLinkByShortUrl: vi.fn(),
+      findLinksByShortUrls: vi.fn().mockResolvedValue([]),
       getLinksForOrg: vi.fn(),
       upsertSnapshotFull: vi.fn(),
       getSnapshotsForLinks: vi.fn(),
@@ -440,6 +441,69 @@ describe('ShortLinkService', () => {
 
       const result = await service.getStatistics(orgId, ['check https://bit.ly/a']);
       expect(result).toEqual(stats);
+    });
+
+    it('keeps stats for a link created before a custom-domain change', async () => {
+      const stats: ShortLinkStat[] = [
+        { short: 'https://old.example/abc', original: 'https://example.com/page', clicks: '42' },
+      ];
+      const adapter = createMockAdapter('bitly', { domain: 'new.example', statsResult: stats });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      (repository.findLinksByShortUrls as any).mockResolvedValue([
+        {
+          id: 'link-1',
+          organizationId: orgId,
+          provider: 'bitly',
+          shortUrl: 'https://old.example/abc',
+          originalUrl: 'https://example.com/page',
+        },
+      ]);
+
+      const result = await service.getStatistics(orgId, ['check https://old.example/abc']);
+
+      expect(result).toEqual(stats);
+      expect(repository.findLinksByShortUrls).toHaveBeenCalledWith(orgId, 'bitly', [
+        'https://old.example/abc',
+      ]);
+      expect(adapter.linkStatistics).toHaveBeenCalledWith(
+        expect.any(Object),
+        ['https://old.example/abc'],
+      );
+    });
+
+    it('keeps stats for an old-domain link inside HTML with surrounding punctuation', async () => {
+      const stats: ShortLinkStat[] = [
+        { short: 'https://old.example/abc', original: '', clicks: '7' },
+      ];
+      const adapter = createMockAdapter('bitly', { domain: 'new.example', statsResult: stats });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      (repository.findLinksByShortUrls as any).mockResolvedValue([
+        { id: 'link-1', organizationId: orgId, provider: 'bitly', shortUrl: 'https://old.example/abc' },
+      ]);
+
+      await expect(
+        service.getStatistics(orgId, ['<p>Go (https://old.example/abc).</p><p>Next</p>']),
+      ).resolves.toEqual(stats);
+      expect(adapter.linkStatistics).toHaveBeenCalledWith(
+        expect.any(Object),
+        ['https://old.example/abc'],
+      );
+    });
+
+    it('ignores external links that are not stored short links for the org', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'new.example', statsResult: [] });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.getStatistics(orgId, ['check https://other.com/page']);
+
+      expect(result).toEqual([]);
+      expect(repository.findLinksByShortUrls).toHaveBeenCalledWith(orgId, 'bitly', [
+        'https://other.com/page',
+      ]);
+      expect(adapter.linkStatistics).not.toHaveBeenCalled();
     });
 
     it('separates adjacent HTML paragraphs before extracting short links', async () => {
