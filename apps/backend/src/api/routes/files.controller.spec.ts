@@ -480,6 +480,60 @@ describe('FilesController', () => {
       expect(result).toEqual({ id: 'file-1' });
     });
 
+    it.each([415, 422])(
+      'maps a rejected content-pack file import with status %i to a generic 502',
+      async (status) => {
+        const controller = makeController();
+        mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+        mockImportContentPackAsset.mockResolvedValue({
+          url: 'https://premium.example/magnific/photo.jpg',
+          capability: 'photos',
+        });
+        mockImportFromUrl.mockRejectedValue(
+          new HttpException('Sensitive upstream response body', status),
+        );
+
+        await expect(
+          controller.importFromUrl(org, {
+            url: 'https://original.example/photo.jpg',
+            name: 'photo.jpg',
+            source: 'magnific',
+            downloadLocation: 'asset-123',
+            type: 'photo',
+          } as any),
+        ).rejects.toMatchObject({
+          status: 502,
+          message: 'Could not retrieve the licensed asset',
+        });
+      },
+    );
+
+    it.each([
+      [402, 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'],
+      [413, 'Storage quota exceeded for this provider. Free up space or increase your quota.'],
+    ])(
+      'passes through a storage-limit rejection with status %i instead of remapping it',
+      async (status, message) => {
+        const controller = makeController();
+        mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+        mockImportContentPackAsset.mockResolvedValue({
+          url: 'https://premium.example/magnific/photo.jpg',
+          capability: 'photos',
+        });
+        mockImportFromUrl.mockRejectedValue(new HttpException(message, status));
+
+        await expect(
+          controller.importFromUrl(org, {
+            url: 'https://original.example/photo.jpg',
+            name: 'photo.jpg',
+            source: 'magnific',
+            downloadLocation: 'asset-123',
+            type: 'photo',
+          } as any),
+        ).rejects.toMatchObject({ status, message });
+      },
+    );
+
     it('returns 402 for ContentPackDailyCapError', async () => {
       const controller = makeController();
       mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);

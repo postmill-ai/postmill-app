@@ -538,7 +538,7 @@ export class FilesController {
         );
         // Licensed downloads can be SVG (provider-chosen format); the service
         // rasterizes them to PNG rather than rejecting — never storing raw SVG.
-        return this._fileService.importFromUrl(org.id, {
+        return await this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
           rasterizeSvg: true,
@@ -546,6 +546,11 @@ export class FilesController {
       } catch (err) {
         if (err instanceof ContentPackDailyCapError) {
           throw new HttpException(err.message, 402);
+        }
+        // The org's own storage limits (402 hosted quota, 413 size or BYO
+        // quota) carry fixed messages with nothing from the provider in them.
+        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+          throw err;
         }
         if (
           err instanceof Error &&
