@@ -5,6 +5,7 @@ import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 export interface SavedReply {
   id: string;
@@ -40,12 +41,14 @@ export const useSavedReplies = (brandId?: string | null, enabled = true) => {
 interface SavedReplyEditorProps {
   reply?: SavedReply;
   brandId?: string | null;
+  canDelete?: boolean;
   onDone: () => void;
 }
 
 const SavedReplyEditor: FC<SavedReplyEditorProps> = ({
   reply,
   brandId,
+  canDelete = true,
   onDone,
 }) => {
   const t = useT();
@@ -81,7 +84,7 @@ const SavedReplyEditor: FC<SavedReplyEditorProps> = ({
   }, [brandId, content, fetch, name, onDone, reply, saving, t]);
 
   const remove = useCallback(async () => {
-    if (!reply || saving) return;
+    if (!reply || saving || !canDelete) return;
     setSaving(true);
     setError('');
     try {
@@ -95,7 +98,7 @@ const SavedReplyEditor: FC<SavedReplyEditorProps> = ({
     } finally {
       setSaving(false);
     }
-  }, [fetch, onDone, reply, saving, t]);
+  }, [canDelete, fetch, onDone, reply, saving, t]);
 
   return (
     <div className="flex flex-col gap-[12px] text-textColor">
@@ -127,7 +130,7 @@ const SavedReplyEditor: FC<SavedReplyEditorProps> = ({
       )}
       <div className="flex items-center justify-between gap-[8px]">
         <div>
-          {reply && (
+          {reply && canDelete && (
             <button
               type="button"
               onClick={remove}
@@ -173,11 +176,16 @@ export const SavedRepliesMenu: FC<SavedRepliesMenuProps> = ({
   const t = useT();
   const fetch = useFetch();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('comments', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('comments', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('comments', 'delete');
   const [open, setOpen] = useState(false);
   const { data, mutate } = useSavedReplies(brandId, open);
 
   const openEditor = useCallback(
     (reply?: SavedReply) => {
+      if (reply ? !canUpdate : !canCreate) return;
       setOpen(false);
       modal.openModal({
         title: reply
@@ -188,6 +196,7 @@ export const SavedRepliesMenu: FC<SavedRepliesMenuProps> = ({
           <SavedReplyEditor
             reply={reply}
             brandId={brandId}
+            canDelete={canDelete}
             onDone={() => {
               mutate();
               close();
@@ -196,7 +205,7 @@ export const SavedRepliesMenu: FC<SavedRepliesMenuProps> = ({
         ),
       });
     },
-    [brandId, modal, mutate, t]
+    [brandId, canCreate, canDelete, canUpdate, modal, mutate, t]
   );
 
   const insert = useCallback(
@@ -204,11 +213,13 @@ export const SavedRepliesMenu: FC<SavedRepliesMenuProps> = ({
       onInsert(reply.content);
       setOpen(false);
       // Usage only orders the list; a failure must not block insertion.
-      fetch(`/posts/inbox/saved-replies/${reply.id}/use`, { method: 'POST' }).catch(
-        () => undefined
-      );
+      if (canUpdate) {
+        fetch(`/posts/inbox/saved-replies/${reply.id}/use`, { method: 'POST' }).catch(
+          () => undefined
+        );
+      }
     },
-    [fetch, onInsert]
+    [canUpdate, fetch, onInsert]
   );
 
   const replies = data || [];
@@ -251,30 +262,34 @@ export const SavedRepliesMenu: FC<SavedRepliesMenuProps> = ({
                     {reply.content}
                   </div>
                 </button>
-                <button
-                  type="button"
-                  aria-label={t('saved_replies.edit', 'Edit saved reply')}
-                  onClick={() => openEditor(reply)}
-                  className="shrink-0 w-[22px] h-[22px] flex items-center justify-center rounded-[6px] text-newTableText hover:text-textColor hover:bg-boxFocused"
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M12 20h9" />
-                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
-                  </svg>
-                </button>
+                {canUpdate && (
+                  <button
+                    type="button"
+                    aria-label={t('saved_replies.edit', 'Edit saved reply')}
+                    onClick={() => openEditor(reply)}
+                    className="shrink-0 w-[22px] h-[22px] flex items-center justify-center rounded-[6px] text-newTableText hover:text-textColor hover:bg-boxFocused"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+                    </svg>
+                  </button>
+                )}
               </div>
             ))
           )}
-          <div className="border-t border-newTableBorder mt-[4px] pt-[4px]">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => openEditor()}
-              className="w-full text-start px-[8px] py-[6px] rounded-[6px] text-[12px] text-btnPrimaryAccent hover:bg-boxHover"
-            >
-              {t('saved_replies.new', '+ New saved reply')}
-            </button>
-          </div>
+          {canCreate && (
+            <div className="border-t border-newTableBorder mt-[4px] pt-[4px]">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => openEditor()}
+                className="w-full text-start px-[8px] py-[6px] rounded-[6px] text-[12px] text-btnPrimaryAccent hover:bg-boxHover"
+              >
+                {t('saved_replies.new', '+ New saved reply')}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
