@@ -287,7 +287,24 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         if (result.error === 'message_not_found') {
           throw new SocialNotFoundError('Slack message not found');
         }
-        throw new Error('Slack deletion failed');
+        const code = result.error || 'unknown_error';
+        const message = `Slack deletion failed: ${code}`;
+        const detail = JSON.stringify({ error: code });
+        if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+          // Deletion runs inside the request, so nothing retries a plain Error.
+          // A 429 BadBody is reported as rate_limited ("retry later"), the same
+          // result as an HTTP 429 from SocialAbstract.fetch.
+          throw new BadBody(
+            'slack',
+            detail,
+            {} as BodyInit,
+            message,
+            429
+          );
+        }
+        // Reuse the publish/comment classification so an auth failure gets the
+        // same refresh + reconnect_required outcome everywhere in the provider.
+        this._assertSlackOk({ ok: false, error: code }, 'deletion');
       }
     });
   }
