@@ -111,6 +111,7 @@ export class AddWatchlistDto {
 // entitlement + CSRF); API-key/OAuth callers get throttled, ungated read
 // parity (see the guards' authSource handling).
 @ApiTags('Analytics')
+@RequirePermission('analytics', 'read')
 @Controller('/public/v1/analytics')
 // Public-surface default: 60 reads/min per route per org (the pre-unification
 // public analytics routes carried the same). The refresh route below overrides
