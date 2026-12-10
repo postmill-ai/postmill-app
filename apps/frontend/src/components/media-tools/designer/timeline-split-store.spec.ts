@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { createDesignerStore, type VideoOutput } from './designer.store';
+import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 
-const setup = () => {
+const setup = (patch: Partial<VideoClip> = {}) => {
   const store = createDesignerStore();
   store.getState().setMode('video');
   const output = store.getState().doc.outputs[0] as VideoOutput;
   const trackId = output.tracks[0].id;
-  store.getState().addClip(0, trackId, { id: 'clip', startMs: 200, endMs: 2200 });
+  store.getState().addClip(0, trackId, { id: 'clip', startMs: 200, endMs: 2200, ...patch });
   store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'clip' });
   return { store, trackId };
 };
@@ -33,5 +33,27 @@ describe('splitClip guards', () => {
     expect(store.getState().selectedClips).toEqual([
       { trackId, clipId: output.tracks[0].clips[1].id },
     ]);
+  });
+
+  it('applies constant speed when advancing the second half source window', () => {
+    const { store, trackId } = setup({
+      startMs: 0, endMs: 4000, trimInMs: 250, speed: 2,
+    });
+    store.getState().splitClip(0, trackId, 'clip', 1500);
+
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(first.trimInMs).toBe(250);
+    expect(second.trimInMs).toBe(3250);
+  });
+
+  it('mirrors trim ownership when splitting a reversed constant-speed clip', () => {
+    const { store, trackId } = setup({
+      startMs: 0, endMs: 4000, trimInMs: 250, speed: 2, reverse: true,
+    });
+    store.getState().splitClip(0, trackId, 'clip', 1500);
+
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(first.trimInMs).toBe(5250);
+    expect(second.trimInMs).toBe(250);
   });
 });

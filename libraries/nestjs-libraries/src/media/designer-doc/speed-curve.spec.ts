@@ -9,6 +9,7 @@ import {
   sourceTimeForPlayhead,
   speedAt,
   speedCurveSource,
+  splitSourceForClip,
   splitSpeedCurveForClip,
   type SpeedClipLike,
 } from './speed-curve';
@@ -211,8 +212,24 @@ describe('averageSpeedForClip', () => {
   });
 });
 
+describe('splitSourceForClip', () => {
+  it('uses constant speed to advance the second forward half', () => {
+    expect(splitSourceForClip(clip({ trimInMs: 250, speed: 2 }), 1500)).toEqual({
+      first: { trimInMs: 250 },
+      second: { trimInMs: 3250 },
+    });
+  });
+
+  it('assigns the cut source trim to the first reversed half', () => {
+    expect(splitSourceForClip(clip({ trimInMs: 250, speed: 2, reverse: true }), 1500)).toEqual({
+      first: { trimInMs: 5250 },
+      second: { trimInMs: 250 },
+    });
+  });
+});
+
 describe('splitSpeedCurveForClip', () => {
-  it('returns null without an effective curve (legacy split math then applies)', () => {
+  it('returns null without an effective curve (constant-speed source split still applies)', () => {
     expect(splitSpeedCurveForClip(clip(), 1000)).toBeNull();
     expect(splitSpeedCurveForClip(clip({ speedCurve: [{ atMs: 0, speed: 1 }] }), 1000)).toBeNull();
     expect(splitSpeedCurveForClip(clip({ speed: 0, speedCurve: RAMP }), 1000)).toBeNull();

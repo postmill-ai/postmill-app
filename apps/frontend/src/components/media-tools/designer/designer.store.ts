@@ -16,7 +16,7 @@ import {
 import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
 import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
-import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
+import { splitSourceForClip, splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import {
   pageChildren,
   withPageChildren,
@@ -2836,11 +2836,11 @@ export const createDesignerStore = (
             if (idx < 0) return t;
             const original = t.clips[idx];
             const splitPoint = atMs;
-            // A ramped clip splits its CURVE at the cut: each side keeps the
-            // points for the source window it plays, re-based to its own
-            // start, with trim-in fixed so the source stays continuous (see
-            // splitSpeedCurveForClip — it also handles the reverse mirror).
-            // Without a curve the legacy trim advance applies unchanged.
+            // A ramped clip also splits its CURVE at the cut: each side keeps
+            // the points for the source window it plays, re-based to its own
+            // start. Both ramped and constant-speed clips split their trim-in
+            // through the same forward/reverse source mapping.
+            const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
             const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
@@ -2852,20 +2852,16 @@ export const createDesignerStore = (
               id: genId(),
               endMs: splitPoint,
               motionPath: motionSplit.first,
-              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
+              trimInMs: sourceSplit.first.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
             };
-            // The second half must advance its source trim-in so it continues from
-            // where the first half ended, otherwise it replays the source from 0
-            // (sourceTimeForPlayhead adds trimInMs). Applies even when the original
-            // had no trimIn.
             const second: VideoClip = {
               ...original,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
-              ...(curveSplit
-                ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-                : { trimInMs: (original.trimInMs ?? 0) + (splitPoint - original.startMs) }),
+              trimInMs: sourceSplit.second.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
             };
             resultingClipId = second.id;
             const clips = [...t.clips];

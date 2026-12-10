@@ -196,11 +196,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      clips ignore the curve. In the editor the clip's timeline length is
      DERIVED from the curve — editing points keeps the consumed source window
      fixed and recomputes `endMs` through the inverse mapping, clamped inside
-     the composition (never extends the output). Splitting a ramped clip
+     the composition (never extends the output). Splitting uses
+     `splitSourceForClip` for both constant-speed and ramped clips, so the cut
+     source frame stays continuous in forward and reverse. A ramped clip also
      splits the curve at the cut (`splitSpeedCurveForClip`): each side keeps
-     the points for the source window it plays, re-based, with trim-in fixed
-     for continuity (reversed clips mirror — the second half keeps the
-     original trim-in).
+     the points for the source window it plays, re-based (reversed clips
+     mirror — the second half keeps the original trim-in).
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per
