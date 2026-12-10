@@ -8,6 +8,10 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { stat } from 'node:fs/promises';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import {
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
+} from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.constants';
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
   const hash = createHash('sha1');
@@ -82,6 +86,15 @@ export class BackfillService {
     await this._runStep(
       'org AI budget caps',
       (tx) => this.migrateOrgBudgetCaps(tx),
+      true,
+    );
+    // Builds before the cleanupErrorCode fix overwrote a failed submission's
+    // original error code with cleanup_pending. Repair rows still waiting for a
+    // cleanup and rows that already settled with no error code, so the failed
+    // handler_unavailable submission keeps its Resume action.
+    await this._runStep(
+      'template store cleanup errors',
+      (tx) => this.backfillTemplateStoreCleanupErrors(tx),
       true,
     );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
@@ -466,6 +479,59 @@ export class BackfillService {
       where: { id: aiSettings.id },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
+  }
+
+  /**
+   * Restore the error code of submissions caught by the pre-cleanupErrorCode bug.
+   *
+   * A retried cleanup used to write the stale `cleanup_pending` value back as the
+   * submission's errorCode, and the code after that bug settled the row as
+   * `failed` with no error code. That removed the Resume action for
+   * `handler_unavailable` submissions. The original message is never overwritten
+   * by cleanup, so its stable prefix identifies the rows whose code can be
+   * determined:
+   *
+   * - still `cleanup_pending`: seed cleanupErrorCode so the fixed cleanup can
+   *   remove artifacts and restore the original code on its next pass;
+   * - already settled with a null errorCode: write handler_unavailable directly.
+   *
+   * Conditional `updateMany` + the null/id checks keep this idempotent even
+   * when several instances boot together.
+   */
+  private async backfillTemplateStoreCleanupErrors(tx: Prisma.TransactionClient) {
+    const rows = await tx.templateStoreSubmission.findMany({
+      where: {
+        status: 'failed',
+        errorMessage: { startsWith: TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX },
+        OR: [{ errorCode: 'cleanup_pending' }, { errorCode: null }],
+      },
+      select: { id: true, errorCode: true, cleanupErrorCode: true },
+    });
+
+    let restored = 0;
+    let awaitingCleanup = 0;
+    for (const row of rows) {
+      if (row.errorCode === 'cleanup_pending') {
+        if (row.cleanupErrorCode !== null) continue;
+        const updated = await tx.templateStoreSubmission.updateMany({
+          where: { id: row.id, errorCode: 'cleanup_pending', cleanupErrorCode: null },
+          data: { cleanupErrorCode: TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE },
+        });
+        awaitingCleanup += updated.count;
+        continue;
+      }
+      const updated = await tx.templateStoreSubmission.updateMany({
+        where: { id: row.id, errorCode: null },
+        data: { errorCode: TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE },
+      });
+      restored += updated.count;
+    }
+
+    if (restored || awaitingCleanup) {
+      this._logger.log(
+        `template store cleanup errors: restored ${restored}, awaiting cleanup ${awaitingCleanup}`,
+      );
+    }
   }
 
   /**

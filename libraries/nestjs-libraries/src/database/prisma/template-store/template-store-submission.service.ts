@@ -13,6 +13,11 @@ import { FormData } from 'undici';
 import type { Organization, User } from '@prisma/client';
 import { TemplateStoreRepository } from './template-store.repository';
 import { TemplateStoreService } from './template-store.service';
+import {
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_MESSAGE,
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
+} from './template-store.constants';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -331,8 +336,8 @@ export class TemplateStoreSubmissionService {
         ['queued'],
         {
           status: 'failed',
-          errorCode: 'handler_unavailable',
-          errorMessage: 'The submission never started processing. The connected Inngest app may not have the template-store handler registered; re-sync it, then resume this submission.',
+          errorCode: TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
+          errorMessage: TEMPLATE_STORE_HANDLER_UNAVAILABLE_MESSAGE,
           nextAttemptAt: null,
         }
       );
@@ -776,11 +781,23 @@ export class TemplateStoreSubmissionService {
     if (failed.count) await this.cleanup(submission.organizationId, submission.id, 'failed');
   }
 
+  /**
+   * Rows stuck in cleanup_pending before cleanupErrorCode existed lost their
+   * original code. Their errorMessage survives cleanup, so recover the one code
+   * it can identify instead of settling the row with no error at all.
+   */
+  private preservedCleanupErrorCode(submission: any) {
+    if (submission.cleanupErrorCode) return submission.cleanupErrorCode;
+    return submission.errorMessage?.startsWith(TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX)
+      ? TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE
+      : null;
+  }
+
   private async cleanup(orgId: string, id: string, status: string) {
     const submission = await this._repository.findSubmission(orgId, id);
     if (!submission) return;
     const originalErrorCode = submission.errorCode === 'cleanup_pending'
-      ? submission.cleanupErrorCode
+      ? this.preservedCleanupErrorCode(submission)
       : submission.errorCode;
     try {
       if (submission.archivePath) {
@@ -967,7 +984,7 @@ export class TemplateStoreSubmissionService {
       }
       const resumed = await this._repository.transitionSubmission(org.id, id, ['ready'], { nextAttemptAt: null });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
-    } else if (submission.status === 'failed' && submission.errorCode === 'handler_unavailable') {
+    } else if (submission.status === 'failed' && submission.errorCode === TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE) {
       const resumed = await this._repository.transitionSubmission(org.id, id, ['failed'], {
         status: 'queued',
         errorCode: null,

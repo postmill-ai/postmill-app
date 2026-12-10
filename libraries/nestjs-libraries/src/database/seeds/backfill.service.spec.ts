@@ -30,6 +30,10 @@ type Tx = {
   orgVpnConfig: { findMany: ReturnType<typeof vi.fn> };
   authProviderConfig: { findMany: ReturnType<typeof vi.fn> };
   usedCodes: { findMany: ReturnType<typeof vi.fn> };
+  templateStoreSubmission: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
 };
 
 const makeTx = (): Tx => ({
@@ -57,6 +61,10 @@ const makeTx = (): Tx => ({
   orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]) },
   authProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
   usedCodes: { findMany: vi.fn().mockResolvedValue([]) },
+  templateStoreSubmission: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
 });
 
 const makeService = (tx: Tx) => {
@@ -199,6 +207,71 @@ describe('BackfillService — org AI budget caps migration', () => {
 
     await expect(makeService(tx).backfill()).resolves.toBeUndefined();
     expect(tx.organization.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — template store cleanup errors', () => {
+  let tx: Tx;
+
+  beforeEach(() => {
+    tx = makeTx();
+  });
+
+  it('selects only failed submissions whose preserved message proves handler_unavailable', async () => {
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.findMany).toHaveBeenCalledWith({
+      where: {
+        status: 'failed',
+        errorMessage: { startsWith: 'The submission never started processing.' },
+        OR: [{ errorCode: 'cleanup_pending' }, { errorCode: null }],
+      },
+      select: { id: true, errorCode: true, cleanupErrorCode: true },
+    });
+  });
+
+  it('seeds cleanupErrorCode on a submission still waiting for cleanup', async () => {
+    tx.templateStoreSubmission.findMany.mockResolvedValue([
+      { id: 'sub-1', errorCode: 'cleanup_pending', cleanupErrorCode: null },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sub-1', errorCode: 'cleanup_pending', cleanupErrorCode: null },
+      data: { cleanupErrorCode: 'handler_unavailable' },
+    });
+  });
+
+  it('restores handler_unavailable on a row already settled with no error code', async () => {
+    tx.templateStoreSubmission.findMany.mockResolvedValue([
+      { id: 'sub-2', errorCode: null, cleanupErrorCode: null },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sub-2', errorCode: null },
+      data: { errorCode: 'handler_unavailable' },
+    });
+  });
+
+  it('leaves a cleanup-pending row alone once it already carries a preserved code', async () => {
+    tx.templateStoreSubmission.findMany.mockResolvedValue([
+      { id: 'sub-3', errorCode: 'cleanup_pending', cleanupErrorCode: 'handler_unavailable' },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when no row matches the preserved handler failure', async () => {
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).not.toHaveBeenCalled();
   });
 });
 
