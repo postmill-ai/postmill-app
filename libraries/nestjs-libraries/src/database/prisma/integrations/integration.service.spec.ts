@@ -339,8 +339,20 @@ describe('IntegrationService.checkAnalytics', () => {
       {} as any,
       {} as any
     );
-    return { service, analytics, refresh };
+    return { service, analytics, refresh, manager };
   };
+
+  it('resolves client information with the provider identifier instead of the row ID', async () => {
+    const { service, manager } = build(vi.fn().mockResolvedValue([]));
+
+    await service.checkAnalytics({ id: 'org-1' } as any, 'i1', '30');
+
+    expect(manager.requireClientInformation).toHaveBeenCalledWith(
+      'instagram',
+      'org-1',
+      null
+    );
+  });
 
   it('caches a rejected provider fetch separately and allows recovery', async () => {
     const analytics = vi
