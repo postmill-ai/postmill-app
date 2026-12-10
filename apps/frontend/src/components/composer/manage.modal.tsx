@@ -759,24 +759,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
-  const schedule = useCallback(
+  const submit = useCallback(
     (type: SubmitType) => async () => {
-      // The footer sits outside the channel picker, so a submit click must not
-      // silently discard the picker's uncommitted draft and save the previous
-      // selection. Ask the user to apply it with Done first.
-      if (channelPickerOpen) {
-        toaster.show(
-          t(
-            'apply_channel_changes_before_saving',
-            'Select Done to apply your channel changes before saving'
-          ),
-          'warning'
-        );
-        return;
-      }
-      // 3.8: claim the loading lock at the very top so a second click during the
-      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
-      setLoading(true);
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
@@ -1086,12 +1070,39 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runPreflight,
       selectedIntegrations,
       global,
-      channelPickerOpen,
       setShowSettings,
       props.dateExplicit,
       t,
       toaster,
     ]
+  );
+
+  const schedule = useCallback(
+    (type: SubmitType) => async () => {
+      // The footer sits outside the channel picker, so a submit click must not
+      // silently discard the picker's uncommitted draft and save the previous
+      // selection. Ask the user to apply it with Done first.
+      if (channelPickerOpen) {
+        toaster.show(
+          t(
+            'apply_channel_changes_before_saving',
+            'Select Done to apply your channel changes before saving'
+          ),
+          'warning'
+        );
+        return;
+      }
+      // 3.8: claim the loading lock at the very top so a second click during the
+      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
+      setLoading(true);
+      try {
+        await submit(type)();
+      } catch {
+        toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
+        setLoading(false);
+      }
+    },
+    [channelPickerOpen, submit, t, toaster]
   );
 
   const renderTags = useCallback(
