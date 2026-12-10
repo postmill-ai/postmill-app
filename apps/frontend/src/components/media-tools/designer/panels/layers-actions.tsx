@@ -182,8 +182,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
     const current = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
     const children = current ? pageChildren(current, state.currentPage) : [];
     const selected = children.filter((element) => state.selectedIds.includes(element.id));
-    const first = selected[0];
-    if (!first || Math.abs((first.opacity ?? 1) - value) < 0.005) return;
+    if (!selected.length || selected.every((element) => Math.abs((element.opacity ?? 1) - value) < 0.005)) return;
     state.updateElementsSilent(state.selectedIds, { opacity: value });
     state.pushHistory();
   };
