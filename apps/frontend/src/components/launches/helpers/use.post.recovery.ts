@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { buildReconnectUrl } from './reconnect-url';
 
 export interface RecoverableChannel {
   id: string;
@@ -57,12 +58,12 @@ export const usePostRecovery = (onRecovered?: () => void) => {
           router.push('/settings/channels');
           return;
         }
-        const params = new URLSearchParams({ refresh: channel.id });
-        if (channel.providerConfigId) {
-          params.set('config', channel.providerConfigId);
-        }
         const res = await fetch(
-          `/integrations/social/${channel.providerIdentifier}?${params.toString()}`
+          buildReconnectUrl({
+            providerIdentifier: channel.providerIdentifier,
+            integrationId: channel.id,
+            providerConfigId: channel.providerConfigId,
+          })
         );
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.err || !data.url) {

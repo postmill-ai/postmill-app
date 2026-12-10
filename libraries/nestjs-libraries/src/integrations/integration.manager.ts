@@ -504,6 +504,7 @@ export class IntegrationManager {
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
               providerName: this.getSocialProviderName(p.providerIdentifier),
+              providerConfigId: p.providerConfigId,
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
               isCustomFields: !!findIntegration.customFields,

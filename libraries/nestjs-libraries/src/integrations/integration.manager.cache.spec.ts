@@ -71,6 +71,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
             postingTimes: '[]',
             inBetweenSteps: false,
             refreshNeeded: false,
+            providerConfigId: 'config-1',
             additionalSettings: null,
           },
         ]),
@@ -93,6 +94,12 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
       'EX',
       60
     );
+  });
+
+  it('exposes the channel credential config so reconnects keep the named app', async () => {
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(res.integrations[0]).toMatchObject({ providerConfigId: 'config-1' });
   });
 
   it('uses one providerName for Instagram Business and Standalone without replacing account names', async () => {

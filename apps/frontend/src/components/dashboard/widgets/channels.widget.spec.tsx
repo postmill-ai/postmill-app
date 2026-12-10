@@ -246,6 +246,22 @@ describe('reconnectChannel', () => {
     expect(navigate).toHaveBeenCalledWith('https://provider.example/oauth');
   });
 
+  it('forwards the channel credential config when reconnecting', async () => {
+    const navigate = vi.fn();
+    mocks.fetch.mockResolvedValue(response(true, { url: 'https://provider.example/oauth' }));
+
+    await reconnectChannel(
+      mocks.fetch,
+      { id: 'channel-1', identifier: 'linkedin-page', providerConfigId: 'config-1' },
+      navigate
+    );
+
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      '/integrations/social/linkedin-page?refresh=channel-1&config=config-1'
+    );
+    expect(navigate).toHaveBeenCalledWith('https://provider.example/oauth');
+  });
+
   it.each([
     ['a non-OK response', response(false, { url: 'https://provider.example/oauth' })],
     ['a provider error', response(true, { err: true, url: 'https://provider.example/oauth' })],

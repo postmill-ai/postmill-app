@@ -16,10 +16,12 @@ import { InsightsContentStatus } from './insights.types';
 const HealthRow: FC<{
   item: HealthItem;
   canRefresh: boolean;
+  providerConfigId?: string | null;
   customFields?: ReconnectField[];
 }> = ({
   item,
   canRefresh,
+  providerConfigId,
   customFields,
 }) => {
   const t = useT();
@@ -87,6 +89,7 @@ const HealthRow: FC<{
           <ReconnectButton
             integrationId={item.integrationId}
             identifier={item.identifier}
+            providerConfigId={providerConfigId}
             customFields={customFields}
           />
         ) : item.supportsAnalytics && canRefresh ? (
@@ -154,16 +157,24 @@ export const HealthSection: FC<HealthSectionProps> = ({ onContentStatus }) => {
         )}
       </p>
       <div className="flex flex-col gap-[10px]">
-        {data.map((item) => (
-          <HealthRow
-            key={item.integrationId}
-            item={item}
-            canRefresh={canRefresh}
-            customFields={integrations?.find(
-              (integration: { id: string }) => integration.id === item.integrationId
-            )?.customFields}
-          />
-        ))}
+        {data.map((item) => {
+          const integration = integrations?.find(
+            (candidate: {
+              id: string;
+              providerConfigId?: string | null;
+              customFields?: ReconnectField[];
+            }) => candidate.id === item.integrationId
+          );
+          return (
+            <HealthRow
+              key={item.integrationId}
+              item={item}
+              canRefresh={canRefresh}
+              providerConfigId={integration?.providerConfigId}
+              customFields={integration?.customFields}
+            />
+          );
+        })}
       </div>
     </div>
   );
