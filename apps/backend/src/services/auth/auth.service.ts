@@ -13,6 +13,7 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
 @Injectable()
 export class AuthService {
@@ -451,11 +452,16 @@ export class AuthService {
         provider: 'LOCAL',
         context: 'activated',
       });
+      const session = user.sid
+        ? await getValidSession(this._userService, user.id, user.sid)
+        : null;
+      const sessionId =
+        session?.id ?? (await this.createSession(user.id, '', '')).sessionId;
       // Sign from the fresh DB row, NOT the verified token payload: the
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload
       // 500s every activation (found by live probe 2026-09-11).
-      return this.jwt({ ...getUserAgain, activated: true }, user.sid);
+      return this.jwt({ ...getUserAgain, activated: true }, sessionId);
     }
 
     return false;
@@ -628,6 +634,21 @@ export class AuthService {
       return this._userService.revokeAllSessionsExcept(userId, currentTokenHash);
     }
     return this._userService.revokeAllUserSessions(userId);
+  }
+
+  async revokeCurrentSession(jwt: string, refreshToken?: string) {
+    const payload = AuthChecker.verifyJWT(jwt) as { id: string; sid?: string };
+    if (payload.sid) {
+      await this.revokeSession(payload.id, payload.sid);
+      return;
+    }
+
+    if (!refreshToken) return;
+    const session = await this._userService.findSessionByTokenHash(
+      this.hashToken(refreshToken)
+    );
+    if (!session || session.userId !== payload.id || session.revokedAt) return;
+    await this._userService.revokeSession(payload.id, session.id);
   }
 
   async getSessionByTokenHash(tokenHash: string) {

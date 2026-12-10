@@ -372,6 +372,91 @@ describe('AuthService (backend)', () => {
     });
   });
 
+  describe('revokeCurrentSession', () => {
+    it('revokes only the session bound to the JWT', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        sid: 'session-1',
+      });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-1',
+      });
+
+      await service.revokeCurrentSession('bound-jwt', 'other-refresh-token');
+
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'user-1',
+        'session-1'
+      );
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it("revokes the admin's own session during impersonation", async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'admin-1',
+        sid: 'admin-session',
+      });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'admin-session',
+        userId: 'admin-1',
+      });
+
+      await service.revokeCurrentSession('admin-jwt');
+
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'admin-1',
+        'admin-session'
+      );
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('revokes only the refresh-cookie session for a legacy JWT', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'legacy-session',
+        userId: 'user-1',
+        revokedAt: null,
+      });
+
+      await service.revokeCurrentSession('legacy-jwt', 'refresh-cookie');
+
+      expect(usersService.findSessionByTokenHash).toHaveBeenCalledWith(
+        sha256('refresh-cookie')
+      );
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'user-1',
+        'legacy-session'
+      );
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke a legacy refresh-cookie session owned by another user', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'other-session',
+        userId: 'user-2',
+        revokedAt: null,
+      });
+
+      await service.revokeCurrentSession('legacy-jwt', 'refresh-cookie');
+
+      expect(usersService.revokeSession).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke anything for a legacy JWT without a refresh cookie', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+
+      await service.revokeCurrentSession('legacy-jwt');
+
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+      expect(usersService.revokeSession).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('revokeAllSessions', () => {
     it('keeps the current session when its hash is provided', async () => {
       await service.revokeAllSessions('user-1', 'current-hash');
@@ -1059,10 +1144,18 @@ describe('AuthService (backend)', () => {
         sid: 'session-1',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-1',
+        revokedAt: null,
+        expiresAt: dayjs().add(30, 'day').toDate(),
+      });
 
       const result = await service.activate('code', 'visitor-1');
 
       expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.getSessionById).toHaveBeenCalledWith('session-1');
+      expect(usersService.createSession).not.toHaveBeenCalled();
       expect(result).toBe('jwt:user-1');
       // The session JWT must be signed from the fresh DB row — never the
       // verified activation payload, whose exp claim makes sign({expiresIn})
@@ -1071,6 +1164,55 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
         'sid',
         'session-1'
+      );
+    });
+
+    it('binds a pre-binding activation link to a new session', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.createSession.mockResolvedValue({ id: 'session-new' });
+
+      await service.activate('code', 'visitor-1');
+
+      expect(usersService.getSessionById).not.toHaveBeenCalled();
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1' })
+      );
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-new'
+      );
+    });
+
+    it('binds activation to a new session when the registration session was revoked', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        sid: 'session-revoked',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-revoked',
+        userId: 'user-1',
+        revokedAt: new Date(),
+        expiresAt: dayjs().add(30, 'day').toDate(),
+      });
+      usersService.createSession.mockResolvedValue({ id: 'session-new' });
+
+      await service.activate('code', 'visitor-1');
+
+      expect(usersService.getSessionById).toHaveBeenCalledWith('session-revoked');
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1' })
+      );
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-new'
       );
     });
 
