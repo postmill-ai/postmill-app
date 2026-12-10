@@ -325,6 +325,31 @@ describe('RolesService', () => {
       ).toEqual({ id: 'r1', name: 'x' });
     });
 
+    it('updates each repeated permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getRole.mockResolvedValue({
+        id: 'r1',
+        isSystem: false,
+        permissions: [],
+      });
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.updateRole.mockResolvedValue({ id: 'r1' });
+
+      await service.updateRole('o1', ownerActor, 'r1', {
+        permissionIds: ['p1', 'p1'],
+      });
+
+      expect(repository.updateRole).toHaveBeenCalledWith(
+        'o1',
+        'r1',
+        expect.objectContaining({ permissionIds: ['p1'] })
+      );
+    });
+
     it('rejects adding permissions beyond the actor to an assigned custom role', async () => {
       repository.getPermissions.mockResolvedValue([
         { id: 'p1', resource: 'posts', action: 'read' },
