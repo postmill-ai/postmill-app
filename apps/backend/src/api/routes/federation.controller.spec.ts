@@ -4,6 +4,9 @@ import { HttpException } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 import { DesignImportValidationPipe } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { access, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import * as path from 'path';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/federation/federation.service', () => ({
   FEDERATION_AUDIENCE: 'postmill-template-store',
@@ -50,6 +53,19 @@ describe('FederationController install-template', () => {
       ).rejects.toMatchObject({ status: 401 });
     }
     expect(federationService.installTemplate).not.toHaveBeenCalled();
+  });
+
+  it('deletes the spooled file when it 401s before calling the service', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'federation-install-'));
+    const filePath = path.join(dir, 'upload');
+    await writeFile(filePath, 'spooled upload');
+
+    await expect(
+      controller.installTemplate(undefined, { originalname: 't.pdesign', path: filePath } as any)
+    ).rejects.toMatchObject({ status: 401 });
+
+    await expect(access(filePath)).rejects.toThrow();
+    await rm(dir, { recursive: true, force: true });
   });
 
   it('delegates to the service with the token and file, returning designId + openUrl', async () => {
