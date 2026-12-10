@@ -97,6 +97,17 @@ describe('AnalyticsShareModal', () => {
     expect(select.value).toBe('90d');
   });
 
+  it('normalises an unsupported stored preset to 30d when saving', async () => {
+    stub({ data: { token: null, enabled: false, config: { rangePreset: 'last30' } } });
+    mockSave.mockResolvedValue({});
+    const { container } = render(<AnalyticsShareModal />);
+    const select = container.querySelector('select') as HTMLSelectElement;
+    expect(select.value).toBe('30d');
+    fireEvent.click(screen.getByText('Create link'));
+    await waitFor(() => expect(mockSave).toHaveBeenCalled());
+    expect(mockSave).toHaveBeenCalledWith({ integrations: undefined, rangePreset: '30d' });
+  });
+
   it('toggles a channel checkbox on and off', () => {
     stub();
     const { container } = render(<AnalyticsShareModal />);
