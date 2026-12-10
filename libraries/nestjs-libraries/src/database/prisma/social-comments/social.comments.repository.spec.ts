@@ -5,6 +5,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
 }));
 
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { SocialCommentsRepository } from './social.comments.repository';
 
 describe('SocialCommentsRepository', () => {
@@ -884,6 +885,37 @@ describe('SocialCommentsRepository', () => {
           orderBy: { id: 'asc' },
         })
       );
+    });
+
+    it('returns decrypted integration access and refresh tokens', async () => {
+      const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+      const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'post-1',
+          integration: {
+            token: encryptedToken,
+            refreshToken: encryptedRefreshToken,
+          },
+        },
+      ]);
+
+      const posts = await repository.getPublishedPostsForSync(
+        'org1',
+        new Date('2024-01-01'),
+      );
+
+      expect(encryptedToken).toMatch(/^v2:/);
+      expect(encryptedRefreshToken).toMatch(/^v2:/);
+      expect(posts).toEqual([
+        {
+          id: 'post-1',
+          integration: {
+            token: 'decrypted-access-token',
+            refreshToken: 'decrypted-refresh-token',
+          },
+        },
+      ]);
     });
   describe('soft-deleted post isolation', () => {
   it('filters the inbox by Post.deletedAt even without a campaign filter', async () => {
