@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -8,6 +11,7 @@ export class RolesRepository {
     private _permission: PrismaRepository<'permission'>,
     private _appRolePermission: PrismaRepository<'appRolePermission'>,
     private _userOrganization: PrismaRepository<'userOrganization'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getRoles(orgId: string) {
@@ -92,17 +96,24 @@ export class RolesRepository {
     }
 
     if (data.permissionIds !== undefined) {
-      await this._appRolePermission.model.appRolePermission.deleteMany({
-        where: { roleId },
-      });
-      if (data.permissionIds.length > 0) {
-        await this._appRolePermission.model.appRolePermission.createMany({
-          data: data.permissionIds.map((permissionId) => ({
-            roleId,
-            permissionId,
-          })),
+      // Replace the join rows atomically: a failed insert must not leave the
+      // role permission-less after the delete has committed. De-duplicate here
+      // too so a repeated id can never trip the (roleId, permissionId) key.
+      const permissionIds = [...new Set(data.permissionIds)];
+      await this._transaction.model.$transaction(async (tx) => {
+        await tx.appRolePermission.deleteMany({
+          where: { roleId },
         });
-      }
+        if (permissionIds.length > 0) {
+          await tx.appRolePermission.createMany({
+            data: permissionIds.map((permissionId) => ({
+              roleId,
+              permissionId,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      });
     }
 
     return this.getRole(orgId, roleId);
