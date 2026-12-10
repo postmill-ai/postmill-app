@@ -7,12 +7,16 @@ import Link from 'next/link';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import i18next from 'i18next';
 import { useClickAway } from '@uidotdev/usehooks';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(relativeTime);
+dayjs.extend(localizedFormat);
 
 export interface NotificationItem {
   id: string;
@@ -40,9 +44,13 @@ export const NotificationRow: FC<{
   onDelete: (id: string) => void;
 }> = ({ notification, onMarkRead, onDelete }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const createdAt = dayjs(notification.createdAt);
   const isWithin24h = dayjs().diff(createdAt, 'hour') < 24;
-  const fullDate = createdAt.format(t('notification_full_date_format', 'MMM D, YYYY h:mm A'));
+  // Format the full date with the selected UI language on its own instance:
+  // Dayjs's global locale is shared with the calendar and only changes once it
+  // has been visited, so `format('lll')` would otherwise use English month names.
+  const fullDate = dayjsForLanguage(notification.createdAt, language).format('lll');
   const isUnread = !notification.readAt;
 
   return (
