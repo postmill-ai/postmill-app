@@ -194,13 +194,6 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
                 </Button>
               </div>
             </div>
-          ) : statusError?.status === 429 ? (
-            <p className="text-[13px] text-textColor">
-              {t(
-                'ai_budget_exceeded_resume',
-                'AI budget exceeded. Briefs will resume after your budget resets.'
-              )}
-            </p>
           ) : statusError && !data ? (
             <ErrorState
               title={t('brief_fetch_failed', 'Failed to load brief')}

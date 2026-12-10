@@ -129,19 +129,45 @@ describe('DailyBrief', () => {
     expect(mockMutate).toHaveBeenCalledTimes(1);
   });
 
-  it('shows 429 budget message when generate fails with 429', () => {
-    const err: any = new Error('Over budget');
+  it('shows a retryable error when the initial load is throttled with 429', () => {
+    const err: any = new Error('Too many requests');
     err.status = 429;
     mockBriefHook.mockReturnValue({
       data: undefined,
       error: err,
       isLoading: false,
       generate: mockGenerate,
+      mutate: mockMutate,
     });
 
     render(<DailyBrief open />);
 
-    expect(screen.getByText('AI budget exceeded. Briefs will resume after your budget resets.')).toBeTruthy();
+    expect(screen.queryByText('AI budget exceeded. Briefs will resume after your budget resets.')).toBeNull();
+    expect(screen.getAllByText('Failed to load brief').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the budget toast when generate fails with 429', async () => {
+    const err: any = new Error('Over budget');
+    err.status = 429;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { cached: false },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief />);
+    fireEvent.click(screen.getByText('Daily Brief'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith(
+        'AI budget exceeded. Upgrade or wait for reset.',
+        'warning'
+      );
+    });
   });
 
   it('redirects to AI setup on 503 error', async () => {
