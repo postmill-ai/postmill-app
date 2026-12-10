@@ -174,7 +174,17 @@ export class CampaignsService {
         data.brandId,
       );
     }
-    this._validateDateOrder(data.startDate, data.endDate);
+    const changesDates = data.startDate !== undefined || data.endDate !== undefined;
+    const campaign = changesDates
+      ? await this._campaignsRepository.findById(id, organizationId)
+      : null;
+    if (changesDates && !campaign) {
+      throw new NotFoundException('Campaign not found');
+    }
+    this._validateDateOrder(
+      data.startDate === undefined ? campaign?.startDate : data.startDate,
+      data.endDate === undefined ? campaign?.endDate : data.endDate,
+    );
     return this._campaignsRepository.update(id, organizationId, { ...data, goals });
   }
 
