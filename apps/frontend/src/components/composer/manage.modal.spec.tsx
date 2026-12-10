@@ -153,9 +153,11 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: vi.fn(async () => true),
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => ({
-  makeId: () => 'grp-generated',
-}));
+vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => {
+  // Unique per call so a test can tell a reused group id from a re-minted one.
+  let i = 0;
+  return { makeId: (n: number) => `gen-${n}-${++i}` };
+});
 
 // ShowAllProviders exposes getAllValues through its ref — the composer reads it.
 vi.mock(
@@ -802,6 +804,80 @@ describe('ManageModal', () => {
     // Modal stays open (never closed) and the button is re-enabled.
     expect(h.closeAll).not.toHaveBeenCalled();
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  // KAN-656 — a retry after an ambiguous failure must reuse the submit's key
+  // and the same payload (the server binds the key to the payload fingerprint).
+  it('KAN-656: retries a failed submit with the same x-idempotency-key and body', async () => {
+    // A future date keeps the payload stable across the two attempts (an
+    // untouched expired date is snapped forward on each submit).
+    h.state.date = dayjs().add(1, 'day');
+    let fail = true;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts') {
+        return fail
+          ? res(false, 502, { message: 'bad gateway' })
+          : res(true, 200, {});
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+
+    fail = false;
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(2));
+
+    const calls = (h.fetchImpl as any).mock.calls.filter(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const keys = calls.map((c: any[]) => c[1]?.headers?.['x-idempotency-key']);
+    const bodies = calls.map((c: any[]) => JSON.parse(c[1].body));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[1].posts[0].group).toBe(bodies[0].posts[0].group);
+  });
+
+  // KAN-656 — a 409 means the key already belongs to a create; retrying it
+  // would loop, so ask for a refresh and leave the submit locked.
+  it('KAN-656: handles a 409 by asking for a refresh and keeping the submit locked', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts')
+        return res(false, 409, { message: 'This post is already being created' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'We are experiencing some difficulty, try to refresh the page',
+        'warning'
+      )
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'This post is already being created',
+      'warning'
+    );
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true)
+    );
   });
 
   // 3.8 — double-submit window before setLoading(true).
