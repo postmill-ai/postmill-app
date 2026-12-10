@@ -145,14 +145,25 @@ export class IntegrationRepository {
    * upstream by the plug flow itself.
    */
   getPlugForSystem(plugId: string) {
-    return this._plugs.model.plugs.findFirst({
-      where: {
-        id: plugId,
-      },
-      include: {
-        integration: true,
-      },
-    });
+    return this._plugs.model.plugs
+      .findFirst({
+        where: {
+          id: plugId,
+        },
+        include: {
+          integration: true,
+        },
+      })
+      .then((plug) => {
+        // The plug worker calls the provider directly with this row. Decrypt the
+        // included integration, exactly like the posts repository does for
+        // publish-time provider calls; otherwise the provider receives `v2:`
+        // ciphertext as the channel token.
+        if (plug?.integration) {
+          decryptIntegrationTokens(plug.integration);
+        }
+        return plug;
+      });
   }
 
   async getPlugs(orgId: string, integrationId: string) {
