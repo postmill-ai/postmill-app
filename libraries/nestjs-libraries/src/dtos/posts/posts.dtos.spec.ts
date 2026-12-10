@@ -94,6 +94,30 @@ describe('CreatePostDto (tasks 4.1d/4.1e)', () => {
     expect(errFor(errors, 'posts')?.constraints).toHaveProperty('arrayMaxSize');
   });
 
+  it.each([1, 7, 30])('accepts a positive integer repeat interval (%s days)', async (inter) => {
+    const dto = plainToInstance(CreatePostDto, {
+      type: 'draft',
+      shortLink: false,
+      tags: [],
+      posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+      inter,
+    });
+
+    expect(errFor(await validate(dto), 'inter')).toBeUndefined();
+  });
+
+  it.each([0, -1, 1.5])('rejects an invalid repeat interval (%s days)', async (inter) => {
+    const dto = plainToInstance(CreatePostDto, {
+      type: 'draft',
+      shortLink: false,
+      tags: [],
+      posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+      inter,
+    });
+
+    expect(errFor(await validate(dto), 'inter')).toBeDefined();
+  });
+
   it('preserves composer text styles through draft sanitization', () => {
     const dto = plainToInstance(PostContent, {
       content:

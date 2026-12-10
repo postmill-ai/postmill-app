@@ -279,8 +279,15 @@ export class PostsRepository {
     });
 
     const posts = list.reduce((all, post) => {
-      if (!post.intervalInDays) {
+      if (post.intervalInDays == null) {
         return [...all, post];
+      }
+
+      if (!Number.isInteger(post.intervalInDays) || post.intervalInDays <= 0) {
+        const publishDate = dayjs.utc(post.publishDate);
+        return publishDate.isSameOrAfter(startDate) && !publishDate.isAfter(endDate)
+          ? [...all, post]
+          : all;
       }
 
       const addMorePosts = [];

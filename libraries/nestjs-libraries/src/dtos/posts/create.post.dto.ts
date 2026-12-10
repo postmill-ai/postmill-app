@@ -6,6 +6,7 @@ import {
   IsDateString,
   IsDefined,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -167,9 +168,13 @@ export class CreatePostDto {
   @IsBoolean()
   shortLink: boolean;
 
-  @ApiPropertyOptional({ description: 'Repeat interval in days, if recurring.' })
+  @ApiPropertyOptional({
+    description: 'Repeat interval in whole days, if recurring.',
+    minimum: 1,
+  })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(1)
   inter?: number;
 
   @ApiPropertyOptional({
