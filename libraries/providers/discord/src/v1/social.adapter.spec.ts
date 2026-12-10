@@ -210,3 +210,32 @@ describe('DiscordProvider.fetchComments', () => {
     );
   });
 });
+
+describe('DiscordProvider.likeComment', () => {
+  it('authenticates reactions with the bot token', async () => {
+    const provider = new DiscordProvider();
+    const calls: Array<[string, any]> = [];
+    (provider as any).fetch = vi.fn(async (url: string, init: any) => {
+      calls.push([url, init]);
+      return { json: async () => ({}) };
+    });
+
+    await provider.likeComment(
+      'thread-1',
+      'token',
+      'post-1',
+      'comment-1',
+      true,
+      { internalId: 'guild-1' } as any,
+      { token: 'bot-token' } as any
+    );
+
+    expect(calls[0][0]).toBe(
+      `https://discord.com/api/channels/thread-1/messages/comment-1/reactions/${encodeURIComponent('👍')}/@me`
+    );
+    expect(calls[0][1]).toEqual({
+      method: 'PUT',
+      headers: { Authorization: 'Bot bot-token' },
+    });
+  });
+});

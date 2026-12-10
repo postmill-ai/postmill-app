@@ -658,21 +658,19 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     commentId: string,
     like: boolean,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ): Promise<{ liked: boolean; likeCount?: number }> {
     try {
       const channel = id;
+      const botToken = clientInformation?.token || '';
       const emoji = '👍';
+      const url = `https://discord.com/api/channels/${channel}/messages/${commentId}/reactions/${encodeURIComponent(emoji)}/@me`;
+      const headers = { Authorization: `Bot ${botToken}` };
       if (like) {
-        await this.fetch(
-          `https://discord.com/api/channels/${channel}/messages/${commentId}/reactions/${encodeURIComponent(emoji)}/@me`,
-          { method: 'PUT' }
-        );
+        await this.fetch(url, { method: 'PUT', headers });
       } else {
-        await this.fetch(
-          `https://discord.com/api/channels/${channel}/messages/${commentId}/reactions/${encodeURIComponent(emoji)}/@me`,
-          { method: 'DELETE' }
-        );
+        await this.fetch(url, { method: 'DELETE', headers });
       }
       return { liked: like };
     } catch (err) {

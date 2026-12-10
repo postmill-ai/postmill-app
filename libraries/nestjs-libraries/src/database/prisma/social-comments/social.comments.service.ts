@@ -107,6 +107,41 @@ export class SocialCommentsService {
     }
   }
 
+  private _tryParseJson(value: string | null | undefined): any {
+    if (!value) return undefined;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Discord is addressed by guild (`internalId`) everywhere else, but its
+  // comment endpoints need a channel id. Prefer the channel the comment itself
+  // lives in (thread comments carry `channel_id`), then the post's target
+  // channel, and only then fall back to the integration id. Every other
+  // provider keeps using `integration.internalId`.
+  private _commentTargetId(
+    post: Post & { integration: Integration },
+    comment?: { raw?: string | null },
+  ): string {
+    if (post.integration.providerIdentifier !== 'discord') {
+      return post.integration.internalId;
+    }
+
+    const rawChannelId = this._tryParseJson(comment?.raw)?.channel_id;
+    if (typeof rawChannelId === 'string' && rawChannelId) {
+      return rawChannelId;
+    }
+
+    const settingsChannel = this._tryParseJson(post.settings)?.channel;
+    if (typeof settingsChannel === 'string' && settingsChannel) {
+      return settingsChannel;
+    }
+
+    return post.integration.internalId;
+  }
+
   // Optional idempotency for the two outward-dispatching reply routes. A client
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
@@ -351,7 +386,7 @@ export class SocialCommentsService {
 
     try {
       const result = await provider.replyToComment(
-        post.integration.internalId,
+        this._commentTargetId(post, comment),
         token,
         post.releaseId,
         comment.platformCommentId,
@@ -424,7 +459,7 @@ export class SocialCommentsService {
 
     try {
       const result = await provider.likeComment(
-        post.integration.internalId,
+        this._commentTargetId(post, comment),
         token,
         post.releaseId,
         comment.platformCommentId,
@@ -580,7 +615,7 @@ export class SocialCommentsService {
       attempts++;
       try {
         const result = await provider.fetchComments(
-          post.integration.internalId,
+          this._commentTargetId(post),
           token,
           post.releaseId,
           cursor,
@@ -1038,7 +1073,7 @@ Return valid JSON matching the requested schema.`,
 
     try {
       const result = await provider.replyToComment(
-        post.integration.internalId,
+        this._commentTargetId(post),
         token,
         post.releaseId,
         post.releaseId,
