@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { SaveVersionDialog, VersionsPanel } from './versions-panel';
 import { createDesignerStore } from '../designer.store';
+import { createAutosaveSubscription } from '../designer-autosave';
 
 const fetchMock = vi.hoisted(() => vi.fn());
 const openModal = vi.hoisted(() => vi.fn());
@@ -103,7 +104,9 @@ describe('VersionsPanel', () => {
     };
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
-      json: async () => url.endsWith('/restore') ? { doc: nextDoc } : [version],
+      json: async () => url.endsWith('/restore')
+        ? { doc: nextDoc, name: store.getState().designName }
+        : [version],
     }));
     const before = store.getState().historyIndex;
 
@@ -123,6 +126,42 @@ describe('VersionsPanel', () => {
     expect(store.getState().historyLabels.at(-1)).toBe('restore_version');
   });
 
+  it('keeps a pending rename dirty so restore does not cancel its autosave', async () => {
+    const store = setup();
+    await screen.findByRole('button', { name: 'Preview' });
+    const nextDoc = {
+      ...store.getState().doc,
+      outputs: store.getState().doc.outputs.map((output, index) =>
+        index === 0 ? { ...output, name: 'Restored output' } : output),
+    };
+    fetchMock.mockImplementation((url: string) => Promise.resolve({
+      ok: true,
+      json: async () => url.endsWith('/restore')
+        ? { doc: nextDoc, name: 'Previously saved name' }
+        : [version],
+    }));
+    const save = vi.fn();
+    const unsubscribe = createAutosaveSubscription(store, {
+      save,
+      saveNow: vi.fn(),
+      ensureCreated: vi.fn(),
+      createInFlight: () => null,
+    }, 100);
+    try {
+      store.getState().renameDesign('Pending rename');
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+
+      await waitFor(() => expect(store.getState().doc.outputs[0].name).toBe('Restored output'));
+      expect(store.getState().designName).toBe('Pending rename');
+      expect(store.getState().isDirty).toBe(true);
+
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      expect(save).toHaveBeenCalledWith(nextDoc);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('restores a differing document over a frozen output with one history entry', async () => {
     const store = setup();
     store.getState().setOutputFrozen(0, true);
@@ -134,7 +173,9 @@ describe('VersionsPanel', () => {
     };
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
-      json: async () => url.endsWith('/restore') ? { doc: nextDoc } : [version],
+      json: async () => url.endsWith('/restore')
+        ? { doc: nextDoc, name: store.getState().designName }
+        : [version],
     }));
     const before = store.getState().historyIndex;
 
