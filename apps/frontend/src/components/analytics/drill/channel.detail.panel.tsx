@@ -79,7 +79,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
               <RefreshButton integrationId={channel.integrationId} />
             )}
             <button
-              onClick={onClose}
+              onClick={handleClose}
               className="p-[6px] hover:bg-boxHover rounded-[6px] transition-colors shrink-0"
             >
               <svg

@@ -186,6 +186,25 @@ describe('ChannelDetailPanel', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('resets the inner drill when the header X closes and reopens the drawer', () => {
+    const onClose = vi.fn();
+    stubMetric({ data: metricData });
+    const { rerender } = render(
+      <ChannelDetailPanel {...baseProps} data={data} onClose={onClose} />
+    );
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+    expect(screen.getByText('Back to Twitter')).toBeTruthy();
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(dialog.querySelector('button') as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    rerender(<ChannelDetailPanel {...baseProps} data={data} onClose={onClose} open={false} />);
+    rerender(<ChannelDetailPanel {...baseProps} data={data} onClose={onClose} open />);
+
+    expect(screen.queryByText('Back to Twitter')).toBeNull();
+    expect(screen.getByText('12,345')).toBeTruthy();
+  });
+
   it('drills into a metric on KPI click and renders the metric detail', () => {
     stubMetric({ data: metricData });
     render(<ChannelDetailPanel {...baseProps} data={data} />);
