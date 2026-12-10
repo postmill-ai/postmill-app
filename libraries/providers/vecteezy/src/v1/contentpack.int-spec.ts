@@ -25,7 +25,7 @@ import { vecteezyContentPackModule } from './contentpack.adapter';
 // actually returns. The API exposes no contributor/author field, so search results
 // credit "Vecteezy" and link to the public resource page.
 //
-// Video: the v1 spec has no video file URL field (only image previews), so the pack
+// Video: search results carry only still image previews (nothing playable), so the pack
 // declares photos + vectors only; free stock videos (Pexels) serve that capability.
 
 function pack(handler: Parameters<typeof makeCtx>[0]) {

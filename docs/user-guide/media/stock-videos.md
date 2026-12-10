@@ -13,8 +13,9 @@ If your organization has an active [Content Pack](../settings) (Settings → Con
 first. Otherwise Postmill falls back to Pexels. A Content Pack daily-cap error is surfaced as a 402
 instead of silently falling back.
 
-Vecteezy covers photos and vectors only: its published API has no video file URL, so it does not
-declare the `videos` capability and video searches keep using the free catalog.
+Vecteezy covers photos and vectors only: its search results carry only still image
+previews, so it does not declare the `videos` capability and video searches keep using the free
+catalog.
 
 ## Search and filters
 

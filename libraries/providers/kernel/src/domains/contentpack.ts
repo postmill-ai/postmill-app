@@ -89,8 +89,9 @@ export interface ContentPackDownload {
   attribution?: Record<string, unknown>;
 }
 
-// Thrown when a pack's provider returns a rate/quota error (HTTP 429). The
-// import controller maps this to a 402 so the user sees a clear "limit reached".
+// Thrown when a pack's provider returns a rate/quota error (HTTP 402 quota
+// exceeded or 429 rate limited). The import controller maps this to a 402 so the
+// user sees a clear "limit reached".
 export class ContentPackDailyCapError extends Error {
   constructor(message: string) {
     super(message);
