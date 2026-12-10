@@ -6,6 +6,7 @@ import {
 import {
   AnalyticsActivity,
   ChannelSnapshotIntegrationRef,
+  LegacyChannelSnapshotIntegration,
 } from '@postmill-ai/nestjs-libraries/inngest/activities/analytics.activity';
 import { InngestRunService } from '@postmill-ai/nestjs-libraries/inngest/inngest-run.service';
 import { trackRun } from './track-run';
@@ -80,7 +81,7 @@ export const createAnalyticsSyncOrg = (analyticsActivity: AnalyticsActivity) =>
           'fan-out-channel-snapshots',
           integrations.map((integration) => ({
             name: 'analytics/sync-integration' as const,
-            data: integration as any,
+            data: { id: integration.id, organizationId },
             id: `analytics:channel:${organizationId}:${integration.id}:${today}`,
           }))
         );
@@ -156,7 +157,9 @@ export const createAnalyticsSyncIntegration = (
       triggers: [analyticsSyncIntegrationEvent],
     },
     async ({ step, event }) => {
-      const integration = event.data as ChannelSnapshotIntegrationRef;
+      const integration = event.data as
+        | ChannelSnapshotIntegrationRef
+        | LegacyChannelSnapshotIntegration;
       const { organizationId } = integration;
 
       await step.run(`collect-channel-${integration.id}`, () =>

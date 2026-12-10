@@ -69,7 +69,7 @@ export const createRefreshToken = (integrationsActivity: IntegrationsActivity) =
       }
 
       const refreshed = await step.run('refresh', () =>
-        integrationsActivity.refreshToken(fresh as any)
+        integrationsActivity.refreshToken({ id: integrationId, organizationId })
       );
 
       await step.sendEvent('integration/refresh-token', {

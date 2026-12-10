@@ -74,7 +74,10 @@ describe('createRefreshToken', () => {
     expect(step.run).toHaveBeenCalledWith('get', expect.any(Function));
     expect(step.run).toHaveBeenCalledWith('recheck', expect.any(Function));
     expect(step.run).toHaveBeenCalledWith('refresh', expect.any(Function));
-    expect(integrationsActivity.refreshToken).toHaveBeenCalled();
+    expect(integrationsActivity.refreshToken).toHaveBeenCalledWith({
+      id: 'int-1',
+      organizationId: 'org-1',
+    });
     expect(step.sleep).toHaveBeenCalledWith('sleep-until-expiry', expect.any(Number));
     // F3: the reschedule id must be unique per cycle — a constant id lands in
     // Inngest's 24h dedup window and black-holes the chain.
