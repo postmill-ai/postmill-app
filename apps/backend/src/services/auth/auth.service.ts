@@ -671,6 +671,14 @@ export class AuthService {
     if (!rotation.count) {
       throw new Error('Invalid refresh token');
     }
+    const extension = await this._userService.extendSession(
+      session.userId,
+      session.id,
+      dayjs().add(30, 'day').toDate()
+    );
+    if (extension.count !== 1) {
+      throw new Error('Session is no longer active');
+    }
 
     // Issue new JWT
     const user = await this._userService.getUserById(session.userId);

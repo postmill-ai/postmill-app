@@ -120,6 +120,7 @@ describe('AuthService (backend)', () => {
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
       revokeSession: vi.fn().mockResolvedValue(undefined),
       rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
+      extendSession: vi.fn().mockResolvedValue({ count: 1 }),
       getUserSessions: vi.fn(),
       getSessionById: vi.fn(),
       revokeAllSessionsExcept: vi.fn().mockResolvedValue({ count: 2 }),
@@ -222,6 +223,24 @@ describe('AuthService (backend)', () => {
       expect(prevHash).toBe('current-hash');
       expect(ip).toBe('5.6.7.8');
       expect(ua).toBe('UA2');
+      expect(usersService.extendSession).toHaveBeenCalledWith(
+        'user-1',
+        'session-1',
+        expect.any(Date)
+      );
+      const extendedExpiry = usersService.extendSession.mock.calls[0][2];
+      expect(dayjs(extendedExpiry).diff(dayjs(), 'day')).toBeGreaterThanOrEqual(29);
+    });
+
+    it('does not issue tokens when the session cannot be extended', async () => {
+      usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.extendSession.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.refreshAccessToken('current-token', 'ip', 'ua')
+      ).rejects.toThrow('Session is no longer active');
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
     });
 
     it('rejects the loser of a concurrent rotation without revoking the session', async () => {
