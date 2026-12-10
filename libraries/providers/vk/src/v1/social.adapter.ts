@@ -334,9 +334,6 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       );
       const result = await response.json();
       if (result.error) {
-        if ([15, 100, 200, 211, 212].includes(result.error.error_code)) {
-          throw Object.assign(new Error('Content not found'), { status: 404 });
-        }
         throw new Error('VK deletion failed');
       }
     });
