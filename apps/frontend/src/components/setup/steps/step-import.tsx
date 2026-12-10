@@ -157,6 +157,7 @@ export function StepImport() {
   // `permissions.isOwner` (it includes platform super admins) or gate on the
   // loading state, which would briefly show controls to members and super admins.
   const canImport = permissions.isResolved
+    && permissions.isSystem === true
     && (permissions.role === 'owner' || permissions.role === 'admin');
 
   return (

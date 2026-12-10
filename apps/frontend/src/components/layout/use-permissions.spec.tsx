@@ -43,8 +43,12 @@ describe('usePermissions', () => {
   it('fetches /settings/roles/me', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
-      json: () =>
-        Promise.resolve({ role: 'admin', permissions: [], isSuperAdmin: false }),
+      json: () => Promise.resolve({
+        role: 'admin',
+        isSystem: true,
+        permissions: [],
+        isSuperAdmin: false,
+      }),
     });
     renderHook(() => usePermissions());
     expect(capturedKey).toBe('/settings/roles/me');
@@ -73,6 +77,7 @@ describe('usePermissions', () => {
   it('grants exact resource:action permissions', () => {
     mockData = {
       role: 'admin',
+      isSystem: true,
       permissions: ['settings:read', 'posts:create'],
       isSuperAdmin: false,
     };
@@ -87,6 +92,7 @@ describe('usePermissions', () => {
   it('treats manage as implying every action on the resource', () => {
     mockData = {
       role: 'owner',
+      isSystem: true,
       permissions: ['settings:manage'],
       isSuperAdmin: false,
     };
@@ -97,7 +103,7 @@ describe('usePermissions', () => {
   });
 
   it('platform super-admin passes every check and counts as owner/admin', () => {
-    mockData = { role: null, permissions: [], isSuperAdmin: true };
+    mockData = { role: null, isSystem: false, permissions: [], isSuperAdmin: true };
     const { result } = renderHook(() => usePermissions());
     expect(result.current.hasPermission('anything', 'manage')).toBe(true);
     expect(result.current.isSuperAdmin).toBe(true);
@@ -105,21 +111,33 @@ describe('usePermissions', () => {
     expect(result.current.isAdmin).toBe(true);
   });
 
-  it('exposes owner/admin shortcuts from the role key', () => {
-    mockData = { role: 'owner', permissions: [], isSuperAdmin: false };
+  it('exposes owner/admin shortcuts from system role keys', () => {
+    mockData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     const owner = renderHook(() => usePermissions());
     expect(owner.result.current.isOwner).toBe(true);
     expect(owner.result.current.isAdmin).toBe(true);
 
-    mockData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    mockData = { role: 'admin', isSystem: true, permissions: [], isSuperAdmin: false };
     const admin = renderHook(() => usePermissions());
     expect(admin.result.current.isOwner).toBe(false);
     expect(admin.result.current.isAdmin).toBe(true);
 
-    mockData = { role: 'member', permissions: [], isSuperAdmin: false };
+    mockData = { role: 'member', isSystem: true, permissions: [], isSuperAdmin: false };
     const member = renderHook(() => usePermissions());
     expect(member.result.current.isOwner).toBe(false);
     expect(member.result.current.isAdmin).toBe(false);
+  });
+
+  it('does not grant owner/admin shortcuts to custom roles with reserved keys', () => {
+    mockData = { role: 'owner', isSystem: false, permissions: [], isSuperAdmin: false };
+    const customOwner = renderHook(() => usePermissions());
+    expect(customOwner.result.current.isOwner).toBe(false);
+    expect(customOwner.result.current.isAdmin).toBe(false);
+
+    mockData = { role: 'admin', isSystem: false, permissions: [], isSuperAdmin: false };
+    const customAdmin = renderHook(() => usePermissions());
+    expect(customAdmin.result.current.isOwner).toBe(false);
+    expect(customAdmin.result.current.isAdmin).toBe(false);
   });
 
   it('is loaded (but unresolved) after a fetch error', () => {
@@ -133,6 +151,7 @@ describe('usePermissions', () => {
   it('survives a malformed permissions payload', () => {
     mockData = {
       role: 'member',
+      isSystem: true,
       permissions: undefined as unknown as string[],
       isSuperAdmin: false,
     };
@@ -141,7 +160,7 @@ describe('usePermissions', () => {
   });
 
   it('refresh triggers an SWR revalidation', () => {
-    mockData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    mockData = { role: 'admin', isSystem: true, permissions: [], isSuperAdmin: false };
     const { result } = renderHook(() => usePermissions());
     result.current.refresh();
     expect(mockMutate).toHaveBeenCalled();

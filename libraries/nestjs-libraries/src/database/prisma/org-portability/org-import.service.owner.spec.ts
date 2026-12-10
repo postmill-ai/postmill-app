@@ -183,6 +183,27 @@ describe('OrgImportService custom role authority', () => {
     expect(repository.createManyModel).not.toHaveBeenCalled();
   });
 
+  it('rejects an imported custom role with a reserved system key before any writes', async () => {
+    vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
+      if (domain === 'customRoles') {
+        return [{
+          id: 'source-billing-role',
+          key: 'admin',
+          name: 'Viewer administrator',
+          permissions: [{ permission: { resource: 'billing', action: 'manage' } }],
+        }];
+      }
+      return [];
+    });
+    const { service, repository, roles } = makeService(destinationOwner);
+
+    await expect(
+      (service as any)._importCustomRoles({} as any, archive, maps, { id: 'importing-owner' }),
+    ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
+    expect(roles.assertCanGrantPermissions).not.toHaveBeenCalled();
+    expect(repository.createManyModel).not.toHaveBeenCalled();
+  });
+
   it('imports the same role unchanged for an owner', async () => {
     mockBillingRole();
     const { service, repository, roles } = makeService(destinationOwner);

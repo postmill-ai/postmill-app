@@ -147,7 +147,10 @@ export const TeamsComponent = () => {
     (m: { roleId: string | null; user: { id: string } }) =>
       canManageMembers &&
       m.user.id !== user?.id &&
-      (isOwner || roleById.get(m.roleId || '')?.key !== 'owner'),
+      (isOwner || !(
+        roleById.get(m.roleId || '')?.isSystem &&
+        roleById.get(m.roleId || '')?.key === 'owner'
+      )),
     [canManageMembers, isOwner, roleById, user?.id]
   );
 

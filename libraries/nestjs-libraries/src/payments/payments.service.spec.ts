@@ -81,7 +81,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
       users: [
         {
           disabled: false,
-          roleRef: { key: 'owner' },
+          roleRef: { key: 'owner', isSystem: true },
           user: { id: 'owner-1', email: 'owner@x.y', activated: true },
         },
       ],

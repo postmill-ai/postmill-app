@@ -60,7 +60,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => 
   useMediaToolsStatus: () => ({ status: undefined }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+  usePermissions: () => ({ isResolved: true, isAdmin: true, hasPermission: () => true }),
 }));
 vi.mock('./collaboration', () => ({
   useCollaboration: () => ({

@@ -234,7 +234,7 @@ export function SetupWizard() {
   // platform super admins without an owner/admin membership.
   const canImport =
     permissions.isResolved &&
-    (permissions.role === 'owner' || permissions.role === 'admin');
+    permissions.isSystem === true && (permissions.role === 'owner' || permissions.role === 'admin');
 
   return (
     <div className="flex flex-col h-full">

@@ -132,8 +132,9 @@ describe('settings nav config', () => {
 
   it('data export gate requires the actual owner role', () => {
     const gate = item('data').gate!;
-    expect(gate(ctx({ permissions: { role: 'owner', hasPermission: () => true } }))).toBe(true);
-    expect(gate(ctx({ permissions: { role: 'admin', hasPermission: () => true } }))).toBe(false);
+    expect(gate(ctx({ permissions: { role: 'owner', isSystem: true, hasPermission: () => true } }))).toBe(true);
+    expect(gate(ctx({ permissions: { role: 'owner', isSystem: false, hasPermission: () => true } }))).toBe(false);
+    expect(gate(ctx({ permissions: { role: 'admin', isSystem: true, hasPermission: () => true } }))).toBe(false);
     expect(gate(ctx({ permissions: { role: null, hasPermission: () => true } }))).toBe(false);
   });
 

@@ -99,7 +99,7 @@ describe('SetupWizard', () => {
   });
 
   it('opens the guide beside the current step and updates it when the step changes', () => {
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     const trigger = screen.getByRole('button', { name: 'Setup guide' });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -271,7 +271,7 @@ describe('SetupWizard', () => {
 
   it('redirects a completed organization away from the one-time wizard', async () => {
     setupCompleted = true;
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
   });
@@ -290,14 +290,14 @@ describe('SetupWizard', () => {
   });
 
   it('opens Import in a modal for owners', () => {
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' }));
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ id: 'setup-import' }));
   });
 
   it('shows Import to an organization admin', () => {
-    permissionsData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'admin', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
   });
@@ -326,7 +326,7 @@ describe('SetupWizard', () => {
   });
 
   it('does not eject an owner while permissions resolve', () => {
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     expect(mockReplace).not.toHaveBeenCalled();
   });
