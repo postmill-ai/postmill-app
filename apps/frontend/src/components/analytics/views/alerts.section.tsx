@@ -23,10 +23,8 @@ function metricLabel(
   return found ? translate(found.labelKey, found.label) : metric;
 }
 
-// Deep-link matching the notification bell's format (4.5): jump to Insights with
-// the offending channel + metric pre-filtered.
-function bellLink(a: AnomalyRow): string {
-  return `/analytics?tab=insights&section=alerts&integrations=${a.integrationId}&metric=${a.metric}`;
+function metricLink(a: AnomalyRow): string {
+  return `/analytics?tab=overview&integrations=${a.integrationId}&metric=${a.metric}`;
 }
 
 const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = ({
@@ -103,7 +101,7 @@ const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = 
 
       <div className="flex flex-wrap items-center gap-[12px]">
         <Link
-          href={bellLink(anomaly)}
+          href={metricLink(anomaly)}
           className="text-[13px] font-medium text-btnPrimaryAccent hover:opacity-80 transition-opacity"
         >
           {t('analytics_alert_view_metric', 'View metric')}
