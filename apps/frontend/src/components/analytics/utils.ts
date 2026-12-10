@@ -116,6 +116,47 @@ export interface PostDetail {
   series: Record<string, SeriesPoint[]>;
 }
 
+const isSeriesPoint = (value: unknown): value is SeriesPoint =>
+  !!value &&
+  typeof value === 'object' &&
+  typeof (value as SeriesPoint).date === 'string' &&
+  Number.isFinite((value as SeriesPoint).value);
+
+/**
+ * The post-detail endpoint returns metrics grouped by metric as time series:
+ * `{ metrics: { impressions: [{ date, value }] } }`. The drawer wants the
+ * latest value per metric for its stat grid and the full points for its charts,
+ * as `{ metrics: { impressions: 123 }, series: { impressions: [...] } }`.
+ *
+ * Normalize here (and tolerate the already-normalized shape) so a post with no
+ * snapshots can't hand `undefined` to `PostDetailChart` and crash the drawer.
+ */
+export const normalizePostDetailResponse = (raw: any): PostDetail => {
+  const metrics: Record<string, number> = {};
+  const series: Record<string, SeriesPoint[]> = {};
+
+  const rawMetrics =
+    raw?.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
+  for (const [metric, value] of Object.entries(rawMetrics)) {
+    if (Array.isArray(value)) {
+      const points = value.filter(isSeriesPoint);
+      series[metric] = points;
+      const latest = points[points.length - 1];
+      if (latest) metrics[metric] = latest.value;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      metrics[metric] = value;
+    }
+  }
+
+  const rawSeries =
+    raw?.series && typeof raw.series === 'object' ? raw.series : {};
+  for (const [metric, points] of Object.entries(rawSeries)) {
+    if (Array.isArray(points)) series[metric] = points.filter(isSeriesPoint);
+  }
+
+  return { ...raw, metrics, series };
+};
+
 export interface MetricDrillPost {
   postId: string;
   content: string;
