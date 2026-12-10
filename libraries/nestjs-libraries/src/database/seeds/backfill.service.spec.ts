@@ -50,6 +50,7 @@ type Tx = {
   authProviderConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
   usedCodes: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
   file: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  $queryRaw: ReturnType<typeof vi.fn>;
 };
 
 const makeTx = (): Tx => ({
@@ -66,7 +67,7 @@ const makeTx = (): Tx => ({
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
     update: vi.fn(),
-    updateMany: vi.fn(),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
   aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
@@ -82,6 +83,7 @@ const makeTx = (): Tx => ({
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn(),
   },
+  $queryRaw: vi.fn().mockResolvedValue([]),
 });
 
 const makeService = (tx: Tx) => {
@@ -120,14 +122,15 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
   });
 
   it('migrates blob entries to MediaProviderConfig and strips the blob key', async () => {
+    const ragSettings = JSON.stringify({
+      someRagKey: { keep: true },
+      mediaProviders: {
+        openai: { enabled: true, operations: ['image'], c2paAvailable: false },
+      },
+    });
     tx.aISystemSettings.findFirst.mockResolvedValue({
       id: 'settings-1',
-      ragSettings: JSON.stringify({
-        someRagKey: { keep: true },
-        mediaProviders: {
-          openai: { enabled: true, operations: ['image'], c2paAvailable: false },
-        },
-      }),
+      ragSettings,
     });
     tx.aIOrgProviderConfig.findMany.mockResolvedValue([
       { organizationId: 'org-1' },
@@ -148,13 +151,38 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
       })
     );
 
-    // Step 7: the blob key is removed, other rag settings are preserved.
-    expect(tx.aISystemSettings.update).toHaveBeenCalledTimes(1);
-    const updateArg = tx.aISystemSettings.update.mock.calls[0][0];
-    expect(updateArg.where).toEqual({ id: 'settings-1' });
+    // Step 7: the blob key is removed, other rag settings are preserved. The
+    // write is a compare-and-set on the blob value that was read.
+    expect(tx.aISystemSettings.updateMany).toHaveBeenCalledTimes(1);
+    const updateArg = tx.aISystemSettings.updateMany.mock.calls[0][0];
+    expect(updateArg.where).toEqual({ id: 'settings-1', ragSettings });
     const rewritten = JSON.parse(updateArg.data.ragSettings);
     expect(rewritten.mediaProviders).toBeUndefined();
     expect(rewritten.someRagKey).toEqual({ keep: true });
+  });
+
+  it('keeps a newer blob when it changes between the read and the strip', async () => {
+    tx.aISystemSettings.findFirst.mockResolvedValue({
+      id: 'settings-1',
+      ragSettings: JSON.stringify({
+        mediaProviders: { openai: { enabled: true } },
+      }),
+    });
+    // The row was saved again while the providers were being copied: the
+    // compare-and-set predicate matches nothing.
+    tx.aISystemSettings.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(makeService(tx).backfill()).resolves.toBeUndefined();
+
+    expect(tx.aISystemSettings.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'settings-1',
+        ragSettings: JSON.stringify({
+          mediaProviders: { openai: { enabled: true } },
+        }),
+      },
+      data: { ragSettings: JSON.stringify({}) },
+    });
   });
 
   it('is a no-op when the blob key is absent (idempotent after the strip)', async () => {
@@ -166,13 +194,13 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     await makeService(tx).backfill();
 
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 
   it('is a no-op when there are no AI system settings', async () => {
     await makeService(tx).backfill();
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 
   it('ignores unparseable ragSettings without touching the row', async () => {
@@ -184,7 +212,7 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     await makeService(tx).backfill();
 
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -196,15 +224,16 @@ describe('BackfillService — org AI budget caps migration', () => {
   });
 
   it('moves each perOrgCaps slice onto the Organization columns, normalizes a percent threshold, and strips the key', async () => {
+    const budgetSettings = JSON.stringify({
+      monthlyCap: 500,
+      perOrgCaps: {
+        'org-1': { monthly: 20, daily: 2, alertThresholdPct: 80 },
+        'org-2': { monthly: 5, alertThresholdPct: 0.5 },
+      },
+    });
     tx.aISystemSettings.findFirst.mockResolvedValue({
       id: 'settings-1',
-      budgetSettings: JSON.stringify({
-        monthlyCap: 500,
-        perOrgCaps: {
-          'org-1': { monthly: 20, daily: 2, alertThresholdPct: 80 },
-          'org-2': { monthly: 5, alertThresholdPct: 0.5 },
-        },
-      }),
+      budgetSettings,
     });
 
     await makeService(tx).backfill();
@@ -219,12 +248,35 @@ describe('BackfillService — org AI budget caps migration', () => {
       data: { aiBudgetMonthlyCap: 5, aiBudgetDailyCap: null, aiBudgetAlertThresholdPct: 0.5 },
     });
 
-    const updateArg = tx.aISystemSettings.update.mock.calls.find(
+    const updateArg = tx.aISystemSettings.updateMany.mock.calls.find(
       (c: any[]) => c[0]?.data?.budgetSettings !== undefined,
     )![0];
+    expect(updateArg.where).toEqual({ id: 'settings-1', budgetSettings });
     const rewritten = JSON.parse(updateArg.data.budgetSettings);
     expect(rewritten.perOrgCaps).toBeUndefined();
     expect(rewritten.monthlyCap).toBe(500);
+  });
+
+  it('keeps a newer blob when it changes between the read and the strip', async () => {
+    tx.aISystemSettings.findFirst.mockResolvedValue({
+      id: 'settings-1',
+      budgetSettings: JSON.stringify({
+        perOrgCaps: { 'org-1': { monthly: 20 } },
+      }),
+    });
+    tx.aISystemSettings.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(makeService(tx).backfill()).resolves.toBeUndefined();
+
+    expect(tx.aISystemSettings.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'settings-1',
+        budgetSettings: JSON.stringify({
+          perOrgCaps: { 'org-1': { monthly: 20 } },
+        }),
+      },
+      data: { budgetSettings: JSON.stringify({}) },
+    });
   });
 
   it('is a no-op without a perOrgCaps key', async () => {
@@ -243,6 +295,57 @@ describe('BackfillService — org AI budget caps migration', () => {
 
     await expect(makeService(tx).backfill()).resolves.toBeUndefined();
     expect(tx.organization.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — legacy double-encoded File.metadata', () => {
+  const makeFileTx = (rows: Array<{ id: string; metadata: unknown }>) => ({
+    $queryRaw: vi.fn().mockResolvedValue(rows),
+    file: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+  });
+
+  const runStep = (tx: ReturnType<typeof makeFileTx>) =>
+    (new BackfillService({} as never) as any).backfillFileMetadataJson(tx);
+
+  it('rewrites the string value to an object only while the column still holds it', async () => {
+    const tx = makeFileTx([
+      { id: 'file-1', metadata: '{"mimeType":"image/png"}' },
+    ]);
+
+    await runStep(tx);
+
+    // Compare-and-set on the read value: a concurrent metadata save makes the
+    // predicate miss, so the newer object is kept.
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        metadata: { equals: '{"mimeType":"image/png"}' },
+      },
+      data: { metadata: { mimeType: 'image/png' } },
+    });
+  });
+
+  it('skips a row that changed between the read and the write', async () => {
+    const tx = makeFileTx([
+      { id: 'file-1', metadata: '{"mimeType":"image/png"}' },
+    ]);
+    tx.file.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(runStep(tx)).resolves.toBeUndefined();
+
+    // The update is still issued with the compare-and-set predicate; a count of
+    // 0 means the row changed and the newer value is kept.
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves unparseable legacy metadata untouched', async () => {
+    const tx = makeFileTx([{ id: 'file-1', metadata: 'not-json' }]);
+
+    await runStep(tx);
+
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -470,34 +573,36 @@ describe('BackfillService — AI/media default models', () => {
 
 describe('BackfillService — zero-size file backfill outside transactions', () => {
   const makeFileDelegate = (
-    rows: Array<{ id: string; path: string; metadata: unknown }>,
+    rows: Array<{ id: string; path: string }>,
   ) => ({
     // One page only: the loop stops when the delegate returns an empty page.
     findMany: vi.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+    findFirst: vi.fn(),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   });
 
   it('resolves a local file size before writing and never opens an interactive transaction', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    const dir = await mkdtemp(join(tmpdir(), 'kan844-'));
     try {
       const path = join(dir, 'f.bin');
       await writeFile(path, Buffer.alloc(7));
-      const file = makeFileDelegate([
-        {
-          id: 'file-1',
-          path,
-          metadata: { mimeType: 'application/octet-stream' },
-        },
-      ]);
+      const file = makeFileDelegate([{ id: 'file-1', path }]);
+      file.findFirst.mockResolvedValue({
+        metadata: { mimeType: 'application/octet-stream' },
+      });
       const transactions = vi.fn();
       const db = { file, $transaction: transactions };
 
       await (new BackfillService({} as never) as any).backfillFileSize(db);
 
       expect(transactions).not.toHaveBeenCalled();
+      expect(file.findFirst).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        select: { metadata: true },
+      });
       expect(file.updateMany).toHaveBeenCalledTimes(1);
       expect(file.updateMany).toHaveBeenCalledWith({
-        where: { id: 'file-1', deletedAt: null },
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
         data: {
           fileSize: 7,
           metadata: { mimeType: 'application/octet-stream', fileSize: 7 },
@@ -505,6 +610,53 @@ describe('BackfillService — zero-size file backfill outside transactions', () 
       });
       // One page of rows, then the empty page that ends the loop.
       expect(file.findMany).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges the size into metadata re-read after the slow resolution', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan844-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate([{ id: 'file-1', path }]);
+      // A poster save landed while stat/HEAD ran: the fresh metadata, not the
+      // page value, is what the write must preserve.
+      file.findFirst.mockResolvedValue({
+        metadata: { mimeType: 'video/mp4', alt: 'newer' },
+      });
+
+      await (new BackfillService({} as never) as any).backfillFileSize({
+        file,
+      });
+
+      expect(file.updateMany).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        data: {
+          fileSize: 7,
+          metadata: { mimeType: 'video/mp4', alt: 'newer', fileSize: 7 },
+        },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips a row whose fileSize was resolved while the step ran', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan844-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate([{ id: 'file-1', path }]);
+      // Another writer set fileSize (or deleted the row) after the page read.
+      file.findFirst.mockResolvedValue(null);
+
+      await (new BackfillService({} as never) as any).backfillFileSize({
+        file,
+      });
+
+      expect(file.updateMany).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

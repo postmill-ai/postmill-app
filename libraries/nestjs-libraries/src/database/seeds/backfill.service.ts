@@ -461,9 +461,13 @@ export class BackfillService {
 
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
+    // Compare-and-set on the value we read: a settings save that lands while
+    // this step runs must not be overwritten with the migrated copy of the old
+    // blob. The predicate matches nothing when the blob changed, so the newer
+    // value is kept and the row is left for the next boot.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
-    await tx.aISystemSettings.update({
-      where: { id: aiSettings.id },
+    await tx.aISystemSettings.updateMany({
+      where: { id: aiSettings.id, ragSettings: aiSettings.ragSettings },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
   }
@@ -514,9 +518,12 @@ export class BackfillService {
       });
     }
 
+    // Compare-and-set on the blob we read, like the RAG step above: a budget
+    // save that lands while the per-org caps are being copied must not be
+    // overwritten with the migrated copy of the old blob.
     const { perOrgCaps: _migrated, ...remaining } = budget;
-    await tx.aISystemSettings.update({
-      where: { id: aiSettings.id },
+    await tx.aISystemSettings.updateMany({
+      where: { id: aiSettings.id, budgetSettings: aiSettings.budgetSettings },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
   }
@@ -552,8 +559,16 @@ export class BackfillService {
       }
 
       if (parsed) {
-        await tx.file.update({
-          where: { id: row.id },
+        // Compare-and-set on the value we read: only rewrite the legacy
+        // double-encoded metadata while the column still holds it. A concurrent
+        // metadata save (design metadata, reclassify) makes the predicate miss
+        // and the newer object is kept instead of being replaced by the parse
+        // of the stale string.
+        await tx.file.updateMany({
+          where: {
+            id: row.id,
+            metadata: { equals: raw as Prisma.InputJsonValue },
+          },
           data: { metadata: parsed as Prisma.InputJsonValue },
         });
       }
@@ -580,7 +595,7 @@ export class BackfillService {
           deletedAt: null,
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
-        select: { id: true, path: true, metadata: true },
+        select: { id: true, path: true },
         orderBy: { id: 'asc' },
         take: BACKFILL_BATCH_SIZE,
       });
@@ -605,12 +620,24 @@ export class BackfillService {
         }
 
         if (size > 0) {
+          // The page's metadata was read before up to 100 stat/HEAD calls of up
+          // to 30 s each, so it may be stale. Re-read the row immediately before
+          // writing and skip it if another writer already set fileSize (or
+          // deleted the row). Merging into the fresh metadata keeps a concurrent
+          // metadata save, and the write stays conditional on fileSize = 0 so a
+          // stale size can never overwrite a resolved one.
+          const current = await db.file.findFirst({
+            where: { id: row.id, fileSize: 0, deletedAt: null },
+            select: { metadata: true },
+          });
+          if (!current) continue;
+
           const metadata =
-            typeof row.metadata === 'object' && row.metadata !== null
-              ? { ...(row.metadata as Record<string, unknown>), fileSize: size }
+            typeof current.metadata === 'object' && current.metadata !== null
+              ? { ...(current.metadata as Record<string, unknown>), fileSize: size }
               : { fileSize: size };
           await db.file.updateMany({
-            where: { id: row.id, deletedAt: null },
+            where: { id: row.id, fileSize: 0, deletedAt: null },
             data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
           });
         }
