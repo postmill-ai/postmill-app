@@ -6,11 +6,18 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import { applyTextReveal } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
+import { captionWordStates } from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
 
-const videoStore = (patch: Partial<VideoClip> = {}) => {
+const videoStore = (
+  patch: Partial<VideoClip> = {},
+  trackType: 'video' | 'text' | 'caption' = 'video'
+) => {
   const store = createDesignerStore();
   store.getState().setMode('video');
-  const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
+  if (trackType !== 'video') store.getState().addTrack(0, trackType);
+  const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks
+    .find((track) => track.type === trackType)!.id;
   store.getState().addClip(0, trackId, {
     id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
     src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
@@ -170,6 +177,50 @@ describe('video output actions', () => {
       const actual = interpolateClipWithMotionPath(resumed, timeMs - 3500);
       expect(actual.x).toBeCloseTo(expected.x);
       expect(actual.opacity).toBeCloseTo(expected.opacity);
+    }
+  });
+
+  it('keeps the cut-time text reveal visible throughout the hold', () => {
+    const text = 'Freeze this headline';
+    const textReveal = { mode: 'chars' as const, durationMs: 3000 };
+    const { store, trackId } = videoStore({ text, textReveal }, 'text');
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const hold = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips[1];
+    const expected = applyTextReveal(text, textReveal, 1500, 4000);
+    expect(hold.text).toBe(expected);
+    expect(hold.textReveal).toBeUndefined();
+    for (const relativeMs of [0, 500, 1000, 1999]) {
+      expect(applyTextReveal(hold.text || '', hold.textReveal, relativeMs, 2000)).toBe(expected);
+    }
+  });
+
+  it('keeps the caption word active at the cut throughout the hold', () => {
+    const words = [
+      { word: 'before', startMs: 0, endMs: 500 },
+      { word: 'active', startMs: 1000, endMs: 1800 },
+      { word: 'after', startMs: 2200, endMs: 2600 },
+    ];
+    const captionStyle = { preset: 'karaoke' as const };
+    const { store, trackId } = videoStore({
+      text: 'before active after',
+      words,
+      captionStyle,
+    }, 'caption');
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const hold = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips[1];
+    const expected = captionWordStates(words, 1500, captionStyle);
+    expect(hold.text).toBe('before active after');
+    expect(hold.words?.map((word) => word.word)).toEqual(['before', 'active', 'after']);
+    for (const relativeMs of [0, 500, 1000, 1999]) {
+      expect(captionWordStates(hold.words || [], relativeMs, hold.captionStyle)).toEqual(expected);
     }
   });
 

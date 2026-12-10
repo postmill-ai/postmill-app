@@ -9,6 +9,7 @@ import {
   splitMotionPath,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import { interpolateClipKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
+import { applyTextReveal } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -82,6 +83,18 @@ const splitFreezeKeyframes = (
     second: second.length ? second : undefined,
   };
 };
+
+const freezeCaptionWords = (
+  words: NonNullable<VideoClip['words']>,
+  cutOffsetMs: number,
+  freezeDuration: number
+): VideoClip['words'] => words.map((word) => {
+  if (cutOffsetMs >= word.endMs) return { ...word, startMs: 0, endMs: 0 };
+  if (cutOffsetMs < word.startMs) {
+    return { ...word, startMs: freezeDuration, endMs: freezeDuration };
+  }
+  return { ...word, startMs: 0, endMs: freezeDuration };
+});
 
 export const freezeFrameAt = (
   store: StoreApi,
@@ -165,6 +178,20 @@ export const freezeFrameAt = (
     transitionOut: undefined,
     speedCurve: undefined,
     freezeAtMs: undefined,
+    ...(original.textReveal
+      ? {
+          text: applyTextReveal(
+            original.text || '',
+            original.textReveal,
+            cutOffsetMs,
+            durationMs
+          ),
+          textReveal: undefined,
+        }
+      : {}),
+    ...(original.words
+      ? { words: freezeCaptionWords(original.words, cutOffsetMs, freezeDuration) }
+      : {}),
   };
   const replacement: VideoClip[] = [first, freeze];
   if (resumePoint < original.endMs) {
