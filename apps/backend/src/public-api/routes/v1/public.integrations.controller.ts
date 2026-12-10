@@ -277,6 +277,12 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/posts/:id')
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Optional. Repeats with the same key within 24h replay the first response.',
+  })
   async deletePost(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string

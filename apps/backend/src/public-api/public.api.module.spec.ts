@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { RequestMethod } from '@nestjs/common';
 import { PublicApiModule } from './public.api.module';
 
 /**
@@ -108,5 +109,30 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
       res.json({ ok: true });
     });
     expect(methodInHandler).toBe('DELETE');
+  });
+
+  it('leaves POST /public/v1/posts to the service guard', () => {
+    const testModule = new PublicApiModule(makeFakeFactory());
+    const forRoutesCalls: Array<{ middleware: unknown[]; routes: unknown[] }> =
+      [];
+    const consumer: any = {
+      apply: vi.fn((...middleware: unknown[]) => ({
+        forRoutes: vi.fn((...routes: unknown[]) => {
+          forRoutesCalls.push({ middleware, routes });
+        }),
+      })),
+    };
+
+    testModule.configure(consumer);
+
+    // Auth and CSRF come first; the third apply is the idempotency middleware.
+    expect(forRoutesCalls).toHaveLength(3);
+    expect(forRoutesCalls[2].routes).toEqual([
+      { path: 'public/v1/upload', method: RequestMethod.POST },
+      { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
+      { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
+      { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
+      { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE },
+    ]);
   });
 });

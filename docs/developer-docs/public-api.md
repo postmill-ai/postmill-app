@@ -75,7 +75,7 @@ Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating
 - `DELETE /public/v1/posts/group/:group`
 - `DELETE /public/v1/integrations/:id`
 
-If Redis is unavailable the header is ignored and the request proceeds normally. A concurrent duplicate returns `409`.
+If Redis is unavailable the header is ignored and the request proceeds normally. A concurrent duplicate returns `409`. On `POST /public/v1/posts` the key is bound to the request body: reusing it with a different body returns `409`, and keys longer than 200 characters return `400`.
 
 ## Posts
 

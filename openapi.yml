@@ -10064,6 +10064,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: Idempotency-Key
+          in: header
+          description: Optional. Repeats with the same key within 24h replay the first response.
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: ""
