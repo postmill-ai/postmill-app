@@ -103,6 +103,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     addGlobalValueMedia,
     addOrRemoveSelectedIntegration,
     setCurrent,
+    repeater,
+    setRepeater,
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
@@ -112,6 +114,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       addGlobalValueMedia: state.addGlobalValueMedia,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
       setCurrent: state.setCurrent,
+      repeater: state.repeater,
+      setRepeater: state.setRepeater,
     }))
   );
 
@@ -208,6 +212,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
 
       reset();
+      // A template carries content and channels, not the repeat interval:
+      // keep the one already chosen in this composer.
+      if (repeater) setRepeater(repeater);
       for (const post of posts) {
         const integration = integrations.find(
           (i) => i.id === post?.integration?.id
@@ -245,6 +252,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setGlobalValue,
       setCurrent,
       onClose,
+      repeater,
+      setRepeater,
     ]
   );
 
