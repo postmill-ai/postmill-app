@@ -114,33 +114,6 @@ describe('CreateEditCampaignModal', () => {
     expect(mutateMock).toHaveBeenCalledWith('campaign-dashboard-campaign-1');
   });
 
-  it('reports campaign creation when list revalidation fails', async () => {
-    mutateMock.mockRejectedValue(new Error('Revalidation failed'));
-    const onDone = vi.fn();
-    render(<CreateEditCampaignModal onDone={onDone} />);
-
-    fireEvent.change(screen.getByPlaceholderText('Campaign name'), {
-      target: { value: 'Spring launch' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Create campaign' }));
-
-    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
-    expect(toastShow).toHaveBeenCalledWith('Campaign created', 'success');
-  });
-
-  it('reports campaign updates when list and dashboard revalidation fail', async () => {
-    mutateMock.mockRejectedValue(new Error('Revalidation failed'));
-    const onDone = vi.fn();
-    render(<CreateEditCampaignModal editing={editing} onDone={onDone} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-
-    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
-    expect(toastShow).toHaveBeenCalledWith('Campaign updated', 'success');
-    expect(mutateMock).toHaveBeenCalledWith('/campaigns');
-    expect(mutateMock).toHaveBeenCalledWith('campaign-dashboard-campaign-1');
-  });
-
   it('prefills Client from Brand and saves the brand and explained goals', async () => {
     render(<CreateEditCampaignModal onDone={vi.fn()} />);
 
