@@ -155,12 +155,12 @@ export async function proxy(request: NextRequest) {
     if (org) {
       const redirect = NextResponse.redirect(new URL(`/`, nextUrl.href));
       redirect.cookies.set('org', org, {
+        sameSite: 'lax',
         ...(!process.env.NOT_SECURED
           ? {
               path: '/',
               secure: true,
               httpOnly: true,
-              sameSite: false,
               domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
             }
           : {}),
