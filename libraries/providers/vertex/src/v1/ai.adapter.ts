@@ -1,4 +1,5 @@
 import { createVertex } from '@ai-sdk/google-vertex';
+import { ChatVertexAI } from '@langchain/google-vertexai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
 import { GoogleAuth, type GoogleAuthOptions } from 'google-auth-library';
@@ -51,26 +52,27 @@ export class VertexAdapter implements AIProviderAdapter {
     description: 'Google Vertex AI — enterprise Gemini and Imagen models via GCP',
   };
 
-  private _buildProvider(creds: Record<string, string>) {
-    let googleAuthOptions: GoogleAuthOptions | undefined;
-    if (creds.googleCredentials) {
-      // 2.2: THROW on unparseable service-account JSON. Previously this fell
-      // through to `googleAuthOptions: undefined`, which resolves platform
-      // Application Default Credentials — a tenant with corrupt JSON would then
-      // run inference on the deployment's GCP identity/billing. Mirrors the
-      // media twin (media.adapter.ts).
-      let parsed: object;
-      try {
-        parsed = JSON.parse(creds.googleCredentials);
-      } catch {
-        throw new Error('Vertex AI service account JSON is not valid JSON');
-      }
-      googleAuthOptions = { credentials: parsed };
+  private _googleAuthOptions(creds: Record<string, string>): GoogleAuthOptions | undefined {
+    if (!creds.googleCredentials) return undefined;
+    // 2.2: THROW on unparseable service-account JSON. Previously this fell
+    // through to `googleAuthOptions: undefined`, which resolves platform
+    // Application Default Credentials — a tenant with corrupt JSON would then
+    // run inference on the deployment's GCP identity/billing. Mirrors the
+    // media twin (media.adapter.ts).
+    let parsed: object;
+    try {
+      parsed = JSON.parse(creds.googleCredentials);
+    } catch {
+      throw new Error('Vertex AI service account JSON is not valid JSON');
     }
+    return { credentials: parsed };
+  }
+
+  private _buildProvider(creds: Record<string, string>) {
     return createVertex({
       project: creds.project,
       location: creds.location,
-      googleAuthOptions,
+      googleAuthOptions: this._googleAuthOptions(creds),
     });
   }
 
@@ -108,8 +110,18 @@ export class VertexAdapter implements AIProviderAdapter {
     return this._buildProvider(creds).languageModel(modelId) as unknown as LanguageModelV2;
   }
 
-  createLangchainModel(_creds: Record<string, string>, _modelId: string, _opts?: AIModelOptions): BaseChatModel {
-    throw new Error('Google Vertex AI LangChain integration is not installed. Use languageModel() instead.');
+  createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
+    return new ChatVertexAI({
+      model: modelId,
+      location: creds.location,
+      authOptions: {
+        ...this._googleAuthOptions(creds),
+        projectId: creds.project,
+      },
+      temperature: opts?.temperature,
+      topP: opts?.topP,
+      maxOutputTokens: opts?.maxTokens,
+    });
   }
 
   /** @note vertex SDK returns specificationVersion "v1" */

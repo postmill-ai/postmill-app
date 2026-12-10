@@ -10,6 +10,11 @@ vi.mock('@ai-sdk/azure', () => ({
   })),
 }));
 
+vi.mock('@langchain/openai', () => ({
+  AzureChatOpenAI: vi.fn(function() { return {}; }),
+}));
+
+import { AzureChatOpenAI } from '@langchain/openai';
 import { AzureAdapter } from '../ai.adapter';
 
 describe('AzureAdapter', () => {
@@ -119,10 +124,24 @@ describe('AzureAdapter', () => {
   });
 
   describe('createLangchainModel', () => {
-    it('throws an error (not installed)', () => {
-      expect(() =>
-        adapter.createLangchainModel({ apiKey: 'test-key', resourceName: 'my-resource' }, 'gpt-4o'),
-      ).toThrow('Azure OpenAI LangChain integration is not installed');
+    it('creates an Azure deployment with credentials and generation options', () => {
+      const model = adapter.createLangchainModel(
+        { apiKey: 'test-key', resourceName: 'my-resource', apiVersion: '2024-10-01-preview' },
+        'gpt-4o',
+        { temperature: 0.7, topP: 0.8, maxTokens: 123 },
+      );
+
+      expect(model).toBeDefined();
+      expect(AzureChatOpenAI).toHaveBeenCalledWith({
+        azureOpenAIApiKey: 'test-key',
+        azureOpenAIApiInstanceName: 'my-resource',
+        azureOpenAIApiDeploymentName: 'gpt-4o',
+        azureOpenAIApiVersion: '2024-10-01-preview',
+        model: 'gpt-4o',
+        temperature: 0.7,
+        topP: 0.8,
+        maxTokens: 123,
+      });
     });
   });
 

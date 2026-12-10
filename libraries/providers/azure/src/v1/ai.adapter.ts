@@ -1,4 +1,5 @@
 import { createAzure } from '@ai-sdk/azure';
+import { AzureChatOpenAI } from '@langchain/openai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
@@ -83,8 +84,17 @@ export class AzureAdapter implements AIProviderAdapter {
     return this._buildProvider(creds).languageModel(modelId);
   }
 
-  createLangchainModel(_creds: Record<string, string>, _modelId: string, _opts?: AIModelOptions): BaseChatModel {
-    throw new Error('Azure OpenAI LangChain integration is not installed. Use languageModel() instead.');
+  createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
+    return new AzureChatOpenAI({
+      azureOpenAIApiKey: creds.apiKey,
+      azureOpenAIApiInstanceName: creds.resourceName,
+      azureOpenAIApiDeploymentName: modelId,
+      azureOpenAIApiVersion: creds.apiVersion || undefined,
+      model: modelId,
+      temperature: opts?.temperature,
+      topP: opts?.topP,
+      maxTokens: opts?.maxTokens,
+    });
   }
 
   createImageModel(creds: Record<string, string>, modelId: string): ImageModelV2 | undefined {
