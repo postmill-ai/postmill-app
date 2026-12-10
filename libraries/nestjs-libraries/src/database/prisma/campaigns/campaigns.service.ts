@@ -118,11 +118,19 @@ export class CampaignsService {
   }
 
   private _validateDateOrder(startDate?: Date | null, endDate?: Date | null) {
-    if (
-      startDate &&
-      endDate &&
-      new Date(endDate).getTime() <= new Date(startDate).getTime()
-    ) {
+    if (!startDate || !endDate) return;
+
+    const startDay = Date.UTC(
+      startDate.getUTCFullYear(),
+      startDate.getUTCMonth(),
+      startDate.getUTCDate(),
+    );
+    const endDay = Date.UTC(
+      endDate.getUTCFullYear(),
+      endDate.getUTCMonth(),
+      endDate.getUTCDate(),
+    );
+    if (endDay < startDay) {
       throw new BadRequestException('endDate must be after startDate');
     }
   }

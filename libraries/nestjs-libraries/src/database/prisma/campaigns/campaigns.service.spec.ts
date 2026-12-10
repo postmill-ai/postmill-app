@@ -226,28 +226,53 @@ describe('CampaignsService', () => {
     );
   });
 
-  it('rejects create when endDate is not after startDate', async () => {
+  it('rejects create when endDate is one day before startDate', async () => {
     const { service, campaignsRepository } = makeService();
     await expect(
       service.create({
         organizationId: 'org1',
         name: 'Launch',
         startDate: new Date('2024-02-01'),
-        endDate: new Date('2024-01-01'),
+        endDate: new Date('2024-01-31'),
       })
-    ).rejects.toThrow('endDate must be after startDate');
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'endDate must be after startDate',
+    });
     expect(campaignsRepository.create).not.toHaveBeenCalled();
   });
 
-  it('rejects update when endDate equals startDate', async () => {
+  it('allows creating a campaign on one UTC calendar day', async () => {
     const { service, campaignsRepository } = makeService();
-    await expect(
-      service.update('c1', 'org1', {
-        startDate: new Date('2024-01-01'),
-        endDate: new Date('2024-01-01'),
-      })
-    ).rejects.toThrow('endDate must be after startDate');
-    expect(campaignsRepository.update).not.toHaveBeenCalled();
+    const startDate = new Date('2024-01-01T23:30:00.000Z');
+    const endDate = new Date('2024-01-01T01:00:00.000Z');
+
+    await service.create({
+      organizationId: 'org1',
+      name: 'Launch',
+      startDate,
+      endDate,
+    });
+
+    expect(campaignsRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({ startDate, endDate })
+    );
+  });
+
+  it('allows updating a campaign to the same start and end date', async () => {
+    const { service, campaignsRepository } = makeService();
+    const date = new Date('2024-01-01');
+
+    await service.update('c1', 'org1', {
+      startDate: date,
+      endDate: date,
+    });
+
+    expect(campaignsRepository.update).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.objectContaining({ startDate: date, endDate: date })
+    );
   });
 
   it.each([
