@@ -837,6 +837,17 @@ export class PostsRepository {
     return count;
   }
 
+  // KAN-442: live claim re-read for resume redispatch. A post due right at
+  // resume may be claimed (QUEUE -> PUBLISHING) by its original run between the
+  // pause transition and the resume redispatch; the redispatch must leave it to
+  // that run instead of cancelling it and marking it "Already posted".
+  getPublishState(id: string, orgId: string) {
+    return this._post.model.post.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+      select: { state: true, pausedAt: true },
+    });
+  }
+
   // 0.7 follow-up: recover posts orphaned in PUBLISHING by a terminal Inngest run
   // loss *after* the atomic claim (the claim moves QUEUE -> PUBLISHING, but if the
   // run then dies unrecoverably the row is stuck: the missing-post finder only

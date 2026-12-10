@@ -44,6 +44,9 @@ const build = (overrides: Record<string, any> = {}) => {
     markMissedQueuedPosts: vi.fn().mockResolvedValue(1),
     getRecurringPublishedPosts: vi.fn().mockResolvedValue([]),
     markPostPaused: vi.fn().mockResolvedValue(1),
+    getPublishState: vi
+      .fn()
+      .mockResolvedValue({ state: 'QUEUE', pausedAt: null }),
     ...overrides.postsRepository,
   };
   const postsService = {
@@ -157,6 +160,14 @@ describe('PostPauseService', () => {
       pausedAt
     );
     expect(postsService.startWorkflow).toHaveBeenCalledTimes(2);
+    expect(postsService.startWorkflow).toHaveBeenCalledWith(
+      'x',
+      'post-1',
+      'org-1',
+      'QUEUE',
+      'v1',
+      { cancelExisting: false }
+    );
     expect(postsRepository.markPostPaused).toHaveBeenCalledWith(
       'repeat-1',
       'org-1',
@@ -175,6 +186,115 @@ describe('PostPauseService', () => {
         name: 'post/resume',
         data: { organizationId: 'org-1' },
       })
+    );
+  });
+
+  it('restarts a repeat whose occurrence falls between resume and the transition commit', async () => {
+    // The occurrence (12:00:00.010) is after `resumedAt` (12:00:00.000) but
+    // before the pause transition commits (12:00:00.050), so its chain observed
+    // the organization as still paused and stopped. The resume must recover it.
+    const pausedAt = new Date('2026-06-10T12:00:00.000Z');
+    const recurring = {
+      id: 'repeat-window',
+      publishDate: new Date('2026-06-01T12:00:00.010Z'),
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, organization, organizationService, postsService } = build({
+      organization: { pausedAt },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+    organizationService.resume.mockImplementation(async () => {
+      organization.pausedAt = null;
+      organization.pausedById = null;
+      vi.setSystemTime(new Date('2026-06-10T12:00:00.050Z'));
+      return 1;
+    });
+
+    await service.resume('org-1', 'admin');
+
+    // The window occurrence is not replayed (it would double-publish when the
+    // chain kept running). The series resumes at the next occurrence instead.
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledWith(
+      'x',
+      'repeat-window',
+      'org-1',
+      '2026-06-11T12:00:00.010Z',
+      'v1'
+    );
+  });
+
+  it('resumes a published series after the transition, not at its window occurrence', async () => {
+    // A series whose occurrence T lands in (resumedAt, transitionedAt] has
+    // already published T (its chain did not stop). Restart it after the
+    // transition commit, otherwise the replay publishes T a second time.
+    const pausedAt = new Date('2026-06-10T11:00:00.000Z');
+    const recurring = {
+      id: 'repeat-published',
+      publishDate: new Date('2026-06-10T12:00:00.010Z'),
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, organization, organizationService, postsService } = build({
+      organization: { pausedAt },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+    organizationService.resume.mockImplementation(async () => {
+      organization.pausedAt = null;
+      organization.pausedById = null;
+      vi.setSystemTime(new Date('2026-06-10T12:00:00.050Z'));
+      return 1;
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledTimes(1);
+    const scheduledAt = new Date(
+      postsService.startRepeatWorkflow.mock.calls[0][3]
+    );
+    expect(scheduledAt.getTime()).toBeGreaterThan(
+      new Date('2026-06-10T12:00:00.050Z').getTime()
+    );
+    expect(scheduledAt.toISOString()).toBe('2026-06-11T12:00:00.010Z');
+  });
+
+  it('skips a post already claimed by its original run before redispatch', async () => {
+    // A post due in the transition window can be claimed by its original run
+    // (QUEUE -> PUBLISHING) before resume's redispatch reads it. Redispatching
+    // would cancel that publish and then mark the post "Already posted".
+    const { service, postsRepository, postsService } = build({
+      organization: { pausedAt: new Date('2026-06-10T11:59:59.000Z') },
+      postsRepository: {
+        getFutureQueuedPosts: vi.fn().mockResolvedValue([
+          futurePost('post-claimed'),
+          futurePost('post-still-queued'),
+        ]),
+        getPublishState: vi.fn(async (id: string) =>
+          id === 'post-claimed'
+            ? { state: 'PUBLISHING', pausedAt: null }
+            : { state: 'QUEUE', pausedAt: null }
+        ),
+      },
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsRepository.getPublishState).toHaveBeenCalledWith(
+      'post-claimed',
+      'org-1'
+    );
+    expect(postsService.startWorkflow).toHaveBeenCalledTimes(1);
+    expect(postsService.startWorkflow).toHaveBeenCalledWith(
+      'x',
+      'post-still-queued',
+      'org-1',
+      'QUEUE',
+      'v1',
+      { cancelExisting: false }
     );
   });
 
