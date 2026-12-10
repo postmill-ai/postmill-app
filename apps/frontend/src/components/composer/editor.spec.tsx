@@ -7,7 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EditorWrapper } from './editor';
+import { EditorWrapper, replacePostContents } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
@@ -372,5 +372,40 @@ describe('EditorWrapper follow-up deletion', () => {
         '<p>Other row</p>',
       ]);
     });
+  });
+});
+
+
+describe('replacePostContents', () => {
+  it('preserves persisted row identity, delays, and media while adding fresh trailing rows', () => {
+    const media = [{ id: 'file-1', path: '/uploads/image.png' }];
+    const result = replacePostContents(
+      [
+        { id: 'post-1', delay: 0, media, content: 'Old root' },
+        { id: 'post-2', delay: 45, media: [], content: 'Old reply' },
+      ],
+      ['New root', 'New reply', 'New trailing reply']
+    );
+
+    expect(result[0]).toEqual({
+      id: 'post-1',
+      delay: 0,
+      media,
+      content: 'New root',
+    });
+    expect(result[1]).toEqual({
+      id: 'post-2',
+      delay: 45,
+      media: [],
+      content: 'New reply',
+    });
+    expect(result[2]).toMatchObject({
+      delay: 0,
+      media: [],
+      content: 'New trailing reply',
+    });
+    expect(result[2].id).toBeTruthy();
+    expect(result[2].id).not.toBe('post-1');
+    expect(result[2].id).not.toBe('post-2');
   });
 });

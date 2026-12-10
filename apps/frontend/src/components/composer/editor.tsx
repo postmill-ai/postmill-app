@@ -108,6 +108,17 @@ const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
 export const supportsRichTextFormatting = (identifier?: string) =>
   PROVIDER_CAPABILITIES[identifier || '']?.richText ?? true;
 
+export const replacePostContents = <T extends { id: string; delay: number; media: any[] }>(
+  items: T[],
+  contents: string[]
+) =>
+  contents.map((content, index) => ({
+    id: items[index]?.id ?? makeId(10),
+    delay: items[index]?.delay ?? 0,
+    media: items[index]?.media || [],
+    content,
+  }));
+
 export const EditorWrapper: FC<{
   totalPosts: number;
   value: string;
@@ -268,16 +279,7 @@ export const EditorWrapper: FC<{
 
   const setValue = useCallback(
     (value: string[]) => {
-      const newValue = value.map((p, index) => {
-        return {
-          id: makeId(10),
-          delay: 0,
-          ...(items?.[index]?.media
-            ? { media: items[index].media }
-            : { media: [] }),
-          content: p,
-        };
-      });
+      const newValue = replacePostContents(items, value);
       if (internal) {
         return setInternalValue(current, newValue);
       }
