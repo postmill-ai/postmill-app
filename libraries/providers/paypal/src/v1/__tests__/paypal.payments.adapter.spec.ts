@@ -315,6 +315,8 @@ describe('charges + refunds', () => {
     f.routes.set('POST /v2/payments/captures/T1/refund', () => ({ body: { status: 'COMPLETED' } }));
     f.routes.set('POST /v1/payments/sale/T2/refund', () => ({ status: 404, body: {} }));
     f.routes.set('POST /v2/payments/captures/T2/refund', () => ({ status: 404, body: {} }));
-    expect(await adapter.refund('I-ABC', ['T1', 'T2'])).toEqual({ refunded: ['T1'], failed: ['T2'] });
+    f.routes.set('POST /v1/payments/sale/T-FOREIGN/refund', () => ({ body: {} }));
+    expect(await adapter.refund('I-ABC', ['T1', 'T2', 'T-FOREIGN'])).toEqual({ refunded: ['T1'], failed: ['T2', 'T-FOREIGN'] });
+    expect(f.calls.some((c) => c.url.includes('/T-FOREIGN/refund'))).toBe(false);
   });
 });
