@@ -411,11 +411,16 @@ export class AuthService {
       expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
     });
 
-    await this._notificationService.sendEmail(
+    // Awaiting the enqueue would make known accounts answer slower than unknown ones.
+    this._notificationService.sendEmail(
       user.email,
       'Reset your password',
       `You have requested to reset your password. <br />Click <a href="${process.env.FRONTEND_URL}/auth/forgot/${resetValues}">here</a> to reset your password<br />The link will expire in 20 minutes`
-    );
+    ).catch((err) => {
+      Logger.warn(
+        `Password reset email failed: ${(err as Error)?.message ?? String(err)}`
+      );
+    });
   }
 
   forgotReturn(body: ForgotReturnPasswordDto) {

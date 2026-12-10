@@ -998,6 +998,39 @@ describe('AuthService (backend)', () => {
         expect.stringContaining('jwt:user-1')
       );
     });
+
+    it('resolves for a LOCAL account without waiting for the email enqueue', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        providerName: Provider.LOCAL,
+      });
+      notificationService.sendEmail.mockReturnValue(new Promise(() => {}));
+
+      await expect(service.forgot('x@example.com')).resolves.toBeUndefined();
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolves and logs when the email enqueue fails', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        providerName: Provider.LOCAL,
+      });
+      notificationService.sendEmail.mockRejectedValue(new Error('inngest down'));
+      const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+
+      try {
+        await expect(service.forgot('x@example.com')).resolves.toBeUndefined();
+        await vi.waitFor(() => {
+          expect(warn).toHaveBeenCalledWith(
+            'Password reset email failed: inngest down'
+          );
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   describe('forgotReturn', () => {
