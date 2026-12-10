@@ -454,7 +454,7 @@ export const EditorWrapper: FC<{
           // intrinsic width and #social-content (overflow-x-hidden) silently
           // clipped 41px on mobile — the reorder/delete column and the
           // character counter were cut off the right edge.
-          'relative flex-col gap-[20px] flex-1 min-w-0',
+          'relative flex-col gap-[20px] flex-1 min-w-0 min-h-0',
           (items.length === 1 || !canEdit || !comments) && 'flex',
           ((!canEdit && !isCreateSet) || !comments) &&
             'bg-newSettings rounded-[12px]'
@@ -484,7 +484,7 @@ export const EditorWrapper: FC<{
         <div
           key={g.id}
           className={clsx(
-            'relative flex flex-col gap-[20px] flex-1 min-w-0 bg-newSettings',
+            'relative flex flex-col gap-[20px] flex-1 min-w-0 min-h-0 bg-newSettings',
             index === 0 && 'rounded-t-[12px]',
             (index === items.length - 1 || !comments) && 'rounded-b-[12px]',
             !comments && index > 0 && 'hidden'
@@ -493,8 +493,8 @@ export const EditorWrapper: FC<{
         >
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
-          <div className="flex gap-[5px] flex-1 min-w-0">
-            <div className="flex-1 flex min-w-0 flex-col">
+          <div className="flex gap-[5px] flex-1 min-w-0 min-h-0">
+            <div className="flex-1 flex min-w-0 min-h-0 flex-col">
               {index > 0 && (
                 <div className="flex justify-center pl-[12px] text-newSep">
                   <ConnectionLineIcon />
