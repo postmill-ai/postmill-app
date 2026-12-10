@@ -1273,6 +1273,14 @@ describe('PostDetailModal', () => {
         expect(screen.getByText('America/New_York')).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        expect(
+          swrKeys().some(
+            (key) =>
+              typeof key === 'string' &&
+              key.startsWith('/public/v1/analytics/best-time') &&
+              key.includes('tz=America%2FNew_York')
+          )
+        ).toBe(true);
         fireEvent.click(screen.getByRole('button', { name: 'Jun 12, 2026 09:00' }));
         await waitFor(() =>
           expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {

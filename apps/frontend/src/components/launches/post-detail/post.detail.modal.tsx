@@ -116,18 +116,19 @@ const usePostAnalytics = (postId: string, date: number, enabled: boolean) => {
 };
 
 const useDraftBestTime = (
-  integrationId?: string,
-  requested?: string | null,
+  integrationId: string | undefined,
+  requested: string | null,
+  timezone: string
 ) => {
   const fetch = useFetch();
   const params = useMemo(() => {
     const value = new URLSearchParams();
-    value.set('tz', getTimezone());
+    value.set('tz', timezone);
     if (integrationId) {
       value.set('integration', integrationId);
     }
     return value.toString();
-  }, [integrationId]);
+  }, [integrationId, timezone]);
   const enabled = !!integrationId && requested === integrationId;
   const load = useCallback(async () => {
     const res = await fetch(`/public/v1/analytics/best-time?${params}`);
@@ -709,6 +710,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   } = useDraftBestTime(
     detailsPost?.integration?.id,
     isDraft && canUpdate ? bestTimeRequested : null,
+    timezone
   );
 
   const approverName = useMemo(() => {
