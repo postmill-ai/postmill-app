@@ -737,7 +737,12 @@ describe('dunning grace (F5)', () => {
     expect(addon.paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
     expect(addon.subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
     expect(addon.notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({ orgId: 'org-1', category: 'budget', link: 'https://app/billing' }),
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'budget',
+        link: 'https://app/billing',
+        message: expect.stringContaining('that add-on is off until the payment goes through'),
+      }),
     );
 
     const base = build();

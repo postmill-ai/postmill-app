@@ -804,7 +804,7 @@ export class PaymentsService {
           await this._notifyPaymentFailed(
             providerId,
             event.customerRef,
-            "We couldn't process your latest add-on payment. Please update your billing details to keep your add-ons active.",
+            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
           );
           return { ok: true };
         }
