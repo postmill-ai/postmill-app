@@ -1753,8 +1753,8 @@ describe('AnalyticsService', () => {
 
     it('labels UTC-midnight snapshots with their stored UTC dates', async () => {
       (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
-        { date: new Date('2024-01-01T00:00:00.000Z'), clicks: 10 },
-        { date: new Date('2024-01-02T00:00:00.000Z'), clicks: 15 },
+        { shortLinkId: 'link-a', date: new Date('2024-01-01T00:00:00.000Z'), clicks: 10 },
+        { shortLinkId: 'link-b', date: new Date('2024-01-02T00:00:00.000Z'), clicks: 15 },
       ]);
 
       const result = await service.getShortLinkTimeseries(
