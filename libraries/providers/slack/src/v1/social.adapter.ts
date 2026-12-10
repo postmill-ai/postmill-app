@@ -159,12 +159,13 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     const message = `Slack ${action} failed: ${code}`;
     const detail = JSON.stringify({ error: code });
     if (SLACK_AUTH_ERRORS.includes(code)) {
-      // Retryable, and the refresh flow flags the channel for reconnect.
+      // The publish pipeline refreshes the token, or flags the channel for
+      // reconnect when the refresh fails.
       throw new RefreshToken('slack', detail, {} as BodyInit, message);
     }
     if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
-      // Retryable. Like any non-BadBody failure, it counts toward the
-      // circuit breaker in PostActivity.postSocial.
+      // Retryable. A plain Error counts toward the circuit breaker in
+      // PostActivity.postSocial.
       throw new Error(message);
     }
     // Permanent rejection: non-retriable and must not trip the breaker.
