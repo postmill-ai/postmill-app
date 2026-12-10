@@ -7,6 +7,7 @@ import {
 import type { Request, Response, NextFunction } from 'express';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { PoliciesGuard } from '@postmill-ai/backend/services/auth/permissions/permissions.guard';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { UploadModule } from '@postmill-ai/nestjs-libraries/upload/upload.module';
@@ -49,6 +50,7 @@ const publicController = [
     OpenaiService,
     ExtractContentService,
     PoliciesGuard,
+    ChannelOAuthGuard,
     PermissionsService,
     CodesService,
     IntegrationManager,
