@@ -561,7 +561,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const { settings }: { settings: YoutubeSettingsDto } = firstPost;
 
     const mediaPath = firstPost?.media?.[0]?.path;
-    const mediaResponse = await safeFetch(mediaPath);
+    const mediaResponse = await safeFetch(mediaPath, { timeoutMs: 300_000 });
     if (!mediaResponse.ok) {
       throw new Error(
         `Failed to fetch media: ${mediaResponse.status} ${mediaResponse.statusText}`
@@ -598,7 +598,9 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     );
 
     if (settings?.thumbnail?.path) {
-      const thumbnailResponse = await safeFetch(settings.thumbnail.path);
+      const thumbnailResponse = await safeFetch(settings.thumbnail.path, {
+        timeoutMs: 300_000,
+      });
       if (!thumbnailResponse.ok) {
         throw new Error(
           `Failed to fetch thumbnail: ${thumbnailResponse.status} ${thumbnailResponse.statusText}`
