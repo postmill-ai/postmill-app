@@ -6,11 +6,12 @@ import { DataExportTab } from './data-export.tab';
 
 const fetchMock = vi.fn();
 let role = 'owner';
+let isSystem = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, role }),
+  usePermissions: () => ({ isResolved: true, role, isSystem }),
 }));
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({ backendUrl: 'https://api.example.test/' }),
@@ -40,6 +41,7 @@ const renderTab = () => render(
 
 beforeEach(() => {
   role = 'owner';
+  isSystem = true;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
     if (url === '/org-portability/jobs') return response([completedJob]);
@@ -71,6 +73,13 @@ describe('DataExportTab', () => {
       'href',
       'https://api.example.test/org-portability/download/one-time-token',
     );
+  });
+
+  it('hides the export workflow from a custom role keyed owner', async () => {
+    isSystem = false;
+    renderTab();
+    expect(await screen.findByText('Only an organization owner can export organization data.')).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('hides the export workflow from non-owners without fetching jobs', async () => {

@@ -74,10 +74,12 @@ const customBillingRole = {
 
 const OWNER_EFF = {
   role: 'owner',
+  isSystem: true,
   permissions: ['posts:manage', 'billing:manage', 'organization:manage'],
 };
 const ADMIN_EFF = {
   role: 'admin',
+  isSystem: true,
   permissions: ['posts:manage', 'billing:read', 'organization:read'],
 };
 
@@ -129,6 +131,7 @@ describe('RolesService', () => {
         id: 'uo1',
         roleRef: {
           key: 'editor',
+          isSystem: false,
           permissions: [
             { permission: { resource: 'posts', action: 'manage' } },
             { permission: { resource: 'analytics', action: 'read' } },
@@ -138,12 +141,27 @@ describe('RolesService', () => {
 
       expect(await service.getEffectivePermissions('o1', 'u1')).toEqual({
         role: 'editor',
+        isSystem: false,
         permissions: ['posts:manage', 'analytics:read'],
       });
     });
   });
 
   describe('createRole', () => {
+    it.each(['owner', 'admin', 'editor', 'member', 'viewer'])(
+      'rejects the reserved system key %s before writing',
+      async (key) => {
+        await expect(
+          service.createRole('o1', ownerActor, {
+            key,
+            name: 'Custom',
+            permissionIds: ['p1'],
+          })
+        ).rejects.toMatchObject({ status: 400 });
+        expect(repository.createRole).not.toHaveBeenCalled();
+      },
+    );
+
     it('rejects an empty permission set', async () => {
       await expect(
         service.createRole('o1', ownerActor, {
@@ -219,6 +237,15 @@ describe('RolesService', () => {
   });
 
   describe('updateRole', () => {
+    it('rejects changing a custom role key to admin', async () => {
+      repository.getRole.mockResolvedValue({ id: 'r1', isSystem: false, permissions: [] });
+
+      await expect(
+        service.updateRole('o1', ownerActor, 'r1', { key: 'admin' })
+      ).rejects.toMatchObject({ status: 400 });
+      expect(repository.updateRole).not.toHaveBeenCalled();
+    });
+
     it('returns null for an unknown role', async () => {
       repository.getRole.mockResolvedValue(null);
       expect(
@@ -386,7 +413,7 @@ describe('RolesService', () => {
   // row — build the membership shape the repository would return from the flat
   // { role, permissions } effective set.
   const membershipFromEff = (
-    eff: { role: string; permissions: string[] } | null
+    eff: { role: string; isSystem: boolean; permissions: string[] } | null
   ) =>
     eff === null
       ? null
@@ -394,6 +421,7 @@ describe('RolesService', () => {
           id: 'uo-actor',
           roleRef: {
             key: eff.role,
+            isSystem: eff.isSystem,
             permissions: eff.permissions.map((p) => {
               const [resource, action] = p.split(':');
               return perm(resource, action);
@@ -492,6 +520,23 @@ describe('RolesService', () => {
         service.assignRoleToMember('o1', superAdminActor, 'u-target', 'role-owner')
       ).resolves.toEqual({ id: 'uo1' });
       expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
+    });
+
+    it('does not treat a custom owner key as authority to assign the system owner role', async () => {
+      repository.getRole.mockResolvedValue(ownerRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo-custom-owner',
+        roleRef: {
+          key: 'owner',
+          isSystem: false,
+          permissions: ownerRole.permissions,
+        },
+      });
+
+      await expect(
+        service.assignRoleToMember('o1', adminActor, 'u-target', 'role-owner')
+      ).rejects.toThrow('Only an owner can assign the owner role');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
     });
 
     it('403s when demoting the sole owner', async () => {

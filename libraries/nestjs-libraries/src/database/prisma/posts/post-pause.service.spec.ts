@@ -63,8 +63,8 @@ const build = (overrides: Record<string, any> = {}) => {
     }),
     getTeam: vi.fn().mockResolvedValue({
       users: [
-        { disabled: false, roleRef: { key: 'owner' }, user: { id: 'owner', activated: true } },
-        { disabled: false, roleRef: { key: 'admin' }, user: { id: 'admin', activated: true } },
+        { disabled: false, roleRef: { key: 'owner', isSystem: true }, user: { id: 'owner', activated: true } },
+        { disabled: false, roleRef: { key: 'admin', isSystem: true }, user: { id: 'admin', activated: true } },
         { disabled: false, roleRef: { key: 'editor' }, user: { id: 'editor', activated: true } },
       ],
     }),

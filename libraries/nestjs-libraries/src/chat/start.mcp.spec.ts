@@ -80,6 +80,7 @@ import { LoadToolsService } from '@postmill-ai/nestjs-libraries/chat/load.tools.
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 import { requireWrite } from './tools/tool.helpers';
+import * as startMcpHelpers from './start.mcp';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
 // pass through from the strategy's authResult.
@@ -154,6 +155,30 @@ describe('startMcp auth helpers', () => {
   it('requires every requested scope', () => {
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read'])).toBe(true);
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read', 'mcp:admin'])).toBe(false);
+  });
+});
+
+describe('organization API key MCP scopes', () => {
+  it('gives a non-system admin role only the default read scope', () => {
+    const scopes = (startMcpHelpers as any).orgApiKeyMcpScopes?.(
+      { key: 'admin', isSystem: false },
+      false,
+    );
+    expect(scopes).toEqual(['mcp:read']);
+  });
+
+  it('keeps write scopes for system owner/admin roles and super admins', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.({ key: 'owner', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.({ key: 'admin', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.(undefined, true)).toEqual(['mcp:read', 'mcp:posts:write']);
+    expect(scopesFor?.({ key: 'member', isSystem: true }, true)).toEqual(['mcp:read']);
   });
 });
 

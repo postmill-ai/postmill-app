@@ -54,7 +54,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+  usePermissions: () => ({ isResolved: true, isAdmin: true, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
 vi.mock('swr', () => ({

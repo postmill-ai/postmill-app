@@ -32,7 +32,7 @@ describe('UsersRepository preferred language and owner selection', () => {
       expect.objectContaining({
         where: {
           disabled: false,
-          roleRef: { key: 'owner' },
+          roleRef: { key: 'owner', isSystem: true },
           user: { activated: true },
         },
       })

@@ -241,7 +241,8 @@ export class PostPauseService {
           (member) =>
             !member.disabled &&
             member.user.activated !== false &&
-            ['owner', 'admin'].includes(member.roleRef?.key ?? '')
+            member.roleRef?.isSystem &&
+            ['owner', 'admin'].includes(member.roleRef.key)
         )
         .map((member) => member.user.id);
       const paused = action === 'pause';

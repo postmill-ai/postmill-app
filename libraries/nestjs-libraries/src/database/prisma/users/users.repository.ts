@@ -17,7 +17,7 @@ export class UsersRepository {
     return this._userOrganization.model.userOrganization.findMany({
       where: {
         disabled: false,
-        roleRef: { key: 'owner' },
+        roleRef: { key: 'owner', isSystem: true },
         user: { activated: true },
       },
       select: {
