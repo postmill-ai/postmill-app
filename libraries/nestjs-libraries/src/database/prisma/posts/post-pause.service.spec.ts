@@ -106,6 +106,32 @@ describe('PostPauseService', () => {
     expect(status.pausedByName).toBe('Joanna Guzman-Lastimosa');
   });
 
+  it('includes recurring-only work in scheduled and channel counts', async () => {
+    const recurring = [
+      {
+        ...futurePost('repeat-1', 'int-1'),
+        state: 'PUBLISHED',
+        intervalInDays: 7,
+      },
+      {
+        ...futurePost('repeat-2', 'int-2'),
+        state: 'PUBLISHED',
+        intervalInDays: 30,
+      },
+    ];
+    const { service } = build({
+      postsRepository: {
+        getFutureQueuedPosts: vi.fn().mockResolvedValue([]),
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue(recurring),
+      },
+    });
+
+    const status = await service.getStatus('org-1');
+
+    expect(status.scheduledCount).toBe(2);
+    expect(status.channelCount).toBe(2);
+  });
+
   it('audits a real pause and notifies only active owners and admins', async () => {
     const { service, auditService, notificationService } = build();
 

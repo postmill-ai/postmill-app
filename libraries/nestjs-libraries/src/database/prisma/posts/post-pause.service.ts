@@ -34,10 +34,12 @@ export class PostPauseService {
     }
 
     const now = new Date();
-    const [futurePosts, missedPosts] = await Promise.all([
+    const [futurePosts, recurringPosts, missedPosts] = await Promise.all([
       this._postsRepository.getFutureQueuedPosts(orgId, now),
+      this._postsRepository.getRecurringPublishedPosts(orgId),
       this._postsRepository.getHeldPosts(orgId),
     ]);
+    const scheduledPosts = [...futurePosts, ...recurringPosts];
     const profile = organization.pausedBy?.profile;
     const pausedByName = [profile?.name, profile?.lastName]
       .filter(Boolean)
@@ -50,8 +52,10 @@ export class PostPauseService {
       pausedAt: organization.pausedAt,
       pausedById: organization.pausedById,
       pausedByName: pausedByName || null,
-      scheduledCount: futurePosts.length,
-      channelCount: new Set(futurePosts.map((post) => post.integrationId)).size,
+      scheduledCount: scheduledPosts.length,
+      channelCount: new Set(
+        scheduledPosts.map((post) => post.integrationId)
+      ).size,
       missedPosts: missedPosts.map((post) => ({
         id: post.id,
         content: post.content,
