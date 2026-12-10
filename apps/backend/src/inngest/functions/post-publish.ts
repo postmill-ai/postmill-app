@@ -465,21 +465,20 @@ const runPostPublish = (postActivity: PostActivity) =>
       postActivity.globalPlugs(post.integration)
     );
 
-    // A stored interval is recurring only when it is a positive number of days.
-    // Legacy rows may hold zero or negative values; those publish once and stop,
-    // the same as null (KAN-635).
-    const intervalInDays = post.intervalInDays ?? 0;
-    const repeatPost =
-      intervalInDays > 0
-        ? [
-            {
-              type: 'repeat-post' as const,
-              delay:
-                intervalInDays * 24 * 60 * 60 * 1000 -
-                (new Date().getTime() - startTime.getTime()),
-            },
-          ]
-        : [];
+    // Keep the repeat slot for any nonzero interval (including legacy negative
+    // values) so the plug list's step ids stay identical to v1.6.0/release.
+    // The send below is gated on a positive interval (KAN-635): a stored zero
+    // or negative value publishes once and stops, like null.
+    const repeatPost = !post.intervalInDays
+      ? []
+      : [
+          {
+            type: 'repeat-post' as const,
+            delay:
+              post.intervalInDays * 24 * 60 * 60 * 1000 -
+              (new Date().getTime() - startTime.getTime()),
+          },
+        ];
 
     let list = sortBy(
       [
@@ -576,9 +575,9 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
       }
 
-      if (todo.type === 'repeat-post') {
+      if (todo.type === 'repeat-post' && post.intervalInDays > 0) {
         const nextOccurrence = dayjs(currentOccurrenceDate).add(
-          intervalInDays,
+          post.intervalInDays,
           'day'
         );
         const nextOccurrenceDate = nextOccurrence.toISOString();
