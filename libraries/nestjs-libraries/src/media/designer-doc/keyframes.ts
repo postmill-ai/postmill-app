@@ -7,8 +7,6 @@
  * easing differently from the preview it was authored in.
  */
 
-import type { VideoClip } from './designer-doc.schema';
-
 /** The four shorthand curves. Their exact formulas are load-bearing: existing
  *  documents animate with them, so they are evaluated as written, not remapped
  *  onto equivalent beziers. */
@@ -111,9 +109,9 @@ export const cubicBezierEase = (
   };
 
   let s = t;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     const x = curve(x1, x2, s) - t;
-    if (Math.abs(x) < 1e-6) return curve(y1, y2, s);
+    if (Math.abs(x) < 1e-10) return curve(y1, y2, s);
     const d = slope(x1, x2, s);
     if (Math.abs(d) < 1e-6) break;
     s -= x / d;
@@ -122,9 +120,9 @@ export const cubicBezierEase = (
   let lo = 0;
   let hi = 1;
   s = t;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 50; i++) {
     const x = curve(x1, x2, s);
-    if (Math.abs(x - t) < 1e-6) break;
+    if (Math.abs(x - t) < 1e-10) break;
     if (x < t) lo = s;
     else hi = s;
     s = (lo + hi) / 2;
@@ -234,7 +232,7 @@ const interpolateLegacyKeyframes = (
   };
 };
 
-export const KEYFRAME_PROP_NAMES = [
+const KEYFRAME_PROP_NAMES = [
   'x', 'y', 'width', 'height', 'rotation', 'opacity', 'fontSize', 'volume',
 ] as const;
 
@@ -353,369 +351,492 @@ export const volumeAtClipTime = (
   return Math.max(0, Math.min(1, v));
 };
 
-/* ------------------------------------------------------------------------- *
+/* -------------------------------------------------------------------------
  * Splitting keyframes at a cut
- * ------------------------------------------------------------------------- */
+ *
+ * A clip's keyframes are relative to its own start, so a split has to give
+ * each half the frames for its own window and re-base the second half. A
+ * segment that straddles the cut needs a boundary frame carrying the original
+ * interpolated value, otherwise the windowed segment loses an end and holds
+ * its nearest frame. The boundary frame is not enough on its own: a shorter
+ * segment reusing the same ease is re-stretched, so the straddled segment is
+ * subdivided (de Casteljau for handle eases; exact bezier handles for the
+ * quadratic presets) and the surrounding segments keep their authored shape.
+ *
+ * Presets are grouped the way `interpolateComposedKeyframes` groups them —
+ * the manual frames, then one group per preset category — and a boundary
+ * frame only carries the props its group actually animates, so it cannot pin
+ * a prop another group owns.
+ * ---------------------------------------------------------------------- */
 
-interface StraddlePlan {
-  firstOut: [number, number];
-  boundaryIn: [number, number];
-  boundaryOut: [number, number];
-  secondIn: [number, number];
-  midSide?: 'first' | 'second';
-  midIn?: [number, number];
-  midOut?: [number, number];
+type CurvePoint = [number, number];
+
+interface KeyframeSplitGroup {
+  frames: Keyframe[];
+  category?: NonNullable<Keyframe['animationPreset']>['category'];
+  preset?: NonNullable<Keyframe['animationPreset']>;
+  loop: boolean;
 }
 
-const cloneKeyframe = (frame: Keyframe): Keyframe => ({
-  ...frame,
-  props: { ...frame.props },
-  ...(frame.ease && typeof frame.ease === 'object'
-    ? { ease: { ...frame.ease } }
-    : {}),
-});
+interface SplitGroup {
+  first: Keyframe[];
+  second: Keyframe[];
+}
 
-const keyframeGroups = (frames: Keyframe[]): Keyframe[][] => [
-  frames.filter((frame) => !frame.animationPreset),
-  ...(['entrance', 'emphasis', 'exit'] as const).map((category) =>
-    frames.filter((frame) => frame.animationPreset?.category === category)
-  ),
-].filter((group) => group.length);
-
-const sortFrames = (frames: Keyframe[]): Keyframe[] =>
-  frames
-    .map((frame, order) => ({ frame, order }))
-    .sort((a, b) => a.frame.tMs - b.frame.tMs || a.order - b.order)
-    .map(({ frame }) => frame);
-
-/** The cubic that is mathematically identical to a shorthand curve. A
- *  quadratic maps exactly onto a cubic through degree elevation, so splitting
- *  these never changes the authored shape. */
-const presetCubic = (
-  ease: string | undefined
-): { out: [number, number]; in: [number, number] } => {
-  if (ease === 'easeIn') return { out: [1 / 3, 0], in: [2 / 3, 1 / 3] };
-  if (ease === 'easeOut') return { out: [1 / 3, 2 / 3], in: [2 / 3, 1] };
-  return { out: [...DEFAULT_OUT_HANDLE], in: [...DEFAULT_IN_HANDLE] };
+const PRESET_SEGMENT_CURVES: Record<
+  Exclude<EasePreset, 'easeInOut'>,
+  readonly [CurvePoint, CurvePoint]
+> = {
+  linear: [DEFAULT_OUT_HANDLE, DEFAULT_IN_HANDLE],
+  easeIn: [[1 / 3, 0], [2 / 3, 1 / 3]],
+  easeOut: [[1 / 3, 2 / 3], [2 / 3, 1]],
 };
 
-const cubicAxis = (a: number, b: number, s: number): number => {
+const clonePreset = (
+  preset: NonNullable<Keyframe['animationPreset']>
+): NonNullable<Keyframe['animationPreset']> => ({
+  ...preset,
+  ...(preset.base ? { base: { ...preset.base } } : {}),
+});
+
+/** One joined cubic segment: outgoing handle of the left frame and incoming
+ *  handle of the right one. */
+const segmentCurve = (prev: Keyframe, next: Keyframe): {
+  c1: CurvePoint;
+  c2: CurvePoint;
+} | {
+  pieces: [
+    { c1: CurvePoint; c2: CurvePoint },
+    { c1: CurvePoint; c2: CurvePoint },
+  ];
+} => {
+  const out = typeof prev.ease === 'object' ? prev.ease?.out : undefined;
+  const inn = typeof next.ease === 'object' ? next.ease?.in : undefined;
+  if (out || inn) {
+    return { c1: out ?? DEFAULT_OUT_HANDLE, c2: inn ?? DEFAULT_IN_HANDLE };
+  }
+
+  const preset =
+    (typeof next.ease === 'string' ? next.ease : undefined) ??
+    (typeof prev.ease === 'string' ? prev.ease : undefined) ??
+    'linear';
+
+  if (preset === 'easeInOut') {
+    // Piecewise quadratic with a break in slope at its midpoint. Keeping the
+    // shape exactly needs a frame there; each half is one quadratic curve.
+    return {
+      pieces: [
+        { c1: [1 / 3, 0], c2: [2 / 3, 1 / 3] },
+        { c1: [1 / 3, 2 / 3], c2: [2 / 3, 1] },
+      ],
+    };
+  }
+
+  const curve = PRESET_SEGMENT_CURVES[preset as keyof typeof PRESET_SEGMENT_CURVES]
+    ?? PRESET_SEGMENT_CURVES.linear;
+  return { c1: curve[0], c2: curve[1] };
+};
+
+const curveCoord = (a: number, b: number, s: number): number => {
   const u = 1 - s;
   return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s;
 };
 
-const cubicAxisSlope = (a: number, b: number, s: number): number => {
+const curveSlope = (a: number, b: number, s: number): number => {
   const u = 1 - s;
   return 3 * u * u * a + 6 * u * s * (b - a) + 3 * s * s * (1 - b);
 };
 
-/** The bezier parameter whose x is `target`. Time is not the parameter: the
- *  curve is parametric, so x must be inverted first. */
-const solveBezierParam = (a: number, b: number, target: number): number => {
-  let s = target;
-  for (let i = 0; i < 8; i++) {
-    const x = cubicAxis(a, b, s) - target;
-    if (Math.abs(x) < 1e-6) return s;
-    const slope = cubicAxisSlope(a, b, s);
-    if (Math.abs(slope) < 1e-6) break;
-    s -= x / slope;
+/** The bezier parameter whose x is `x`, the inverse `cubicBezierEase` solves
+ *  for. Kept separate because subdividing needs the parameter, not the value. */
+const bezierParameterAtX = (
+  p1: CurvePoint,
+  p2: CurvePoint,
+  x: number
+): number => {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+
+  let s = x;
+  for (let i = 0; i < 12; i++) {
+    const current = curveCoord(p1[0], p2[0], s) - x;
+    if (Math.abs(current) < 1e-10) return s;
+    const d = curveSlope(p1[0], p2[0], s);
+    if (Math.abs(d) < 1e-6) break;
+    s -= current / d;
   }
+
   let lo = 0;
   let hi = 1;
-  s = target;
-  for (let i = 0; i < 24; i++) {
-    const x = cubicAxis(a, b, s);
-    if (Math.abs(x - target) < 1e-6) break;
-    if (x < target) lo = s;
+  s = x;
+  for (let i = 0; i < 50; i++) {
+    const current = curveCoord(p1[0], p2[0], s);
+    if (Math.abs(current - x) < 1e-10) break;
+    if (current < x) lo = s;
     else hi = s;
     s = (lo + hi) / 2;
   }
   return s;
 };
 
-const scaleHandle = (
-  x: number,
-  y: number,
-  xScale: number,
-  yScale: number,
-  fallback: [number, number]
-): [number, number] => [
-  Math.abs(xScale) < 1e-9 ? fallback[0] : x / xScale,
-  Math.abs(yScale) < 1e-9 ? fallback[1] : y / yScale,
-];
+/** Subdivide a normalized cubic at x = fraction and return the two curves,
+ *  each rescaled back onto [0,1]×[0,1]. */
+const subdivideCurve = (
+  c1: CurvePoint,
+  c2: CurvePoint,
+  fraction: number
+): {
+  leftOut: CurvePoint;
+  leftIn: CurvePoint;
+  rightOut: CurvePoint;
+  rightIn: CurvePoint;
+} => {
+  const s = bezierParameterAtX(c1, c2, fraction);
+  const p0: CurvePoint = [0, 0];
+  const p3: CurvePoint = [1, 1];
 
-/** Split one cubic ease at the fraction `f` of its time span, returning handles
- *  for both halves normalised to their own segments (de Casteljau). */
-const splitCubicEase = (
-  out: [number, number],
-  inn: [number, number],
-  f: number
-): Omit<StraddlePlan, 'midSide' | 'midIn' | 'midOut'> => {
-  const s = solveBezierParam(out[0], inn[0], f);
-  const yF = cubicAxis(out[1], inn[1], s);
-  const ax = lerp(0, out[0], s);
-  const ay = lerp(0, out[1], s);
-  const bx = lerp(out[0], inn[0], s);
-  const by = lerp(out[1], inn[1], s);
-  const cx = lerp(inn[0], 1, s);
-  const cy = lerp(inn[1], 1, s);
-  const dx = lerp(ax, bx, s);
-  const dy = lerp(ay, by, s);
-  const ex = lerp(bx, cx, s);
-  const ey = lerp(by, cy, s);
-  return {
-    firstOut: scaleHandle(ax, ay, f, yF, [...DEFAULT_OUT_HANDLE]),
-    boundaryIn: scaleHandle(dx, dy, f, yF, [...DEFAULT_IN_HANDLE]),
-    boundaryOut: scaleHandle(ex - f, ey - yF, 1 - f, 1 - yF, [...DEFAULT_OUT_HANDLE]),
-    secondIn: scaleHandle(cx - f, cy - yF, 1 - f, 1 - yF, [...DEFAULT_IN_HANDLE]),
-  };
-};
-
-type EdgeEase =
-  | { kind: 'cubic'; out: [number, number]; in: [number, number] }
-  | { kind: 'inOut' };
-
-const edgeEase = (prev: Keyframe, next: Keyframe): EdgeEase => {
-  const out = prev.ease && typeof prev.ease === 'object' ? prev.ease.out : undefined;
-  const inn = next.ease && typeof next.ease === 'object' ? next.ease.in : undefined;
-  if (out || inn) {
-    return {
-      kind: 'cubic',
-      out: out ? ([...out] as [number, number]) : [...DEFAULT_OUT_HANDLE],
-      in: inn ? ([...inn] as [number, number]) : [...DEFAULT_IN_HANDLE],
-    };
-  }
-  const preset =
-    (typeof next.ease === 'string' ? next.ease : undefined) ??
-    (typeof prev.ease === 'string' ? prev.ease : undefined) ??
-    'linear';
-  if (preset === 'easeInOut') return { kind: 'inOut' };
-  return { kind: 'cubic', ...presetCubic(preset) };
-};
-
-/** Plan the two halves of one straddled segment. `easeInOut` is piecewise, so
- *  the half it crosses needs a midpoint frame; the other half is a single
- *  cubic and needs none. */
-const planStraddle = (prev: Keyframe, next: Keyframe, f: number): StraddlePlan => {
-  const ease = edgeEase(prev, next);
-  if (ease.kind === 'cubic') return splitCubicEase(ease.out, ease.in, f);
-
-  const easeIn = presetCubic('easeIn');
-  const easeOut = presetCubic('easeOut');
-  if (f < 0.5) {
-    const split = splitCubicEase(easeIn.out, easeIn.in, f / 0.5);
-    return {
-      ...split,
-      secondIn: [...easeOut.in] as [number, number],
-      midSide: 'second',
-      midIn: split.secondIn,
-      midOut: [...easeOut.out] as [number, number],
-    };
-  }
-  if (f > 0.5) {
-    const split = splitCubicEase(easeOut.out, easeOut.in, (f - 0.5) / 0.5);
-    return {
-      firstOut: [...easeIn.out] as [number, number],
-      boundaryIn: split.boundaryIn,
-      boundaryOut: split.boundaryOut,
-      secondIn: split.secondIn,
-      midSide: 'first',
-      midIn: [...easeIn.in] as [number, number],
-      midOut: split.firstOut,
-    };
-  }
-  return {
-    firstOut: [...easeIn.out] as [number, number],
-    boundaryIn: [...easeIn.in] as [number, number],
-    boundaryOut: [...easeOut.out] as [number, number],
-    secondIn: [...easeOut.in] as [number, number],
-  };
-};
-
-/** A boundary/helper frame carries only the props this group animates — a
- *  group must never claim props it never touched and override another group. */
-const boundaryProps = (
-  clip: VideoClip,
-  frames: Keyframe[],
-  tMs: number,
-  presetBase: NonNullable<Keyframe['animationPreset']>['base']
-): KeyframeProps => {
-  const values = interpolateClipKeyframes(
-    { ...clip, ...(presetBase ?? {}), keyframes: frames },
-    tMs
-  );
-  const props: KeyframeProps = {};
-  for (const prop of KEYFRAME_PROP_NAMES) {
-    if (frames.some((frame) => frame.props[prop] !== undefined)) {
-      props[prop] = values[prop];
-    }
-  }
-  return props;
-};
-
-const makeFrame = (
-  tMs: number,
-  props: KeyframeProps,
-  preset: Keyframe['animationPreset'],
-  ease?: KeyframeEase
-): Keyframe => ({
-  tMs,
-  props,
-  ...(ease !== undefined ? { ease } : {}),
-  ...(preset ? { animationPreset: preset } : {}),
-});
-
-/** Give a retained frame the outgoing half of the split segment while keeping
- *  its incoming side exactly as authored. A string preset already governs the
- *  previous segment as its next frame, so it is duplicated: the untouched copy
- *  ends that segment, the copy with handles starts the split one. */
-const framesWithOut = (
-  frame: Keyframe,
-  out: [number, number],
-  firstInGroup: boolean
-): Keyframe[] => {
-  if (frame.ease && typeof frame.ease === 'object') {
-    return [{ ...cloneKeyframe(frame), ease: { ...frame.ease, out } }];
-  }
-  const start: Keyframe = { ...cloneKeyframe(frame), ease: { out } };
-  return firstInGroup ? [start] : [cloneKeyframe(frame), start];
-};
-
-/** Mirror of `framesWithOut` for a retained frame starting a split segment. */
-const framesWithIn = (
-  frame: Keyframe,
-  inn: [number, number],
-  lastInGroup: boolean
-): Keyframe[] => {
-  if (frame.ease && typeof frame.ease === 'object') {
-    return [{ ...cloneKeyframe(frame), ease: { ...frame.ease, in: inn } }];
-  }
-  const end: Keyframe = { ...cloneKeyframe(frame), ease: { in: inn } };
-  return lastInGroup ? [end] : [end, cloneKeyframe(frame)];
-};
-
-const splitKeyframeGroup = (
-  clip: VideoClip,
-  groupFrames: Keyframe[],
-  cutOffsetMs: number,
-  side: 'first' | 'second'
-): Keyframe[] => {
-  const sorted = sortFrames(groupFrames);
-  const preset = sorted[0]?.animationPreset;
-  const category = preset?.category;
-  const firstMs = sorted[0].tMs;
-  const lastMs = sorted[sorted.length - 1].tMs;
-  const presetBase = preset?.base;
-
-  // A looping emphasis repeats on its own cycle; both cuts keep it running.
-  if (category === 'emphasis' && preset?.loop) return sorted.map(cloneKeyframe);
-  // A finished entrance must not replay after the hold, and an exit that has
-  // not started belongs only to the resumed window.
-  if (side === 'second' && category === 'entrance' && cutOffsetMs >= lastMs) return [];
-  if (side === 'first' && category === 'exit' && cutOffsetMs <= firstMs) return [];
-
-  const exact = sorted.filter((frame) => frame.tMs === cutOffsetMs);
-  const before = sorted.filter((frame) => frame.tMs < cutOffsetMs);
-  const after = sorted.filter((frame) => frame.tMs > cutOffsetMs);
-  const propsAt = (tMs: number) => boundaryProps(clip, sorted, tMs, presetBase);
-
-  if (exact.length) {
-    if (side === 'first') {
-      return sortFrames([...before.map(cloneKeyframe), ...exact.map(cloneKeyframe)]);
-    }
-    return sortFrames([
-      ...exact.map((frame) => ({ ...cloneKeyframe(frame), tMs: 0 })),
-      ...after.map((frame) => ({ ...cloneKeyframe(frame), tMs: frame.tMs - cutOffsetMs })),
-    ]);
-  }
-
-  if (side === 'first') {
-    if (!before.length) {
-      return [makeFrame(cutOffsetMs, propsAt(cutOffsetMs), preset)];
-    }
-    if (!after.length) {
-      return before.map(cloneKeyframe);
-    }
-    const prev = before[before.length - 1];
-    const next = after[0];
-    const plan = planStraddle(
-      prev,
-      next,
-      (cutOffsetMs - prev.tMs) / (next.tMs - prev.tMs)
-    );
-    const out = before.slice(0, -1).map(cloneKeyframe);
-    out.push(...framesWithOut(prev, plan.firstOut, before.length === 1));
-    if (plan.midSide === 'first' && plan.midIn && plan.midOut) {
-      const midMs = prev.tMs + (next.tMs - prev.tMs) / 2;
-      out.push(makeFrame(midMs, propsAt(midMs), preset, { in: plan.midIn, out: plan.midOut }));
-    }
-    out.push(makeFrame(cutOffsetMs, propsAt(cutOffsetMs), preset, { in: plan.boundaryIn }));
-    return sortFrames(out);
-  }
-
-  if (!after.length) {
-    return [makeFrame(0, propsAt(cutOffsetMs), preset)];
-  }
-  if (!before.length) {
-    return sortFrames(
-      after.map((frame) => ({ ...cloneKeyframe(frame), tMs: frame.tMs - cutOffsetMs }))
-    );
-  }
-  const prev = before[before.length - 1];
-  const next = after[0];
-  const plan = planStraddle(
-    prev,
-    next,
-    (cutOffsetMs - prev.tMs) / (next.tMs - prev.tMs)
-  );
-  const out: Keyframe[] = [
-    makeFrame(0, propsAt(cutOffsetMs), preset, { out: plan.boundaryOut }),
+  const lerpPoint = (a: CurvePoint, b: CurvePoint): CurvePoint => [
+    lerp(a[0], b[0], s),
+    lerp(a[1], b[1], s),
   ];
-  if (plan.midSide === 'second' && plan.midIn && plan.midOut) {
-    const midMs = prev.tMs + (next.tMs - prev.tMs) / 2;
-    out.push(makeFrame(midMs - cutOffsetMs, propsAt(midMs), preset, {
-      in: plan.midIn,
-      out: plan.midOut,
-    }));
-  }
-  out.push(
-    ...framesWithIn(next, plan.secondIn, after.length === 1).map((frame) => ({
-      ...frame,
-      tMs: frame.tMs - cutOffsetMs,
-    }))
-  );
-  out.push(
-    ...after.slice(1).map((frame) => ({
-      ...cloneKeyframe(frame),
-      tMs: frame.tMs - cutOffsetMs,
-    }))
-  );
-  return sortFrames(out);
+  const a1 = lerpPoint(p0, c1);
+  const a2 = lerpPoint(c1, c2);
+  const a3 = lerpPoint(c2, p3);
+  const b1 = lerpPoint(a1, a2);
+  const b2 = lerpPoint(a2, a3);
+  const cut = lerpPoint(b1, b2);
+
+  const scalePoint = (
+    point: CurvePoint,
+    from: CurvePoint,
+    width: number,
+    height: number
+  ): CurvePoint => [
+    width === 0 ? 0 : (point[0] - from[0]) / width,
+    height === 0 ? 0 : (point[1] - from[1]) / height,
+  ];
+
+  return {
+    leftOut: scalePoint(a1, p0, cut[0], cut[1]),
+    leftIn: scalePoint(b1, p0, cut[0], cut[1]),
+    rightOut: scalePoint(b2, cut, 1 - cut[0], 1 - cut[1]),
+    rightIn: scalePoint(a3, cut, 1 - cut[0], 1 - cut[1]),
+  };
 };
+
+const easeObject = (ease: Keyframe['ease']): EaseHandles =>
+  typeof ease === 'object' && ease ? { ...ease } : {};
 
 /**
- * Divide a clip's keyframes at `cutOffsetMs` into the frames for the window
- * ending at the cut (`first`) and the window starting at it (`second`). The
- * second half's times are rebased to the cut.
+ * Rewrite every segment of a group as explicit bezier handles, inserting the
+ * midpoint frame `easeInOut` needs. This does not change how the group plays;
+ * it makes a cut inside one segment exactly subdividable while leaving the
+ * segments either side of it untouched.
+ */
+const toExplicitEases = (frames: Keyframe[]): Keyframe[] => {
+  if (frames.length < 2) return frames.map((frame) => ({ ...frame }));
+
+  const out: Keyframe[] = [{ ...frames[0], ease: easeObject(frames[0].ease) }];
+  const segments: {
+    from: number;
+    to: number;
+    c1: CurvePoint;
+    c2: CurvePoint;
+  }[] = [];
+  let current = 0;
+
+  for (let i = 0; i < frames.length - 1; i++) {
+    const prev = frames[i];
+    const next = frames[i + 1];
+    const curve = segmentCurve(prev, next);
+
+    if ('pieces' in curve) {
+      const midMs = (prev.tMs + next.tMs) / 2;
+      const mid: Keyframe = {
+        tMs: midMs,
+        props: interpolateKeyframeGroup(frames, midMs),
+        ...(prev.animationPreset
+          ? { animationPreset: clonePreset(prev.animationPreset) }
+          : {}),
+      };
+      out.push({ ...mid, ease: { in: curve.pieces[0].c2, out: curve.pieces[1].c1 } });
+      out.push({ ...next, ease: easeObject(next.ease) });
+      segments.push({
+        from: current,
+        to: out.length - 2,
+        c1: curve.pieces[0].c1,
+        c2: curve.pieces[0].c2,
+      });
+      segments.push({
+        from: out.length - 2,
+        to: out.length - 1,
+        c1: curve.pieces[1].c1,
+        c2: curve.pieces[1].c2,
+      });
+      current = out.length - 1;
+    } else {
+      out.push({ ...next, ease: easeObject(next.ease) });
+      segments.push({
+        from: current,
+        to: out.length - 1,
+        c1: curve.c1,
+        c2: curve.c2,
+      });
+      current = out.length - 1;
+    }
+  }
+
+  for (const segment of segments) {
+    out[segment.from].ease = {
+      ...easeObject(out[segment.from].ease),
+      out: segment.c1,
+    };
+    out[segment.to].ease = {
+      ...easeObject(out[segment.to].ease),
+      in: segment.c2,
+    };
+  }
+
+  return out;
+};
+
+const groupKeyframesForSplit = (keyframes: Keyframe[]): KeyframeSplitGroup[] => {
+  const groups: KeyframeSplitGroup[] = [];
+
+  const manual = keyframes.filter((frame) => !frame.animationPreset);
+  if (manual.length) groups.push({ frames: manual, loop: false });
+
+  for (const category of ['entrance', 'emphasis', 'exit'] as const) {
+    const frames = keyframes.filter(
+      (frame) => frame.animationPreset?.category === category
+    );
+    if (!frames.length) continue;
+    const preset = frames[0].animationPreset!;
+    groups.push({
+      frames,
+      category,
+      preset,
+      loop: !!preset.loop,
+    });
+  }
+
+  return groups;
+};
+
+const groupProps = (frames: Keyframe[]): readonly (keyof KeyframeProps)[] =>
+  KEYFRAME_PROP_NAMES.filter((prop) =>
+    frames.some((frame) => frame.props[prop] !== undefined)
+  );
+
+const groupValueClip = (
+  clip: KeyframedClip,
+  group: KeyframeSplitGroup,
+  frames: Keyframe[]
+): KeyframedClip => ({
+  ...clip,
+  ...(group.preset?.base ?? {}),
+  keyframes: frames,
+});
+
+const boundaryFrame = (
+  clip: KeyframedClip,
+  group: KeyframeSplitGroup,
+  frames: Keyframe[],
+  valueAtMs: number,
+  tMs: number
+): Keyframe => {
+  const values = interpolateClipKeyframes(
+    groupValueClip(clip, group, frames),
+    valueAtMs
+  );
+  const props: KeyframeProps = {};
+  for (const prop of groupProps(group.frames)) {
+    const value = values[prop];
+    if (value !== undefined) props[prop] = value;
+  }
+  return {
+    tMs,
+    props,
+    ...(group.preset ? { animationPreset: clonePreset(group.preset) } : {}),
+  };
+};
+
+const splitGroupAtCut = (
+  clip: KeyframedClip,
+  group: KeyframeSplitGroup,
+  cutOffsetMs: number
+): SplitGroup => {
+  let frames = [...group.frames].sort((a, b) => a.tMs - b.tMs);
+  const hasAt = frames.some((frame) => frame.tMs === cutOffsetMs);
+  const before = frames.filter((frame) => frame.tMs < cutOffsetMs);
+  const after = frames.filter((frame) => frame.tMs > cutOffsetMs);
+
+  // A segment crosses the cut: give it explicit handles so each half can be
+  // the exact sub-curve instead of a re-stretched copy.
+  if (!hasAt && before.length && after.length) {
+    frames = toExplicitEases(frames);
+  }
+
+  const beforeFrames = frames.filter((frame) => frame.tMs < cutOffsetMs);
+  const atFrames = frames.filter((frame) => frame.tMs === cutOffsetMs);
+  const afterFrames = frames.filter((frame) => frame.tMs > cutOffsetMs);
+
+  const first: Keyframe[] = [];
+  const second: Keyframe[] = [];
+
+  // An exit that starts after the cut has nothing to do on the first half.
+  const dropFromFirst =
+    group.category === 'exit' && !beforeFrames.length && !atFrames.length;
+  if (!dropFromFirst) {
+    const firstFrames = [...beforeFrames, ...atFrames].map((frame) => ({
+      ...frame,
+      ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+    }));
+    first.push(...firstFrames);
+
+    if (!atFrames.length && afterFrames.length) {
+      const boundary = boundaryFrame(
+        clip,
+        group,
+        frames,
+        cutOffsetMs,
+        cutOffsetMs
+      );
+      if (beforeFrames.length) {
+        const prev = first[first.length - 1];
+        const next = afterFrames[0];
+        const fraction =
+          (cutOffsetMs - prev.tMs) / (next.tMs - prev.tMs);
+        const curve = subdivideCurve(
+          easeObject(prev.ease).out ?? DEFAULT_OUT_HANDLE,
+          easeObject(next.ease).in ?? DEFAULT_IN_HANDLE,
+          fraction
+        );
+        prev.ease = { ...easeObject(prev.ease), out: curve.leftOut };
+        boundary.ease = { in: curve.leftIn };
+      }
+      first.push(boundary);
+    }
+  }
+
+  // An entrance that finished by the cut must not contribute anything to the
+  // second half — that is what made the presets replay there.
+  const dropFromSecond = group.category === 'entrance' && !afterFrames.length;
+  if (!dropFromSecond) {
+    const secondFrames = [
+      ...atFrames.map((frame) => ({
+        ...frame,
+        tMs: 0,
+        ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+      })),
+      ...afterFrames.map((frame) => ({
+        ...frame,
+        tMs: frame.tMs - cutOffsetMs,
+        ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+      })),
+    ];
+    second.push(...secondFrames);
+
+    if (!atFrames.length && beforeFrames.length) {
+      const boundary = boundaryFrame(clip, group, frames, cutOffsetMs, 0);
+      if (afterFrames.length) {
+        const prev = beforeFrames[beforeFrames.length - 1];
+        const next = second[0];
+        const fraction =
+          (cutOffsetMs - prev.tMs) / (afterFrames[0].tMs - prev.tMs);
+        const curve = subdivideCurve(
+          easeObject(prev.ease).out ?? DEFAULT_OUT_HANDLE,
+          easeObject(afterFrames[0].ease).in ?? DEFAULT_IN_HANDLE,
+          fraction
+        );
+        next.ease = { ...easeObject(next.ease), in: curve.rightIn };
+        boundary.ease = { out: curve.rightOut };
+      }
+      second.push(boundary);
+    }
+  }
+
+  return {
+    first: first.sort((a, b) => a.tMs - b.tMs),
+    second: second.sort((a, b) => a.tMs - b.tMs),
+  };
+};
+
+/** A looping emphasis preset repeats on its own cycle, not on the clip's
+ *  position. Rotate the cycle so the second half resumes at the original
+ *  phase, and keep the first half's cycle untouched. */
+const splitLoopGroup = (
+  clip: KeyframedClip,
+  group: KeyframeSplitGroup,
+  cutOffsetMs: number
+): SplitGroup => {
+  const frames = [...group.frames].sort((a, b) => a.tMs - b.tMs);
+  const cycleMs = frames[frames.length - 1]?.tMs ?? 0;
+  if (cycleMs <= 0) {
+    return {
+      first: frames.map((frame) => ({ ...frame })),
+      second: frames.map((frame) => ({ ...frame })),
+    };
+  }
+
+  const phase = ((cutOffsetMs % cycleMs) + cycleMs) % cycleMs;
+  if (phase === 0) {
+    return {
+      first: frames.map((frame) => ({ ...frame })),
+      second: frames.map((frame) => ({ ...frame })),
+    };
+  }
+
+  const rotated = splitGroupAtCut(clip, group, phase);
+  const shiftMs = cycleMs - phase;
+  return {
+    first: frames.map((frame) => ({ ...frame })),
+    second: [
+      ...rotated.second,
+      ...rotated.first.map((frame) => ({
+        ...frame,
+        tMs: frame.tMs + shiftMs,
+      })),
+    ].sort((a, b) => a.tMs - b.tMs),
+  };
+};
+
+export interface SplitKeyframes {
+  first: Keyframe[];
+  second: Keyframe[];
+}
+
+/**
+ * Divide a clip's keyframes at `cutOffsetMs` into its own timeline.
  *
- * Each group (manual, entrance, emphasis, exit) is split independently. A
- * segment that straddles the cut gets a boundary frame carrying the original's
- * interpolated value and the exact easing handles for both halves, so the two
- * windows evaluate exactly as the unsplit clip did. `splitClip` uses the same
- * helper, which keeps a split and a Freeze Frame continuous in the same way.
+ * Frames stay clip-relative: each half keeps the frames inside its own window,
+ * the second half's are re-based to its new start, and a frame exactly on the
+ * cut belongs to both. A segment that straddles the cut is subdivided so both
+ * halves evaluate exactly as the original did over their own windows, for
+ * preset eases and graph-editor handles alike.
  */
 export const splitKeyframes = (
-  clip: VideoClip,
+  clip: KeyframedClip,
   cutOffsetMs: number
-): { first: Keyframe[]; second: Keyframe[] } => {
-  const groups = keyframeGroups(clip.keyframes ?? []);
+): SplitKeyframes => {
+  const first: Keyframe[] = [];
+  const second: Keyframe[] = [];
+
+  for (const group of groupKeyframesForSplit(clip.keyframes ?? [])) {
+    if (group.loop) {
+      const split = splitLoopGroup(clip, group, cutOffsetMs);
+      first.push(...split.first);
+      second.push(...split.second);
+      continue;
+    }
+    const split = splitGroupAtCut(clip, group, cutOffsetMs);
+    first.push(...split.first);
+    second.push(...split.second);
+  }
+
   return {
-    first: sortFrames(
-      groups.flatMap((group) => splitKeyframeGroup(clip, group, cutOffsetMs, 'first'))
-    ),
-    second: sortFrames(
-      groups.flatMap((group) => splitKeyframeGroup(clip, group, cutOffsetMs, 'second'))
-    ),
+    first: first.sort((a, b) => a.tMs - b.tMs),
+    second: second.sort((a, b) => a.tMs - b.tMs),
   };
 };
 
