@@ -113,7 +113,7 @@ describe('AuthService (backend)', () => {
       getUserByProvider: vi.fn(),
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
-      activateUser: vi.fn().mockResolvedValue(undefined),
+      activateUser: vi.fn().mockResolvedValue(true),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
@@ -1125,6 +1125,52 @@ describe('AuthService (backend)', () => {
       await service.activate('code', 'visitor-1');
 
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('runs first-activation side effects once for overlapping activations', async () => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+      });
+      const track = vi.spyOn(service as any, '_track').mockResolvedValue(undefined);
+      let completeFirstUpdate!: (flipped: boolean) => void;
+      const firstUpdate = new Promise<boolean>((resolve) => {
+        completeFirstUpdate = resolve;
+      });
+      usersService.activateUser
+        .mockImplementationOnce(() => firstUpdate)
+        .mockResolvedValueOnce(false);
+
+      const first = service.activate('code', 'visitor-1');
+      const second = service.activate('code', 'visitor-1');
+      await vi.waitFor(() => {
+        expect(usersService.activateUser).toHaveBeenCalledTimes(2);
+      });
+      completeFirstUpdate(true);
+
+      await expect(first).resolves.toBe('jwt:user-1');
+      await expect(second).resolves.toBe(false);
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(newsletterRegister).toHaveBeenCalledTimes(1);
+      expect(newsletterRegister).toHaveBeenCalledWith('x@example.com');
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(2);
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'x@example.com',
+        'Welcome to Postmill',
+        expect.any(String),
+        'support@postmill.ai'
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'admin@example.com',
+        'New Postmill signup: x@example.com',
+        expect.any(String)
+      );
     });
 
     it('a mail failure does not break activation', async () => {
