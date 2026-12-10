@@ -76,6 +76,7 @@ export const LineChart: FC<LineChartProps> = ({
   const formatDateRef = useRef(formatDate);
   useEffect(() => {
     formatDateRef.current = formatDate;
+    chartRef.current?.update();
   }, [formatDate]);
 
   useEffect(() => {
@@ -280,6 +281,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     return () => {
       chartRef.current?.destroy();
+      chartRef.current = null;
     };
   }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
