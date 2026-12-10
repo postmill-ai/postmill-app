@@ -33,6 +33,10 @@ export class SubscriptionService {
     );
   }
 
+  async getOrganizationCreatedAt(organizationId: string) {
+    return (await this._organizationService.getOrgById(organizationId))?.createdAt;
+  }
+
   getCreditsFrom(organizationId: string, from: dayjs.Dayjs, type: string) {
     return this._subscriptionRepository.getCreditsFrom(organizationId, from, type);
   }

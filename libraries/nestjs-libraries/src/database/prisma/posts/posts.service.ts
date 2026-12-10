@@ -2474,8 +2474,11 @@ export class PostsService {
       return;
     }
 
-    const subscription =
+    const stored =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
+    const subscription = stored?.gracePeriodEnd && dayjs(stored.gracePeriodEnd).isBefore(dayjs())
+      ? null
+      : stored;
     const tier = (subscription?.subscriptionTier ||
       'STARTER') as keyof typeof pricing;
     const options = mergeEffectiveLimits(
@@ -2483,9 +2486,10 @@ export class PostsService {
       subscription,
     );
 
-    const anchor = subscription?.createdAt
-      ? dayjs(subscription.createdAt)
-      : dayjs().startOf('month');
+    const anchor = dayjs(
+      subscription?.createdAt ??
+        (await this._subscriptionService.getOrganizationCreatedAt(orgId))
+    );
     const totalMonthPast = Math.abs(anchor.diff(dayjs(), 'month'));
     const checkFrom = anchor.add(totalMonthPast, 'month');
     const used = await this._postRepository.countPostsFromDay(

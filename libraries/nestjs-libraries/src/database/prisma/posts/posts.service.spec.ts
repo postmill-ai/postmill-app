@@ -726,6 +726,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
   };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+    getOrganizationCreatedAt: vi.fn().mockResolvedValue(new Date()),
     ...overrides.subscriptionService,
   };
   const fileService = {
@@ -1409,6 +1410,72 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       { id: 'post-1', status: 'not_found' },
     ]);
     expect(changeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  describe('billing window alignment', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-28T12:00:00.000Z'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('counts from the organization anniversary when no subscription exists', async () => {
+      const ctx = makePostsService({
+        subscriptionService: {
+          getOrganizationCreatedAt: vi
+            .fn()
+            .mockResolvedValue(new Date('2026-11-25T12:00:00.000Z')),
+        },
+      });
+      allowChannelCreation(ctx);
+
+      await expect(
+        ctx.service.createPost(
+          'org-1',
+          scheduledBody([{ integrationId: 'int-1' }]),
+          'WEB',
+        ),
+      ).resolves.toEqual([{ postId: 'post-int-1', integration: 'int-1' }]);
+      expect(ctx.postRepository.countPostsFromDay).toHaveBeenCalledWith(
+        'org-1',
+        new Date('2026-12-25T12:00:00.000Z'),
+      );
+    });
+
+    it('uses STARTER limits and the organization anniversary after grace lapses', async () => {
+      const ctx = makePostsService({
+        subscriptionService: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'PRO',
+            createdAt: new Date('2026-11-01T12:00:00.000Z'),
+            gracePeriodEnd: new Date('2026-12-01T12:00:00.000Z'),
+          }),
+          getOrganizationCreatedAt: vi
+            .fn()
+            .mockResolvedValue(new Date('2026-11-25T12:00:00.000Z')),
+        },
+        postRepository: {
+          countPostsFromDay: vi.fn().mockResolvedValue(100),
+        },
+      });
+      allowChannelCreation(ctx);
+
+      await expect(
+        ctx.service.createPost(
+          'org-1',
+          scheduledBody([{ integrationId: 'int-1' }]),
+          'WEB',
+        ),
+      ).rejects.toMatchObject({ status: 402 });
+      expect(ctx.postRepository.countPostsFromDay).toHaveBeenCalledWith(
+        'org-1',
+        new Date('2026-12-25T12:00:00.000Z'),
+      );
+      expect(ctx.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    });
   });
 });
 
