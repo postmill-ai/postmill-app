@@ -1226,6 +1226,56 @@ describe('AuthService (backend)', () => {
       expect(await service.checkExists('GITHUB', 'code')).toEqual({
         jwt: 'jwt:user-1',
         userId: 'user-1',
+        addedOrg: false,
+      });
+    });
+
+    it('checkExists joins the inviting org for an existing invited account', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockResolvedValue({
+        organizationId: 'org-1',
+      });
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+        addedOrg: { organizationId: 'org-1' },
+      });
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-1',
+        'USER',
+        undefined
+      );
+    });
+
+    it('checkExists still signs in when the invite join throws', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockRejectedValue(
+        new BadRequestException('Role not found in organization')
+      );
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+        addedOrg: false,
       });
     });
 
@@ -1240,6 +1290,7 @@ describe('AuthService (backend)', () => {
       expect(await service.checkExists('GITHUB', 'code')).toEqual({
         token: 'token-1',
         userId: undefined,
+        addedOrg: false,
       });
     });
 
@@ -1292,6 +1343,7 @@ describe('AuthService (backend)', () => {
         token: 'token-1',
         userId: undefined,
         emailRequired: true,
+        addedOrg: false,
       });
     });
   });
