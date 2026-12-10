@@ -1,6 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockFetch = vi.fn();
 const mockMutate = vi.fn();
@@ -86,5 +89,42 @@ describe('NoteCard editor submission results', () => {
     expect(result).toBe(false);
     expect(screen.getByText('Active editor')).toBeTruthy();
     expect(mockMutate).not.toHaveBeenCalled();
+  });
+});
+
+describe('NoteCard relative time localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    // The component must not depend on the global Dayjs locale, which the app
+    // only sets on the calendar and launches filter bar.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders the note age in the selected UI language, not the global locale', () => {
+    render(
+      <NoteCard
+        note={{
+          ...note,
+          createdAt: '2026-03-09T11:55:00Z',
+          author: { id: 'user-1', name: 'Alice', avatarUrl: null },
+        }}
+        campaignId="campaign-1"
+        loadList={vi.fn()}
+        onMutate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+    expect(dayjs.locale()).toBe('en');
   });
 });
