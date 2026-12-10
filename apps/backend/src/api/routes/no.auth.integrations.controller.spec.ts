@@ -5,6 +5,7 @@ const {
   redisStore,
   getAllowedSocialsIntegrations,
   getSocialIntegration,
+  getSocialIntegrationUnchecked,
   requireClientInformation,
   createOrUpdateIntegration,
   refreshNeeded,
@@ -19,6 +20,7 @@ const {
   redisStore: new Map<string, string>(),
   getAllowedSocialsIntegrations: vi.fn(),
   getSocialIntegration: vi.fn(),
+  getSocialIntegrationUnchecked: vi.fn(),
   requireClientInformation: vi.fn(),
   createOrUpdateIntegration: vi.fn(),
   refreshNeeded: vi.fn(),
@@ -47,6 +49,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
   IntegrationManager: class {
     getAllowedSocialsIntegrations = getAllowedSocialsIntegrations;
     getSocialIntegration = getSocialIntegration;
+    getSocialIntegrationUnchecked = getSocialIntegrationUnchecked;
     requireClientInformation = requireClientInformation;
     invalidateIntegrationListCache = invalidateIntegrationListCache;
     getSocialProviderName = () => 'Test Provider';
@@ -558,5 +561,64 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     expect(AuthService.fixedEncryption).toHaveBeenCalledWith(cookies);
     expect(AuthService.signJWT).not.toHaveBeenCalled();
     expect(createOrUpdateIntegration.mock.calls[0][15]).toBe(`enc:${cookies}`);
+  });
+});
+
+describe('NoAuthIntegrationsController — extension cookie refresh', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    internalId: 'prov-123',
+    providerIdentifier: 'skool',
+    providerVersion: 'v2',
+    name: 'Skool Community',
+  };
+  const refreshBody = {
+    jwt: 'extension-jwt',
+    cookies: Buffer.from(JSON.stringify({ cookie: 'value' })).toString('base64'),
+  } as any;
+
+  const build = (provider: ReturnType<typeof makeProvider>) => {
+    getSocialIntegration.mockResolvedValue(provider);
+    getSocialIntegrationUnchecked.mockReturnValue(provider);
+    requireClientInformation.mockResolvedValue({});
+    getIntegrationById.mockResolvedValue(integration);
+    return new NoAuthIntegrationsController(
+      new (IntegrationManager as any)(),
+      new (IntegrationService as any)(),
+      new (RefreshIntegrationService as any)(),
+      new (OrganizationService as any)(),
+      new (CampaignTagService as any)()
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createOrUpdateIntegration.mockResolvedValue({ id: integration.id });
+  });
+
+  it('keeps a channel pinned to v2 on v2 when refreshing its cookies', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const controller = build(provider);
+    const verifyJWT = vi
+      .spyOn(AuthService, 'verifyJWT')
+      .mockReturnValue({
+        integrationId: integration.id,
+        organizationId: integration.organizationId,
+        internalId: integration.internalId,
+        provider: integration.providerIdentifier,
+      } as any);
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(refreshBody)
+      ).resolves.toEqual({ success: true });
+
+      // Arg 18 is providerVersion — the upsert must receive the stored pin,
+      // not fall back to the 'v1' default on the update branch.
+      expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+    } finally {
+      verifyJWT.mockRestore();
+    }
   });
 });
