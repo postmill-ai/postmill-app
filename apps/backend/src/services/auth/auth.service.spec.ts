@@ -548,6 +548,53 @@ describe('AuthService (backend)', () => {
       );
     });
 
+    it('DISABLE_REGISTRATION lets a valid invite create the invited user', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(5);
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+      usersService.getUserByEmail.mockResolvedValue(null);
+      organizationService.createInvitedUser.mockResolvedValue({
+        user: { id: 'user-1', email: 'new@example.com' },
+        membership: { id: 'uo-1', organizationId: 'org-9' },
+      });
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.createInvitedUser).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'new@example.com' }),
+        'ip',
+        'ua',
+        invite
+      );
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.getCount).not.toHaveBeenCalled();
+      expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
+    });
+
+    it('DISABLE_REGISTRATION still refuses without an invite', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(5);
+      usersService.getUserByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
+      ).rejects.toThrow('Registration is disabled');
+
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });
+
     it('does not create an org, session, or email when the invited join fails', async () => {
       usersService.getUserByEmail.mockResolvedValue(null);
       organizationService.createInvitedUser.mockRejectedValue(new Error('invite refused'));
@@ -757,6 +804,45 @@ describe('AuthService (backend)', () => {
       );
       expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
       expect(result.jwt).toBe('jwt:user-2');
+    });
+
+    it('DISABLE_REGISTRATION lets a valid invite create the invited provider user', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(5);
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+      providerInstance.getUser.mockResolvedValue({
+        id: 'google-1',
+        email: 'gh@example.com',
+        name: 'GH User',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createInvitedUser.mockResolvedValue({
+        user: { id: 'user-2', email: 'gh@example.com' },
+        membership: { id: 'uo-1', organizationId: 'org-9' },
+      });
+
+      const result = await service.routeAuth(
+        Provider.GOOGLE,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.createInvitedUser).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: Provider.GOOGLE, providerId: 'google-1' }),
+        'ip',
+        'ua',
+        invite
+      );
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.getCount).not.toHaveBeenCalled();
+      expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
     });
 
     it('survives a postRegistration failure (registration still succeeds)', async () => {

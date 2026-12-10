@@ -15,7 +15,7 @@ Wire a new sign-in method (OAuth/OIDC) into the platform: kernel auth module + `
 ## Framing (read before writing any code)
 
 - Auth providers are **platform-level**, not org-level: they control sign-in for the whole deployment. They are managed by a **separate administration app**; this repo only **reads** `AuthProviderConfig` rows (DB-first via `ctx.extras.authProviderRepo`, env-bootstrap fallback, decrypt via `ctx.encryption`). There is no write API or admin UI here.
-- `LOCAL` (email/password) is always available; registration is gated by `DISABLE_REGISTRATION` (`AuthService.canRegister`, `apps/backend/src/services/auth/auth.service.ts:68`). `Provider.GENERIC` (OIDC SSO) **bypasses** that gate.
+- `LOCAL` (email/password) is always available; registration is gated by `DISABLE_REGISTRATION` (`AuthService.canRegister`, `apps/backend/src/services/auth/auth.service.ts:68`). `Provider.GENERIC` (OIDC SSO) and a valid unused invite cookie **bypass** that gate (the invite admits the user to the inviting org only).
 - OIDC SSO is already covered by the `GENERIC` provider (`libraries/providers/generic/src/v1/auth.adapter.ts`) via `POSTMILL_OAUTH_*` env vars. **Do not add a provider just to point at a different OIDC IdP** — confirm the need is real first.
 
 ## Procedure
