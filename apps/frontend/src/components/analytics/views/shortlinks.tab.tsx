@@ -28,7 +28,12 @@ export const ShortlinksTab = ({ from, to, filtered, onClearFilters }: Shortlinks
   const addChannel = useAddProvider();
   const { hasChannels, isLoading: onboardingLoading } = useOnboardingState();
   const { data: links, isLoading, error } = useShortLinks(from, to);
-  const { data: timeseries } = useShortLinksTimeseries(from, to);
+  const {
+    data: timeseries,
+    error: timeseriesError,
+    isLoading: timeseriesLoading,
+    mutate: retryTimeseries,
+  } = useShortLinksTimeseries(from, to);
 
   const { data: shortlinksConfig, isLoading: shortlinksConfigLoading } = useShortlinksConfig();
   const activeProviderHasStats = shortlinksConfig?.active?.capabilities?.statistics ?? true;
@@ -135,7 +140,17 @@ export const ShortlinksTab = ({ from, to, filtered, onClearFilters }: Shortlinks
   return (
     <div className="flex flex-col gap-[16px]">
       <div className="flex gap-[16px]">
-        <StatTile label={t('total_clicks', 'Total Clicks')} value={String(totalClicks)} />
+        {timeseriesError ? (
+          <ErrorState
+            title={t('short_links_timeseries_fetch_failed', 'Failed to load short link timeseries')}
+            onRetry={retryTimeseries}
+          />
+        ) : (
+          <StatTile
+            label={t('total_clicks', 'Total Clicks')}
+            value={timeseriesLoading ? '—' : String(totalClicks)}
+          />
+        )}
         <StatTile label={t('total_links', 'Total Links')} value={String(totalLinks)} />
       </div>
 

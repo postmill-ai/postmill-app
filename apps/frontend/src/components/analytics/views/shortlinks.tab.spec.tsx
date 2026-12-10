@@ -13,6 +13,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 let mockShortLinksData: any[] = [];
 let mockTimeseriesData: any[] = [];
+let mockTimeseriesError: Error | null = null;
+let mockTimeseriesLoading = false;
+const mockTimeseriesRetry = vi.fn();
 let mockLoading = false;
 let mockError: Error | null = null;
 let mockConfigData: any = null;
@@ -49,6 +52,9 @@ vi.mock('../hooks/useShortLinks', () => ({
   }),
   useShortLinksTimeseries: () => ({
     data: mockTimeseriesData,
+    error: mockTimeseriesError,
+    isLoading: mockTimeseriesLoading,
+    mutate: mockTimeseriesRetry,
   }),
 }));
 
@@ -66,6 +72,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockShortLinksData = [];
   mockTimeseriesData = [];
+  mockTimeseriesError = null;
+  mockTimeseriesLoading = false;
   mockLoading = false;
   mockError = null;
   mockConfigLoading = false;
@@ -236,6 +244,24 @@ describe('Analytics ShortlinksTab', () => {
       expect(screen.getByText('Total Links')).toBeDefined();
       expect(screen.getByText('150')).toBeDefined();
       expect(screen.getByText('2')).toBeDefined();
+    });
+  });
+
+  describe('Secondary timeseries failures', () => {
+    it('keeps loaded links visible and retries the failed timeseries', async () => {
+      mockShortLinksData = [
+        { id: '1', shortUrl: 'https://short.ly/a', originalUrl: 'https://example.com/a', provider: 'bitly', clicks: 100, createdAt: '2026-01-01' },
+      ];
+      mockTimeseriesError = new Error('Failed');
+
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+
+      expect(screen.getByText('Failed to load short link timeseries')).toBeDefined();
+      expect(screen.getByText('https://short.ly/a')).toBeDefined();
+      expect(screen.queryByText('Total Clicks')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(mockTimeseriesRetry).toHaveBeenCalledTimes(1);
     });
   });
 
