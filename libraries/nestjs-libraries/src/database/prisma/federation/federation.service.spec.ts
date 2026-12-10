@@ -368,7 +368,7 @@ describe('FederationService (Postmill ID)', () => {
   });
 
   describe('getUserInfo', () => {
-    it('returns null for an unknown or expired token', async () => {
+    it('returns null for a rejected token', async () => {
       repository.findByAccessToken.mockResolvedValue(null);
       await expect(service.getUserInfo('posf_nope')).resolves.toBeNull();
       expect(repository.findByAccessToken).toHaveBeenCalledWith(
@@ -482,7 +482,7 @@ describe('FederationService (Postmill ID)', () => {
       });
     });
 
-    it('401s an unknown or expired token (the repository fails closed on both)', async () => {
+    it('401s a rejected token without importing a design', async () => {
       repository.findByAccessToken.mockResolvedValue(null);
 
       await expect(service.installTemplate('posf_nope', file)).rejects.toMatchObject({

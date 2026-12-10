@@ -109,17 +109,30 @@ export class FederationRepository {
     });
   }
 
-  findByAccessToken(hashedToken: string) {
-    return this._federationGrant.model.federationGrant.findFirst({
+  async findByAccessToken(hashedToken: string) {
+    const grant = await this._federationGrant.model.federationGrant.findFirst({
       where: {
         accessToken: hashedToken,
         revokedAt: null,
+        user: { is: { activated: true } },
         // Fail closed on expiry, same rule as OAuthRepository.findByAccessToken:
         // a null tokenExpiresAt is treated as expired.
         tokenExpiresAt: { gt: new Date() },
       },
       include: this.identityIncludes(),
     });
+
+    if (
+      !grant?.user.activated ||
+      !grant.user.organizations.some(
+        (membership) =>
+          membership.organizationId === grant.organizationId && !membership.disabled
+      )
+    ) {
+      return null;
+    }
+
+    return grant;
   }
 
   getGrantsForUser(userId: string) {

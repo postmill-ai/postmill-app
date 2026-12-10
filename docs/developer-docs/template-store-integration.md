@@ -57,7 +57,7 @@ Once paired, the Designer's Sell Design dialog submits through `POST /template-s
 
 | Status | Body | Meaning |
 |---|---|---|
-| 401 | `{ "error": "invalid_token" }` | Missing/malformed/expired/revoked `posf_` token (tokens live 1 h) |
+| 401 | `{ "error": "invalid_token" }` | Missing/malformed/expired/revoked `posf_` token (tokens live 1 h), or the granting user is deactivated or no longer an enabled member of the granting organization |
 | 403 | `{ "error": "insufficient_scope", … }` | The grant was not consented with `templates:install` — restart the flow with the scope |
 | 400 | `{ "message": … }` | Unreadable/foreign/too-new `.pdesign` file, or a schema-invalid document |
 

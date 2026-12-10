@@ -136,6 +136,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   is persisted on the grant at consent time, and is re-checked from the stored grant
   on every call — a revoked grant or expired token fails closed
   (`FederationRepository.findByAccessToken`).
+- Federation access-token lookup requires an activated granting user with an enabled membership
+  in the grant's own organization. Disabled/removed memberships and user deactivation therefore
+  invalidate existing `posf_` tokens immediately; an enabled membership in another org does not count.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
