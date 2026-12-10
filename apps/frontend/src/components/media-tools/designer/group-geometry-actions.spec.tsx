@@ -62,4 +62,58 @@ describe('Layer Arrange group geometry', () => {
     expect(children(store).find((element) => element.id === 'a1')).toMatchObject({ x: 0 });
     expect(children(store).find((element) => element.id === 'solo')).toMatchObject({ x: 800 });
   });
+
+  it('skips locked layers when aligning the remaining selection', () => {
+    const store = createDesignerStore(1000, 500);
+    store.getState().addElement(shape('locked', 0));
+    store.getState().addElement(shape('free-a', 100));
+    store.getState().addElement(shape('free-b', 300));
+    store.getState().updateElement('locked', { locked: true });
+    store.getState().setSelectedIds(['locked', 'free-a', 'free-b']);
+    const { result } = renderHook(() => useDesignerActions(store, stubCtx()));
+
+    result.current.find((action) => action.id === 'align-right')!.run();
+
+    expect(children(store).find((element) => element.id === 'locked')).toMatchObject({ x: 0 });
+    expect(children(store).find((element) => element.id === 'free-a')).toMatchObject({ x: 300 });
+    expect(children(store).find((element) => element.id === 'free-b')).toMatchObject({ x: 300 });
+  });
+
+  it('skips locked layers when distributing the remaining selection', () => {
+    const store = createDesignerStore(1000, 500);
+    store.getState().addElement(shape('first', 0));
+    store.getState().addElement(shape('locked', 300));
+    store.getState().addElement(shape('last', 800));
+    store.getState().updateElement('locked', { locked: true });
+    store.getState().setSelectedIds(['first', 'locked', 'last']);
+    const { result } = renderHook(() => useDesignerActions(store, stubCtx()));
+
+    result.current.find((action) => action.id === 'distribute-h-centers')!.run();
+
+    expect(children(store).find((element) => element.id === 'first')).toMatchObject({ x: 0 });
+    expect(children(store).find((element) => element.id === 'locked')).toMatchObject({ x: 300 });
+    expect(children(store).find((element) => element.id === 'last')).toMatchObject({ x: 800 });
+  });
+
+  it('skips locked group members and every member of a locked group', () => {
+    const store = createDesignerStore(1000, 500);
+    store.getState().addElement(shape('free', 0));
+    store.getState().addElement(shape('locked-member', 100));
+    store.getState().groupSelection(['free', 'locked-member']);
+    const group = children(store).find((element) => element.type === 'group')!;
+    store.getState().updateElement('locked-member', { locked: true });
+    store.getState().setSelectedIds([group.id]);
+    const { result } = renderHook(() => useDesignerActions(store, stubCtx()));
+
+    result.current.find((action) => action.id === 'align-right')!.run();
+
+    expect(children(store).find((element) => element.id === 'free')).toMatchObject({ x: 800 });
+    expect(children(store).find((element) => element.id === 'locked-member')).toMatchObject({ x: 100 });
+
+    store.getState().updateElement(group.id, { locked: true });
+    result.current.find((action) => action.id === 'align-left')!.run();
+
+    expect(children(store).find((element) => element.id === 'free')).toMatchObject({ x: 800 });
+    expect(children(store).find((element) => element.id === 'locked-member')).toMatchObject({ x: 100 });
+  });
 });

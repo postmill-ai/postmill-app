@@ -1,5 +1,8 @@
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { alignBox, alignmentFrame, distribute, type DistributeMode } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
+import { isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import type { DesignerElement } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import { selectionGeometryTargets, selectionTargetGeometryPatches } from '../group-selection';
 
 export type DesignerSuggestionAction =
   | { type: 'align'; position: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' }
@@ -85,26 +88,33 @@ export const applyDesignerSuggestionAction = (
   const state = store.getState();
   const output = state.doc.outputs[state.currentOutput];
   if (!output || !('children' in output)) return 'stale';
-  const selected = new Set(state.selectedIds);
-  const elements = pageChildren(output, state.currentPage)
-    .filter((element) => selected.has(element.id));
-  if (!elements.length || (action.type === 'distribute' && elements.length < 3)) {
+  const elements = pageChildren(output, state.currentPage);
+  const targets = selectionGeometryTargets(elements, state.selectedIds);
+  if (!targets.length || (action.type === 'distribute' && targets.length < 3)) {
     return 'stale';
   }
+  const canMove = (element: DesignerElement) => !isEffectivelyLocked(elements, element);
+  let updated = false;
 
   if (action.type === 'distribute') {
-    const patches = distribute(elements, action.mode);
-    for (const element of elements) {
-      const patch = patches[element.id];
-      if (patch) state.updateElement(element.id, patch);
+    const patches = distribute(targets, action.mode);
+    for (const target of targets) {
+      const patch = patches[target.id];
+      if (!patch) continue;
+      for (const memberPatch of selectionTargetGeometryPatches(elements, target, patch, canMove)) {
+        updated = state.updateElement(memberPatch.id, memberPatch.updates) || updated;
+      }
     }
   } else {
-    const frame = alignmentFrame(elements, output);
-    for (const element of elements) {
-      state.updateElement(element.id, alignBox(element, action.position, frame));
+    const frame = alignmentFrame(targets, output);
+    for (const target of targets) {
+      const patch = alignBox(target, action.position, frame);
+      for (const memberPatch of selectionTargetGeometryPatches(elements, target, patch, canMove)) {
+        updated = state.updateElement(memberPatch.id, memberPatch.updates) || updated;
+      }
     }
   }
 
-  state.pushHistory('apply_design_suggestion');
+  if (updated) state.pushHistory('apply_design_suggestion');
   return 'ready';
 };
