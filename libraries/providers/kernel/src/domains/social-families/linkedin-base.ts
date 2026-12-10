@@ -1015,6 +1015,18 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       : `urn:li:person:${id}`;
   }
 
+  // LinkedIn reports a reply's parent as a composite URN, e.g.
+  // urn:li:comment:(urn:li:activity:999,456), while the comment itself is keyed
+  // by its bare id. The inbox matches children to parents by platform id, so
+  // store the bare id to keep synced replies nested.
+  private bareCommentId(commentIdOrUrn: string): string {
+    if (!commentIdOrUrn.startsWith('urn:li:comment:')) {
+      return commentIdOrUrn;
+    }
+    const match = commentIdOrUrn.match(/,([^,)]+)\)$/);
+    return match ? match[1] : commentIdOrUrn;
+  }
+
   override get commentsCapabilities() {
     return { read: true, reply: true, like: true };
   }
@@ -1058,7 +1070,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
 
         return {
           platformCommentId: el.id,
-          parentPlatformCommentId: el.parentComment || undefined,
+          parentPlatformCommentId: el.parentComment
+            ? this.bareCommentId(el.parentComment)
+            : undefined,
           author: {
             id: el.actor || '',
             name: authorName,
@@ -1127,7 +1141,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
 
       return {
         platformCommentId: object || '',
-        parentPlatformCommentId: parentCommentId,
+        parentPlatformCommentId: this.bareCommentId(parentCommentId),
         author: {
           id: integration.internalId,
           name: integration.name,
@@ -1141,7 +1155,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       this.logger.error(`LinkedIn replyToComment error: ${(err as Error)?.message || String(err)}`);
       return {
         platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
+        parentPlatformCommentId: this.bareCommentId(parentCommentId),
         author: {
           id: integration?.internalId || '',
           name: integration?.name || '',

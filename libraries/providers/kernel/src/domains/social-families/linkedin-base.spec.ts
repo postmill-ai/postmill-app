@@ -23,3 +23,67 @@ describe('LinkedinProvider.fetchComments', () => {
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
 });
+
+describe('LinkedinProvider comment parents', () => {
+  it('stores a synced nested reply under its bare parent comment id', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          elements: [
+            {
+              actor: 'urn:li:person:parent',
+              id: '456',
+              message: { text: 'parent' },
+              created: { time: 1 },
+            },
+            {
+              actor: 'urn:li:person:child',
+              id: '789',
+              message: { text: 'reply' },
+              created: { time: 2 },
+              parentComment: 'urn:li:comment:(urn:li:activity:999,456)',
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const { comments } = await provider.fetchComments(
+      'id',
+      'token',
+      'urn:li:share:123',
+      undefined,
+      {} as any,
+    );
+
+    expect(comments.map((c) => c.platformCommentId)).toEqual(['456', '789']);
+    expect(comments[0].parentPlatformCommentId).toBeUndefined();
+    expect(comments[1].parentPlatformCommentId).toBe('456');
+  });
+
+  it('returns the bare parent id from replyToComment while keeping the request URN', async () => {
+    const provider = new LinkedinProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ id: '999' }), { status: 201 }),
+      );
+
+    const result = await provider.replyToComment(
+      'user-1',
+      'token',
+      'urn:li:share:123',
+      'urn:li:comment:(urn:li:activity:111,456)',
+      'hi',
+      {} as any,
+    );
+
+    expect(result.parentPlatformCommentId).toBe('456');
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse((init as RequestInit).body as string).parentComment).toBe(
+      'urn:li:comment:(urn:li:activity:111,456)',
+    );
+  });
+});
