@@ -162,6 +162,64 @@ describe('VersionsPanel', () => {
     }
   });
 
+  it.each([
+    { alreadySaved: false },
+    { alreadySaved: true },
+  ])('preserves and re-saves concurrent edits (alreadySaved: $alreadySaved)', async ({ alreadySaved }) => {
+    const store = setup();
+    await screen.findByRole('button', { name: 'Preview' });
+    const restoredDoc = {
+      ...store.getState().doc,
+      outputs: store.getState().doc.outputs.map((output, index) =>
+        index === 0 ? { ...output, name: 'Stale restored output' } : output),
+    };
+    let resolveRestore!: () => void;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.endsWith('/restore')) {
+        return new Promise((resolve) => {
+          resolveRestore = () => resolve({
+            ok: true,
+            json: async () => ({ doc: restoredDoc, name: store.getState().designName }),
+          });
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => [version] });
+    });
+    const save = vi.fn();
+    const unsubscribe = createAutosaveSubscription(store, {
+      save,
+      saveNow: vi.fn(),
+      ensureCreated: vi.fn(),
+      createInFlight: () => null,
+    }, 20);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+      await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
+        String(url).endsWith('/versions/v1/restore'))).toBe(true));
+      store.getState().addElement({
+        id: '', type: 'text', x: 0, y: 0, width: 100, height: 30,
+        rotation: 0, opacity: 1, locked: false, hidden: false, text: 'Concurrent edit',
+      });
+      const editedDoc = store.getState().doc;
+      const historyIndex = store.getState().historyIndex;
+      if (alreadySaved) store.getState().markSaved();
+
+      resolveRestore();
+
+      await waitFor(() => expect(
+        (screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled
+      ).toBe(false));
+      expect(store.getState().doc).toEqual(editedDoc);
+      expect(store.getState().doc).not.toEqual(restoredDoc);
+      expect(store.getState().historyIndex).toBe(historyIndex);
+      expect(store.getState().isDirty).toBe(true);
+      await waitFor(() => expect(save).toHaveBeenCalledWith(store.getState().doc));
+      expect(toasterShow).toHaveBeenCalledWith('Failed to restore version', 'warning');
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('restores a differing document over a frozen output with one history entry', async () => {
     const store = setup();
     store.getState().setOutputFrozen(0, true);

@@ -68,6 +68,8 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         cancelLabel: t('cancel', 'Cancel'),
       });
       if (!approved || !designId) return false;
+      const requestDoc = store.getState().doc;
+      const requestSession = store.getState().designSession;
       setBusyId(version.id);
       try {
         // The server takes the safety snapshot and overwrites the design doc;
@@ -77,7 +79,16 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         });
         if (!res.ok) throw new Error('restore failed');
         const updated = await res.json();
-        const hasPendingRename = store.getState().designName !== updated.name;
+        const current = store.getState();
+        if (current.designId !== designId || current.designSession !== requestSession) {
+          throw new Error('restore superseded');
+        }
+        if (current.doc !== requestDoc) {
+          current.replaceDocTrusted(current.doc);
+          mutate();
+          throw new Error('restore superseded');
+        }
+        const hasPendingRename = current.designName !== updated.name;
         // New history entry (undoable in-session), NOT loadDesign: a store
         // reset would wipe the undo stack and bypass the collab Yjs sync,
         // which watches store doc changes.
