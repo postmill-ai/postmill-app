@@ -446,7 +446,7 @@ test.describe('composer — full UI walkthrough', () => {
     );
     expect(mediaBottom).toBeLessThanOrEqual(Math.round(dimensions.bottom));
 
-    const schedule = page.getByRole('button', { name: 'Add to Calendar', exact: true });
+    const schedule = page.getByRole('button', { name: 'Schedule post', exact: true });
     await expect(schedule).toBeVisible();
     expect((await schedule.boundingBox())!.y).toBeLessThan(768);
     const footer = page.locator('[data-composer-footer]');
