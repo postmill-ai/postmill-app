@@ -327,8 +327,8 @@ export class PostsRepository {
     });
   }
 
-  getUndatedDrafts(orgId: string) {
-    return this._post.model.post.findMany({
+  async getUndatedDrafts(orgId: string) {
+    const drafts = await this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         state: State.DRAFT,
@@ -344,9 +344,11 @@ export class PostsRepository {
         publishDate: true,
         state: true,
         group: true,
+        intervalInDays: true,
         campaignId: true,
         approvalStatus: true,
         creationMethod: true,
+        image: true,
         tags: { select: { tag: true } },
         integration: {
           select: {
@@ -359,6 +361,11 @@ export class PostsRepository {
         },
       },
     });
+
+    return drafts.map(({ image, ...draft }) => ({
+      ...draft,
+      mediaType: this._computeMediaType(image),
+    }));
   }
 
   // Lean media preview for the calendar cards: first media item's path plus the
