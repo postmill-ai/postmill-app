@@ -229,16 +229,21 @@ describe('OverflowTabs', () => {
     );
     const tab5 = screen.getByRole('tab', { name: 'Tab 5' });
     const tab6 = screen.getByRole('tab', { name: 'Tab 6' });
+    vi.spyOn(tab6, 'focus').mockImplementation(() => {
+      if (!tab6.classList.contains('mobile:hidden')) {
+        HTMLElement.prototype.focus.call(tab6);
+      }
+    });
 
     fireEvent.keyDown(tab5, { key: 'ArrowRight' });
     expect(onSelect).toHaveBeenCalledWith('k6');
-    expect(document.activeElement).toBe(tab6);
 
     rerender(
       <OverflowTabs items={items(7)} activeKey="k6" onSelect={onSelect} ariaLabel="More tabs" />
     );
     expect(tab6.getAttribute('data-overflow-slot')).toBe('inline');
     expect(inlineNames()).toEqual(['Tab 0', 'Tab 1', 'Tab 6']);
+    expect(document.activeElement).toBe(tab6);
   });
 
   it('scrolls the selected tab fully into the visible track', () => {
