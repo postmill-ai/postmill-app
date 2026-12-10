@@ -593,9 +593,11 @@ ${stripExportsNamespace(mediaGeometrySource())}
     // A speed-0 Freeze Frame holds its first source frame for its whole length,
     // so captions stay in the state they were in at the cut; a split
     // continuation adds the elapsed caption time instead of re-timing words.
-    const relativeMs = clip.speed === 0
-      ? 0
-      : Math.max(0, playheadMs - clip.startMs) + (clip.wordsOffsetMs || 0);
+    // The hold's own wordsOffsetMs is the time before its start, so it must be
+    // added here too — otherwise the hold shows the clip's first word.
+    const relativeMs =
+      (clip.speed === 0 ? 0 : Math.max(0, playheadMs - clip.startMs)) +
+      (clip.wordsOffsetMs || 0);
     // Per-word styling comes from the shared module (see captionStylesSource),
     // so a karaoke caption looks the same here as in the editor.
     const baseFill = clip.fill || '#ffffff';

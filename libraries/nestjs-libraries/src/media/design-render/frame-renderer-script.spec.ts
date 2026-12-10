@@ -414,6 +414,50 @@ describe('FRAME_RENDERER_SCRIPT', () => {
     expect(state.fillStyle).toBe('#ff0000');
   });
 
+  it('samples a speed-0 caption hold at its wordsOffsetMs', async () => {
+    const words = [
+      { word: 'before', startMs: 0, endMs: 600 },
+      { word: 'atcut', startMs: 1200, endMs: 1900 },
+      { word: 'after', startMs: 2800, endMs: 3400 },
+    ];
+    const clip = {
+      id: 'caption', startMs: 0, endMs: 4000,
+      x: 0, y: 0, width: 100, height: 30, fontSize: 10,
+      words,
+      captionStyle: { preset: 'karaoke', activeColor: '#ff0000' },
+      fill: '#ffffff',
+    };
+    const draw = async (renderClip: unknown, ms: number) => {
+      const painted: { word: string; fill: unknown }[] = [];
+      const state: Record<string, unknown> = {
+        canvas: { width: 100, height: 100 },
+        measureText: (text: string) => ({ width: [...text].length * 10 }),
+        fillText: (text: string) => painted.push({ word: text, fill: state.fillStyle }),
+      };
+      const context = new Proxy(state, {
+        get: (target, prop) => prop in target ? target[prop as string] : () => undefined,
+        set: (target, prop, value) => { target[prop as string] = value; return true; },
+      });
+      const api = run({
+        ...output,
+        durationMs: 4000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [renderClip] }],
+      }, context as never);
+      await api.renderFrame(ms);
+      return painted;
+    };
+
+    const original = await draw(clip, 1500);
+    // The hold shows the cut's states: `before` is spoken, `atcut` is active.
+    expect(original.find((item) => item.word === 'atcut')?.fill).toBe('#ff0000');
+    expect(original.find((item) => item.word === 'before')?.fill).not.toBe('#ff0000');
+
+    const hold = await draw({
+      ...clip, id: 'hold', startMs: 1500, endMs: 3500, speed: 0, wordsOffsetMs: 1500,
+    }, 2500);
+    expect(hold).toEqual(original);
+  });
+
   it.each(['text', 'caption'] as const)(
     'composites %s stroke and fill once at fade opacity with device-scale, overhang-safe bounds',
     async (type) => {

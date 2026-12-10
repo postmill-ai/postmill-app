@@ -4,6 +4,11 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
+import {
+  interpolateClipWithMotionPath,
+  splitMotionPath,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
 import { splitTimedText } from '@postmill-ai/nestjs-libraries/media/designer-doc/timed-text-split';
 import { withCaptionClips } from './captions';
 
@@ -23,70 +28,117 @@ export const freezeFrameAt = (
   if (clipIndex == null || clipIndex < 0 || !track) return false;
 
   const original = track.clips[clipIndex];
-  const freezeDuration = 2000;
   const splitPoint = Math.max(
     original.startMs + 100,
     Math.min(original.endMs - 100, state.playheadMs)
   );
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
+  const freezeDuration = Math.min(2000, original.endMs - splitPoint);
+  const resumePoint = splitPoint + freezeDuration;
+  const durationMs = original.endMs - original.startMs;
   const cutOffsetMs = splitPoint - original.startMs;
-  const resumeOffsetMs = cutOffsetMs + freezeDuration;
+  const resumeOffsetMs = resumePoint - original.startMs;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
   const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
+  const resumeCurveSplit = splitSpeedCurveForClip(original, resumeOffsetMs);
+  const firstSplit = original.keyframes?.length
+    ? splitKeyframes(original, cutOffsetMs)
+    : undefined;
+  const resumedSplit = resumePoint < original.endMs && original.keyframes?.length
+    ? splitKeyframes(original, resumeOffsetMs)
+    : undefined;
+  const firstKeyframes = firstSplit?.first.length
+    ? firstSplit.first as VideoClip['keyframes']
+    : undefined;
+  const resumedKeyframes = resumedSplit?.second.length
+    ? resumedSplit.second as VideoClip['keyframes']
+    : undefined;
+  const firstMotionPath = splitMotionPath(original.motionPath, cutOffsetMs, durationMs).first;
+  const resumedMotionPath = resumePoint < original.endMs
+    ? splitMotionPath(original.motionPath, resumeOffsetMs, durationMs).second
+    : undefined;
   const frozenSourceMs = curveSplit
-    ? sourceTimeForClipTime(original, cutOffsetMs)
-    : (original.trimInMs ?? 0) + cutOffsetMs;
-  // One timed-text rule for Split and Freeze Frame: the first segment is
-  // Split's first half, the hold shows the cut's reveal/caption state for its
-  // whole length (a speed-0 clip samples timed text at 0), and the resumed
-  // segment continues at resumeOffsetMs like a split continuation.
-  const firstTimedText = splitTimedText(original, cutOffsetMs).first;
-  const holdTimedText = splitTimedText(original, cutOffsetMs).second;
-  const resumedTimedText = splitTimedText(original, resumeOffsetMs).second;
+    ? sourceTimeForClipTime(original, splitPoint - original.startMs)
+    : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
+  const frozenAppearance = original.keyframes?.length || original.motionPath
+    ? interpolateClipWithMotionPath(original, splitPoint - original.startMs)
+    : undefined;
 
+  // One timed-text rule for Split and Freeze Frame: the first segment is
+  // Split's first half, the hold keeps the cut's reveal/caption state for its
+  // whole length (a speed-0 clip samples timed text at 0 plus wordsOffsetMs),
+  // and the resumed segment continues at resumeOffsetMs like a split
+  // continuation.
   const first: VideoClip = {
     ...original,
-    ...firstTimedText,
+    ...splitTimedText(original, cutOffsetMs).first,
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
+    keyframes: firstKeyframes,
+    motionPath: firstMotionPath,
+    fadeOutMs: undefined,
+    transitionOut: undefined,
     ...(curveSplit
       ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs }
       : {}),
   };
   const freeze: VideoClip = {
-    // Keep the clip's content and appearance (text, caption words/style, media
-    // fields) so the held frame still draws them; movement is frozen by
-    // dropping the timed channels below.
     ...original,
     id: `el-${Date.now()}-${counter + 1}`,
     startMs: splitPoint,
-    endMs: splitPoint + freezeDuration,
+    endMs: resumePoint,
+    ...(frozenAppearance
+      ? {
+          x: frozenAppearance.x,
+          y: frozenAppearance.y,
+          width: frozenAppearance.width,
+          height: frozenAppearance.height,
+          rotation: frozenAppearance.rotation,
+          opacity: frozenAppearance.opacity,
+          volume: frozenAppearance.volume,
+        }
+      : {}),
     speed: 0,
     trimInMs: frozenSourceMs,
     keyframes: undefined,
     motionPath: undefined,
-    transitionIn: undefined,
-    transitionOut: undefined,
     fadeInMs: undefined,
     fadeOutMs: undefined,
+    transitionIn: undefined,
+    transitionOut: undefined,
+    // A hold that consumes the tail is the last segment, so the original's
+    // outgoing edge still has to play on it.
+    ...(resumePoint >= original.endMs
+      ? { fadeOutMs: original.fadeOutMs, transitionOut: original.transitionOut }
+      : {}),
     speedCurve: undefined,
     freezeAtMs: undefined,
-    ...holdTimedText,
+    ...splitTimedText(original, cutOffsetMs).second,
   };
-  const second: VideoClip = {
-    ...original,
-    ...resumedTimedText,
-    id: `el-${Date.now()}-${counter + 2}`,
-    startMs: splitPoint + freezeDuration,
-    ...(curveSplit
-      ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-      : { trimInMs: frozenSourceMs }),
-  };
+  const replacement: VideoClip[] = [first, freeze];
+  if (resumePoint < original.endMs) {
+    replacement.push({
+      ...original,
+      ...splitTimedText(original, resumeOffsetMs).second,
+      id: `el-${Date.now()}-${counter + 2}`,
+      startMs: resumePoint,
+      keyframes: resumedKeyframes,
+      motionPath: resumedMotionPath,
+      fadeInMs: undefined,
+      transitionIn: undefined,
+      ...(resumeCurveSplit
+        ? {
+            speedCurve: resumeCurveSplit.second.speedCurve,
+            trimInMs: resumeCurveSplit.second.trimInMs,
+          }
+        : { trimInMs: sourceTimeForClipTime(original, resumePoint - original.startMs) }),
+    });
+  }
 
   const clips = [...track.clips];
-  clips.splice(clipIndex, 1, first, freeze, second);
+  clips.splice(clipIndex, 1, ...replacement);
   return state.commitVideoOutput(outputIndex, {
     ...output,
     tracks: output.tracks.map((candidate) =>

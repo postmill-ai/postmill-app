@@ -409,10 +409,10 @@ const CaptionClip: FC<{ clip: VideoClip; width: number; height: number; playhead
   );
   // A speed-0 Freeze Frame holds its first source frame for its whole length,
   // so timed text shows the cut's state throughout the hold instead of
-  // advancing; a split continuation also adds the elapsed caption time.
-  const relativeMs = clip.speed === 0
-    ? 0
-    : Math.max(0, playheadMs - clip.startMs) + (clip.wordsOffsetMs || 0);
+  // advancing; a split continuation adds the elapsed caption time either way.
+  const relativeMs =
+    (clip.speed === 0 ? 0 : Math.max(0, playheadMs - clip.startMs)) +
+    (clip.wordsOffsetMs || 0);
   const words = useMemo(() => clip.words || [], [clip.words]);
   const activeIndex = words.findIndex((w) => relativeMs >= w.startMs && relativeMs <= w.endMs);
 
