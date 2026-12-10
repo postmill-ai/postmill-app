@@ -1,10 +1,12 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
   PostDetails,
   PostResponse,
+  RefreshToken,
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
@@ -16,6 +18,21 @@ import { SlackDto } from '@postmill-ai/provider-kernel';
 import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Slack reports these as HTTP 200 with `ok: false`, so SocialAbstract.fetch
+// never sees them as auth failures.
+const SLACK_AUTH_ERRORS = [
+  'invalid_auth',
+  'not_authed',
+  'token_revoked',
+  'token_expired',
+  'account_inactive',
+];
+const SLACK_RATE_LIMIT_ERRORS = ['ratelimited', 'rate_limited'];
+// Slack returns 100 conversations per page; this is a hard stop so a
+// pathological cursor chain can never loop forever.
+const SLACK_CHANNELS_MAX_PAGES = 100;
+
 export class SlackProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Slack has moderate API limits
   identifier = 'slack';
@@ -130,6 +147,31 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private _assertSlackOk(
+    json: { ok?: boolean; error?: string } | undefined,
+    action: string
+  ): void {
+    // Slack reports API-level failures as HTTP 200 with `ok: false`, so
+    // SocialAbstract.fetch never classifies them. Treating those as success
+    // leaves the caller mapping over an undefined `channels` array.
+    if (json?.ok !== false) {
+      return;
+    }
+    const code = json.error || 'unknown_error';
+    const message = `Slack ${action} failed: ${code}`;
+    const detail = JSON.stringify({ error: code });
+    if (SLACK_AUTH_ERRORS.includes(code)) {
+      // Retryable, and the refresh flow flags the channel for reconnect.
+      throw new RefreshToken('slack', detail, {} as BodyInit, message);
+    }
+    if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+      // Retryable; do not count a transient limit toward the circuit breaker.
+      throw new Error(message);
+    }
+    // Permanent rejection: non-retriable and must not trip the breaker.
+    throw new BadBody('slack', detail, {} as BodyInit, message);
+  }
+
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
     return {
       refreshToken: '',
@@ -207,22 +249,39 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     dataSchema: [],
   })
   async channels(accessToken: string, params: any, id: string) {
-    const list = await (
-      await this.fetch(
-        `https://slack.com/api/conversations.list?types=public_channel,private_channel`,
-        {
+    const channels: { id: string; name: string }[] = [];
+    let cursor: string | undefined;
+    let page = 0;
+
+    do {
+      let url = `https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=100`;
+      if (cursor) {
+        url += `&cursor=${encodeURIComponent(cursor)}`;
+      }
+
+      const list = await (
+        await this.fetch(url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
-        }
-      )
-    ).json();
+        })
+      ).json();
 
-    return list.channels.map((p: any) => ({
-      id: p.id,
-      name: p.name,
-    }));
+      this._assertSlackOk(list, 'channels');
+
+      for (const channel of list.channels || []) {
+        channels.push({
+          id: channel.id,
+          name: channel.name,
+        });
+      }
+
+      cursor = list.response_metadata?.next_cursor || undefined;
+      page++;
+    } while (cursor && page < SLACK_CHANNELS_MAX_PAGES);
+
+    return channels;
   }
 
   async deletePost(
