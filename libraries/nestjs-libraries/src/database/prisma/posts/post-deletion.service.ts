@@ -17,6 +17,10 @@ import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.cont
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
 import { SocialProvider } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  isLegacyLinkedinCommentId,
+  LEGACY_LINKEDIN_COMMENT_DELETE_REASON,
+} from '@postmill-ai/provider-kernel/domains/social-legacy-comments';
 import type { Dispatcher } from 'undici';
 
 export type RemoteDeletionErrorCode =
@@ -30,7 +34,8 @@ export type RemoteDeletionErrorCode =
 export type RemoteDeletionReasonCode =
   | 'no_releases'
   | 'missing_release_id'
-  | 'unsupported_provider';
+  | 'unsupported_provider'
+  | 'legacy_comment_id';
 
 export type RemoteDeletionChannel = {
   integrationId: string;
@@ -218,19 +223,26 @@ export class PostDeletionService {
         (post) =>
           !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
       );
+      const legacyComment = integrationPosts.some((post) =>
+        this._isLegacyLinkedinComment(post, integration.providerIdentifier)
+      );
       const provider = this._integrationManager.getSocialIntegrationUnchecked(
         integration.providerIdentifier,
         integration.providerVersion ?? 'v1'
       );
       const supported =
-        !missingRelease && (releases.length === 0 || !!provider?.deletePost);
+        !missingRelease &&
+        !legacyComment &&
+        (releases.length === 0 || !!provider?.deletePost);
       const reasonCode: RemoteDeletionReasonCode | undefined = supported
         ? undefined
-        : missingRelease
-          ? 'missing_release_id'
-          : releases.length === 0
-            ? 'no_releases'
-            : 'unsupported_provider';
+        : legacyComment
+          ? 'legacy_comment_id'
+          : missingRelease
+            ? 'missing_release_id'
+            : releases.length === 0
+              ? 'no_releases'
+              : 'unsupported_provider';
 
       return {
         integrationId,
@@ -242,11 +254,13 @@ export class PostDeletionService {
         reasonCode,
         reason: supported
           ? undefined
-          : missingRelease
-            ? 'A published release has no platform ID'
-            : releases.length === 0
-              ? 'No published releases are available to delete'
-              : 'Platform deletion is unavailable for this channel version',
+          : legacyComment
+            ? LEGACY_LINKEDIN_COMMENT_DELETE_REASON
+            : missingRelease
+              ? 'A published release has no platform ID'
+              : releases.length === 0
+                ? 'No published releases are available to delete'
+                : 'Platform deletion is unavailable for this channel version',
       };
     });
 
@@ -262,6 +276,19 @@ export class PostDeletionService {
 
   private _hasReleaseId(post: Post) {
     return !!post.releaseId && post.releaseId !== 'missing';
+  }
+
+  private _isLegacyLinkedinComment(
+    post: Post,
+    providerIdentifier: string
+  ): boolean {
+    return (
+      !post.deletedAt &&
+      !!post.parentPostId &&
+      (providerIdentifier === 'linkedin' ||
+        providerIdentifier === 'linkedin-page') &&
+      isLegacyLinkedinCommentId(post.releaseId)
+    );
   }
 
   private async _deleteRelease(

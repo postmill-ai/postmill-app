@@ -6831,6 +6831,7 @@
   "remote_delete_reason_no_releases": "Nessuna pubblicazione disponibile da eliminare",
   "remote_delete_reason_missing_release_id": "Una pubblicazione non ha un ID piattaforma",
   "remote_delete_reason_unsupported_provider": "L'eliminazione della piattaforma non è disponibile per questa versione del canale",
+  "remote_delete_reason_legacy_comment_id": "Questo commento LinkedIn è stato salvato prima della v1.7.0 e non può essere eliminato su LinkedIn. Rimuovilo direttamente su LinkedIn.",
   "remote_delete_error_reconnect_required": "Ricollega questo canale, quindi riprova l'eliminazione",
   "remote_delete_error_permission_denied": "L'account collegato non ha l'autorizzazione per eliminare questo contenuto",
   "remote_delete_error_rate_limited": "Raggiunto il limite di frequenza della piattaforma; riprova più tardi",

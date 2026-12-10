@@ -382,7 +382,8 @@ export const CommentThread: FC<CommentThreadProps> = ({
         body: JSON.stringify({ like: liked }),
       });
       if (!res.ok) {
-        throw new Error('like_failed');
+        const body = await res.json().catch(() => null) as { message?: string } | null;
+        throw new Error(body?.message || '');
       }
       let serverCount: number | undefined;
       try {
@@ -397,13 +398,17 @@ export const CommentThread: FC<CommentThreadProps> = ({
           [comment.id]: { likedByMe: liked, likeCount: serverCount as number },
         }));
       }
-    } catch {
+    } catch (err) {
       setLikeOverrides((prev) => {
         const next = { ...prev };
         delete next[comment.id];
         return next;
       });
-      setLikeError(t('like_failed', "Couldn't update like — please try again"));
+      setLikeError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('like_failed', "Couldn't update like — please try again")
+      );
     } finally {
       setPendingLikes((prev) => {
         const next = { ...prev };

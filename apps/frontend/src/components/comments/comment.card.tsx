@@ -150,6 +150,7 @@ export const CommentCard: FC<CommentCardProps> = ({
   const [busy, setBusy] = useState(false);
   const [liked, setLiked] = useState(!!comment.likedByMe);
   const [likeCount, setLikeCount] = useState(comment.likeCount || 0);
+  const [likeError, setLikeError] = useState('');
 
   const currentStatus = comment.status || 'needs_reply';
 
@@ -184,6 +185,7 @@ export const CommentCard: FC<CommentCardProps> = ({
   const toggleLike = useCallback(async () => {
     if (!postId) return;
     const next = !liked;
+    setLikeError('');
     // optimistic
     setLiked(next);
     setLikeCount((c) => Math.max(0, c + (next ? 1 : -1)));
@@ -192,15 +194,23 @@ export const CommentCard: FC<CommentCardProps> = ({
         method: 'POST',
         body: JSON.stringify({ like: next }),
       });
-      if (!res.ok) throw new Error('like failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { message?: string } | null;
+        throw new Error(body?.message || '');
+      }
       const json = await res.json().catch(() => null);
       if (json && typeof json.likeCount === 'number') setLikeCount(json.likeCount);
-    } catch {
+    } catch (err) {
       // revert
       setLiked(!next);
       setLikeCount((c) => Math.max(0, c + (next ? -1 : 1)));
+      setLikeError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('like_failed', "Couldn't update like — please try again")
+      );
     }
-  }, [fetch, postId, comment.id, liked]);
+  }, [fetch, postId, comment.id, liked, t]);
 
   const assign = useCallback(
     async (assigneeId: string | null) => {
@@ -362,6 +372,10 @@ export const CommentCard: FC<CommentCardProps> = ({
             {t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
           </span>
         </div>
+
+        {likeError && (
+          <p className="text-[12px] text-dangerText mt-[6px]" role="alert">{likeError}</p>
+        )}
 
         {assigning && teamMembers && (
           <div className="mt-[8px]">

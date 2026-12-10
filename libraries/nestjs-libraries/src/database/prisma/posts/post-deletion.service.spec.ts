@@ -276,6 +276,68 @@ describe('PostDeletionService', () => {
     );
   });
 
+  it('marks a legacy LinkedIn comment row as unsupported without a provider call', async () => {
+    const linkedin = integration({ providerIdentifier: 'linkedin' });
+    const root = post({ integration: linkedin, releaseId: 'urn:li:share:parent' });
+    const legacyComment = post({
+      id: 'post-2',
+      integration: linkedin,
+      parentPostId: 'post-1',
+      releaseId: 'urn:li:share:parent',
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      root,
+      legacyComment,
+    ]);
+
+    const result = await service.getCapabilities('org-1', 'group-1');
+
+    expect(result.canDelete).toBe(false);
+    expect(result.channels[0]).toMatchObject({
+      supported: false,
+      reasonCode: 'legacy_comment_id',
+    });
+    expect(result.channels[0].reason).toContain("can't be deleted on LinkedIn");
+    expect(provider.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects remote deletion for a legacy LinkedIn comment without calling the provider', async () => {
+    const linkedin = integration({ providerIdentifier: 'linkedin' });
+    const root = post({ integration: linkedin, releaseId: 'urn:li:share:parent' });
+    const legacyComment = post({
+      id: 'post-2',
+      integration: linkedin,
+      parentPostId: 'post-1',
+      releaseId: 'urn:li:share:parent',
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      root,
+      legacyComment,
+    ]);
+
+    await expect(
+      service.deleteRemote('org-1', 'group-1', 'user-1')
+    ).rejects.toMatchObject({
+      response: { code: 'REMOTE_DELETE_UNSUPPORTED' },
+    });
+    expect(provider.deletePost).not.toHaveBeenCalled();
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('keeps LinkedIn root-post URNs deletable', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'linkedin' }),
+        releaseId: 'urn:li:share:root',
+      }),
+    ]);
+
+    const result = await service.getCapabilities('org-1', 'group-1');
+
+    expect(result.canDelete).toBe(true);
+    expect(result.channels[0].supported).toBe(true);
+  });
+
   it('continues after failures, preserves local posts, and returns sanitized errors', async () => {
     const other = post({
       id: 'post-2',

@@ -6831,6 +6831,7 @@
   "remote_delete_reason_no_releases": "Aucune publication disponible à supprimer",
   "remote_delete_reason_missing_release_id": "Une publication publiée n'a pas d'identifiant plateforme",
   "remote_delete_reason_unsupported_provider": "La suppression de la plateforme n'est pas disponible pour cette version de canal",
+  "remote_delete_reason_legacy_comment_id": "Ce commentaire LinkedIn a été enregistré avant la v1.7.0 et ne peut pas être supprimé sur LinkedIn. Supprimez-le directement sur LinkedIn.",
   "remote_delete_error_reconnect_required": "Reconnectez ce canal, puis réessayez la suppression",
   "remote_delete_error_permission_denied": "Le compte connecté n'est pas autorisé à supprimer ce contenu",
   "remote_delete_error_rate_limited": "Limite de débit de la plateforme atteinte ; réessayez plus tard",
