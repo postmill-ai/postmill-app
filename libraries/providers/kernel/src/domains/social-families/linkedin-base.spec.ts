@@ -25,30 +25,48 @@ describe('LinkedinProvider.fetchComments', () => {
 });
 
 describe('LinkedinProvider comment parents', () => {
-  it('stores a synced nested reply under its bare parent comment id', async () => {
+  it('fetches a synced nested reply from its parent comment URN and stores the bare parent id', async () => {
     const provider = new LinkedinProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          elements: [
-            {
-              actor: 'urn:li:person:parent',
-              id: '456',
-              message: { text: 'parent' },
-              created: { time: 1 },
-            },
-            {
-              actor: 'urn:li:person:child',
-              id: '789',
-              message: { text: 'reply' },
-              created: { time: 2 },
-              parentComment: 'urn:li:comment:(urn:li:activity:999,456)',
-            },
-          ],
-        }),
-        { status: 200 },
-      ),
-    );
+    const commentUrn = 'urn:li:comment:(urn:li:activity:999,456)';
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            elements: [
+              {
+                actor: 'urn:li:person:parent',
+                id: '456',
+                commentUrn,
+                object: 'urn:li:activity:999',
+                message: { text: 'parent' },
+                created: { time: 1 },
+                commentsSummary: {
+                  totalFirstLevelComments: 1,
+                  aggregatedTotalComments: 1,
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            elements: [
+              {
+                actor: 'urn:li:person:child',
+                id: '789',
+                message: { text: 'reply' },
+                created: { time: 2 },
+                parentComment: commentUrn,
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
 
     const { comments } = await provider.fetchComments(
       'id',
@@ -61,6 +79,39 @@ describe('LinkedinProvider comment parents', () => {
     expect(comments.map((c) => c.platformCommentId)).toEqual(['456', '789']);
     expect(comments[0].parentPlatformCommentId).toBeUndefined();
     expect(comments[1].parentPlatformCommentId).toBe('456');
+    const [replyUrl] = fetchMock.mock.calls[1];
+    expect(replyUrl).toContain(
+      `/rest/socialActions/${encodeURIComponent(commentUrn)}/comments`,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates a failed nested reply request so reconciliation is skipped', async () => {
+    const provider = new LinkedinProvider();
+    const failure = new Error('nested comments unavailable');
+    vi.spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            elements: [
+              {
+                actor: 'urn:li:person:parent',
+                id: '456',
+                commentUrn: 'urn:li:comment:(urn:li:activity:999,456)',
+                message: { text: 'parent' },
+                created: { time: 1 },
+                commentsSummary: { aggregatedTotalComments: 1 },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockRejectedValueOnce(failure);
+
+    await expect(
+      provider.fetchComments('id', 'token', 'urn:li:share:123', undefined, {} as any),
+    ).rejects.toBe(failure);
   });
 
   it('returns the bare parent id from replyToComment while keeping the request URN', async () => {

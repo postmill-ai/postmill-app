@@ -1031,6 +1031,66 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     return { read: true, reply: true, like: true };
   }
 
+  // A full sync must return nested replies too: reconciliation soft-deletes
+  // stored comments the provider doesn't return, so app-created LinkedIn replies
+  // vanish from the inbox unless they are fetched from the parent's comment URN.
+  private async fetchCommentPage(
+    target: string,
+    accessToken: string,
+    start: number
+  ): Promise<any[]> {
+    const response = await this.fetch(
+      `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+        target
+      )}/comments?q=comments&start=${start}&count=50&projection=(elements*(actor~(id,localizedFirstName,localizedLastName,profilePicture~:playableStreams),id,message,createdAt,parentComment,commentUrn,object,commentsSummary))`,
+      {
+        headers: {
+          'X-Restli-Protocol-Version': '2.0.0',
+          'LinkedIn-Version': '202601',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    const json = await response.json() as any;
+    return json?.elements || [];
+  }
+
+  private mapComment(el: any, fallbackParentId?: string): SocialCommentDTO {
+    const actorDetails = el?.['actor~'] || {};
+    const firstName = actorDetails?.localizedFirstName || '';
+    const lastName = actorDetails?.localizedLastName || '';
+    const authorName = `${firstName} ${lastName}`.trim() || el.actor?.split(':').pop() || '';
+    const actorPicture = actorDetails?.['profilePicture~']?.elements?.[0]?.identifiers?.[0]?.identifier;
+
+    const actorUrn = el.actor?.replace('urn:li:', '').split(':') || [];
+    const authorType = actorUrn[0] || '';
+    const authorId = actorUrn[1] || el.actor || '';
+
+    return {
+      platformCommentId: el.id,
+      parentPlatformCommentId: el.parentComment
+        ? this.bareCommentId(el.parentComment)
+        : fallbackParentId,
+      author: {
+        id: el.actor || '',
+        name: authorName,
+        username: authorId,
+        picture: actorPicture,
+        profileUrl: authorType === 'person'
+          ? `https://www.linkedin.com/in/${authorId}/`
+          : authorType === 'organization'
+            ? `https://www.linkedin.com/company/${authorId}/`
+            : undefined,
+      },
+      content: el.message?.text || '',
+      createdAt: el.createdAt || el.created?.time
+        ? new Date(el.createdAt || el.created.time).toISOString()
+        : '',
+      raw: el,
+    };
+  }
+
   async fetchComments(
     id: string,
     accessToken: string,
@@ -1040,60 +1100,39 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
       const start = cursor ? parseInt(cursor, 10) : 0;
+      const pageSize = 50;
 
-      const response = await this.fetch(
-        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postId
-        )}/comments?q=comments&start=${start}&count=50&projection=(elements*(actor~(id,localizedFirstName,localizedLastName,profilePicture~:playableStreams),id,message,createdAt,parentComment))`,
-        {
-          headers: {
-            'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
+      // LinkedIn's post-level comment list holds first-level comments only;
+      // nested replies are fetched from their parent's composite comment URN.
+      const elements = await this.fetchCommentPage(postId, accessToken, start);
+
+      const comments: SocialCommentDTO[] = elements.map((el: any) =>
+        this.mapComment(el)
       );
 
-      const json = await response.json() as any;
-      const elements = json?.elements || [];
+      for (const el of elements) {
+        const summary = el?.commentsSummary || {};
+        const totalReplies =
+          summary.aggregatedTotalComments ?? summary.totalFirstLevelComments ?? 0;
+        if (!(Number(totalReplies) > 0)) continue;
 
-      const comments: SocialCommentDTO[] = elements.map((el: any) => {
-        const actorDetails = el?.['actor~'] || {};
-        const firstName = actorDetails?.localizedFirstName || '';
-        const lastName = actorDetails?.localizedLastName || '';
-        const authorName = `${firstName} ${lastName}`.trim() || el.actor?.split(':').pop() || '';
-        const actorPicture = actorDetails?.['profilePicture~']?.elements?.[0]?.identifiers?.[0]?.identifier;
+        const commentUrn =
+          el.commentUrn ||
+          (el.object && el.id ? `urn:li:comment:(${el.object},${el.id})` : undefined);
+        if (!commentUrn) continue;
 
-        const actorUrn = el.actor?.replace('urn:li:', '').split(':') || [];
-        const authorType = actorUrn[0] || '';
-        const authorId = actorUrn[1] || el.actor || '';
+        for (let replyStart = 0; ; replyStart += pageSize) {
+          const replies = await this.fetchCommentPage(commentUrn, accessToken, replyStart);
+          for (const reply of replies) {
+            comments.push(this.mapComment(reply, el.id));
+          }
+          if (replies.length < pageSize || replyStart + pageSize >= Number(totalReplies)) {
+            break;
+          }
+        }
+      }
 
-        return {
-          platformCommentId: el.id,
-          parentPlatformCommentId: el.parentComment
-            ? this.bareCommentId(el.parentComment)
-            : undefined,
-          author: {
-            id: el.actor || '',
-            name: authorName,
-            username: authorId,
-            picture: actorPicture,
-            profileUrl: authorType === 'person'
-              ? `https://www.linkedin.com/in/${authorId}/`
-              : authorType === 'organization'
-                ? `https://www.linkedin.com/company/${authorId}/`
-                : undefined,
-          },
-          content: el.message?.text || '',
-          createdAt: el.createdAt || el.created?.time
-            ? new Date(el.createdAt || el.created.time).toISOString()
-            : '',
-          raw: el,
-        };
-      });
-
-      const nextStart = start + 50;
-      const nextCursor = (elements?.length || 0) >= 50 ? String(nextStart) : undefined;
+      const nextCursor = elements.length >= pageSize ? String(start + pageSize) : undefined;
 
       return { comments, nextCursor };
     } catch (err) {

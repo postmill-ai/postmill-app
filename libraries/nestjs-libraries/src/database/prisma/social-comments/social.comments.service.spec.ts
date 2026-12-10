@@ -642,6 +642,35 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('keeps a stored own nested reply that a full sync returns by bare id', async () => {
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        { id: 'stored-own-reply', platformCommentId: '789', isOwn: true },
+      ]);
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: '456',
+            parentPlatformCommentId: undefined,
+            author: { id: 'urn:li:person:parent', name: 'Parent' },
+            content: 'parent',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            platformCommentId: '789',
+            parentPlatformCommentId: '456',
+            author: { id: 'urn:li:person:us', name: 'Us' },
+            content: 'reply',
+            createdAt: '2026-01-01T00:00:01.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.getActiveCommentIds).toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith([], 'org-1');
+    });
+
     it('skips providers without comment read support', async () => {
       provider.commentsCapabilities.read = false;
 
