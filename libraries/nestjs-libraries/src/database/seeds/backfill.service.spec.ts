@@ -351,8 +351,17 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
       findMany: vi.fn(async (args: any) => {
         const column = Object.keys(args.where.AND[1].NOT)[0];
         const value = row[column];
+        // Return the shape the Skool step selects, including providerIdentifier:
+        // without it the step treats every row as non-Skool and silently skips
+        // it, so this spec would pass even with the wrong step order.
         return typeof value === 'string' && value && !value.startsWith('v2:')
-          ? [{ id: row.id, [column]: value }]
+          ? [
+              {
+                id: row.id,
+                providerIdentifier: row.providerIdentifier,
+                [column]: value,
+              },
+            ]
           : [];
       }),
       update: vi.fn(async (args: any) => {
