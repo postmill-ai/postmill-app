@@ -6,8 +6,9 @@ const jsonResponse = (body: Record<string, unknown>) =>
     json: async () => body,
   }) as Response;
 
-const SLACK_SCOPES =
-  'channels:read,chat:write,users:read,groups:read,channels:join,chat:write.customize';
+// Slack echoes the granted scopes comma-separated; grant exactly what the
+// adapter requires so this stays valid when the scope list changes.
+const SLACK_SCOPES = new SlackProvider().scopes.join(',');
 
 const successfulOauth = (overrides: Record<string, unknown> = {}) => ({
   ok: true,
