@@ -4,7 +4,7 @@ import { FC, useEffect, useMemo, useState } from 'react';
 import { useBestTime, BestTimeEntry } from '../hooks/useBestTime';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { heatmapColor } from '../kit/palette';
-import { TabSkeleton, EmptyState } from '../kit/states';
+import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import {
   formatBestTimeSample,
   formatBestTimeSlot,
@@ -40,7 +40,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
 }) => {
   const t = useT();
   const [channel, setChannel] = useState('');
-  const { data, error, isLoading, DAY_LABELS, HOUR_LABELS } = useBestTime(
+  const { data, error, isLoading, mutate, DAY_LABELS, HOUR_LABELS } = useBestTime(
     integrations,
     channel || undefined
   );
@@ -72,6 +72,15 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
 
   if (isLoading) {
     return <TabSkeleton variant="chart" />;
+  }
+
+  if (error) {
+    return (
+      <ErrorState
+        title={t('best_time_load_error', 'Failed to load best time data')}
+        onRetry={() => mutate()}
+      />
+    );
   }
 
   if (
