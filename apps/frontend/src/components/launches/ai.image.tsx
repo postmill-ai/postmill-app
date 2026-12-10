@@ -151,19 +151,24 @@ export const AiImage: FC<{
   }, [loading, disabled, onChange, modals, t]);
 
   return (
-    <div className="relative">
-      <div
+    <div
+      className="relative"
+      title={
+        disabled
+          ? t(
+              'configure_image_provider',
+              'Configure an image provider in Settings → Media'
+            )
+          : undefined
+      }
+    >
+      <button
+        type="button"
         onClick={openImageModal}
-        title={
-          disabled
-            ? t(
-                'configure_image_provider',
-                'Configure an image provider in Settings → Media'
-              )
-            : undefined
-        }
+        aria-label={t('ai_image_label', 'AI Image')}
+        disabled={disabled}
         className={clsx(
-          'h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
+          'border-0 h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
           disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
         )}
       >
@@ -206,7 +211,7 @@ export const AiImage: FC<{
             {t('ai_image_label', 'AI Image')}
           </div>
         </div>
-      </div>
+      </button>
     </div>
   );
 };
