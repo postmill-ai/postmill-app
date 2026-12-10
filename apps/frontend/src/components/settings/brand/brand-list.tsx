@@ -235,7 +235,7 @@ export const BrandList = () => {
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={logo.path} alt={t('brand_logo_for', '{{name}} logo', { name: brand.name, interpolation: { escapeValue: false } })} className="h-full w-full object-contain p-[6px]" />
               ) : (
-                <span className="text-[22px] font-[600] text-btnPrimaryAccent">{getBrandInitials(brand.name)}</span>
+                <span className="text-[22px] font-[600] text-textColor">{getBrandInitials(brand.name)}</span>
               );
 
               return (
@@ -319,13 +319,15 @@ export const BrandList = () => {
               );
             })}
             {canCreate ? (
-              <Button
-                secondary
-                onClick={openCreate}
-                className="aspect-square h-auto! w-full border-dashed text-[16px]"
-              >
-                {t('new_brand_card', '+ New brand')}
-              </Button>
+              <div role="listitem" className="min-w-0">
+                <Button
+                  secondary
+                  onClick={openCreate}
+                  className="aspect-square h-full! w-full border-dashed text-[16px]"
+                >
+                  {t('new_brand_card', '+ New brand')}
+                </Button>
+              </div>
             ) : null}
           </div>
         </>
