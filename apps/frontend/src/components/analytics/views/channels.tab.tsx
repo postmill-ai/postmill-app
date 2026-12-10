@@ -62,7 +62,11 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
     );
   }, [focusIntegration, channels]);
 
-  const { data: channelDetail } = useChannelDetail({
+  const {
+    data: channelDetail,
+    error: channelDetailError,
+    mutate: retryChannelDetail,
+  } = useChannelDetail({
     integrationId: focusedChannel?.integrationId || '',
     from,
     to,
@@ -139,8 +143,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
       <ChannelDetailPanel
         channel={focusedChannel || { integrationId: '', name: '', identifier: '', picture: '' }}
         data={channelDetail}
+        error={channelDetailError}
         open={!!focusIntegration && !!focusedChannel}
         onClose={() => onSelectChannel('')}
+        onRetry={() => retryChannelDetail()}
         from={from}
         to={to}
         compare={compare}

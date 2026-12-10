@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { DayDetailPanel } from './day.detail.panel';
 import { DayDetailResponse } from '../utils';
 
@@ -93,5 +93,20 @@ describe('DayDetailPanel', () => {
     const data: DayDetailResponse = { ...fullData, posts: [] };
     render(<DayDetailPanel {...baseProps} data={data} />);
     expect(screen.queryByText('Posts on this day')).toBeNull();
+  });
+
+  it('shows a retryable error instead of disappearing on failure', () => {
+    const onRetry = vi.fn();
+    render(
+      <DayDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch day drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

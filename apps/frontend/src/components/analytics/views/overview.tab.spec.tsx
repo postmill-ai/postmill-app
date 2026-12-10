@@ -181,6 +181,8 @@ const groupedData: OverviewResponse = {
 describe('OverviewTab', () => {
   beforeEach(() => {
     chartConfigs.length = 0;
+    mockUseMetricDrill.mockReturnValue({ data: undefined });
+    mockUseDayDrill.mockReturnValue({ data: undefined });
     mockUseHealth.mockReturnValue({
       data: [
         {
@@ -412,6 +414,42 @@ describe('OverviewTab', () => {
     const closeBtn = screen.getByRole('button', { name: /close/i });
     closeBtn.click();
     expect(onSelectMetric).toHaveBeenCalledWith('');
+  });
+
+  it('passes metric drill failures and retry through to the panel', () => {
+    const retry = vi.fn();
+    mockUseMetricDrill.mockReturnValue({ error: new Error('boom'), mutate: retry });
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        selectedMetric="impressions"
+      />
+    );
+
+    expect(screen.getByText('Failed to fetch metric drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes day drill failures and retry through to the panel', () => {
+    const retry = vi.fn();
+    mockUseDayDrill.mockReturnValue({ error: new Error('boom'), mutate: retry });
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        selectedMetric="impressions"
+        selectedDate="2024-01-02"
+        onSelectDate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Failed to fetch day drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 
   it('suppresses the metric panel while the day drawer is open (F8)', () => {

@@ -312,4 +312,17 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No growth data yet/i)).toBeTruthy();
     expect(screen.queryByTestId('line-chart')).toBeNull();
   });
+
+  it('shows a retryable growth error instead of the empty state', () => {
+    const retry = vi.fn();
+    stubAccounts({ data: [account()] });
+    stubSeries({ error: new Error('boom'), mutate: retry });
+    render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    expect(screen.getByText('Failed to load watchlist series')).toBeTruthy();
+    expect(screen.queryByText(/No growth data yet/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 });
