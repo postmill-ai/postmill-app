@@ -68,6 +68,50 @@ describe('video output actions', () => {
     });
   });
 
+  it('holds the cut-time look without replaying fades or keyframes', () => {
+    const { store, trackId } = videoStore({
+      fadeInMs: 500,
+      fadeOutMs: 500,
+      transitionIn: { type: 'fade', durationMs: 100 },
+      transitionOut: { type: 'fade', durationMs: 100 },
+      speedCurve: [{ atMs: 0, speed: 1 }, { atMs: 1000, speed: 2 }],
+      freezeAtMs: 250,
+      keyframes: [
+        { tMs: 0, props: { x: 0 } },
+        { tMs: 3000, props: { x: 300 } },
+      ],
+    });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const hold = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[1];
+    expect(hold).toMatchObject({ x: 150, speed: 0 });
+    expect(hold.keyframes).toBeUndefined();
+    expect(hold.fadeInMs).toBeUndefined();
+    expect(hold.fadeOutMs).toBeUndefined();
+    expect(hold.transitionIn).toBeUndefined();
+    expect(hold.transitionOut).toBeUndefined();
+    expect(hold.speedCurve).toBeUndefined();
+    expect(hold.freezeAtMs).toBeUndefined();
+  });
+
+  it('bakes the cut-time motion path into the held frame', () => {
+    const { store, trackId } = videoStore({
+      motionPath: {
+        points: [{ x: 10, y: 20, tMs: 0 }, { x: 110, y: 220, tMs: 4000 }],
+      },
+    });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const hold = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[1];
+    expect(hold.x).toBeCloseTo(47.5);
+    expect(hold.y).toBeCloseTo(95);
+    expect(hold.motionPath).toBeUndefined();
+  });
+
   it('splits the resumed curve at the resume point instead of the initial cut', () => {
     const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 1000, speed: 3 }];
     const original = { startMs: 0, endMs: 4000, trimInMs: 250, speedCurve };
@@ -83,6 +127,18 @@ describe('video output actions', () => {
       trimInMs: sourceTimeForClipTime(original, 3500),
       speedCurve: splitSpeedCurveForClip(original, 3500)!.second.speedCurve,
     });
+  });
+
+  it('resumes a reversed ramp at the source the original shows at the resume point', () => {
+    const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 1000, speed: 3 }];
+    const original = { startMs: 0, endMs: 4000, trimInMs: 250, speedCurve, reverse: true };
+    const { store, trackId } = videoStore({ speedCurve, reverse: true });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const resumed = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
+    expect(sourceTimeForClipTime(resumed, 0)).toBeCloseTo(sourceTimeForClipTime(original, 3500));
   });
 
   it('consumes the remaining tail without creating an invalid resumed segment', () => {

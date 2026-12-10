@@ -640,7 +640,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
   half. Split is a labeled transport action. Freeze Frame uses fixed-duration replacement: it holds
   the source frame for up to 2 seconds with the original crop/fit/focal/filter/mask/blend state,
-  then resumes at the source mapping for the cut plus the hold. Near the clip end the hold consumes
+  bakes any keyframed or motion-path transform at the cut, and carries no fades, transitions,
+  keyframes, motion path or ramp. It then resumes at the source mapping for the cut plus the hold.
+  Near the clip end the hold consumes
   the remaining tail without creating an empty resumed segment; output duration stays unchanged.
   Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge

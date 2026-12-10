@@ -4,6 +4,7 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
+import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -37,6 +38,9 @@ export const freezeFrameAt = (
   const frozenSourceMs = curveSplit
     ? sourceTimeForClipTime(original, splitPoint - original.startMs)
     : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
+  const frozenAppearance = original.keyframes?.length || original.motionPath
+    ? interpolateClipWithMotionPath(original, splitPoint - original.startMs)
+    : undefined;
 
   const first: VideoClip = {
     ...original,
@@ -51,8 +55,27 @@ export const freezeFrameAt = (
     id: `el-${Date.now()}-${counter + 1}`,
     startMs: splitPoint,
     endMs: resumePoint,
+    ...(frozenAppearance
+      ? {
+          x: frozenAppearance.x,
+          y: frozenAppearance.y,
+          width: frozenAppearance.width,
+          height: frozenAppearance.height,
+          rotation: frozenAppearance.rotation,
+          opacity: frozenAppearance.opacity,
+          volume: frozenAppearance.volume,
+        }
+      : {}),
     speed: 0,
     trimInMs: frozenSourceMs,
+    keyframes: undefined,
+    motionPath: undefined,
+    fadeInMs: undefined,
+    fadeOutMs: undefined,
+    transitionIn: undefined,
+    transitionOut: undefined,
+    speedCurve: undefined,
+    freezeAtMs: undefined,
   };
   const replacement: VideoClip[] = [first, freeze];
   if (resumePoint < original.endMs) {
@@ -60,8 +83,12 @@ export const freezeFrameAt = (
       ...original,
       id: `el-${Date.now()}-${counter + 2}`,
       startMs: resumePoint,
-      trimInMs: sourceTimeForClipTime(original, resumePoint - original.startMs),
-      ...(resumeCurveSplit ? { speedCurve: resumeCurveSplit.second.speedCurve } : {}),
+      ...(resumeCurveSplit
+        ? {
+            speedCurve: resumeCurveSplit.second.speedCurve,
+            trimInMs: resumeCurveSplit.second.trimInMs,
+          }
+        : { trimInMs: sourceTimeForClipTime(original, resumePoint - original.startMs) }),
     });
   }
 
