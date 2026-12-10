@@ -36,6 +36,10 @@ import {
 import { Post, Integration } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import {
+  isLegacyLinkedinCommentId,
+  LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+} from '@postmill-ai/provider-kernel/domains/social-legacy-comments';
 
 const CommentStatus = {
   NEEDS_REPLY: 'needs_reply',
@@ -404,6 +408,17 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post || !post.releaseId || post.releaseId === 'missing') {
       throw new BadRequestException('Post not found or missing release ID');
+    }
+
+    if (
+      (post.integration.providerIdentifier === 'linkedin' ||
+        post.integration.providerIdentifier === 'linkedin-page') &&
+      isLegacyLinkedinCommentId(comment.platformCommentId)
+    ) {
+      throw new BadRequestException({
+        code: 'legacy_linkedin_comment_id',
+        message: LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+      });
     }
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(

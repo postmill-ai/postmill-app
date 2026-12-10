@@ -36,6 +36,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     repository = {
       getInbox: vi.fn().mockResolvedValue({ comments: [], nextCursor: undefined }),
+      getCommentById: vi.fn(),
       createSavedReply: vi.fn(),
       updateSavedReply: vi.fn(),
     };
@@ -82,6 +83,56 @@ describe('SocialCommentsService — controller-moved logic', () => {
         providerIdentifier: 'x',
         providerName: 'X',
       });
+    });
+  });
+
+  describe('likeComment', () => {
+    it('refuses legacy LinkedIn reply ids before resolving or calling the provider', async () => {
+      repository.getCommentById.mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        platformCommentId: 'urn:li:share:parent',
+      });
+      const localPostsService = {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          releaseId: 'urn:li:share:parent',
+          integration: {
+            providerIdentifier: 'linkedin',
+            providerVersion: 'v1',
+            organizationId: 'org-1',
+            providerConfigId: null,
+          },
+        }),
+      };
+      const localIntegrationManager = {
+        getSocialIntegrationUnchecked: vi.fn(),
+      };
+      const localService = new SocialCommentsService(
+        repository,
+        localPostsService as any,
+        localIntegrationManager as any,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined
+      );
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(
+        localIntegrationManager.getSocialIntegrationUnchecked
+      ).not.toHaveBeenCalled();
     });
   });
 

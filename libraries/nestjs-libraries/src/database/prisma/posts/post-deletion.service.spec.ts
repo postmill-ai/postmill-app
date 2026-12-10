@@ -276,6 +276,120 @@ describe('PostDeletionService', () => {
     );
   });
 
+  it('deletes a LinkedIn root and other channels while skipping the legacy comment row', async () => {
+    const linkedin = integration({ providerIdentifier: 'linkedin' });
+    const root = post({
+      integration: linkedin,
+      releaseId: 'urn:li:share:parent',
+    });
+    const legacyComment = post({
+      id: 'post-2',
+      integration: linkedin,
+      parentPostId: 'post-1',
+      releaseId: 'urn:li:share:parent',
+    });
+    const otherChannel = post({
+      id: 'post-3',
+      integrationId: 'integration-2',
+      integration: integration({ id: 'integration-2', name: 'Other account' }),
+      releaseId: 'release-2',
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      root,
+      legacyComment,
+      otherChannel,
+    ]);
+    provider.deletePost
+      .mockResolvedValueOnce({ status: 'deleted' })
+      .mockResolvedValueOnce({ status: 'deleted' });
+
+    const capabilities = await service.getCapabilities('org-1', 'group-1');
+
+    expect(capabilities.canDelete).toBe(true);
+    expect(capabilities.channels[0].supported).toBe(true);
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(provider.deletePost).toHaveBeenCalledTimes(2);
+    expect(provider.deletePost).toHaveBeenNthCalledWith(
+      1,
+      'account-1',
+      'token-1',
+      expect.objectContaining({ id: 'post-1', releaseId: 'urn:li:share:parent' }),
+      expect.any(Object),
+      { client_id: 'client' }
+    );
+    expect(provider.deletePost).toHaveBeenNthCalledWith(
+      2,
+      'account-1',
+      'token-1',
+      expect.objectContaining({ id: 'post-3', releaseId: 'release-2' }),
+      expect.any(Object),
+      { client_id: 'client' }
+    );
+    expect(result.outcome).toBe('deleted');
+    expect(result.localDeleted).toBe(true);
+    expect(
+      result.channels.find((channel) => channel.integrationId === 'integration-1')
+    ).toMatchObject({
+      releases: [
+        { postId: 'post-1', status: 'deleted' },
+        { postId: 'post-2', status: 'already_deleted' },
+      ],
+    });
+    expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+  });
+
+  it('rejects remote deletion when only a legacy LinkedIn comment is left', async () => {
+    const linkedin = integration({ providerIdentifier: 'linkedin' });
+    const root = post({
+      integration: linkedin,
+      releaseId: 'urn:li:share:parent',
+      deletedAt: new Date(),
+    });
+    const legacyComment = post({
+      id: 'post-2',
+      integration: linkedin,
+      parentPostId: 'post-1',
+      releaseId: 'urn:li:share:parent',
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      root,
+      legacyComment,
+    ]);
+
+    const result = await service.getCapabilities('org-1', 'group-1');
+
+    expect(result.canDelete).toBe(false);
+    expect(result.channels[0]).toMatchObject({
+      supported: false,
+      reasonCode: 'legacy_comment_id',
+    });
+    expect(result.channels[0].reason).toContain("can't be deleted on LinkedIn");
+
+    await expect(
+      service.deleteRemote('org-1', 'group-1', 'user-1')
+    ).rejects.toMatchObject({
+      response: { code: 'REMOTE_DELETE_UNSUPPORTED' },
+    });
+    expect(provider.deletePost).not.toHaveBeenCalled();
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('keeps LinkedIn root-post URNs deletable', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'linkedin' }),
+        releaseId: 'urn:li:share:root',
+      }),
+    ]);
+
+    const result = await service.getCapabilities('org-1', 'group-1');
+
+    expect(result.canDelete).toBe(true);
+    expect(result.channels[0].supported).toBe(true);
+  });
+
   it('continues after failures, preserves local posts, and returns sanitized errors', async () => {
     const other = post({
       id: 'post-2',

@@ -330,6 +330,58 @@ describe('CommentThread', () => {
     );
   });
 
+  it('shows a refusal when the server flags a legacy LinkedIn comment id', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "can't be liked on LinkedIn"
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "Couldn't update like — please try again"
+    );
+  });
+
   it('displays like count when greater than zero', () => {
     stubSwr({
       data: {
