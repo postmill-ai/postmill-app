@@ -679,6 +679,56 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       return repository;
     }
 
+    it('expands only occurrences inside the requested window', async () => {
+      const publishDate = new Date('2026-01-01T09:00:00.000Z');
+      const repository = repoWith([{ ...basePost, publishDate, intervalInDays: 1 }]);
+
+      const posts = await repository.getPosts('org-1', {
+        startDate: '2026-06-01T00:00:00.000Z',
+        endDate: '2026-06-07T23:59:59.999Z',
+      } as any);
+
+      expect(posts.map((post: any) => post.publishDate.toISOString())).toEqual(
+        Array.from({ length: 7 }, (_, index) =>
+          new Date(Date.UTC(2026, 5, index + 1, 9)).toISOString()
+        )
+      );
+      expect(posts.every((post: any) => post.actualDate === publishDate)).toBe(true);
+    });
+
+    it('retains occurrences exactly on the start and end boundaries', async () => {
+      const repository = repoWith([
+        {
+          ...basePost,
+          publishDate: new Date('2026-01-01T09:00:00.000Z'),
+          intervalInDays: 7,
+        },
+      ]);
+
+      const posts = await repository.getPosts('org-1', {
+        startDate: '2026-01-08T09:00:00.000Z',
+        endDate: '2026-01-22T09:00:00.000Z',
+      } as any);
+
+      expect(posts.map((post: any) => post.publishDate.toISOString())).toEqual([
+        '2026-01-08T09:00:00.000Z',
+        '2026-01-15T09:00:00.000Z',
+        '2026-01-22T09:00:00.000Z',
+      ]);
+    });
+
+    it('preserves a recurring series that begins inside the requested window', async () => {
+      const repository = repoWith([{ ...basePost, intervalInDays: 7 }]);
+
+      const posts = await repository.getPosts('org-1', query);
+
+      expect(posts.map((post: any) => post.publishDate.toISOString())).toEqual([
+        '2026-06-10T12:00:00.000Z',
+        '2026-06-17T12:00:00.000Z',
+        '2026-06-24T12:00:00.000Z',
+      ]);
+    });
+
     it('derives a lean thumb (first path + count) and strips the raw image JSON', async () => {
       const repository = repoWith([
         {
