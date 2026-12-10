@@ -333,7 +333,9 @@ describe('AuthController — F1 behavioural tests', () => {
         'code-1',
         'https://app.example.com/integrations/social/x',
         'login.nonce-123',
-        false
+        false,
+        '1.2.3.4',
+        'agent'
       );
       expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
     });
@@ -343,7 +345,7 @@ describe('AuthController — F1 behavioural tests', () => {
         getUserByProvider: vi
           .fn()
           .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
-        createSession: vi.fn().mockResolvedValue(undefined),
+        createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
         addUserToOrg: vi
@@ -415,7 +417,7 @@ describe('AuthController — F1 behavioural tests', () => {
         getUserByProvider: vi
           .fn()
           .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
-        createSession: vi.fn().mockResolvedValue(undefined),
+        createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
         addUserToOrg: vi

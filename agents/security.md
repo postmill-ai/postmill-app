@@ -137,10 +137,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
-  Enforcement: `AuthService.verifyJWT` in `libraries/helpers/src/auth/auth.service.ts`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
-  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, including
-  the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
+  Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
+- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94). Browser session
+  JWTs also carry `sid`; `AuthContextResolver` rejects a missing, revoked, expired, or
+  wrong-user `Session` on every resolution, and sliding renewal preserves the same `sid`.
+  Legacy unbound session tokens remain valid only until their existing `exp` and are not
+  sliding-renewed. Session-auth verify sites **require** `exp` (`auth-context.resolver.ts`,
+  including the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,

@@ -42,7 +42,7 @@ export class AuthService {
     const refreshToken = this.generateRefreshToken();
     const tokenHash = this.hashToken(refreshToken);
 
-    await this._userService.createSession({
+    const session = await this._userService.createSession({
       userId,
       tokenHash,
       expiresAt: dayjs().add(30, 'day').toDate(),
@@ -50,7 +50,7 @@ export class AuthService {
       userAgent,
     });
 
-    return refreshToken;
+    return { refreshToken, sessionId: session.id };
   }
 
   private async handleProviderPicture(
@@ -186,8 +186,12 @@ export class AuthService {
         // Set Gravatar avatar for local email signups.
         await this.handleProviderPicture(user.id, user.email, null);
 
-        const jwt = await this.jwt(user);
-        const refreshToken = await this.createSession(user.id, ip, userAgent);
+        const { refreshToken, sessionId } = await this.createSession(
+          user.id,
+          ip,
+          userAgent
+        );
+        const jwt = await this.jwt(user, sessionId);
 
         await this._notificationService.sendEmail(
           body.email,
@@ -243,8 +247,12 @@ export class AuthService {
       );
     }
 
-    const jwt = await this.jwt(user);
-    const refreshToken = await this.createSession(user.id, ip, userAgent);
+    const { refreshToken, sessionId } = await this.createSession(
+      user.id,
+      ip,
+      userAgent
+    );
+    const jwt = await this.jwt(user, sessionId);
 
     return { addedOrg, jwt, refreshToken };
   }
@@ -456,7 +464,7 @@ export class AuthService {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string };
+    let user: { id: string; activated: boolean; email: string; sid?: string };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
@@ -484,7 +492,7 @@ export class AuthService {
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload
       // 500s every activation (found by live probe 2026-09-11).
-      return this.jwt({ ...getUserAgain, activated: true });
+      return this.jwt({ ...getUserAgain, activated: true }, user.sid);
     }
 
     return false;
@@ -499,7 +507,11 @@ export class AuthService {
       return true;
     }
 
-    const jwt = await this.jwt(user);
+    const sessions = (await this._userService.getUserSessions(user.id)) ?? [];
+    const sessionId =
+      sessions[0]?.id ??
+      (await this.createSession(user.id, '', '')).sessionId;
+    const jwt = await this.jwt(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
     // waiting for the mail provider would make it answer slower than an
@@ -530,7 +542,9 @@ export class AuthService {
     code: string,
     redirectUri?: string,
     state?: string,
-    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
+    ip = '',
+    userAgent = ''
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
@@ -585,8 +599,13 @@ export class AuthService {
         }
       }
 
-      const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id, addedOrg };
+      const { refreshToken, sessionId } = await this.createSession(
+        checkExists.id,
+        ip,
+        userAgent
+      );
+      const jwt = await this.jwt(checkExists, sessionId);
+      return { jwt, refreshToken, userId: checkExists.id, addedOrg };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -659,7 +678,10 @@ export class AuthService {
       throw new Error('User not found');
     }
 
-    return { jwt: await this.jwt(user), refreshToken: newRefreshToken };
+    return {
+      jwt: await this.jwt(user, session.id),
+      refreshToken: newRefreshToken,
+    };
   }
 
   async getUserSessions(userId: string) {
@@ -685,10 +707,13 @@ export class AuthService {
     return this._userService.findSessionByTokenHash(tokenHash);
   }
 
-  private async jwt(user: Partial<User> & Pick<User, 'id'>) {
+  private async jwt(user: Partial<User> & Pick<User, 'id'>, sessionId?: string) {
     if (user.password) {
       delete user.password;
     }
-    return AuthChecker.signJWT(user);
+    return AuthChecker.signJWT({
+      ...user,
+      ...(sessionId ? { sid: sessionId } : {}),
+    });
   }
 }
