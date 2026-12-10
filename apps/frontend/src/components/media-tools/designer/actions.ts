@@ -14,6 +14,7 @@ import { layerActions } from './layer-actions';
 import { deselectAllLayers, selectAllLayers } from './selection-actions';
 import { buildShapeElement } from './tool-draw';
 import { selectionGeometryTargets, selectionTargetGeometryPatches, type SelectionGeometryTarget } from './group-selection';
+import { isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { addShapeClipToTimeline } from './add-media-to-timeline';
 import {
   alignmentFrame,
@@ -345,10 +346,11 @@ export const useDesignerActions = (
       const st = store.getState();
       const out = st.doc.outputs[st.currentOutput] as DesignerOutput;
       const pageEls = pageChildren(out, st.currentPage);
+      const canMove = (element: DesignerElement) => !isEffectivelyLocked(pageEls, element);
       const targets = selectionGeometryTargets(pageEls, st.selectedIds);
       const frame = alignmentFrame(targets, out);
       for (const target of targets) {
-        const patches = selectionTargetGeometryPatches(pageEls, target, fn(target, frame));
+        const patches = selectionTargetGeometryPatches(pageEls, target, fn(target, frame), canMove);
         for (const patch of patches) st.updateElement(patch.id, patch.updates);
       }
     };
@@ -361,12 +363,13 @@ export const useDesignerActions = (
       const st = store.getState();
       const out = st.doc.outputs[st.currentOutput] as DesignerOutput;
       const pageEls = pageChildren(out, st.currentPage);
+      const canMove = (element: DesignerElement) => !isEffectivelyLocked(pageEls, element);
       const targets = selectionGeometryTargets(pageEls, st.selectedIds);
       const moves = distribute(targets, mode);
       for (const target of targets) {
         const update = moves[target.id];
         if (!update) continue;
-        const patches = selectionTargetGeometryPatches(pageEls, target, update);
+        const patches = selectionTargetGeometryPatches(pageEls, target, update, canMove);
         for (const patch of patches) st.updateElement(patch.id, patch.updates);
       }
       st.pushHistory('distribute');

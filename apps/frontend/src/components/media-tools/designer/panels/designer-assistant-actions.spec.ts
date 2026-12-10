@@ -62,6 +62,21 @@ describe('designer assistant actions', () => {
     expect(children(store)[2].x).toBe(900);
   });
 
+  it('aligns a selected group by moving its visible members', () => {
+    store.getState().groupSelection(['one', 'two']);
+    const group = children(store).find((element: any) => element.type === 'group');
+    store.getState().setSelectedIds([group.id]);
+    const scope = captureDesignerSuggestionScope(store);
+    const output = store.getState().doc.outputs[0];
+    const expectedX = (output.width - 300) / 2;
+
+    expect(applyDesignerSuggestionAction(store, { type: 'align', position: 'center' }, scope)).toBe('ready');
+
+    expect(children(store).find((element: any) => element.id === 'one')).toMatchObject({ x: expectedX, y: 100 });
+    expect(children(store).find((element: any) => element.id === 'two')).toMatchObject({ x: expectedX + 200, y: 300 });
+    expect(children(store).find((element: any) => element.id === group.id)).toMatchObject({ x: 0, y: 0, width: 0, height: 0 });
+  });
+
   it('uses the shared equal-gap distribution for three elements', () => {
     store.getState().setSelectedIds(['one', 'two', 'three']);
     const scope = captureDesignerSuggestionScope(store);
