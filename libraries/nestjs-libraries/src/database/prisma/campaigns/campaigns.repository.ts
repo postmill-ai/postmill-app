@@ -1,6 +1,6 @@
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { CampaignEntityType, State } from '@prisma/client';
+import { CampaignEntityType, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
 
 @Injectable()
@@ -95,7 +95,13 @@ export class CampaignsRepository {
       tags?: any;
     },
   ) {
-    return this._prisma.campaign.update({ where: { id, organizationId }, data });
+    return this._prisma.campaign.update({
+      where: { id, organizationId },
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+      },
+    });
   }
 
   countCreatedBy(organizationId: string, userId: string) {
