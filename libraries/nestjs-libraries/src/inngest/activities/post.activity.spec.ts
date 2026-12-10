@@ -522,6 +522,62 @@ describe('PostActivity.importPublishedPosts', () => {
   });
 });
 
+describe('PostActivity.postThreadFinisher', () => {
+  const makePost = (settings: Record<string, unknown>) => ({
+    id: 'post-1',
+    content: 'Root post',
+    image: JSON.stringify([{ id: 'root-image', path: '/root.png' }]),
+    settings: JSON.stringify(settings),
+  });
+  const integration = { providerIdentifier: 'x' } as any;
+
+  it.each(['x', 'threads'])('publishes a media-free closing reply for %s', async (providerIdentifier) => {
+    const { activity } = build();
+    const postComment = vi.spyOn(activity, 'postComment').mockResolvedValue([]);
+    const post = makePost({
+      active_thread_finisher: true,
+      thread_finisher: 'Closing post',
+    });
+
+    await activity.postThreadFinisher(
+      'root-release',
+      'last-reply-release',
+      { ...integration, providerIdentifier },
+      post as any
+    );
+
+    expect(postComment).toHaveBeenCalledWith(
+      'root-release',
+      'last-reply-release',
+      { ...integration, providerIdentifier },
+      [
+        expect.objectContaining({
+          id: 'post-1',
+          content: 'Closing post',
+          image: '[]',
+        }),
+      ]
+    );
+  });
+
+  it.each([
+    { settings: { active_thread_finisher: false, thread_finisher: 'Closing post' } },
+    { settings: { active_thread_finisher: true, thread_finisher: '  ' } },
+    { settings: { active_thread_finisher: true, thread_finisher: 'Closing post' }, providerIdentifier: 'bluesky' },
+  ])('skips disabled, blank, or unsupported finishers', async ({ settings, providerIdentifier }) => {
+    const { activity } = build();
+    const postComment = vi.spyOn(activity, 'postComment').mockResolvedValue([]);
+
+    await expect(activity.postThreadFinisher(
+      'root-release',
+      undefined,
+      { ...integration, providerIdentifier: providerIdentifier || 'x' },
+      makePost(settings) as any
+    )).resolves.toEqual([]);
+    expect(postComment).not.toHaveBeenCalled();
+  });
+});
+
 describe('XDto poll validation (2.2)', () => {
   const makeX = (poll: any) =>
     plainToInstance(XDto, { who_can_reply_post: 'everyone', poll });
