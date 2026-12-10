@@ -59,6 +59,15 @@ import {
   type StaticExportTask,
 } from './export-format';
 
+const makeVideoRenderIdempotencyKey = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {}
+  return `video-render-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
+
 const useFocusTrap = (containerRef: React.RefObject<HTMLElement | null>) => {
   useEffect(() => {
     const el = containerRef.current;
@@ -548,6 +557,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   }, [posterSource]);
   const [isEnqueuing, setIsEnqueuing] = useState(false);
   const enqueueInFlightRef = useRef(false);
+  const renderAttemptKeysRef = useRef(new Map<string, string>());
   const renderStatus = useMemo(
     () => (renderJobs.length ? (renderJobs.every((j) => j.status === 'completed') ? 'completed' : renderJobs.some((j) => j.status === 'failed') ? 'failed' : 'rendering') : ''),
     [renderJobs]
@@ -1018,6 +1028,13 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             ? chosenFormat
             : videoFormat;
         const outputName = composition.name || composition.formatId || `output_${i + 1}`;
+        const previousJob = retryOutputs
+          ? renderJobsRef.current.find((job) => job.outputId === composition.id)
+          : undefined;
+        const idempotencyKey = !retryOutputs || previousJob?.id
+          ? makeVideoRenderIdempotencyKey()
+          : renderAttemptKeysRef.current.get(composition.id) || makeVideoRenderIdempotencyKey();
+        renderAttemptKeysRef.current.set(composition.id, idempotencyKey);
         try {
           const res = await fetch('/media/designs/render-video', {
             method: 'POST',
@@ -1036,6 +1053,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               posterTimeMs,
               folderId: selectedFolderId || undefined,
               sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
+              idempotencyKey,
             }),
           });
           if (!res.ok) {
@@ -2698,6 +2716,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                 if (hasRunningRender) return;
                 setStep('video-render');
                 setRenderJobs([]);
+                renderAttemptKeysRef.current.clear();
               }}
               disabled={hasRunningRender}
               className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all disabled:opacity-50 disabled:cursor-not-allowed"

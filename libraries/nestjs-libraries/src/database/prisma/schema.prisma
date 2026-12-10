@@ -1759,12 +1759,14 @@ model AIMediaJob {
   // no backfill is required; existing rows default to "v1".
   version     String       @default("v1")
   inputJson   String?
+  idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User?        @relation(fields: [userId], references: [id])
 
+  @@unique([organizationId, idempotencyKey])
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by

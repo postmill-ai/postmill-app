@@ -227,7 +227,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      not offered on clips — neither clip renderer has a per-layer backdrop
      pipeline for them.
    - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export' })`
-     creates the `AIMediaJob` row.
+     creates the `AIMediaJob` row. Ordinary Designer exports send a bounded client-generated
+     `idempotencyKey` per output attempt; `(organizationId, idempotencyKey)` is unique, and atomic
+     create-or-return replays the same job instead of rendering or charging twice. A repeated pending
+     request may republish its payload and deterministic event to recover an interrupted enqueue.
+     The export dialog reuses the key after an id-less lost response, but mints a fresh key when
+     retrying an accepted job that genuinely failed.
    - Payload stashed in Redis: `video-render:payload:<jobId>` (design) or
      `video-render:merge:<jobId>` (merge), `EX 24h`.
    - Dispatch: `inngest.send({ name: 'media/render', id: media-render-<jobId>-<minute> })` —

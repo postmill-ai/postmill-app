@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AiSettingsRepository } from './ai-settings.repository';
+import { AiSettingsRepository, CreateMediaJobData } from './ai-settings.repository';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { AIProviderAdapter } from '@postmill-ai/nestjs-libraries/ai/ai-provider.interface';
@@ -571,23 +571,16 @@ export class AiSettingsService {
 
   // ── AIMediaJob ──
 
-  createMediaJob(data: {
-    organizationId: string;
-    userId?: string;
-    provider: string;
-    operation: string;
-    status?: string;
-    artifactUrl?: string;
-    provenance?: string;
-    costUsd?: number;
-    creditType?: string;
-    error?: string;
-    folderId?: string | null;
-    model?: string | null;
-    version?: string | null;
-    inputJson?: string | null;
-  }) {
+  createMediaJob(data: CreateMediaJobData) {
     return this._repository.createMediaJob(data);
+  }
+
+  createMediaJobIdempotently(data: CreateMediaJobData & { idempotencyKey: string }) {
+    return this._repository.createMediaJobIdempotently(data);
+  }
+
+  getMediaJobByIdempotencyKey(organizationId: string, idempotencyKey: string) {
+    return this._repository.getMediaJobByIdempotencyKey(organizationId, idempotencyKey);
   }
 
   updateMediaJob(

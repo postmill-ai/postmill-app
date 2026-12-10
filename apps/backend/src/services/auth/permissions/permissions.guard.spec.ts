@@ -141,6 +141,23 @@ describe('PoliciesGuard', () => {
     expect(checkCall[3]).toEqual([[AuthorizationActions.Read, Sections.ADMIN]]);
   });
 
+  it('passes a video render idempotency key into the entitlement check', async () => {
+    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+      [AuthorizationActions.Create, Sections.VIDEO_EXPORTS],
+    ]);
+    permissionsService.check.mockResolvedValue(
+      buildAbility([[AuthorizationActions.Create, Sections.VIDEO_EXPORTS]])
+    );
+
+    await guard.canActivate(buildContext({
+      path: '/media/designs/render-video',
+      body: { idempotencyKey: 'output-attempt-1' },
+      org: { id: 'o1', createdAt: new Date() },
+    }));
+
+    expect(permissionsService.check.mock.calls[0][5]).toBe('output-attempt-1');
+  });
+
   it('does not throw ForbiddenException for a failed policy check', async () => {
     (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
       [AuthorizationActions.Read, Sections.ADMIN],
