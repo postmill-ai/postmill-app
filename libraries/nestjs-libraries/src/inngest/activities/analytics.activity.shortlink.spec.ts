@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -205,7 +208,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('fetches link stats and upserts snapshots', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       const links = [
         { id: 'link-1', shortUrl: 'https://bit.ly/abc' },
@@ -300,7 +303,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
     it('parses clicks as integer and defaults to 0 for NaN', async () => {
       const adapter = stubAdapter();
       const links = [{ id: 'link-1', shortUrl: 'https://bit.ly/abc' }];
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetActiveProvider.mockResolvedValue({
         identifier: 'bitly',

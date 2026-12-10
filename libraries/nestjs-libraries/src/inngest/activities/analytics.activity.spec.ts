@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
@@ -99,6 +99,14 @@ describe('AnalyticsActivity', () => {
   let webhooksService: any;
   let watchlistService: any;
   let notificationService: any;
+  let shortLinkSettingsService: {
+    getActiveProvider: ReturnType<typeof vi.fn>;
+    getLinksForOrg: ReturnType<typeof vi.fn>;
+    upsertSnapshotsBatch: ReturnType<typeof vi.fn>;
+  };
+  let providerResolutionService: {
+    resolveShortLink: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -172,6 +180,14 @@ describe('AnalyticsActivity', () => {
       probeAndRecord: vi.fn().mockResolvedValue(undefined),
       markProbeFailed: vi.fn().mockResolvedValue(undefined),
     };
+    shortLinkSettingsService = {
+      getActiveProvider: vi.fn().mockResolvedValue(null),
+      getLinksForOrg: vi.fn(),
+      upsertSnapshotsBatch: vi.fn(),
+    };
+    providerResolutionService = {
+      resolveShortLink: vi.fn().mockReturnValue(null),
+    };
 
     const analyticsService = new AnalyticsService(
       analyticsRepository as any,
@@ -196,12 +212,8 @@ describe('AnalyticsActivity', () => {
       refreshIntegrationService as any,
       webhooksService as any,
       watchlistService,
-      {
-        getActiveProvider: vi.fn().mockResolvedValue(null),
-      } as unknown as OrgShortLinkSettingsService,
-      {
-        resolveShortLink: vi.fn().mockReturnValue(null),
-      } as unknown as ProviderResolutionService,
+      shortLinkSettingsService as unknown as OrgShortLinkSettingsService,
+      providerResolutionService as unknown as ProviderResolutionService,
       {
         recordSent: vi.fn().mockResolvedValue(undefined),
       } as unknown as EmailLogService,
@@ -1908,6 +1920,55 @@ describe('AnalyticsActivity', () => {
         analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][3]
       ).toBeInstanceOf(Date);
     });
+  });
+
+  describe('collectShortLinkSnapshots', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      {
+        collectedAt: '2024-01-01T23:30:00.000Z',
+        expectedDay: '2024-01-01T00:00:00.000Z',
+      },
+      {
+        collectedAt: '2024-01-02T00:30:00.000Z',
+        expectedDay: '2024-01-02T00:00:00.000Z',
+      },
+    ])(
+      'dates snapshots by the UTC collection day at $collectedAt',
+      async ({ collectedAt, expectedDay }) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(collectedAt));
+        shortLinkSettingsService.getActiveProvider.mockResolvedValue({
+          identifier: 'bitly',
+          credentials: {},
+        });
+        shortLinkSettingsService.getLinksForOrg.mockResolvedValue([
+          { id: 'link-1', shortUrl: 'https://bit.ly/abc' },
+        ]);
+        providerResolutionService.resolveShortLink.mockReturnValue({
+          capabilities: { statistics: true },
+          linkStatistics: vi.fn().mockResolvedValue([
+            { short: 'https://bit.ly/abc', clicks: '12' },
+          ]),
+        });
+
+        await activity.collectShortLinkSnapshots('org-1');
+
+        expect(
+          shortLinkSettingsService.upsertSnapshotsBatch,
+        ).toHaveBeenCalledWith([
+          {
+            shortLinkId: 'link-1',
+            organizationId: 'org-1',
+            date: new Date(expectedDay),
+            clicks: 12,
+          },
+        ]);
+      },
+    );
   });
 
   describe('buildWeeklySummary (6.9)', () => {
