@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDesignerStore, type VideoOutput } from './designer.store';
+import { findTransitionWindows, interpolateKeyframes } from './video-preview';
 
 const setup = () => {
   const store = createDesignerStore();
@@ -9,6 +10,20 @@ const setup = () => {
   store.getState().addClip(0, trackId, { id: 'clip', startMs: 200, endMs: 2200 });
   store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'clip' });
   return { store, trackId };
+};
+
+const clips = (store: ReturnType<typeof setup>['store']) =>
+  (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+const originalClip = (store: ReturnType<typeof setup>['store']) => clips(store)[0];
+
+const expectPropsClose = (
+  actual: ReturnType<typeof interpolateKeyframes>,
+  expected: ReturnType<typeof interpolateKeyframes>
+) => {
+  for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
+    expect(actual[key]).toBeCloseTo(expected[key], 6);
+  }
 };
 
 describe('splitClip guards', () => {
@@ -37,27 +52,33 @@ describe('splitClip guards', () => {
 });
 
 describe('splitClip animation', () => {
-  const splitAt = (atMs: number) => {
+  it('keeps each fade and transition on the half that owns that edge of the clip', () => {
     const { store, trackId } = setup();
-    store.getState().splitClip(0, trackId, 'clip', atMs);
-    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
-    return { first, second };
-  };
-
-  it('keeps each fade on the half that owns that edge of the clip', () => {
-    const { store, trackId } = setup();
-    store.getState().updateClip(0, trackId, 'clip', { fadeInMs: 300, fadeOutMs: 400 });
+    store.getState().updateClip(0, trackId, 'clip', {
+      fadeInMs: 300,
+      fadeOutMs: 400,
+      transitionIn: { type: 'fade', durationMs: 300 },
+      transitionOut: { type: 'fade', durationMs: 400 },
+    });
     store.getState().splitClip(0, trackId, 'clip', 1000);
-    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks[0];
+    const [first, second] = track.clips;
 
     // A copy on both halves would dip out and back in at the cut.
     expect(first.fadeInMs).toBe(300);
     expect(first.fadeOutMs).toBeUndefined();
     expect(second.fadeOutMs).toBe(400);
     expect(second.fadeInMs).toBeUndefined();
+
+    // A copy on both halves would form a fresh transition window at the cut.
+    expect(first.transitionIn).toEqual({ type: 'fade', durationMs: 300 });
+    expect(first.transitionOut).toBeUndefined();
+    expect(second.transitionOut).toEqual({ type: 'fade', durationMs: 400 });
+    expect(second.transitionIn).toBeUndefined();
+    expect(findTransitionWindows(track)).toEqual([]);
   });
 
-  it('keeps only the keyframes inside each half and rebases the second half', () => {
+  it('evaluates each half like the unsplit clip for manual keyframes', () => {
     const { store, trackId } = setup();
     store.getState().updateClip(0, trackId, 'clip', {
       keyframes: [
@@ -67,40 +88,129 @@ describe('splitClip animation', () => {
         { tMs: 1800, props: { opacity: 1 } },
       ],
     });
+    const original = originalClip(store);
     store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
-    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    const [first, second] = clips(store);
 
-    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
-      [0, 0], [500, 1],
-    ]);
-    expect(second.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
-      [400, 0.5], [1000, 1],
-    ]);
+    // The first half's boundary frame carries the interpolated value at the
+    // cut (1 + (0.5 - 1) * 300 / 700), so the segment spanning the cut keeps
+    // its shape instead of jumping to its nearest frame.
+    expect(first.keyframes?.map((frame) => frame.tMs)).toEqual([0, 500, 800]);
+    expect(first.keyframes?.[2].props.opacity).toBeCloseTo(11 / 14, 6);
+    expect(second.keyframes?.map((frame) => frame.tMs)).toEqual([0, 400, 1000]);
+
+    for (let ms = 0; ms <= 800; ms += 50) {
+      expectPropsClose(interpolateKeyframes(first, ms), interpolateKeyframes(original, ms));
+    }
+    for (let ms = 800; ms <= 2000; ms += 50) {
+      expectPropsClose(
+        interpolateKeyframes(second, ms - 800),
+        interpolateKeyframes(original, ms)
+      );
+    }
   });
 
-  it('does not replay an entrance preset on the second half', () => {
+  it('continues a straddled entrance without replaying it on the second half', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', {
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, animationPreset: { name: 'Fade In', category: 'entrance' } },
+        { tMs: 400, props: { opacity: 1 }, animationPreset: { name: 'Fade In', category: 'entrance' } },
+      ],
+    });
+    const original = originalClip(store);
+    store.getState().splitClip(0, trackId, 'clip', 400); // 200ms into the clip
+    const [first, second] = clips(store);
+
+    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
+      [0, 0], [200, 0.5],
+    ]);
+    // The second half resumes at the value the first half ended on instead of
+    // restarting the entrance from 0.
+    expect(second.keyframes?.[0].tMs).toBe(0);
+    expect(second.keyframes?.[0].props.opacity).toBeCloseTo(0.5, 6);
+
+    for (let ms = 0; ms <= 200; ms += 50) {
+      expectPropsClose(interpolateKeyframes(first, ms), interpolateKeyframes(original, ms));
+    }
+    for (let ms = 200; ms <= 2000; ms += 50) {
+      expectPropsClose(
+        interpolateKeyframes(second, ms - 200),
+        interpolateKeyframes(original, ms)
+      );
+    }
+  });
+
+  it('drops an entrance that finished before the cut from the second half', () => {
     const { store, trackId } = setup();
     store.getState().updateClip(0, trackId, 'clip', {
       keyframes: [
         { tMs: 0, props: { opacity: 0 }, animationPreset: { name: 'Pop', category: 'entrance' } },
-        { tMs: 600, props: { opacity: 1 }, animationPreset: { name: 'Pop', category: 'entrance' } },
+        { tMs: 400, props: { opacity: 1 }, animationPreset: { name: 'Pop', category: 'entrance' } },
       ],
     });
-    store.getState().splitClip(0, trackId, 'clip', 400); // 200ms into the clip
-    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    store.getState().splitClip(0, trackId, 'clip', 1400); // 1200ms into the clip
+    const [, second] = clips(store);
 
-    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([[0, 0]]);
-    // The 600ms entrance frame would otherwise fire again 400ms into the new half.
     expect(second.keyframes).toBeUndefined();
   });
 
-  it('leaves clips without fades or keyframes unchanged by the split', () => {
-    const { first, second } = splitAt(1000);
+  it('continues a straddled exit on the second half', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', {
+      keyframes: [
+        { tMs: 1600, props: { opacity: 1 }, animationPreset: { name: 'Fade Out', category: 'exit' } },
+        { tMs: 2000, props: { opacity: 0 }, animationPreset: { name: 'Fade Out', category: 'exit' } },
+      ],
+    });
+    const original = originalClip(store);
+    store.getState().splitClip(0, trackId, 'clip', 2000); // 1800ms into the clip
+    const [first, second] = clips(store);
+
+    for (let ms = 0; ms <= 1800; ms += 50) {
+      expectPropsClose(interpolateKeyframes(first, ms), interpolateKeyframes(original, ms));
+    }
+    for (let ms = 1800; ms <= 2000; ms += 50) {
+      expectPropsClose(
+        interpolateKeyframes(second, ms - 1800),
+        interpolateKeyframes(original, ms)
+      );
+    }
+  });
+
+  it('keeps a looping emphasis preset looping on both halves', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', {
+      keyframes: [
+        { tMs: 0, props: { width: 1, height: 1 }, animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
+        { tMs: 300, props: { width: 1.08, height: 1.08 }, animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
+        { tMs: 600, props: { width: 1, height: 1 }, animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
+      ],
+    });
+    store.getState().splitClip(0, trackId, 'clip', 1500); // 1300ms into the clip
+    const [first, second] = clips(store);
+
+    expect(first.keyframes).toHaveLength(3);
+    expect(second.keyframes).toHaveLength(3);
+    // The cycle is keyed off its own frames, not the clip's position: the
+    // second half keeps pulsing instead of freezing on a single frame.
+    expect(interpolateKeyframes(second, 0).width).toBeCloseTo(1, 6);
+    expect(interpolateKeyframes(second, 150).width).toBeCloseTo(1.04, 6);
+  });
+
+  it('leaves clips without fades, transitions or keyframes unchanged by the split', () => {
+    const { store, trackId } = setup();
+    store.getState().splitClip(0, trackId, 'clip', 1000);
+    const [first, second] = clips(store);
     expect(first.fadeInMs).toBeUndefined();
     expect(first.fadeOutMs).toBeUndefined();
+    expect(first.transitionIn).toBeUndefined();
+    expect(first.transitionOut).toBeUndefined();
     expect(first.keyframes).toBeUndefined();
     expect(second.fadeInMs).toBeUndefined();
     expect(second.fadeOutMs).toBeUndefined();
+    expect(second.transitionIn).toBeUndefined();
+    expect(second.transitionOut).toBeUndefined();
     expect(second.keyframes).toBeUndefined();
   });
 });

@@ -201,10 +201,15 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      the points for the source window it plays, re-based, with trim-in fixed
      for continuity (reversed clips mirror — the second half keeps the
      original trim-in). Splitting likewise divides the clip's own animation
-     state: the first half keeps `fadeInMs` and the second `fadeOutMs` (never
-     both on both halves, which dips at every cut), keyframes are windowed to
-     each half and re-based on the second, and entrance presets stay on the
-     first half so the cut does not replay them.
+     state: the first half keeps `fadeInMs` and `transitionIn`, the second
+     `fadeOutMs` and `transitionOut` (never both of either pair on both halves,
+     which dips at every cut and forms a fresh transition window there);
+     keyframes are windowed to each half and re-based on the second, with a
+     boundary frame at the cut carrying the original's interpolated value per
+     group so a segment spanning the cut keeps its shape. An entrance preset
+     that finishes before the cut stays on the first half (so it cannot
+     replay); a straddled entrance continues from its boundary frame, and a
+     looping emphasis preset keeps its full cycle on both halves.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per
