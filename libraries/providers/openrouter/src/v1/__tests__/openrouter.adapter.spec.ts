@@ -15,6 +15,7 @@ vi.mock('@langchain/openai', () => ({
 }));
 
 import { ChatOpenAI } from '@langchain/openai';
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { OpenRouterAdapter } from '../ai.adapter';
 
 describe('OpenRouterAdapter', () => {
@@ -23,6 +24,7 @@ describe('OpenRouterAdapter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     adapter = new OpenRouterAdapter();
+    adapter.setSafeFetch(vi.fn());
   });
 
   describe('metadata', () => {
@@ -140,9 +142,51 @@ describe('OpenRouterAdapter', () => {
       expect(model).toBeDefined();
       expect(ChatOpenAI).toHaveBeenCalledWith(
         expect.objectContaining({
-          configuration: { baseURL: 'https://custom.openrouter.ai/api/v1' },
+          configuration: expect.objectContaining({ baseURL: 'https://custom.openrouter.ai/api/v1' }),
         }),
       );
+    });
+  });
+
+  describe('custom endpoint transport', () => {
+    const creds = { apiKey: 'sk-or-test', baseURL: 'https://openrouter.example.com/api/v1' };
+
+    it('uses safe fetch for every AI-SDK factory and credential validation', async () => {
+      const safeFetch = vi.fn().mockResolvedValue({ ok: true });
+      adapter.setSafeFetch(safeFetch);
+
+      adapter.createLanguageModel(creds, 'openai/gpt-4o');
+      adapter.createImageModel(creds, 'openai/dall-e-3');
+      adapter.createEmbeddingModel(creds, 'openai/text-embedding-3-small');
+      await adapter.validateCredentials(creds);
+
+      expect(createOpenRouter).toHaveBeenCalledTimes(1);
+      for (const [options] of vi.mocked(createOpenRouter).mock.calls) {
+        expect(options).toEqual(expect.objectContaining({ fetch: expect.any(Function) }));
+      }
+    });
+
+    it('uses safe fetch with the inference timeout for LangChain', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}'));
+      adapter.setSafeFetch(safeFetch);
+      adapter.createLangchainModel(creds, 'openai/gpt-4o');
+
+      const options = vi.mocked(ChatOpenAI).mock.calls[0][0];
+      const fetch = options?.configuration?.fetch as typeof globalThis.fetch;
+      expect(fetch).toEqual(expect.any(Function));
+      await fetch('https://openrouter.example.com/api/v1/chat/completions');
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://openrouter.example.com/api/v1/chat/completions',
+        expect.objectContaining({ timeoutMs: 300_000 }),
+      );
+    });
+
+    it('fails closed for custom endpoints without safe fetch', () => {
+      const unsafeAdapter = new OpenRouterAdapter();
+      expect(() => unsafeAdapter.createLanguageModel(creds, 'openai/gpt-4o'))
+        .toThrow('OpenRouter custom base URL requires safe fetch');
+      expect(() => unsafeAdapter.createLangchainModel(creds, 'openai/gpt-4o'))
+        .toThrow('OpenRouter custom base URL requires safe fetch');
     });
   });
 
