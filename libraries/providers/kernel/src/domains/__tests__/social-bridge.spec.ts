@@ -58,8 +58,52 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
 
       expect(typeof adapter.fetchComments).toBe('function');
-      await adapter.fetchComments!('id', 'tok', 'post', undefined, {} as any);
-      expect(fetchComments).toHaveBeenCalledTimes(1);
+      await adapter.fetchComments!(
+        'id',
+        'tok',
+        'post',
+        undefined,
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+      expect(fetchComments).toHaveBeenCalledWith(
+        'id',
+        'tok',
+        'post',
+        undefined,
+        {},
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('forwards stored post settings to comment replies', async () => {
+      const replyToComment = vi.fn(async () => ({ platformCommentId: 'reply-1' }));
+      const provider = baseProvider({ replyToComment });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+
+      await adapter.replyToComment!(
+        'id',
+        'tok',
+        'post',
+        'parent',
+        'Thanks!',
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+
+      expect(replyToComment).toHaveBeenCalledWith(
+        'id',
+        'tok',
+        'post',
+        'parent',
+        'Thanks!',
+        {},
+        undefined,
+        { channel: 'C_STORED' },
+      );
     });
 
     it('delegates published-post listing with resolved credentials', async () => {

@@ -13,7 +13,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import {
+  NotEnoughScopes,
+  RefreshToken,
+} from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 
 describe('SocialCommentsService — controller-moved logic', () => {
   let service: SocialCommentsService;
@@ -552,6 +555,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       organizationId: 'org-1',
       integrationId: 'integration-1',
       releaseId: 'release-1',
+      settings: JSON.stringify({ channel: 'C_STORED' }),
       integration: {
         id: 'integration-1',
         organizationId: 'org-1',
@@ -640,6 +644,27 @@ describe('SocialCommentsService — controller-moved logic', () => {
         ['stored-comment'],
         'org-1',
       );
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'token',
+        'release-1',
+        undefined,
+        post.integration,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('marks the channel for reconnect when Slack history scopes are missing', async () => {
+      provider.fetchComments.mockRejectedValue(new NotEnoughScopes());
+
+      await syncService.syncComments('org-1', post);
+
+      expect(integrationService.refreshNeeded).toHaveBeenCalledWith(
+        'org-1',
+        'integration-1',
+      );
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
 
     it('skips providers without comment read support', async () => {
@@ -649,6 +674,94 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('replyToComment Slack context', () => {
+    let provider: any;
+    let repository: any;
+    let integrationService: any;
+    let service: SocialCommentsService;
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      settings: JSON.stringify({ channel: 'C_STORED' }),
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'slack',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'T_TEAM',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+    const comment = {
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'parent-1',
+    };
+
+    beforeEach(() => {
+      provider = { replyToComment: vi.fn() };
+      repository = {
+        getCommentById: vi.fn().mockResolvedValue(comment),
+        upsertComment: vi.fn().mockResolvedValue(undefined),
+      };
+      integrationService = { refreshNeeded: vi.fn().mockResolvedValue(undefined) };
+      service = new SocialCommentsService(
+        repository,
+        { getPostById: vi.fn().mockResolvedValue(post) } as any,
+        {
+          getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+          requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        } as any,
+        {} as any,
+        integrationService,
+        { dispatchEvent: vi.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+    });
+
+    it('passes the stored conversation settings to the provider', async () => {
+      provider.replyToComment.mockResolvedValue({
+        platformCommentId: 'reply-1',
+        author: { id: 'bot', name: 'Postmill' },
+        content: 'Thanks!',
+        createdAt: new Date().toISOString(),
+      });
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!');
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'T_TEAM',
+        'token',
+        'release-1',
+        'parent-1',
+        'Thanks!',
+        post.integration,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('marks the channel for reconnect when history scopes are missing', async () => {
+      provider.replyToComment.mockRejectedValue(new NotEnoughScopes());
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!'),
+      ).rejects.toBeInstanceOf(NotEnoughScopes);
+
+      expect(integrationService.refreshNeeded).toHaveBeenCalledWith(
+        'org-1',
+        'integration-1',
+      );
+      expect(repository.upsertComment).not.toHaveBeenCalled();
     });
   });
 });

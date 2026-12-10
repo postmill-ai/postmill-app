@@ -72,6 +72,7 @@ export interface SocialPostResponse {
   postId: string;
   releaseURL: string;
   status: string;
+  settings?: Record<string, any>;
 }
 
 export interface SocialCommentAuthor {
@@ -148,8 +149,8 @@ export interface SocialMediaIntegration {
 
 export interface SocialCommentsIntegration {
   commentsCapabilities?: { read: boolean; reply: boolean; like: boolean };
-  fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentsResult>;
-  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentDTO>;
+  fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation, postSettings?: Record<string, any>): Promise<SocialCommentsResult>;
+  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation, postSettings?: Record<string, any>): Promise<SocialCommentDTO>;
   likeComment?(id: string, accessToken: string, postId: string, commentId: string, like: boolean, integration: any, clientInformation?: SocialClientInformation): Promise<{ liked: boolean; likeCount?: number }>;
 }
 

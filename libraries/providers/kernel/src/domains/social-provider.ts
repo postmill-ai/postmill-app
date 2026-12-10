@@ -163,6 +163,7 @@ export type PostResponse = {
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
   status: string; // Status of the operation or initial post status
+  settings?: Record<string, any>; // Provider-resolved settings to persist with the post
 };
 
 export type PostDetails<T = any> = {
@@ -203,7 +204,8 @@ export interface ISocialMediaComments {
     postId: string,
     cursor: string | undefined,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }>;
 
   replyToComment?(
@@ -213,7 +215,8 @@ export interface ISocialMediaComments {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>
   ): Promise<SocialCommentDTO>;
 
   likeComment?(
