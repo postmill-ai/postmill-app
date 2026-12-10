@@ -108,11 +108,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
-  // One idempotency key per submit attempt: reused while the request may still
-  // have succeeded server-side, so a 502/504 retry dedups instead of creating a
-  // second group (or publishing twice). Cleared after a successful response so
-  // the next deliberate submit is a new create.
+  // One idempotency key and one group id per submit attempt: reused while the
+  // request may still have succeeded server-side, so a 502/504 retry dedups
+  // instead of creating a second group (or publishing twice). The server binds
+  // the key to the payload, so the retry must send the same group too. Cleared
+  // after a successful response so the next deliberate submit is a new create.
   const submitIdempotencyKey = useRef<string | null>(null);
+  const submitGroup = useRef<string | null>(null);
   const {
     runPreflight,
     data: preflightData,
@@ -235,7 +237,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const buildPosts = useCallback(
     async (type: SubmitType) => {
-      const group = existingData.group || makeId(10);
+      const group = existingData.group || (submitGroup.current ??= makeId(10));
       if (type === 'draft' && selectedIntegrations.length === 0) {
         return [
           {
@@ -989,6 +991,23 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               'x-idempotency-key': submitIdempotencyKey.current,
             },
           });
+          if (res.status === 409) {
+            // The key already belongs to a create that finished or is still
+            // running: a changed payload after a 502, a concurrent duplicate,
+            // or a process that crashed mid-create. Retrying with the same key
+            // would keep returning 409, so keep the loading lock and ask for a
+            // refresh (the new submit gets a fresh key). Same treatment as an
+            // ambiguous final save (#983).
+            mutate();
+            toaster.show(
+              t(
+                'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+                'We are experiencing some difficulty, try to refresh the page'
+              ),
+              'warning'
+            );
+            return;
+          }
           if (!res.ok) {
             // 0.11: the shared fetch does not throw on 4xx/5xx — surface the
             // server message, keep the modal open, and clear loading so the
@@ -1005,6 +1024,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           }
           // Success is final for this submit → the next one is a new create.
           submitIdempotencyKey.current = null;
+          submitGroup.current = null;
         }
 
         if (!addEditSets) {

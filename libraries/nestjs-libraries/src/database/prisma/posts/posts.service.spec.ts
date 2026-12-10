@@ -1538,6 +1538,20 @@ describe('KAN-656 — POST /posts idempotency', () => {
     expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects the same key when only the generated group id changed', async () => {
+    const { service, postRepository } = setup();
+    const first = body();
+    const retried = body();
+    (retried.posts[0] as any).group = 'a-different-generated-group';
+
+    await service.validateAndCreatePost('org-1', first, 'WEB' as any, false, 'u', 'key-1');
+
+    await expect(
+      service.validateAndCreatePost('org-1', retried, 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toThrow('different post');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the key when the create fails so the retry can run', async () => {
     const { service, postRepository } = setup();
     postRepository.createOrUpdatePost.mockRejectedValueOnce(new Error('db down'));
