@@ -1371,6 +1371,9 @@ export const createDesignerStore = (
                 parentId: clone.parentId && idMap.has(clone.parentId)
                   ? idMap.get(clone.parentId)
                   : clone.parentId,
+                productSceneProductId: clone.productSceneProductId
+                  ? idMap.get(clone.productSceneProductId)
+                  : undefined,
                 x: c.x + 20,
                 y: c.y + 20,
               };

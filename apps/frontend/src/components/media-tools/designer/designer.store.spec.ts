@@ -4029,6 +4029,71 @@ describe('exact page and output duplication', () => {
     expect(store.getState().doc.outputs).toHaveLength(1);
   });
 
+  it('remaps product-scene background references when duplicating pages and formats', () => {
+    const { store, source } = staticStore();
+    const sceneChildren = (prefix: string): DesignerElement[] => [
+      {
+        id: `${prefix}-product`, type: 'image', src: '/product.png', productSceneId: 'scene',
+        x: 20, y: 30, width: 100, height: 120, rotation: 0, opacity: 1, locked: false, hidden: false,
+      },
+      {
+        id: `${prefix}-background`, type: 'image', src: '/background.png', productSceneId: 'scene',
+        productSceneProductId: `${prefix}-product`, x: 0, y: 0, width: 400, height: 300,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      },
+    ];
+    store.getState().replaceDocTrusted({
+      ...store.getState().doc,
+      outputs: [{
+        ...source,
+        children: sceneChildren('first'),
+        pages: [{ ...source.pages![0], children: sceneChildren('second') }],
+      }],
+    });
+
+    store.getState().duplicatePage(0);
+    const duplicatedPage = (store.getState().doc.outputs[0] as DesignerOutput).pages![0].children;
+    const pageProduct = duplicatedPage.find((element) => !element.productSceneProductId)!;
+    const pageBackground = duplicatedPage.find((element) => element.productSceneProductId)!;
+    expect(pageBackground.productSceneProductId).toBe(pageProduct.id);
+
+    expect(store.getState().duplicateOutput(0)).toBe(true);
+    const duplicatedOutput = store.getState().doc.outputs[1] as DesignerOutput;
+    for (const children of [duplicatedOutput.children, ...duplicatedOutput.pages!.map((page) => page.children)]) {
+      const product = children.find((element) => !element.productSceneProductId)!;
+      const background = children.find((element) => element.productSceneProductId)!;
+      expect(background.productSceneProductId).toBe(product.id);
+    }
+  });
+
+  it('remaps or removes product-scene references during direct element duplication', () => {
+    const store = createDesignerStore();
+    const output = store.getState().doc.outputs[0] as DesignerOutput;
+    store.getState().replaceDocTrusted({
+      ...store.getState().doc,
+      outputs: [{
+        ...output,
+        children: [
+          { id: 'scene-group', type: 'group', x: 0, y: 0, width: 0, height: 0, rotation: 0, opacity: 1, locked: false, hidden: false },
+          { id: 'scene-product', parentId: 'scene-group', type: 'image', src: '/product.png', productSceneId: 'scene', x: 20, y: 30, width: 100, height: 120, rotation: 0, opacity: 1, locked: false, hidden: false },
+          { id: 'scene-background', parentId: 'scene-group', type: 'image', src: '/background.png', productSceneId: 'scene', productSceneProductId: 'scene-product', x: 0, y: 0, width: 400, height: 300, rotation: 0, opacity: 1, locked: false, hidden: false },
+        ],
+      }],
+    });
+
+    store.getState().duplicateElements(['scene-group']);
+    const copiedGroupId = store.getState().selectedIds[0];
+    const copies = (store.getState().doc.outputs[0] as DesignerOutput).children
+      .filter((element) => element.parentId === copiedGroupId);
+    const copiedProduct = copies.find((element) => !element.productSceneProductId)!;
+    const copiedBackground = copies.find((element) => element.productSceneProductId)!;
+    expect(copiedBackground.productSceneProductId).toBe(copiedProduct.id);
+
+    store.getState().duplicateElements([copiedBackground.id]);
+    const backgroundOnlyCopy = (store.getState().doc.outputs[0] as DesignerOutput).children.at(-1)!;
+    expect(backgroundOnlyCopy.productSceneProductId).toBeUndefined();
+  });
+
   it.each([true, false])('duplicates video tracks, timing, styles, markers and groups without reflow (linked=%s)', (linkContent) => {
     const store = createDesignerStore();
     const source = {
