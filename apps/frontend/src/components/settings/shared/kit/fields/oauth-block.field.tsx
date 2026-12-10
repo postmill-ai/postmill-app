@@ -44,6 +44,7 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
       });
       if (!res.ok) {
         toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');
+        setConnecting(false);
         return;
       }
       const { url } = await res.json();
