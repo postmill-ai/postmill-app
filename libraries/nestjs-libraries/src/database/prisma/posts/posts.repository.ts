@@ -703,7 +703,7 @@ export class PostsRepository {
     return decryptPostIntegrationTokens(post);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
+  updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
     return this._post.model.post.update({
       where: {
         id,
@@ -715,6 +715,7 @@ export class PostsRepository {
         state: 'PUBLISHED',
         releaseURL,
         releaseId: postId,
+        ...(settings !== undefined ? { settings: JSON.stringify(settings) } : {}),
       },
     });
   }

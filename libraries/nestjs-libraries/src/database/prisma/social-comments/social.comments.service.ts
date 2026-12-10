@@ -28,7 +28,7 @@ import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prism
 import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import dayjs from 'dayjs';
 import { timer } from '@postmill-ai/helpers/utils/timer';
-import { BadBody, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { BadBody, NotEnoughScopes, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import {
   SocialProvider,
   SocialCommentDTO,
@@ -449,6 +449,7 @@ export class SocialCommentsService {
         message,
         post.integration,
         clientInformation,
+        JSON.parse(post.settings || '{}'),
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -479,6 +480,9 @@ export class SocialCommentsService {
 
       return result;
     } catch (err: unknown) {
+      if (err instanceof NotEnoughScopes) {
+        await this._integrationService.refreshNeeded(orgId, post.integration.id);
+      }
       if (err instanceof RefreshToken && !retried) {
         return this.replyToComment(orgId, userId, postId, commentId, message, true);
       }
@@ -737,6 +741,7 @@ export class SocialCommentsService {
           cursor,
           post.integration,
           clientInformation,
+          JSON.parse(post.settings || '{}'),
         );
 
         const comments = result.comments ?? [];
@@ -797,6 +802,9 @@ export class SocialCommentsService {
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
+        if (err instanceof NotEnoughScopes) {
+          await this._integrationService.refreshNeeded(orgId, post.integration.id);
+        }
         const detail = err instanceof RefreshToken || err instanceof BadBody
           ? err.message
           : undefined;
@@ -1223,6 +1231,7 @@ Return valid JSON matching the requested schema.`,
         message,
         post.integration,
         clientInformation,
+        JSON.parse(post.settings || '{}'),
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call
@@ -1263,6 +1272,9 @@ Return valid JSON matching the requested schema.`,
 
       return result;
     } catch (err: unknown) {
+      if (err instanceof NotEnoughScopes) {
+        await this._integrationService.refreshNeeded(orgId, post.integration.id);
+      }
       if (err instanceof RefreshToken && !retried) {
         return this.replyToPost(orgId, userId, postId, message, true);
       }
