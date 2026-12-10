@@ -2323,9 +2323,12 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                 {(['mp4', 'webm', 'gif', 'webp-animated'] as const).map((f) => (
                   <button
                     key={f}
-                    onClick={() => setVideoFormat(f)}
+                    onClick={() => {
+                      setVideoFormat(f);
+                      setFormatForAll(f);
+                    }}
                     className={`flex-1 h-[36px] rounded-[6px] text-[13px] font-medium transition-all ${
-                      videoFormat === f
+                      selectedOutputs.every((output) => (outputFormats[output.id] || 'mp4') === f)
                         ? 'bg-designerAccent text-white'
                         : 'border border-studioBorder text-textColor hover:bg-boxHover'
                     }`}
