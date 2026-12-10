@@ -11,6 +11,7 @@ describe('CampaignsController draft approve/reject — CAMP-05', () => {
       getPostById: vi.fn(),
       approveDraft: vi.fn().mockResolvedValue({ approved: true }),
       rejectDraft: vi.fn().mockResolvedValue({ rejected: true }),
+      validateAndCreatePost: vi.fn(),
     };
     const ctrl = new (CampaignsController as any)(
       {},
@@ -22,6 +23,24 @@ describe('CampaignsController draft approve/reject — CAMP-05', () => {
     );
     return { ctrl, postsService };
   };
+
+  it('forwards the idempotency key and campaign-draft route when creating a draft', async () => {
+    const { ctrl, postsService } = make();
+    const body = { type: 'schedule', posts: [] } as any;
+    const created = [{ postId: 'p-1', integration: 'int-1' }];
+    postsService.validateAndCreatePost.mockResolvedValue(created);
+
+    await expect(ctrl.createDraft(org, user, 'c-1', body, 'key-1')).resolves.toEqual(created);
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      { ...body, type: 'draft', campaignId: 'c-1' },
+      'WEB',
+      false,
+      'u-1',
+      'key-1',
+      'campaign-drafts',
+    );
+  });
 
   it('approves a draft that belongs to the campaign', async () => {
     const { ctrl, postsService } = make();
