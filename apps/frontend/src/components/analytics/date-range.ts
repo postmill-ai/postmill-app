@@ -1,17 +1,29 @@
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import i18next from 'i18next';
+import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { getTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
-export function formatAnalyticsDate(date: string, compact = false) {
-  return newDayjs(date).format(compact ? 'MMM D' : 'MMM D, YYYY');
+export function formatAnalyticsDate(
+  date: string,
+  compact = false,
+  language: string | null | undefined = i18next.resolvedLanguage
+) {
+  const locale = normalizeSupportedLanguage(language) || 'en';
+  return new Intl.DateTimeFormat(locale, {
+    day: 'numeric',
+    month: 'short',
+    ...(!compact && { year: 'numeric' }),
+    timeZone: getTimezone(),
+  }).format(newDayjs(date).toDate());
 }
 
-export function formatAnalyticsRange(from: string, to: string) {
+export function formatAnalyticsRange(from: string, to: string, language?: string | null) {
   const start = newDayjs(from);
   const end = newDayjs(to);
-  if (from === to) return start.format('MMM D, YYYY');
+  if (from === to) return formatAnalyticsDate(from, false, language);
   if (start.year() === end.year()) {
-    return `${start.format('MMM D')} – ${end.format('MMM D, YYYY')}`;
+    return `${formatAnalyticsDate(from, true, language)} – ${formatAnalyticsDate(to, false, language)}`;
   }
-  return `${start.format('MMM D, YYYY')} – ${end.format('MMM D, YYYY')}`;
+  return `${formatAnalyticsDate(from, false, language)} – ${formatAnalyticsDate(to, false, language)}`;
 }
 
 export function previousAnalyticsRange(from: string, to: string) {
@@ -25,7 +37,7 @@ export function previousAnalyticsRange(from: string, to: string) {
   };
 }
 
-export function formatPreviousAnalyticsRange(from: string, to: string) {
+export function formatPreviousAnalyticsRange(from: string, to: string, language?: string | null) {
   const previous = previousAnalyticsRange(from, to);
-  return formatAnalyticsRange(previous.from, previous.to);
+  return formatAnalyticsRange(previous.from, previous.to, language);
 }
