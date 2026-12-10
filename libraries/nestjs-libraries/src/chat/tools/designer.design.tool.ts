@@ -72,15 +72,27 @@ Prefer the generateImageTool first if you only need a single image; use this too
           }
           const userId = user.id;
 
+          const existing = inputData.designId
+            ? await this._designService.getDesign(org.id, inputData.designId)
+            : null;
+          if (inputData.designId && !existing) {
+            throw new NotFoundException('Design not found');
+          }
+
+          if (inputData.designId && existing && !inputData.templateId && !inputData.doc && !inputData.ops?.length) {
+            const design = await this._designService.updateDesign(org.id, inputData.designId, {
+              ...(inputData.name !== undefined ? { name: inputData.name } : {}),
+            });
+            return { designId: design.id, previewFileId: null, previewUrl: null };
+          }
+
           // 1. Base doc
           let doc: any;
           if (inputData.templateId) {
             doc = await this._designService.instantiateTemplate(org.id, inputData.templateId);
           } else if (inputData.doc) {
             doc = this._designerDocService.validateStrict(inputData.doc);
-          } else if (inputData.designId) {
-            const existing = await this._designService.getDesign(org.id, inputData.designId);
-            if (!existing) throw new NotFoundException('Design not found');
+          } else if (existing) {
             doc = this._designerDocService.validateStrict(existing.doc);
           } else {
             doc = createBlankDoc();
@@ -118,6 +130,10 @@ Prefer the generateImageTool first if you only need a single image; use this too
           // 5. Persist
           let design: any;
           if (inputData.designId) {
+            await this._designService.createVersion(org.id, userId, inputData.designId, {
+              auto: true,
+              previewDataUrl: existing?.previewDataUrl ?? undefined,
+            });
             const updatePayload: any = { doc, width, height };
             if (inputData.name !== undefined) updatePayload.name = inputData.name;
             if (previewFileId != null) updatePayload.previewFileId = previewFileId;

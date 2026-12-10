@@ -69,6 +69,7 @@ describe('DesignerDesignTool', () => {
     instantiateTemplate: ReturnType<typeof vi.fn>;
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
+    createVersion: ReturnType<typeof vi.fn>;
   };
   let designRenderService: {
     renderPage: ReturnType<typeof vi.fn>;
@@ -84,10 +85,11 @@ describe('DesignerDesignTool', () => {
   beforeEach(() => {
     designerDocService = new DesignerDocService();
     designService = {
-      getDesign: vi.fn(),
+      getDesign: vi.fn().mockResolvedValue({ id: 'd3', doc: makeImageDoc() }),
       instantiateTemplate: vi.fn(),
       createDesign: vi.fn(),
       updateDesign: vi.fn(),
+      createVersion: vi.fn().mockResolvedValue({ id: 'version-1' }),
     };
     designRenderService = {
       renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
@@ -189,11 +191,10 @@ describe('DesignerDesignTool', () => {
     );
 
     expect(designService.getDesign).toHaveBeenCalledWith('org-1', 'd3');
-    const payload = designService.updateDesign.mock.calls[0][2];
-    expect(payload.name).toBe('Renamed');
-    expect(payload.doc.outputs[0].children).toHaveLength(1);
-    expect(payload.doc.outputs[0].children[0].text).toBe('Hello');
-    expect(res.designId).toBe('d3');
+    expect(designService.updateDesign).toHaveBeenCalledWith('org-1', 'd3', { name: 'Renamed' });
+    expect(designRenderService.renderPage).not.toHaveBeenCalled();
+    expect(designService.createVersion).not.toHaveBeenCalled();
+    expect(res).toEqual({ designId: 'd3', previewFileId: null, previewUrl: null });
   });
 
   it('applies ops to the loaded existing document', async () => {
@@ -220,6 +221,22 @@ describe('DesignerDesignTool', () => {
     expect(payload.doc.outputs[0].children[0].text).toBe('Updated existing text');
   });
 
+  it('creates a restore version before overwriting an existing design from a template', async () => {
+    designService.instantiateTemplate.mockResolvedValue(makeImageDoc());
+    designService.updateDesign.mockResolvedValue({ id: 'd3' });
+
+    const t = tool.run();
+    await t.execute({ designId: 'd3', templateId: 't1' } as any, makeContext() as any);
+
+    expect(designService.createVersion).toHaveBeenCalledWith('org-1', 'user-1', 'd3', {
+      auto: true,
+      previewDataUrl: undefined,
+    });
+    expect(designService.createVersion.mock.invocationCallOrder[0]).toBeLessThan(
+      designService.updateDesign.mock.invocationCallOrder[0]
+    );
+  });
+
   it('returns not found without persisting when the existing design is unavailable', async () => {
     designService.getDesign.mockResolvedValue(null);
 
@@ -232,6 +249,21 @@ describe('DesignerDesignTool', () => {
     expect(res).toEqual(expect.objectContaining({ error: 'Design not found', code: 404 }));
     expect(designService.updateDesign).not.toHaveBeenCalled();
     expect(designService.createDesign).not.toHaveBeenCalled();
+  });
+
+  it('returns not found before rendering or saving a preview for a missing design with a doc', async () => {
+    designService.getDesign.mockResolvedValue(null);
+
+    const t = tool.run();
+    const res = await t.execute(
+      { designId: 'missing', doc: makeImageDoc() } as any,
+      makeContext() as any
+    );
+
+    expect(res).toEqual(expect.objectContaining({ error: 'Design not found', code: 404 }));
+    expect(designRenderService.renderPage).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+    expect(designService.updateDesign).not.toHaveBeenCalled();
   });
 
   it('does not null out previewFileId when updating a video-mode design', async () => {

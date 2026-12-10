@@ -546,8 +546,8 @@ export class DesignService {
   }
 
   /**
-   * Snapshot the design's CURRENT doc as a version. `auto` marks the safety
-   * snapshot taken inside restoreVersion — autosave NEVER calls this.
+   * Snapshot the design's CURRENT doc as a version. `auto` marks a safety
+   * snapshot taken before a restore or agent overwrite — autosave NEVER calls this.
    */
   async createVersion(
     orgId: string,
