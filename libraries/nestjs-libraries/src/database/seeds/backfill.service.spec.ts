@@ -16,7 +16,7 @@ type Tx = {
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
-    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
   aIOrgProviderConfig: { findMany: ReturnType<typeof vi.fn> };
   mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
@@ -45,7 +45,7 @@ const makeTx = (): Tx => ({
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
-    update: vi.fn(),
+    updateMany: vi.fn(),
   },
   aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
@@ -105,8 +105,8 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     );
 
     // Step 7: the blob key is removed, other rag settings are preserved.
-    expect(tx.aISystemSettings.update).toHaveBeenCalledTimes(1);
-    const updateArg = tx.aISystemSettings.update.mock.calls[0][0];
+    expect(tx.aISystemSettings.updateMany).toHaveBeenCalledTimes(1);
+    const updateArg = tx.aISystemSettings.updateMany.mock.calls[0][0];
     expect(updateArg.where).toEqual({ id: 'settings-1' });
     const rewritten = JSON.parse(updateArg.data.ragSettings);
     expect(rewritten.mediaProviders).toBeUndefined();
@@ -122,13 +122,13 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     await makeService(tx).backfill();
 
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 
   it('is a no-op when there are no AI system settings', async () => {
     await makeService(tx).backfill();
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 
   it('ignores unparseable ragSettings without touching the row', async () => {
@@ -140,7 +140,7 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     await makeService(tx).backfill();
 
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -175,7 +175,7 @@ describe('BackfillService — org AI budget caps migration', () => {
       data: { aiBudgetMonthlyCap: 5, aiBudgetDailyCap: null, aiBudgetAlertThresholdPct: 0.5 },
     });
 
-    const updateArg = tx.aISystemSettings.update.mock.calls.find(
+    const updateArg = tx.aISystemSettings.updateMany.mock.calls.find(
       (c: any[]) => c[0]?.data?.budgetSettings !== undefined,
     )![0];
     const rewritten = JSON.parse(updateArg.data.budgetSettings);
