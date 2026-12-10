@@ -158,7 +158,7 @@ describe('LinkedIn - comment capabilities', () => {
       globalThis.fetch = fetchMock;
       await provider.likeComment('user-123', 'tok', 'post-123', 'comment-1', true, mockIntegration);
       expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('api.linkedin.com/rest/socialActions/comment-1/likes'),
+        expect.stringContaining(`api.linkedin.com/rest/socialActions/${encodeURIComponent('urn:li:comment:(post-123,comment-1)')}/likes`),
         expect.objectContaining({ method: 'POST' })
       );
     });

@@ -1015,6 +1015,17 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       : `urn:li:person:${id}`;
   }
 
+  // LinkedIn keys comments and comment likes by a composite URN built from the
+  // thread (share/ugcPost) URN and the bare comment id, e.g.
+  // urn:li:comment:(urn:li:share:123,456). Stored platformCommentIds are the
+  // bare id, but tolerate an already-composite id so we never double-wrap it.
+  private commentUrn(parentUrn: string, commentId: string): string {
+    if (commentId.startsWith('urn:li:comment:')) {
+      return commentId;
+    }
+    return `urn:li:comment:(${parentUrn},${commentId})`;
+  }
+
   override get commentsCapabilities() {
     return { read: true, reply: true, like: true };
   }
@@ -1096,9 +1107,12 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ) {
     try {
-      const objectUrn = parentCommentId
-        ? `urn:li:comment:(${postId},${parentCommentId})`
-        : postId;
+      // Both `object` and `parentComment` must carry the parent comment's full
+      // composite URN for LinkedIn to thread the reply; a bare numeric id is
+      // rejected. Top-level comments omit `parentComment` entirely.
+      const parentCommentUrn = parentCommentId
+        ? this.commentUrn(postId, parentCommentId)
+        : undefined;
 
       const response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
@@ -1114,8 +1128,8 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           },
           body: JSON.stringify({
             actor: this.actorUrn(id),
-            object: objectUrn,
-            parentComment: parentCommentId,
+            object: parentCommentUrn ?? postId,
+            ...(parentCommentUrn ? { parentComment: parentCommentUrn } : {}),
             message: {
               text: this.fixText(message),
             },
@@ -1156,18 +1170,20 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   async likeComment(
     id: string,
     accessToken: string,
-    _postId: string,
+    postId: string,
     commentId: string,
     like: boolean,
     _integration: Integration
   ) {
     const actor = this.actorUrn(id);
+    // Likes target the comment's composite URN, not the bare numeric id.
+    const targetUrn = this.commentUrn(postId, commentId);
 
     try {
       if (like) {
         await this.fetch(
           `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-            commentId
+            targetUrn
           )}/likes`,
           {
             method: 'POST',
@@ -1177,7 +1193,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
-            body: JSON.stringify({ actor }),
+            // LinkedIn wants the root post URN in `object` so it can resolve
+            // the reaction's thread alongside the comment URN in the path.
+            body: JSON.stringify({ actor, object: postId }),
           }
         );
 
@@ -1185,7 +1203,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       } else {
         await this.fetch(
           `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-            commentId
+            targetUrn
           )}/likes?actor=${encodeURIComponent(actor)}`,
           {
             method: 'DELETE',
