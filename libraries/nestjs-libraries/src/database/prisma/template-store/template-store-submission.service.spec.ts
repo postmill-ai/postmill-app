@@ -796,6 +796,53 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     });
   });
 
+  it('reserves replacement renders when resuming a cleaned-up video submission', async () => {
+    inngestState.enabled = true;
+    const sourceDoc = {
+      version: 17,
+      mode: 'video',
+      outputs: [{ id: 'output-1', durationMs: 1000, tracks: [] }],
+    };
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc,
+      renders: [{
+        outputId: 'output-1',
+        jobId: 'job-old',
+        fileId: 'file-old',
+        status: 'completed',
+        bytes: renderBytes.length,
+      }],
+    });
+    f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.files.getSubmissionFileByJob.mockResolvedValue(null);
+    f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
+    const allowance = vi.fn(async () => undefined);
+
+    await f.service.processPending();
+    expect(f.submission.renders[0].status).toBe('deleted');
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
+
+    expect(allowance).toHaveBeenCalledTimes(1);
+    expect(f.video.enqueueRender).toHaveBeenCalledWith('org-1', expect.objectContaining({
+      templateStoreSubmissionId: 'sub-1',
+      composition: sourceDoc.outputs[0],
+    }));
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.renders).toEqual([{
+      outputId: 'output-1',
+      jobId: 'job-new',
+      status: 'rendering',
+    }]);
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
   it('still dispatches active intents when jobs are enabled', async () => {
     inngestState.enabled = true;
     const f = fixture();

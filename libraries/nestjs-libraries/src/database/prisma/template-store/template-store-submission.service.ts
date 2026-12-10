@@ -403,7 +403,9 @@ export class TemplateStoreSubmissionService {
 
   private async reserveRenders(submission: any, ensureAllowance?: () => Promise<void>) {
     const doc = submission.sourceDoc as DesignerDoc;
-    let renders = submission.renders as RenderArtifact[];
+    let renders = (submission.renders as RenderArtifact[]).map((render) =>
+      render.status === 'deleted' ? { outputId: render.outputId, status: 'pending' as const } : render
+    );
     for (const [index, render] of renders.entries()) {
       if (render.jobId) continue;
       try {
@@ -451,7 +453,7 @@ export class TemplateStoreSubmissionService {
     const latest = await this._repository.findSubmission(submission.organizationId, submission.id);
     if (!latest) return;
     const renders = (latest.renders as unknown as RenderArtifact[]).map((item) =>
-      item.outputId === outputId && !item.jobId ? { ...item, jobId, status: 'rendering' as const } : item
+      item.outputId === outputId && (!item.jobId || item.status === 'deleted') ? { outputId, jobId, status: 'rendering' as const } : item
     );
     await this._repository.updateSubmission(submission.organizationId, submission.id, { renders });
     if (!ACTIVE_SUBMISSION_STATUSES.includes(latest.status)) {
@@ -953,6 +955,16 @@ export class TemplateStoreSubmissionService {
         nextAttemptAt: null,
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
+      if (submission.mode === 'video') {
+        const current = await this._repository.findSubmission(org.id, id);
+        const reserved = await this.reserveRenders(current, ensureVideoAllowance);
+        if (!reserved) {
+          const latest = await this._repository.findSubmission(org.id, id);
+          if (!latest || !ACTIVE_SUBMISSION_STATUSES.includes(latest.status)) {
+            throw new BadRequestException('This submission can no longer be retried');
+          }
+        }
+      }
     } else {
       throw new BadRequestException('Create a new intent after a terminal refusal');
     }
