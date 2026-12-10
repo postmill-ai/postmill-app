@@ -252,6 +252,42 @@ describe('KnowledgeBase', () => {
     expect(await screen.findByText('A useful answer')).toBeTruthy();
   });
 
+  it('offers only supported plain-text formats for file content', async () => {
+    renderKnowledge();
+    expect(await screen.findByText('item-1')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.accept).toBe('.txt,.md,.csv');
+  });
+
+  it('rejects a PDF before reading or indexing it even when the picker filter is bypassed', async () => {
+    renderKnowledge();
+    expect(await screen.findByText('item-1')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const readAsText = vi.spyOn(FileReader.prototype, 'readAsText');
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['%PDF-1.7\u0000binary'], 'brief.PDF', { type: 'application/pdf' })],
+      },
+    });
+
+    expect(readAsText).not.toHaveBeenCalled();
+    expect(toasterShow).toHaveBeenCalledWith(
+      'File type ".pdf" is not allowed. Allowed types: .txt, .md, .csv',
+      'warning',
+    );
+    expect(screen.queryByText(/File loaded:/)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalledWith('/rag/index', expect.anything());
+    readAsText.mockRestore();
+  });
+
   it('preserves Unassigned Knowledge wording and enabled deletion', async () => {
     renderKnowledge(false, true);
 
