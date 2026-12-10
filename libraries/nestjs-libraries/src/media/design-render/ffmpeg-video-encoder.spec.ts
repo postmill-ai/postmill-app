@@ -398,6 +398,26 @@ describe('FfmpegVideoEncoderService.mixAudio loudness and hidden tracks', () => 
     expect(download).not.toHaveBeenCalled();
   });
 
+  it('does not download or mix audio for a Freeze Frame hold (speed 0)', async () => {
+    // The preview never creates a media element for a held clip, so the export
+    // must keep the hold's duration silent too.
+    const service = new FfmpegVideoEncoderService();
+    const download = vi.spyOn(service as any, 'downloadAudio');
+    const mixed = await service.mixAudio({
+      ...output,
+      tracks: [{
+        type: 'video',
+        clips: [{
+          id: 'hold', startMs: 0, endMs: 2000,
+          src: 'http://127.0.0.1:38663/motion.mp4', speed: 0, trimInMs: 500,
+        }],
+      }],
+    }, '/tmp');
+
+    expect(mixed).toBeNull();
+    expect(download).not.toHaveBeenCalled();
+  });
+
   it('a hidden track contributes nothing to the mix (like a muted one)', async () => {
     const hiddenOut = {
       ...output,
