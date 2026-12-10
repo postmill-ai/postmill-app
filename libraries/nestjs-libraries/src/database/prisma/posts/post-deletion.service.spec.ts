@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { PostDeletionService } from './post-deletion.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
@@ -96,6 +101,17 @@ describe('PostDeletionService', () => {
         },
       ],
     });
+  });
+
+  it('rejects imported groups in preview before resolving providers', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({ creationMethod: 'IMPORT' }),
+    ]);
+
+    await expect(service.getCapabilities('org-1', 'group-1')).rejects.toThrow(
+      'Imported posts are read-only'
+    );
+    expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
   });
 
   it('returns an unsupported preview for channelless drafts without resolving a provider', async () => {
@@ -306,6 +322,25 @@ describe('PostDeletionService', () => {
       ConflictException
     );
     expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects imported groups before any remote deletion side effects', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({ creationMethod: 'IMPORT' }),
+    ]);
+    postsService.deletePost.mockRejectedValue(
+      new BadRequestException('Imported posts are read-only')
+    );
+
+    await expect(
+      service.deleteRemote('org-1', 'group-1', 'user-1')
+    ).rejects.toThrow('Imported posts are read-only');
+    expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+    expect(channelEgressService.resolve).not.toHaveBeenCalled();
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
+    expect(provider.deletePost).not.toHaveBeenCalled();
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+    expect(auditService.record).not.toHaveBeenCalled();
   });
 
   it('returns 404 semantics for an unknown or foreign group', async () => {

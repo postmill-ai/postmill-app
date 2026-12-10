@@ -1,10 +1,11 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Integration, Post } from '@prisma/client';
+import { CreationMethod, Integration, Post } from '@prisma/client';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
@@ -187,6 +188,9 @@ export class PostDeletionService {
     )) as PostWithIntegration[];
     if (!posts.length) {
       throw new NotFoundException('Post not found');
+    }
+    if (posts.some((post) => post.creationMethod === CreationMethod.IMPORT)) {
+      throw new BadRequestException('Imported posts are read-only');
     }
     return posts;
   }
