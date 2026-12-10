@@ -199,4 +199,18 @@ describe('Artboard from Group', () => {
 
     expect(store.getState().doc).toBe(before);
   });
+
+  it('does not create an output larger than the document dimension limit', () => {
+    const store = storeWith(
+      group('oversized'),
+      { ...shape('left', -16000), parentId: 'oversized' },
+      { ...shape('right', 16000), parentId: 'oversized' }
+    );
+    store.getState().setSelectedIds(['oversized']);
+    const before = store.getState().doc;
+
+    runArtboardFromGroup(store);
+
+    expect(store.getState().doc).toBe(before);
+  });
 });

@@ -15,7 +15,7 @@ import {
 } from './raster-layers';
 import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
-import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { DESIGNER_DOC_VERSION, MAX_DIMENSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import {
   pageChildren,
@@ -2023,7 +2023,7 @@ export const createDesignerStore = (
         const sourceChildren = pageChildren(source, currentPage);
         const group = sourceChildren.find((element) => element.id === groupId && element.type === 'group');
         const bounds = group ? groupBounds(sourceChildren, groupId) : null;
-        if (!group || !bounds) return false;
+        if (!group || !bounds || bounds.width > MAX_DIMENSION || bounds.height > MAX_DIMENSION) return false;
         const ids = new Set([groupId, ...descendantIds(sourceChildren, groupId)]);
         const children = cloneElementsForDuplication(
           sourceChildren.filter((element) => ids.has(element.id)).map((element) => ({
