@@ -220,7 +220,9 @@ export class AuthController {
       // A skipped invite join still signs the user in, but the response must
       // reach the login page instead of triggering its generic reload so the
       // page can explain why they didn't join.
-      if (!inviteError) {
+      if (inviteError) {
+        clearInviteCookie(response);
+      } else {
         response.header('reload', 'true');
       }
       response.status(200).json({

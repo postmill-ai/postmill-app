@@ -211,15 +211,23 @@ export class AuthService {
     }
 
     if (addToOrg && typeof addToOrg !== 'boolean' && !addedOrg) {
-      addedOrg = await this._organizationService.addUserToOrg(
-        user.id,
-        addToOrg.id,
-        addToOrg.orgId,
-        addToOrg.role,
-        addToOrg.roleId,
-      );
+      try {
+        addedOrg = await this._organizationService.addUserToOrg(
+          user.id,
+          addToOrg.id,
+          addToOrg.orgId,
+          addToOrg.role,
+          addToOrg.roleId,
+        );
+      } catch (error) {
+        inviteError = 'invitation_join_failed';
+        Logger.warn(
+          `Invite join failed at login: user=${user.id} org=${addToOrg.orgId} error=${error instanceof Error ? error.name : 'UnknownError'}`,
+          AuthService.name
+        );
+      }
 
-      if (!addedOrg) {
+      if (!addedOrg && !inviteError) {
         inviteError =
           (await this._organizationService.getInviteJoinFailureReason(
             addToOrg.id,
