@@ -104,7 +104,8 @@ Deep tour of the libraries: `agents/libraries.md`.
    `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
    5 seconds → force remaining HTTP connections → `app.close()` (then Redis/Prisma).
-7. Socket.IO `IoAdapter` on the same HTTP server (`/collaboration`, `/ai-designer` namespaces).
+7. Socket.IO `IoAdapter` on the same HTTP server for the `/ai-designer` namespace;
+   `/collaboration` is a separate plain `ws` server initialized after listen (step 16).
 8. `await startMcp(app)` — MCP server (`@postmill-ai/nestjs-libraries/chat/start.mcp`).
 9. Global `ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })`
    — unknown DTO fields are rejected; declare new optional fields on the DTO.
@@ -127,7 +128,8 @@ Deep tour of the libraries: `agents/libraries.md`.
     runs **before** listen; fatal-missing secrets exit non-zero in production or under
     `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
-    `CollaborationGateway.initialize(server, jwtAuthFn)`.
+    `CollaborationGateway.initialize(server)`, which mounts the plain `ws` server at
+    `/collaboration`; socket authentication resolves through `AuthContextResolver`, the same as HTTP.
 
 ### Per-request pipeline
 
