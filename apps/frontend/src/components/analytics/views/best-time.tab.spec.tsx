@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -110,6 +110,28 @@ describe('BestTimeTab', () => {
     });
     render(<BestTimeTab integrations={['i1', 'i2']} />);
     expect(screen.getByLabelText('Channel')).toBeTruthy();
+  });
+
+  it('drops a local channel selection excluded by a later dashboard filter', () => {
+    mockUseIntegrationList.mockReturnValue({
+      data: [
+        { id: 'i1', name: 'Twitter', identifier: 'x', picture: '' },
+        { id: 'i2', name: 'Insta', identifier: 'instagram', picture: '' },
+      ],
+    } as any);
+    mockUseBestTime.mockReturnValue({
+      data: { heatmap: [{ day: 0, hour: 0, engagement: 1, postCount: 3, avgEngagement: 1 }] },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const view = render(<BestTimeTab integrations={['i1', 'i2']} />);
+
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'i1' } });
+    expect(mockUseBestTime).toHaveBeenLastCalledWith(['i1', 'i2'], 'i1');
+
+    view.rerender(<BestTimeTab integrations={['i2']} />);
+    expect(mockUseBestTime).toHaveBeenLastCalledWith(['i2'], undefined);
   });
 
   it('shows an empty state with a singular sample when no cell has engagement', () => {
