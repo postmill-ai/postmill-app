@@ -127,7 +127,7 @@ describe('CommentInbox empty states', () => {
     expect(mockAddChannel).toHaveBeenCalledTimes(1);
   });
 
-  it('offers first-post creation with channels and no posts, then inbox navigation for established organizations', () => {
+  it('offers first-post creation with channels and no posts, but no same-route inbox action', () => {
     integrationsData = [{ id: 'channel-1' }];
     const { rerender } = render(<CommentInbox />);
     fireEvent.click(screen.getByRole('button', { name: 'Create your first post' }));
@@ -135,8 +135,7 @@ describe('CommentInbox empty states', () => {
 
     totalPosts = 2;
     rerender(<CommentInbox />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
-    expect(mockPush).toHaveBeenCalledWith('/replies');
+    expect(screen.queryByRole('button', { name: 'Open inbox' })).toBeNull();
   });
 
   it('hides the onboarding mutation from a viewer', () => {

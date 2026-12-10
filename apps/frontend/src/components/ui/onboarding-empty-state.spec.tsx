@@ -55,6 +55,19 @@ describe('OnboardingEmptyState', () => {
     expect(mockPush).toHaveBeenCalledWith('/replies');
   });
 
+  it('suppresses inbox navigation when the inbox is already open', () => {
+    state = { ...state, hasChannels: true, hasPosts: true };
+    render(
+      <OnboardingEmptyState
+        title="No comments"
+        description="Reply here"
+        topic="inbox"
+        isInboxPage
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Open inbox' })).toBeNull();
+  });
+
   it('selects media setup before opening a studio', () => {
     const { rerender } = render(<OnboardingEmptyState title="No renders" description="Render here" topic="media" />);
     fireEvent.click(screen.getByRole('button', { name: 'Set up media generation' }));
