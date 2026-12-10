@@ -117,17 +117,24 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
-## Collaboration design permissions
+## Collaboration rooms, permissions, and resource limits
 
-- `/collaboration` rooms named `design_<id>` resolve an active, non-deleted design in the
-  authenticated organization before joining. Unknown, foreign, and unreadable designs are refused
-  with close code `4003`; members need `media:read` or `media:manage` to join.
+- `/collaboration` accepts only rooms named `design_<id>`, resolved to an active, non-deleted design
+  in the authenticated organization before joining. Other room names and unknown, foreign, or
+  unreadable designs are refused with close code `4003`; members need `media:read` or
+  `media:manage` to join.
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
 - Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
   member who loses read access, or whose design is deleted, is closed with `4003`.
-  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
+- WebSocket messages are capped at 2 MiB by `ws` `maxPayload`; oversized messages close with `1009`.
+  The complete merged Yjs document is capped at 4 MiB, checked without mutating the live document;
+  an update above that ceiling is not broadcast and closes its sender with `1009`.
+- An organization may retain at most 50 rooms, including empty rooms during their five-minute
+  cleanup window, and a room may have at most 20 connections. Further joins close with `4004` and
+  `4005` respectively. Enforcement: `CollaborationGateway._authorizeRoom`, `_handleConnection`,
+  and `WebSocketServer` options in
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)

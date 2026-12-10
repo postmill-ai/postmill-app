@@ -6,6 +6,11 @@ import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-con
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
+const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
+const MAX_ROOMS_PER_ORG = 50;
+const MAX_CONNECTIONS_PER_ROOM = 20;
+
 interface RoomClients {
   clients: Set<WebSocket>;
   ydoc: Y.Doc;
@@ -37,7 +42,11 @@ export class CollaborationGateway {
   ) {}
 
   initialize(server: http.Server) {
-    this.wss = new WebSocketServer({ server, path: '/collaboration' });
+    this.wss = new WebSocketServer({
+      server,
+      path: '/collaboration',
+      maxPayload: MAX_PAYLOAD_BYTES,
+    });
 
     this.wss.on('connection', (socket, req) => {
       const url = new URL(req.url || '/', `http://${req.headers.host}`);
@@ -102,7 +111,7 @@ export class CollaborationGateway {
     rawRoom: string,
     identity: CollaborationIdentity
   ): Promise<{ canWrite: boolean } | null> {
-    if (!rawRoom.startsWith('design_')) return { canWrite: true };
+    if (!rawRoom.startsWith('design_')) return null;
 
     const designId = rawRoom.slice('design_'.length);
     if (!designId) return null;
@@ -144,92 +153,132 @@ export class CollaborationGateway {
     identity: CollaborationIdentity,
     initialCanWrite: boolean
   ) {
-      const rawRoom = url.searchParams.get('room') || 'default';
-      const roomName = `${identity.orgId}:${rawRoom}`;
-      let canWrite = initialCanWrite;
-      let reauthzTimer: ReturnType<typeof setInterval> | undefined;
+    const rawRoom = url.searchParams.get('room') || 'default';
+    const roomName = `${identity.orgId}:${rawRoom}`;
+    let canWrite = initialCanWrite;
+    let reauthzTimer: ReturnType<typeof setInterval> | undefined;
 
-      this.logger.log(`Collaboration: client joined room=${roomName}`);
+    let room = this.rooms.get(roomName);
+    if (!room && this._orgRoomCount(identity.orgId) >= MAX_ROOMS_PER_ORG) {
+      socket.close(4004, 'Organization room limit reached');
+      return;
+    }
+    if (room && room.clients.size >= MAX_CONNECTIONS_PER_ROOM) {
+      socket.close(4005, 'Room connection limit reached');
+      return;
+    }
 
-      let room = this.rooms.get(roomName);
-      if (!room) {
-        room = { clients: new Set(), ydoc: new Y.Doc() };
-        this.rooms.set(roomName, room);
-      }
+    this.logger.log(`Collaboration: client joined room=${roomName}`);
 
-      if (room.cleanupTimer) {
-        clearTimeout(room.cleanupTimer);
-        room.cleanupTimer = undefined;
-      }
+    if (!room) {
+      room = { clients: new Set(), ydoc: new Y.Doc() };
+      this.rooms.set(roomName, room);
+    }
 
-      room.clients.add(socket);
-      this.clientRoom.set(socket, roomName);
+    if (room.cleanupTimer) {
+      clearTimeout(room.cleanupTimer);
+      room.cleanupTimer = undefined;
+    }
 
-      if (rawRoom.startsWith('design_')) {
-        reauthzTimer = setInterval(() => {
-          this._authorizeRoom(rawRoom, identity)
-            .then((access) => {
-              if (!access) {
-                socket.close(4003, 'Design access denied');
-                return;
-              }
-              canWrite = access.canWrite;
-            })
-            .catch(() => {
-              // A transient lookup failure keeps the last known access rather
-              // than dropping a valid collaborator mid-session.
-            });
-        }, REAUTHZ_INTERVAL_MS);
-      }
+    room.clients.add(socket);
+    this.clientRoom.set(socket, roomName);
 
-      const initialState = Y.encodeStateAsUpdate(room.ydoc);
-      socket.send(initialState);
-
-      socket.on('message', (data) => {
-        if (!canWrite) return;
-        try {
-          const update = new Uint8Array(data as ArrayBuffer);
-          const currentRoom = this.clientRoom.get(socket);
-          if (!currentRoom) return;
-          const r = this.rooms.get(currentRoom);
-          if (!r) return;
-          Y.applyUpdate(r.ydoc, update);
-
-          r.clients.forEach((client) => {
-            if (client !== socket && client.readyState === WebSocket.OPEN) {
-              client.send(data);
+    if (rawRoom.startsWith('design_')) {
+      reauthzTimer = setInterval(() => {
+        this._authorizeRoom(rawRoom, identity)
+          .then((access) => {
+            if (!access) {
+              socket.close(4003, 'Design access denied');
+              return;
             }
+            canWrite = access.canWrite;
+          })
+          .catch(() => {
+            // A transient lookup failure keeps the last known access rather
+            // than dropping a valid collaborator mid-session.
           });
-        } catch (err) {
-          this.logger.warn(`Failed to apply Yjs update: ${(err as Error).message}`);
-        }
-      });
+      }, REAUTHZ_INTERVAL_MS);
+    }
 
-      socket.on('close', () => {
-        if (reauthzTimer) {
-          clearInterval(reauthzTimer);
-          reauthzTimer = undefined;
-        }
+    const initialState = Y.encodeStateAsUpdate(room.ydoc);
+    socket.send(initialState);
+
+    socket.on('message', (data) => {
+      if (!canWrite) return;
+      try {
+        const update = new Uint8Array(data as ArrayBuffer);
         const currentRoom = this.clientRoom.get(socket);
         if (!currentRoom) return;
         const r = this.rooms.get(currentRoom);
         if (!r) return;
-        r.clients.delete(socket);
-        this.clientRoom.delete(socket);
 
-        if (r.clients.size <= 0) {
-          r.cleanupTimer = setTimeout(() => {
-            const room = this.rooms.get(currentRoom);
-            if (room && room.clients.size <= 0) {
-              room.ydoc.destroy();
-              this.rooms.delete(currentRoom);
-              this.logger.log(`Collaboration: cleaned up room=${currentRoom}`);
-            }
-          }, 300000);
+        const currentState = Y.encodeStateAsUpdate(r.ydoc);
+        if (currentState.byteLength + update.byteLength > MAX_DOCUMENT_BYTES) {
+          const candidate = new Y.Doc();
+          try {
+            Y.applyUpdate(candidate, currentState);
+            Y.applyUpdate(candidate, update);
+          } catch (err) {
+            candidate.destroy();
+            throw err;
+          }
+
+          if (Y.encodeStateAsUpdate(candidate).byteLength > MAX_DOCUMENT_BYTES) {
+            candidate.destroy();
+            socket.close(1009, 'Document size limit exceeded');
+            return;
+          }
+
+          r.ydoc.destroy();
+          r.ydoc = candidate;
+        } else {
+          Y.applyUpdate(r.ydoc, update);
         }
-      });
 
-      socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+        r.clients.forEach((client) => {
+          if (client !== socket && client.readyState === WebSocket.OPEN) {
+            client.send(data);
+          }
+        });
+      } catch (err) {
+        this.logger.warn(`Failed to apply Yjs update: ${(err as Error).message}`);
+      }
+    });
+
+    socket.on('close', () => {
+      if (reauthzTimer) {
+        clearInterval(reauthzTimer);
+        reauthzTimer = undefined;
+      }
+      const currentRoom = this.clientRoom.get(socket);
+      if (!currentRoom) return;
+      const r = this.rooms.get(currentRoom);
+      if (!r) return;
+      r.clients.delete(socket);
+      this.clientRoom.delete(socket);
+
+      if (r.clients.size <= 0) {
+        r.cleanupTimer = setTimeout(() => {
+          const room = this.rooms.get(currentRoom);
+          if (room && room.clients.size <= 0) {
+            room.ydoc.destroy();
+            this.rooms.delete(currentRoom);
+            this.logger.log(`Collaboration: cleaned up room=${currentRoom}`);
+          }
+        }, 300000);
+      }
+    });
+
+    socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+  }
+
+  private _orgRoomCount(orgId: string): number {
+    const prefix = `${orgId}:`;
+    let count = 0;
+    for (const roomName of this.rooms.keys()) {
+      if (roomName.startsWith(prefix)) count++;
+    }
+    return count;
   }
 
   getConnectedCount(roomName: string): number {
