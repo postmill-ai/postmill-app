@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useLaunchStore } from './store';
 import { designAttachmentKey, designSelectionKey } from './design-format-matching';
 
@@ -11,6 +11,23 @@ const resetStore = () => {
 
 describe('useLaunchStore', () => {
   beforeEach(() => resetStore());
+
+  describe('reset', () => {
+    it('uses the current default date after the clock advances', () => {
+      const moduleLoadTime = useLaunchStore.getState().date.valueOf();
+      const advancedTime = moduleLoadTime + 6 * 60 * 60 * 1000;
+      vi.useFakeTimers();
+
+      try {
+        vi.setSystemTime(advancedTime);
+        useLaunchStore.getState().reset();
+
+        expect(useLaunchStore.getState().date.valueOf()).toBe(advancedTime);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 
   describe('addOrRemoveSelectedIntegration (0.12 null guard)', () => {
     it('does not throw when passed an undefined integration', () => {
