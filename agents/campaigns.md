@@ -72,9 +72,10 @@ Public client calendar (unauthenticated): `public.calendar-share.controller.ts` 
 `GET /public/calendar-share/:token` plus token/opaque-reference approve and request-changes mutations.
 It uses `CalendarShareService` under `database/prisma/posts/`, an explicit public serializer, bounded
 ranges, tighter throttles, and `private, no-store`; see `agents/security.md` § Public calendar-share
-capabilities. Client review metadata is stored in nullable `Post.clientApproved*` and
-`Post.clientChangesRequested*` / `clientChangeNote` columns and appears in post detail. Client approval
-never schedules or promotes a draft.
+capabilities. The public window is paged through server-side by post id, so a share larger than one
+page returns every post in the range instead of silently truncating at 1,000. Client review metadata
+is stored in nullable `Post.clientApproved*` and `Post.clientChangesRequested*` / `clientChangeNote`
+columns and appears in post detail. Client approval never schedules or promotes a draft.
 
 Public share report (unauthenticated):
 `apps/backend/src/public-api/routes/public.campaign.controller.ts` —
