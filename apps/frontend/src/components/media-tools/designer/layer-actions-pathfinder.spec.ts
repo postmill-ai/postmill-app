@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { combineElements, layerActions } from './layer-actions';
-import { createDesignerStore, type DesignerElement } from './designer.store';
+import { createDesignerStore, type DesignerElement, type DesignerOutput } from './designer.store';
 
 const shape = (id: string, x = 0, width = 100): DesignerElement => ({
   id,
@@ -21,6 +21,27 @@ const storeWith = (...elements: DesignerElement[]) => {
   const store = createDesignerStore();
   for (const element of elements) store.getState().addElement(element);
   return store;
+};
+
+const group = (id: string): DesignerElement => ({
+  ...shape(id),
+  type: 'group',
+  width: 0,
+  height: 0,
+  originId: `${id}-origin`,
+});
+
+const runArtboardFromGroup = (store: ReturnType<typeof createDesignerStore>) => {
+  const actions = layerActions(store, () => {
+    const state = store.getState();
+    const output = state.doc.outputs[state.currentOutput] as DesignerOutput;
+    const children = state.currentPage === 0
+      ? output.children
+      : output.pages![state.currentPage - 1].children;
+    const selectedEls = children.filter((element) => state.selectedIds.includes(element.id));
+    return { selectedEls, hasSelection: selectedEls.length > 0, children };
+  });
+  actions.find((action) => action.id === 'layer-new-artboard-group')!.run();
 };
 
 describe('multi-shape Pathfinder document edits', () => {
@@ -95,5 +116,87 @@ describe('multi-shape Pathfinder document edits', () => {
 
     expect(onFailure).toHaveBeenCalledTimes(1);
     expect(store.getState().doc.outputs[0].children).toEqual(before);
+  });
+});
+
+describe('Artboard from Group', () => {
+  it('creates a bounded independent output from only the selected group with one Undo', () => {
+    const store = storeWith(
+      group('selected-group'),
+      {
+        ...shape('member', 100, 50),
+        y: 200,
+        height: 40,
+        parentId: 'selected-group',
+        groupId: 'move-unit',
+        originId: 'member-origin',
+      },
+      shape('unrelated', 500)
+    );
+    store.getState().setSelectedIds(['selected-group']);
+    const source = store.getState().doc.outputs[0];
+    const historyLength = store.getState().history.length;
+
+    runArtboardFromGroup(store);
+
+    expect(store.getState().doc.outputs).toHaveLength(2);
+    expect(store.getState().doc.outputs[0]).toBe(source);
+    const output = store.getState().doc.outputs[1] as DesignerOutput;
+    expect(output).toMatchObject({ width: 50, height: 40, formatId: 'custom' });
+    expect(output.children).toHaveLength(2);
+    expect(output.children.some((element) => element.id === 'unrelated')).toBe(false);
+    expect(output.children.every((element) => element.originId === undefined)).toBe(true);
+    const copiedGroup = output.children.find((element) => element.type === 'group')!;
+    const copiedMember = output.children.find((element) => element.type === 'shape')!;
+    expect(copiedGroup.id).not.toBe('selected-group');
+    expect(copiedMember).toMatchObject({ x: 0, y: 0, parentId: copiedGroup.id });
+    expect(copiedMember.groupId).not.toBe('move-unit');
+    expect(output.contentLinkGroup).not.toBe(source.contentLinkGroup);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs).toHaveLength(1);
+  });
+
+  it('uses the selected later-page group without modifying its frozen source', () => {
+    const store = storeWith(shape('page-one'));
+    const pageGroup = group('page-group');
+    const pageMember = {
+      ...shape('page-member', 30, 80),
+      y: 40,
+      height: 60,
+      parentId: pageGroup.id,
+      originId: 'page-member-origin',
+    };
+    const state = store.getState();
+    const source = state.doc.outputs[0] as DesignerOutput;
+    store.setState({
+      doc: {
+        ...state.doc,
+        outputs: [{ ...source, pages: [{ id: 'page-two', children: [pageGroup, pageMember] }] }],
+      },
+      currentPage: 1,
+      selectedIds: [pageGroup.id],
+    });
+    store.getState().setOutputFrozen(0, true);
+    const frozenSource = store.getState().doc.outputs[0];
+
+    runArtboardFromGroup(store);
+
+    expect(store.getState().doc.outputs).toHaveLength(2);
+    expect(store.getState().doc.outputs[0]).toBe(frozenSource);
+    const output = store.getState().doc.outputs[1] as DesignerOutput;
+    expect(output).toMatchObject({ width: 80, height: 60 });
+    expect(output.pages).toBeUndefined();
+    expect(output.children.map((element) => element.type)).toEqual(['group', 'shape']);
+  });
+
+  it('does not create an output for an empty group', () => {
+    const store = storeWith(group('empty'));
+    store.getState().setSelectedIds(['empty']);
+    const before = store.getState().doc;
+
+    runArtboardFromGroup(store);
+
+    expect(store.getState().doc).toBe(before);
   });
 });

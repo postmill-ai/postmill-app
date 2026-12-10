@@ -25,6 +25,7 @@ import {
   removePageAt,
   duplicatePageAt,
   movePage,
+  cloneElementsForDuplication,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -63,7 +64,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, groupBounds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -411,6 +412,7 @@ export interface DesignerActions {
     preset: { formatId: string; name: string; width: number; height: number },
     opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
+  addOutputFromGroup: (groupId: string) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
   resizeOutput: (index: number, width: number, height: number, formatId?: string, name?: string) => void;
@@ -2008,6 +2010,51 @@ export const createDesignerStore = (
         })) as DesignerOutput[];
         outs.push(newOutput);
         const accepted = mutate({ doc: { ...doc, outputs: outs }, currentOutput: outs.length - 1, selectedIds: [], isDirty: true });
+        if (!accepted) return false;
+        get().pushHistory('add_format');
+        return true;
+      },
+
+      addOutputFromGroup: (groupId) => {
+        const { doc, currentOutput, currentPage } = get();
+        if (doc.outputs.length >= MAX_OUTPUTS || isVideoMode()) return false;
+        const source = doc.outputs[currentOutput] as DesignerOutput | undefined;
+        if (!source || !('children' in source)) return false;
+        const sourceChildren = pageChildren(source, currentPage);
+        const group = sourceChildren.find((element) => element.id === groupId && element.type === 'group');
+        const bounds = group ? groupBounds(sourceChildren, groupId) : null;
+        if (!group || !bounds) return false;
+        const ids = new Set([groupId, ...descendantIds(sourceChildren, groupId)]);
+        const children = cloneElementsForDuplication(
+          sourceChildren.filter((element) => ids.has(element.id)).map((element) => ({
+            ...element,
+            x: element.x - bounds.x,
+            y: element.y - bounds.y,
+          })),
+          'remove'
+        );
+        const preset = {
+          formatId: 'custom',
+          name: uniqueOutputName(doc.outputs, 'Artboard'),
+          width: bounds.width,
+          height: bounds.height,
+        };
+        const output: DesignerOutput = {
+          id: genId(),
+          ...preset,
+          background: source.background,
+          bg: reflowBackground(source.bg, preset),
+          contentLinkGroup: genId(),
+          typeBudget: source.typeBudget,
+          children,
+        };
+        const accepted = mutate({
+          doc: { ...doc, outputs: [...doc.outputs, output] },
+          currentOutput: doc.outputs.length,
+          currentPage: 0,
+          selectedIds: [],
+          isDirty: true,
+        });
         if (!accepted) return false;
         get().pushHistory('add_format');
         return true;
