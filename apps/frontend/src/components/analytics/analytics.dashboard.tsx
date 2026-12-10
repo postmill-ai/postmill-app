@@ -393,6 +393,7 @@ export const AnalyticsDashboard: FC = () => {
             campaigns={campaigns}
             selectedCampaigns={selectedCampaigns}
             onCampaignsChange={handleCampaignsChange}
+            onClearAll={clearFilters}
             exportSlot={
               <div className="flex items-center gap-[8px]">
                 <ShareButton />

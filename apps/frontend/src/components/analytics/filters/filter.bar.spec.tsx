@@ -38,6 +38,7 @@ const props = {
   campaigns: [],
   selectedCampaigns: [],
   onCampaignsChange: vi.fn(),
+  onClearAll: vi.fn(),
 };
 
 describe('AnalyticsFilterBar', () => {
@@ -75,23 +76,22 @@ describe('AnalyticsFilterBar', () => {
     ).toBeTruthy();
   });
 
-  it('enables Clear all for a date-only filter and resets the date range', () => {
+  it('enables Clear all for a date-only filter and uses the atomic reset', () => {
     const onRangeChange = vi.fn();
+    const onClearAll = vi.fn();
     const view = render(
       <AnalyticsFilterBar
         {...props}
         from="2026-11-01"
         to="2026-11-20"
         onRangeChange={onRangeChange}
+        onClearAll={onClearAll}
       />
     );
 
     fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
-    expect(onRangeChange).toHaveBeenCalledWith({
-      from: props.from,
-      to: props.to,
-      compare: false,
-    });
+    expect(onClearAll).toHaveBeenCalledTimes(1);
+    expect(onRangeChange).not.toHaveBeenCalled();
 
     fireEvent.click(
       view.getByRole('button', { name: 'Filter (1 applied)' })
