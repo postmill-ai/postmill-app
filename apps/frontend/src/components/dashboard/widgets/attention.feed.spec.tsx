@@ -8,6 +8,20 @@ const push = vi.fn();
 const mockRetry = vi.fn();
 const mockDismiss = vi.fn();
 const mockShow = vi.fn();
+const permissionState = vi.hoisted(() => ({
+  resolved: true,
+  canUpdatePosts: true,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionState.resolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update'
+        ? permissionState.canUpdatePosts
+        : false,
+  }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -67,6 +81,8 @@ function makeItem(overrides: Partial<AttentionItemDto> = {}): AttentionItemDto {
 describe('AttentionFeed', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionState.resolved = true;
+    permissionState.canUpdatePosts = true;
     mockHook.mockReturnValue({ data: undefined, isLoading: true, retryPost: mockRetry, dismissAnomaly: mockDismiss });
   });
 
@@ -241,6 +257,35 @@ describe('AttentionFeed', () => {
     await waitFor(() => {
       expect(mockRetry).toHaveBeenCalledWith('post-a');
     });
+  });
+
+  it('hides Retry without posts:update while keeping failed-post details readable', async () => {
+    permissionState.canUpdatePosts = false;
+    const items = [
+      makeItem({
+        id: 'failed-1',
+        kind: 'failed-posts',
+        severity: 'critical',
+        title: 'Failed post',
+        count: 1,
+        action: {
+          label: 'Retry',
+          type: 'retry-post' as const,
+          payload: {
+            posts: [{ id: 'post-a', channelName: 'X / @acct', error: 'Rate limited' }],
+          },
+        },
+      }),
+    ];
+    mockHook.mockReturnValue({ data: { items }, isLoading: false, retryPost: mockRetry, dismissAnomaly: mockDismiss });
+
+    render(<AttentionFeed />);
+    fireEvent.click(await screen.findByText(/Show 1 failed post/));
+
+    expect(screen.getByText('X / @acct')).toBeTruthy();
+    expect(screen.getByText('Rate limited')).toBeTruthy();
+    expect(screen.queryByText('Retry')).toBeNull();
+    expect(mockRetry).not.toHaveBeenCalled();
   });
 
   it('dismisses anomaly items and calls dismissAnomaly', async () => {
