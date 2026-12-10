@@ -258,6 +258,7 @@ describe('AuthController — F1 behavioural tests', () => {
 
     it.each([
       'invitation_already_used',
+      'invitation_join_failed',
       'workspace_plan_requires_upgrade',
     ] as const)(
       'still logs in and returns the skipped-invite reason (%s) so the login page can explain it',
@@ -291,6 +292,10 @@ describe('AuthController — F1 behavioural tests', () => {
 
         expect(res.status).toHaveBeenCalledWith(200);
         expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+        expect(res.clearCookie).toHaveBeenCalledWith(
+          'org',
+          expect.objectContaining({ path: '/' })
+        );
         expect(res.json).toHaveBeenCalledWith({ login: true, inviteError });
         // No reload header: the login page must render the reason instead of
         // navigating away (which would drop the response).

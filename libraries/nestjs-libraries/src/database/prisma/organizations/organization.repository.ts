@@ -15,6 +15,7 @@ export const TOS_VERSION = '1.0';
 // it instead of guessing from a boolean.
 export type InviteJoinFailureReason =
   | 'invitation_already_used'
+  | 'invitation_join_failed'
   | 'workspace_plan_requires_upgrade';
 
 @Injectable()
