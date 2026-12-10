@@ -10,12 +10,17 @@ const instances: { config: any; update: ReturnType<typeof vi.fn> }[] = [];
 vi.mock('chart.js/auto', () => ({
   default: class {
     config: any;
-    update = vi.fn();
+    destroyed = false;
+    update = vi.fn(() => {
+      if (this.destroyed) throw new Error('Cannot update a destroyed chart');
+    });
     constructor(_el: unknown, config: any) {
       this.config = config;
       instances.push(this);
     }
-    destroy() {}
+    destroy() {
+      this.destroyed = true;
+    }
   },
 }));
 
@@ -152,6 +157,28 @@ describe('LineChart', () => {
     expect(instances).toHaveLength(1);
     expect(chart.update).toHaveBeenCalledTimes(1);
     expect(chart.config.options.scales.x.ticks.callback(0)).toBe('9.12');
+  });
+
+  it('replaces a destroyed chart without updating it when series and formatter change together', () => {
+    const formatter = (format: string) => (date: string) =>
+      dayjsForLanguage(date, i18next.resolvedLanguage).format(format);
+    const { rerender } = render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={formatter('MMM D')}
+      />
+    );
+
+    rerender(
+      <LineChart
+        series={[{ date: '2026-12-10', value: 2 }]}
+        formatDate={formatter('D.M')}
+      />
+    );
+
+    expect(instances).toHaveLength(2);
+    expect(instances[0].update).not.toHaveBeenCalled();
+    expect(instances[1].config.options.scales.x.ticks.callback(0)).toBe('10.12');
   });
 
   it('falls back to the default analytics date format without formatDate', () => {

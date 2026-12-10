@@ -281,6 +281,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     return () => {
       chartRef.current?.destroy();
+      chartRef.current = null;
     };
   }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
