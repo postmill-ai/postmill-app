@@ -32,6 +32,7 @@ vi.mock('./context', () => ({
     integrations: [],
     posts: [],
     reloadCalendarView: vi.fn(),
+    timezone: 'UTC',
   }),
 }));
 
@@ -117,6 +118,17 @@ describe('usePostActions duplicate date', () => {
 
     expect(mocks.composerProps.date.toISOString()).toBe('2030-02-03T11:00:00.000Z');
     expect(mocks.fetch).toHaveBeenCalledWith('/posts/find-slot');
+  });
+
+  it('passes the calendar timezone to the post detail modal', () => {
+    const { result } = renderHook(() => usePostActions());
+
+    result.current.openPostDetail(sourcePost)({
+      stopPropagation: vi.fn(),
+    } as any);
+
+    const call = mocks.openModal.mock.calls.at(-1)!;
+    expect(call[0].children.props.timezone).toBe('UTC');
   });
 
   it('keeps next-free-slot behavior when duplicating a recurring occurrence', async () => {

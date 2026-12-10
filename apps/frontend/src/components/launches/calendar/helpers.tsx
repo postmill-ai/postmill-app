@@ -582,12 +582,13 @@ export const usePostActions = (onMutate?: () => void) => {
               isImported ? undefined : deletePostFromPlatforms(post)
             }
             onChangeColor={isImported ? undefined : changeColor(post)}
+            timezone={timezone}
           />
         ),
         size: '80%',
       });
     },
-    [modal, editPost, editTags, deletePost, deletePostFromPlatforms, changeColor, canDeletePosts]
+    [modal, editPost, editTags, deletePost, deletePostFromPlatforms, changeColor, canDeletePosts, timezone]
   );
 
   const postAnalyticsDrawer = (
