@@ -92,17 +92,31 @@ export class PostPauseService {
       return this.getStatus(orgId);
     }
 
-    const transitioned = await this._organizationService.resume(orgId);
-    if (!transitioned) {
-      return this.getStatus(orgId);
-    }
-
     const resumedAt = new Date();
     await this._postsRepository.markMissedQueuedPosts(
       orgId,
       resumedAt,
       organization.pausedAt
     );
+
+    const transitioned = await this._organizationService.resume(orgId);
+    if (!transitioned) {
+      return this.getStatus(orgId);
+    }
+
+    if (isInngestEnabled()) {
+      await inngest
+        .send({
+          name: 'post/resume',
+          data: { organizationId: orgId },
+          id: `post_resume_${orgId}_${uuidv4()}`,
+        })
+        .catch((error) => {
+          this.logger.warn(
+            `Failed to send post/resume for organization ${orgId}: ${(error as Error)?.message}`
+          );
+        });
+    }
 
     const futurePosts = await this._postsRepository.getFutureQueuedPosts(
       orgId,
@@ -140,22 +154,21 @@ export class PostPauseService {
         post.intervalInDays!,
         resumedAt
       );
-      await this._postsService.startRepeatWorkflow(
-        post.integration.providerIdentifier,
-        post.id,
-        orgId,
-        nextOccurrence.toISOString(),
-        post.integration.providerVersion ?? undefined
-      );
+      await this._postsService
+        .startRepeatWorkflow(
+          post.integration.providerIdentifier,
+          post.id,
+          orgId,
+          nextOccurrence.toISOString(),
+          post.integration.providerVersion ?? undefined
+        )
+        .catch((error) => {
+          this.logger.warn(
+            `Failed to resume repeat workflow for post ${post.id}: ${(error as Error)?.message}`
+          );
+        });
     }
 
-    if (isInngestEnabled()) {
-      await inngest.send({
-        name: 'post/resume',
-        data: { organizationId: orgId },
-        id: `post_resume_${orgId}_${uuidv4()}`,
-      });
-    }
     await this._recordTransition(
       orgId,
       userId,

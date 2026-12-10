@@ -178,6 +178,49 @@ describe('PostPauseService', () => {
     );
   });
 
+  it('holds missed posts before clearing the organization pause', async () => {
+    const { service, postsRepository, organizationService } = build({
+      organization: { pausedAt: new Date('2026-06-01T00:00:00.000Z') },
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsRepository.markMissedQueuedPosts).toHaveBeenCalledBefore(
+      organizationService.resume
+    );
+  });
+
+  it('continues recurring redispatch when one repeat workflow fails', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const recurring = ['repeat-1', 'repeat-2'].map((id) => ({
+      id,
+      publishDate: pausedAt,
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    }));
+    const { service, postsService, auditService } = build({
+      organization: { pausedAt },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue(recurring),
+      },
+    });
+    const warn = vi
+      .spyOn((service as any).logger, 'warn')
+      .mockImplementation(() => undefined);
+    postsService.startRepeatWorkflow.mockRejectedValueOnce(
+      new Error('inngest down')
+    );
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledTimes(2);
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'post/resume' })
+    );
+    expect(auditService.record).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('repeat-1'));
+  });
+
   it('clears the organization pause before redispatching workflows', async () => {
     const calls: string[] = [];
     const { service, organization, postsService, organizationService } = build({
