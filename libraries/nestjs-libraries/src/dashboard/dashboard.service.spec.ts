@@ -337,6 +337,28 @@ describe('DashboardService.getAttention', () => {
     expect(integrationService.getHealthSummary).not.toHaveBeenCalled();
   });
 
+  it('does not return cached items after their permission is revoked', async () => {
+    const cache = new Map<string, string>();
+    const { service, socialCommentsService } = buildService({
+      redis: {
+        get: vi.fn().mockImplementation((key) => Promise.resolve(cache.get(key) ?? null)),
+        set: vi.fn().mockImplementation((key, value) => {
+          cache.set(key, value);
+          return Promise.resolve('OK');
+        }),
+      },
+    });
+    socialCommentsService.getInboxUnreadCount = vi.fn().mockResolvedValue({ unreadCount: 3 });
+
+    const elevated = await service.getAttention('org-1', 'user-1', ['unread-comments']);
+    expect(elevated.items.map((item) => item.kind)).toEqual(['unread-comments']);
+
+    const restricted = await service.getAttention('org-1', 'user-1', []);
+
+    expect(restricted.items).toEqual([]);
+    expect(cache.size).toBe(2);
+  });
+
   it('caches and single-flights attention', async () => {
     const { service, postsService, redisService } = buildService({
       posts: {
@@ -352,7 +374,7 @@ describe('DashboardService.getAttention', () => {
     ]);
 
     expect(redisService.set).toHaveBeenCalledWith(
-      `dashboard:attention:org-1:user-1`,
+      expect.stringMatching(/^dashboard:attention:org-1:user-1:[a-f0-9]{64}$/),
       expect.any(String),
       60,
     );
