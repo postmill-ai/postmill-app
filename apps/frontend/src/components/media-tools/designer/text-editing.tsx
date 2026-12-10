@@ -688,8 +688,13 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     const initialRuns = serializeHtml(initialHtmlRef.current ?? '', initial);
     const domFormattingChanged =
       JSON.stringify(serializedRuns) !== JSON.stringify(initialRuns);
+    const domMatchesInspectorRuns =
+      JSON.stringify(serializedRuns) ===
+      JSON.stringify(serializeHtml(runsToHtml(element.richText ?? [], element), initial));
     const useInspectorRuns =
-      inspectorRunsChanged && serializedText === (initial.text ?? '') && !domFormattingChanged;
+      inspectorRunsChanged &&
+      serializedText === (initial.text ?? '') &&
+      (!domFormattingChanged || domMatchesInspectorRuns);
     const baseRuns = useInspectorRuns ? element.richText ?? serializedRuns : serializedRuns;
     const adjustedRuns = !useInspectorRuns && initial.richText?.length && fontSizeDeltaRef.current
       ? baseRuns.map((run) => ({

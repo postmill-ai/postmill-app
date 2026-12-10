@@ -101,6 +101,35 @@ describe('TextEditingOverlay Inspector edits', () => {
     expect(onUpdate).not.toHaveBeenCalled();
   });
 
+  it('does not rewrite Inspector hex colors on plain blur', () => {
+    const flat = { ...el, richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: flat,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    const styled = {
+      ...flat,
+      richText: [{ text: 'Big sale', fill: '#ff0000' }, { text: ' today' }],
+    } as DesignerElement;
+    view.rerender(
+      React.createElement(TextEditingOverlay, {
+        element: styled,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
   it('preserves inline formatting applied after an Inspector rich-run edit', () => {
     const flat = { ...el, richText: undefined } as DesignerElement;
     const onUpdate = vi.fn();
