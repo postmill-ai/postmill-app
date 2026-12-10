@@ -46,7 +46,10 @@ import { FirstBillingComponent } from '@postmill-ai/frontend/components/billing/
 import { TrialTracker } from '@postmill-ai/frontend/components/layout/gtm.component';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { BottomTabBar } from '@postmill-ai/frontend/components/new-layout/bottom-tab-bar';
-import { CreateMenuItems } from '@postmill-ai/frontend/components/new-layout/create-menu-items';
+import {
+  CreateMenuItems,
+  useCreateMenuGates,
+} from '@postmill-ai/frontend/components/new-layout/create-menu-items';
 import { usePreferredLanguageSync } from '@postmill-ai/frontend/components/layout/use-preferred-language-sync';
 import { GuidedTourProvider } from '@postmill-ai/frontend/components/guided-tour/provider';
 
@@ -277,6 +280,7 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
 // Header create control; its rows are shared with the narrow-window bottom Create sheet.
 const CreateMenu = () => {
   const t = useT();
+  const { canCreateAny } = useCreateMenuGates();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -301,6 +305,8 @@ const CreateMenu = () => {
       return () => document.removeEventListener('keydown', handleKeyDown);
     }
   }, [open]);
+
+  if (!canCreateAny) return null;
 
   return (
     <div className="relative" ref={ref}>

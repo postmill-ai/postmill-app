@@ -65,20 +65,32 @@ const useCreateActions = () => {
   return { openCampaign, openChannel: addChannel, openBulkImport };
 };
 
-// The create actions as menu rows for the top-bar "+" dropdown. `onSelect` closes
-// the menu after any action.
-export const CreateMenuItems: React.FC<{
-  onSelect?: () => void;
-}> = ({ onSelect }) => {
-  const t = useT();
+export const useCreateMenuGates = () => {
   const permissions = usePermissions();
-  const { openCampaign, openChannel, openBulkImport } = useCreateActions();
   const canCreatePosts =
     !permissions.isResolved || permissions.hasPermission('posts', 'create');
   const canCreateMedia =
     !permissions.isResolved || permissions.hasPermission('media', 'create');
   const canCreateChannels =
     !permissions.isResolved || permissions.hasPermission('channels', 'create');
+
+  return {
+    canCreatePosts,
+    canCreateMedia,
+    canCreateChannels,
+    canCreateAny: canCreatePosts || canCreateMedia || canCreateChannels,
+  };
+};
+
+// The create actions as menu rows for the top-bar "+" dropdown. `onSelect` closes
+// the menu after any action.
+export const CreateMenuItems: React.FC<{
+  onSelect?: () => void;
+}> = ({ onSelect }) => {
+  const t = useT();
+  const { canCreatePosts, canCreateMedia, canCreateChannels } =
+    useCreateMenuGates();
+  const { openCampaign, openChannel, openBulkImport } = useCreateActions();
   return (
     <>
       {canCreatePosts && (

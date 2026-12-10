@@ -15,7 +15,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useHasOpenModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useFullscreen } from '@postmill-ai/frontend/components/media-tools/use-fullscreen';
 import { MenuItemRow } from './menu-item-row';
-import { CreateMenuItems } from './create-menu-items';
+import { CreateMenuItems, useCreateMenuGates } from './create-menu-items';
 
 const NAVIGATION_PATHS = [
   '/dashboard',
@@ -69,6 +69,7 @@ export const BottomTabBar: FC = () => {
   const user = useUser();
   const permissions = usePermissions();
   const t = useT();
+  const { canCreateAny } = useCreateMenuGates();
   const pathname = usePathname();
   const hasOpenModals = useHasOpenModals();
   const [sheet, setSheet] = useState<'more' | 'create' | null>(null);
@@ -194,24 +195,26 @@ export const BottomTabBar: FC = () => {
       >
         <div className="flex h-[60px] flex-1 items-stretch">
           {primary.slice(0, 2).map(renderNavigationItem)}
-          <button
-            type="button"
-            onClick={() => setSheet('create')}
-            aria-expanded={sheet === 'create'}
-            aria-haspopup="dialog"
-            aria-controls="bottom-create-sheet"
-            className={clsx(
-              tabClass,
-              sheet === 'create'
-                ? 'text-btnPrimaryAccent'
-                : 'text-textItemBlur hover:text-newTextColor'
-            )}
-          >
-            <span className="flex h-[40px] w-[40px] items-center justify-center rounded-full bg-linear-to-br from-btnPrimary to-ai text-white shadow-menu">
-              {CreateIcon}
-            </span>
-            <span className={tabLabelClass}>{t('create', 'Create')}</span>
-          </button>
+          {canCreateAny && (
+            <button
+              type="button"
+              onClick={() => setSheet('create')}
+              aria-expanded={sheet === 'create'}
+              aria-haspopup="dialog"
+              aria-controls="bottom-create-sheet"
+              className={clsx(
+                tabClass,
+                sheet === 'create'
+                  ? 'text-btnPrimaryAccent'
+                  : 'text-textItemBlur hover:text-newTextColor'
+              )}
+            >
+              <span className="flex h-[40px] w-[40px] items-center justify-center rounded-full bg-linear-to-br from-btnPrimary to-ai text-white shadow-menu">
+                {CreateIcon}
+              </span>
+              <span className={tabLabelClass}>{t('create', 'Create')}</span>
+            </button>
+          )}
           {primary[2] && renderNavigationItem(primary[2])}
           <button
             type="button"

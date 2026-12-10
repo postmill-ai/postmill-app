@@ -250,6 +250,14 @@ describe('BottomTabBar', () => {
     expect(screen.getByRole('menuitem', { name: 'New post' })).toBeDefined();
   });
 
+  it('hides Create but preserves More when no create action is allowed', () => {
+    mockPermissions.hasPermission = () => false;
+    renderBar();
+
+    expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'More' })).toBeDefined();
+  });
+
   it.each([
     { count: 4, badge: '4', label: 'Inbox, 4 unread' },
     { count: 120, badge: '99+', label: 'Inbox, 120 unread' },

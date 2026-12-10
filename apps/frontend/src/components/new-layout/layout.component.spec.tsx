@@ -351,7 +351,7 @@ describe('LayoutComponent header', () => {
     }
   );
 
-  it('create menu hides every action from a read-only role', () => {
+  it('hides the create trigger for a read-only role', () => {
     mockPermissions.isAdmin = false;
     mockPermissions.role = 'viewer';
     mockPermissions.hasPermission = () => false;
@@ -361,11 +361,8 @@ describe('LayoutComponent header', () => {
       </LayoutComponent>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
-    const menu = screen.getByRole('menu');
-
-    expect(within(menu).queryAllByRole('menuitem')).toHaveLength(0);
-    expect(within(menu).queryByRole('separator')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create new' })).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('create menu keeps every action visible while permissions resolve', () => {
