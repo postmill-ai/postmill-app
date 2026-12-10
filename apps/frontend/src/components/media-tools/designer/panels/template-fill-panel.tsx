@@ -2,8 +2,10 @@
 
 import React, { FC, useMemo } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { ColorSwatch } from '../controls';
 import { useMediaPicker } from '../../use-media-picker';
+import { useContentPackImport } from '../use-content-pack-import';
 import {
   fillSlot,
   templateFields,
@@ -24,6 +26,8 @@ interface TemplateFillPanelProps {
 
 export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
   const t = useT();
+  const toaster = useToaster();
+  const importContentPack = useContentPackImport();
   const doc = store((s) => s.doc);
   const currentOutput = store((s) => s.currentOutput);
   const output = doc.outputs[currentOutput] as DesignerOutput | undefined;
@@ -45,10 +49,25 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
       title: t('designer_choose_image', 'Choose an image'),
       kinds: ['image'],
       usageAction: 'replace',
-      onSelect: (item) => {
+      onSelect: async (item) => {
         if (item.type !== 'image') return false;
-        store.getState().updateElement(elementId, { src: item.url, fileId: item.fileId });
+        let resolved = item;
+        try {
+          // A content-pack pick is a preview URL; mint the licensed file first
+          // so the slot never stores the comp.
+          resolved = await importContentPack(item);
+        } catch (error) {
+          toaster.show(
+            (error as Error).message || t('import_failed', 'Import failed'),
+            'warning'
+          );
+          return false;
+        }
+        store
+          .getState()
+          .updateElement(elementId, { src: resolved.url, fileId: resolved.fileId });
         store.getState().pushHistory('fill_slot');
+        return resolved.fileId ? [resolved.fileId] : true;
       },
     });
 

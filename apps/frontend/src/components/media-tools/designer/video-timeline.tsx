@@ -53,6 +53,7 @@ import { aspectBucketForDimensions } from '@postmill-ai/nestjs-libraries/media/s
 import { closestAspectRatio } from '@postmill-ai/frontend/components/media-tools/replicate/aspect-ratio';
 import { commitCaptionClips as commitCaptionOutput, freezeFrameAt } from './video-output-actions';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { useContentPackImport } from './use-content-pack-import';
 import {
   GenerationProviderPicker,
   useGenerationProviderChoice,
@@ -1181,12 +1182,28 @@ interface AvatarDialogProps {
 export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedImageSrc, onResult }) => {
   const t = useT();
   const modals = useModals();
+  const importContentPack = useContentPackImport();
   const [script, setScript] = useState('');
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const portraitPicker = useMediaPicker({
     title: t('pick_portrait', 'Pick portrait'),
     kinds: ['image'],
-    onSelect: (item) => setImageUrl(item.url),
+    onSelect: async (item) => {
+      let resolved = item;
+      try {
+        // The avatar provider must receive the licensed file, never the
+        // content-pack comp URL the search returned.
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('import_failed', 'Import failed'),
+          'warning'
+        );
+        return false;
+      }
+      setImageUrl(resolved.url);
+      return resolved.fileId ? [resolved.fileId] : true;
+    },
   });
   const [loading, setLoading] = useState(false);
   // '' = org default avatar provider (legacy path); an explicit provider embeds
@@ -1305,6 +1322,7 @@ interface SlideshowDialogProps {
 export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onResult, outputWidth, outputHeight }) => {
   const t = useT();
   const modals = useModals();
+  const importContentPack = useContentPackImport();
   const [prompt, setPrompt] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   // 'cover' default: filling the canvas (cropping overflow) is what social
@@ -1314,7 +1332,24 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
     title: t('add_images', 'Add images'),
     kinds: ['image'],
     multiple: true,
-    onConfirm: (items) => setImageUrls((prev) => [...prev, ...items.map((i) => i.url)]),
+    onConfirm: async (items) => {
+      let resolved = items;
+      try {
+        // Content-pack picks arrive as previews; mint every licensed file so
+        // the generation provider never receives (or stores) a comp URL.
+        resolved = await Promise.all(items.map((item) => importContentPack(item)));
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('import_failed', 'Import failed'),
+          'warning'
+        );
+        return false;
+      }
+      setImageUrls((prev) => [...prev, ...resolved.map((i) => i.url)]);
+      return resolved
+        .map((i) => i.fileId)
+        .filter((id): id is string => !!id);
+    },
   });
   const [loading, setLoading] = useState(false);
   const hasCanvas = !!(outputWidth && outputHeight);
