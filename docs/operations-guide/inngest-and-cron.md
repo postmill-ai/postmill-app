@@ -194,6 +194,34 @@ Confirm that `template-store-submission` appears in the connected app's register
 
 The redispatch loop is bounded: a submission still `queued` after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This turns an unconsumed handler into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key. For a video submission, Resume also reserves replacements for deleted or missing renders. It rechecks the video-export allowance only for outputs whose previous job did not complete and therefore was not charged; an unavailable allowance moves the submission to `awaiting_credits`. Replacements for previously completed jobs do not consume a second video-export credit.
 
+### Repairing submissions from the pre-cleanupErrorCode bug
+
+Older Template Store builds overwrote a failed submission's original error code with
+`cleanup_pending` when a cleanup was retried. A successful cleanup could then settle the submission as
+`failed` with no error code at all, which hid **Resume submission** for a `handler_unavailable`
+submission. The cleanup fix stores the original code in `cleanupErrorCode`, and the one-time,
+ledger-gated boot backfill `template store cleanup errors` repairs the rows that were already stuck:
+
+- a row still waiting for cleanup gets `cleanupErrorCode = 'handler_unavailable'`, so the next
+  `media-jobs-poll` sweep removes its artifacts and restores the original code;
+- a row already settled with a null `errorCode` gets `handler_unavailable` written back directly.
+
+The backfill uses the failure message preserved by cleanup (`The submission never started
+processing.`) as its evidence, so it runs automatically on the first boot after the migration and
+needs no manual SQL. The cleanup path uses the same message as a fallback when it settles an older
+`cleanup_pending` row, so a sweep racing the boot backfill cannot drop the code again. To repair the
+data without restarting the new image, run the equivalent idempotent
+[`tools/db/backfill-template-store-cleanup-errors.sql`](https://github.com/postmill-ai/postmill-app/blob/main/tools/db/backfill-template-store-cleanup-errors.sql)
+after the migration. After the next `media-jobs-poll` sweep, this audit query must return no rows:
+
+```sql
+SELECT id, status, "errorCode", "cleanupErrorCode"
+FROM "TemplateStoreSubmission"
+WHERE status = 'failed'
+  AND "errorMessage" LIKE 'The submission never started processing.%'
+  AND ("errorCode" IS NULL OR "errorCode" = 'cleanup_pending');
+```
+
 ## Agent digest
 
 The weekly agent digest (`agent-digest` → `agent/digest-org`) is **disabled by default**.

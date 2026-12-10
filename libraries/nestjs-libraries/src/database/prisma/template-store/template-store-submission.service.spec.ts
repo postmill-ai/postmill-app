@@ -837,6 +837,25 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(inngestState.sent).toHaveLength(1);
   });
 
+  it('recovers handler_unavailable from the preserved message when cleanupErrorCode is missing', async () => {
+    const f = fixture({
+      status: 'failed',
+      errorCode: 'cleanup_pending',
+      cleanupErrorCode: null,
+      errorMessage: 'The submission never started processing. The connected Inngest app may not have the template-store handler registered; re-sync it, then resume this submission.',
+      archivePath: null,
+      renders: [],
+    });
+    f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.submission.cleanupErrorCode).toBeNull();
+  });
+
   it('reserves replacement renders when resuming a cleaned-up video submission', async () => {
     inngestState.enabled = true;
     const sourceDoc = {
