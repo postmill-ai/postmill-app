@@ -3,6 +3,7 @@
 import { FC } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -12,6 +13,7 @@ import {
 import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(relativeTime);
+dayjs.extend(localizedFormat);
 
 interface AnalyticsFreshnessProps {
   lastSyncedAt?: string | null;
@@ -30,8 +32,9 @@ export const AnalyticsFreshness: FC<AnalyticsFreshnessProps> = ({
   // Format with the selected UI language on the instance itself. Dayjs's global
   // locale is shared with other pages (the calendar sets it), so reading it here
   // would make Analytics render in whatever language was visited last.
+  const language = i18next.resolvedLanguage;
   const exact = lastSyncedAt
-    ? dayjsForLanguage(newDayjs(lastSyncedAt), i18next.resolvedLanguage)
+    ? dayjsForLanguage(newDayjs(lastSyncedAt), language)
     : null;
 
   return (
@@ -46,13 +49,16 @@ export const AnalyticsFreshness: FC<AnalyticsFreshnessProps> = ({
           {...(exact
             ? {
                 'data-tooltip-id': 'tooltip',
-                'data-tooltip-content': `${exact.format('MMM D, YYYY h:mm A')} ${getTimezoneAbbr(exact)}`,
+                'data-tooltip-content': `${exact.format('lll')} ${getTimezoneAbbr(exact)}`,
               }
             : {})}
         >
-          {lastSyncedAt && exact
+          {lastSyncedAt
             ? t('analytics_updated_relative', 'Updated {{time}}', {
-                time: exact.fromNow(),
+                // Relative time is a zone-free elapsed-time comparison. The
+                // zoned `exact` instance would subtract the user's UTC offset
+                // from the diff and round 36 hours down to one day.
+                time: dayjsForLanguage(lastSyncedAt, language).fromNow(),
               })
             : t('analytics_not_collected_yet', 'Not collected yet')}
         </span>

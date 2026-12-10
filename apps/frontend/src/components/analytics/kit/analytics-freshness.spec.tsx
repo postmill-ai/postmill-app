@@ -39,7 +39,7 @@ describe('AnalyticsFreshness localization', () => {
       .querySelector('[data-tooltip-content]')
       ?.getAttribute('data-tooltip-content');
 
-    expect(tooltip).toBe('März 5, 2026 7:04 AM PST');
+    expect(tooltip).toBe('5. März 2026 07:04 PST');
     expect(dayjs.locale()).toBe('en');
   });
 
@@ -51,6 +51,23 @@ describe('AnalyticsFreshness localization', () => {
       render(<AnalyticsFreshness lastSyncedAt="2026-03-05T15:00:00Z" />);
 
       expect(screen.getByText('Updated vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts relative days by elapsed time, not the user timezone offset', () => {
+    // Asia/Kolkata is +05:30. The zoned instance used for the tooltip would
+    // subtract that offset from the 36-hour diff and round down to one day.
+    window.localStorage.setItem('timezone', 'Asia/Kolkata');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+
+    try {
+      render(<AnalyticsFreshness lastSyncedAt="2026-03-08T00:00:00Z" />);
+
+      expect(screen.getByText('Updated vor 2 Tagen')).toBeTruthy();
       expect(dayjs.locale()).toBe('en');
     } finally {
       vi.useRealTimers();
