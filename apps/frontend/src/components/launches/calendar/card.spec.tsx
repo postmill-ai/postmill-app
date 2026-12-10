@@ -385,6 +385,46 @@ describe('CalendarItem card layout (C2)', () => {
       expect(dot).toBeTruthy();
       expect(dot!.className).toContain('bg-red-500');
     });
+
+    it('uses the failed channel for grouped error display and reconnect state', () => {
+      const published = basePost({
+        id: 'published-post',
+        state: 'PUBLISHED',
+        integration: {
+          id: 'published-channel',
+          providerIdentifier: 'instagram',
+          name: 'Instagram',
+        },
+      });
+      const failed = basePost({
+        id: 'failed-post',
+        state: 'ERROR',
+        error: 'Facebook token expired',
+        integration: {
+          id: 'failed-channel',
+          providerIdentifier: 'facebook',
+          name: 'Facebook',
+          refreshNeeded: true,
+        },
+      });
+      const card = createCalendarCard(published, [published, failed]);
+
+      render(
+        <CalendarItem
+          {...baseProps({
+            state: 'ERROR',
+            integrations: [
+              { id: 'failed-channel', refreshNeeded: true } as any,
+            ],
+          })}
+          post={published}
+          card={card}
+        />
+      );
+
+      expect(screen.getByText('Facebook token expired')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
+    });
   });
 
   describe('imported post', () => {
