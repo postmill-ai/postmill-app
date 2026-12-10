@@ -25,13 +25,20 @@ export interface ContentPackCapability {
     filters?: Record<string, string>,
   ): Promise<StockSearchResponse<any>>;
 
-  resolveDownload(id: string, capability: ContentPackCapabilityName): Promise<string>;
+  resolveDownload(id: string, capability: ContentPackCapabilityName): Promise<ContentPackDownload>;
+}
+
+export interface ContentPackDownload {
+  url: string;
+  /** Licensing/credit metadata disclosed on the download response (e.g. Vecteezy's
+   *  requires_attribution + required_attribution_url) — persisted on the imported file. */
+  attribution?: Record<string, unknown>;
 }
 ```
 
-- `capabilities` — declare only what the pack actually serves. Anything **not** declared falls back to the free provider for that capability (`resolveSearch` in `libraries/nestjs-libraries/src/media/stock/stock-media.service.ts`).
+- `capabilities` — declare only what the pack actually serves. Anything **not** declared falls back to the free provider for that capability (`resolveSearch` in `libraries/nestjs-libraries/src/media/stock/stock-media.service.ts`). Do not declare a capability the upstream API cannot actually deliver: Vecteezy's v1 API exposes no video file URL, so its pack declares `photos` + `vectors` only and video searches stay on Pexels.
 - `search` returns `StockSearchResponse<T>` (`{ results, page, totalPages, configured, source }`). Item shapes (`StockPhotoItem`, `StockVectorItem`, `StockVideoItem`, `StockStickerItem`, `StockIconItem`, `StockAudioItem`) are defined in the same kernel file and are structurally identical to the consumer types in `libraries/nestjs-libraries/src/media/stock/stock.types.ts`.
-- `resolveDownload(id, capability)` mints a licensed download URL from an item id (mint-then-ingest; consumed by `StockMediaService.importContentPackAsset` via `/files/import`). If the provider's entitlement flow gates full downloads, return the best preview URL and document that in the file header (see Envato's precedent).
+- `resolveDownload(id, capability)` mints a licensed download (`{ url, attribution? }`) from an item id (mint-then-ingest; consumed by `StockMediaService.importContentPackAsset` via `/files/import`). Return any attribution the provider discloses on the download response in `attribution`; the importer persists it on the saved file. If the provider's entitlement flow gates full downloads, return the best preview URL and document that in the file header (see Envato's precedent).
 - Reference implementation: `libraries/providers/envato/src/v1/contentpack.adapter.ts` (`EnvatoContentPack`, exported as `envatoContentPackModule`).
 
 ## Module manifest

@@ -530,17 +530,22 @@ export class FilesController {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);
       }
       try {
-        const { url: licensedUrl } = await this._stockMediaService.importContentPackAsset(
-          org.id,
-          body.source,
-          body.downloadLocation,
-          body.type,
-        );
+        const { url: licensedUrl, attribution } =
+          await this._stockMediaService.importContentPackAsset(
+            org.id,
+            body.source,
+            body.downloadLocation,
+            body.type,
+          );
         // Licensed downloads can be SVG (provider-chosen format); the service
         // rasterizes them to PNG rather than rejecting — never storing raw SVG.
+        // Attribution disclosed by the provider on the download response (e.g.
+        // Vecteezy's requires_attribution/required_attribution_url) is persisted
+        // on the imported file and overrides any client-supplied value.
         return this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
+          ...(attribution ? { attribution: { ...body.attribution, ...attribution } } : {}),
           rasterizeSvg: true,
         });
       } catch (err) {
