@@ -43,7 +43,7 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public mutations — `POST /public/v1/posts` requires the plan's API entitlement and remaining monthly post allowance — while the analytics read surface keeps its documented ungated header-credential parity. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request, and decorated routes enforce the granting user's current effective RBAC permissions. Billing entitlements are enforced on public mutations — `POST /public/v1/posts` requires the plan's API entitlement and remaining monthly post allowance — while the analytics read surface keeps its documented ungated header-credential parity. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
 When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`.
 
@@ -141,7 +141,7 @@ Direct-credential providers (for example Bluesky) have no developer app, so this
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC gate, entitlements waived on reads but enforced on mutations such as `POST /public/v1/analytics/watchlist`) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, granting user's RBAC permissions enforced, entitlements waived on reads but enforced on mutations such as `POST /public/v1/analytics/watchlist`) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
