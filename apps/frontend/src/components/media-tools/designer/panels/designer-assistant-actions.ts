@@ -1,5 +1,7 @@
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { alignBox, alignmentFrame, distribute, type DistributeMode } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
+import { isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import type { DesignerElement } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { selectionGeometryTargets, selectionTargetGeometryPatches } from '../group-selection';
 
 export type DesignerSuggestionAction =
@@ -91,26 +93,28 @@ export const applyDesignerSuggestionAction = (
   if (!targets.length || (action.type === 'distribute' && targets.length < 3)) {
     return 'stale';
   }
+  const canMove = (element: DesignerElement) => !isEffectivelyLocked(elements, element);
+  let updated = false;
 
   if (action.type === 'distribute') {
     const patches = distribute(targets, action.mode);
     for (const target of targets) {
       const patch = patches[target.id];
       if (!patch) continue;
-      for (const memberPatch of selectionTargetGeometryPatches(elements, target, patch)) {
-        state.updateElement(memberPatch.id, memberPatch.updates);
+      for (const memberPatch of selectionTargetGeometryPatches(elements, target, patch, canMove)) {
+        updated = state.updateElement(memberPatch.id, memberPatch.updates) || updated;
       }
     }
   } else {
     const frame = alignmentFrame(targets, output);
     for (const target of targets) {
       const patch = alignBox(target, action.position, frame);
-      for (const memberPatch of selectionTargetGeometryPatches(elements, target, patch)) {
-        state.updateElement(memberPatch.id, memberPatch.updates);
+      for (const memberPatch of selectionTargetGeometryPatches(elements, target, patch, canMove)) {
+        updated = state.updateElement(memberPatch.id, memberPatch.updates) || updated;
       }
     }
   }
 
-  state.pushHistory('apply_design_suggestion');
+  if (updated) state.pushHistory('apply_design_suggestion');
   return 'ready';
 };
