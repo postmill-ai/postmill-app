@@ -189,7 +189,6 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
     setResizing(false);
   };
 
-  // Keyboard move/resize, so the panel isn't pointer-only.
   const onHandleKeyDown = (e: React.KeyboardEvent) => {
     const step = e.shiftKey ? 24 : 8;
     const deltas: Record<string, [number, number]> = {
@@ -204,6 +203,18 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
     onPositionChange(
       clamp({ x: position.x + delta[0], y: position.y + delta[1], height: position.height })
     );
+  };
+
+  const onResizeKeyDown = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 24 : 8;
+    let height: number | undefined;
+    if (e.key === 'ArrowUp') height = position.height + step;
+    if (e.key === 'ArrowDown') height = position.height - step;
+    if (e.key === 'Home') height = minHeight;
+    if (e.key === 'End') height = maxHeight;
+    if (height === undefined) return;
+    e.preventDefault();
+    onPositionChange(clamp({ x: position.x, y: position.y, height }));
   };
 
   const panel = (
@@ -252,10 +263,15 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
         onPointerMove={onResizePointerMove}
         onPointerUp={endResize}
         onPointerCancel={endResize}
-        role="separator"
+        onKeyDown={onResizeKeyDown}
+        role="slider"
+        tabIndex={0}
         aria-label={t('designer_resize_panel', 'Resize {{title}} panel', { title })}
-        aria-orientation="horizontal"
-        className={`h-2 shrink-0 cursor-ns-resize flex items-center justify-center group ${
+        aria-orientation="vertical"
+        aria-valuenow={position.height}
+        aria-valuemin={minHeight}
+        aria-valuemax={maxHeight}
+        className={`h-2 shrink-0 cursor-ns-resize flex items-center justify-center group focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 ${
           resizing ? 'bg-studioBorder/40' : 'hover:bg-studioBorder/30'
         }`}
       >
