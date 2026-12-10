@@ -343,8 +343,8 @@ export class UsersRepository {
     ip: string,
     userAgent: string
   ) {
-    return this._session.model.session.update({
-      where: { id, userId },
+    return this._session.model.session.updateMany({
+      where: { id, userId, tokenHash: previousTokenHash, revokedAt: null },
       data: {
         tokenHash: newTokenHash,
         previousTokenHash,

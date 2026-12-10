@@ -118,7 +118,7 @@ describe('AuthService (backend)', () => {
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
       revokeSession: vi.fn().mockResolvedValue(undefined),
-      rotateSessionToken: vi.fn().mockResolvedValue(undefined),
+      rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
       getUserSessions: vi.fn(),
       getSessionById: vi.fn(),
       revokeAllSessionsExcept: vi.fn().mockResolvedValue({ count: 2 }),
@@ -213,6 +213,31 @@ describe('AuthService (backend)', () => {
       expect(prevHash).toBe('current-hash');
       expect(ip).toBe('5.6.7.8');
       expect(ua).toBe('UA2');
+    });
+
+    it('does not issue tokens when another request rotates the session first', async () => {
+      usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.rotateSessionToken.mockResolvedValue({ count: 0 });
+      usersService.findSessionByPreviousTokenHash.mockResolvedValue({
+        ...baseSession,
+        tokenHash: 'winner-hash',
+        previousTokenHash: 'current-hash',
+      });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1' });
+
+      await expect(
+        service.refreshAccessToken('a'.repeat(128), 'ip', 'ua')
+      ).rejects.toThrow('Refresh token reuse detected — session revoked');
+
+      expect(usersService.findSessionByPreviousTokenHash).toHaveBeenCalledWith(
+        sha256('a'.repeat(128))
+      );
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'user-1',
+        'session-1'
+      );
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown hash that matches no live or rotated session', async () => {

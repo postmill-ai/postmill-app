@@ -532,22 +532,25 @@ export class AuthService {
     return { token, userId: undefined as string | undefined };
   }
 
+  private async rejectInvalidRefreshToken(tokenHash: string): Promise<never> {
+    const rotatedSession =
+      await this._userService.findSessionByPreviousTokenHash(tokenHash);
+    if (rotatedSession && !rotatedSession.revokedAt) {
+      await this._userService.revokeSession(
+        rotatedSession.userId,
+        rotatedSession.id
+      );
+      throw new Error('Refresh token reuse detected — session revoked');
+    }
+    throw new Error('Invalid refresh token');
+  }
+
   async refreshAccessToken(refreshToken: string, ip: string, userAgent: string) {
     const tokenHash = this.hashToken(refreshToken);
     const session = await this._userService.findSessionByTokenHash(tokenHash);
 
     if (!session) {
-      // Reuse of a rotated-out token revokes the live session it belonged to.
-      const rotatedSession =
-        await this._userService.findSessionByPreviousTokenHash(tokenHash);
-      if (rotatedSession && !rotatedSession.revokedAt) {
-        await this._userService.revokeSession(
-          rotatedSession.userId,
-          rotatedSession.id
-        );
-        throw new Error('Refresh token reuse detected — session revoked');
-      }
-      throw new Error('Invalid refresh token');
+      await this.rejectInvalidRefreshToken(tokenHash);
     }
 
     if (session.revokedAt) {
@@ -563,7 +566,7 @@ export class AuthService {
     const newRefreshToken = this.generateRefreshToken();
     const newTokenHash = this.hashToken(newRefreshToken);
 
-    await this._userService.rotateSessionToken(
+    const rotation = await this._userService.rotateSessionToken(
       session.userId,
       session.id,
       newTokenHash,
@@ -571,6 +574,9 @@ export class AuthService {
       ip,
       userAgent
     );
+    if (!rotation.count) {
+      await this.rejectInvalidRefreshToken(tokenHash);
+    }
 
     // Issue new JWT
     const user = await this._userService.getUserById(session.userId);
