@@ -236,7 +236,21 @@ export class AuthService {
 
     try {
       const getOrg: any = AuthChecker.verifyJWT(cookie);
-      if (dayjs(getOrg.timeLimit).isBefore(dayjs())) {
+      if (
+        !getOrg ||
+        typeof getOrg !== 'object' ||
+        typeof getOrg.orgId !== 'string' ||
+        !getOrg.orgId ||
+        typeof getOrg.id !== 'string' ||
+        !getOrg.id ||
+        typeof getOrg.timeLimit !== 'string' ||
+        (getOrg.purpose !== undefined && getOrg.purpose !== 'invite')
+      ) {
+        return false;
+      }
+
+      const timeLimit = dayjs(getOrg.timeLimit);
+      if (!timeLimit.isValid() || !timeLimit.isAfter(dayjs())) {
         return false;
       }
 
