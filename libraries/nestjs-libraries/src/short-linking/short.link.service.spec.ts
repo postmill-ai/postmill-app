@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BadGatewayException } from '@nestjs/common';
 import { ShortLinkService } from './short.link.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
@@ -372,19 +373,60 @@ describe('ShortLinkService', () => {
       expect(adapter.linkStatistics).not.toHaveBeenCalled();
     });
 
-    it('returns empty array on adapter error', async () => {
+    it('surfaces adapter failures as a sanitized bad gateway error', async () => {
       const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
-      adapter.linkStatistics = async () => { throw new Error('API error'); };
+      adapter.linkStatistics = async () => { throw new Error('sensitive provider detail'); };
       adapterMap.set(adapter.identifier, adapter);
       (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
 
-      const result = await service.getStatistics(orgId, ['check https://bit.ly/a']);
-      expect(result).toEqual([]);
+      const error = await service.getStatistics(orgId, ['check https://bit.ly/a']).then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+
+      expect(error).toBeInstanceOf(BadGatewayException);
+      expect((error as BadGatewayException).getStatus()).toBe(502);
+      expect((error as BadGatewayException).getResponse()).toEqual({
+        statusCode: 502,
+        error: 'SHORT_LINK_STATISTICS_FAILED',
+        message: 'Failed to fetch short-link statistics',
+      });
+      expect(JSON.stringify((error as BadGatewayException).getResponse())).not.toContain('sensitive provider detail');
+    });
+
+    it('surfaces a failure when every requested link is omitted as unreadable', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly', statsResult: [] });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      await expect(service.getStatistics(orgId, ['check https://bit.ly/a'])).rejects.toMatchObject({
+        status: 502,
+        response: { error: 'SHORT_LINK_STATISTICS_FAILED' },
+      });
+    });
+
+    it('surfaces a failure when only one requested link is omitted as unreadable', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        statsResult: [{ short: 'https://bit.ly/a', original: '', clicks: '42' }],
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      await expect(
+        service.getStatistics(orgId, ['check https://bit.ly/a and https://bit.ly/b']),
+      ).rejects.toMatchObject({
+        status: 502,
+        response: { error: 'SHORT_LINK_STATISTICS_FAILED' },
+      });
     });
 
     // N3: regex escaping for multi-dot domains (e.g. "app.link")
     it('escapes special regex characters in domain (multi-dot)', async () => {
-      const adapter = createMockAdapter('app', { domain: 'app.link', statsResult: [] });
+      const adapter = createMockAdapter('app', {
+        domain: 'app.link',
+        statsResult: [{ short: 'https://app.link/abc', original: '', clicks: '1' }],
+      });
       adapterMap.set(adapter.identifier, adapter);
       (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('app'));
 
