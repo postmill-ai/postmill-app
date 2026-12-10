@@ -101,6 +101,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -114,6 +115,12 @@ export const KebabMenu: FC<KebabMenuProps> = ({
   }, [open]);
 
   const onMenuKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAndFocusTrigger();
+      return;
+    }
     // Tab closes without preventDefault: items are tabIndex={-1}, so focus
     // falls through to the next control instead of the open menu overlaying it.
     if (e.key === 'Tab') {

@@ -1,11 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
+import { useHotkeys } from 'react-hotkeys-hook';
 import { KebabMenu } from './kebab-menu';
 
 afterEach(cleanup);
 
 const open = (name = 'Actions') => fireEvent.click(screen.getByRole('button', { name }));
+
+const ModalWithKebab = () => {
+  const [modalOpen, setModalOpen] = useState(true);
+  useHotkeys('Escape', (event) => {
+    if (!event.defaultPrevented) setModalOpen(false);
+  });
+
+  if (!modalOpen) return <div>Modal closed</div>;
+  return (
+    <div role="dialog">
+      <KebabMenu ariaLabel="Actions" items={[{ label: 'Edit' }]} />
+    </div>
+  );
+};
 
 describe('KebabMenu', () => {
   it('stays closed until asked', () => {
@@ -34,6 +49,25 @@ describe('KebabMenu', () => {
     open();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('consumes the first Escape inside a modal and lets the next close the modal', () => {
+    render(<ModalWithKebab />);
+
+    open();
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Edit' }), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('renders section headers as non-interactive labels', () => {
