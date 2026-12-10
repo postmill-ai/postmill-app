@@ -387,6 +387,30 @@ describe('CalendarItem card layout (C2)', () => {
     });
   });
 
+  it('aggregates unread replies across grouped channels', () => {
+    const first = basePost({ unreadComments: 0 });
+    const second = basePost({
+      id: 'post-2',
+      unreadComments: 3,
+      integration: {
+        id: 'int-2',
+        providerIdentifier: 'facebook',
+        picture: '/fb.jpg',
+        name: 'Facebook',
+      },
+    });
+    const card = createCalendarCard(first, [first, second]);
+    const { container } = render(
+      <CalendarItem {...baseProps()} post={first} card={card} />
+    );
+
+    const badge = container.querySelector(
+      '[data-tooltip-content="3 unread reply"]'
+    );
+    expect(badge).toBeTruthy();
+    expect(badge!.textContent).toBe('3');
+  });
+
   describe('failed post', () => {
     it('carries the error message in the failed status dot tooltip', () => {
       const { container } = render(

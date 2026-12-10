@@ -229,6 +229,39 @@ function baseAnalyticsData() {
   };
 }
 
+function commentsUpdatePermissions() {
+  return {
+    role: 'editor',
+    permissions: ['comments:update'],
+    isSuperAdmin: false,
+  };
+}
+
+function groupedPublishedChannels() {
+  const first = {
+    ...basePostData().posts[0],
+    integration: {
+      id: 'int-1',
+      providerIdentifier: 'x',
+      name: 'X Channel',
+      picture: '/x.png',
+    },
+  };
+  const second = {
+    ...basePostData().posts[0],
+    id: 'post-9',
+    content: 'Channel B content',
+    releaseId: 'rel-2',
+    integration: {
+      id: 'int-2',
+      providerIdentifier: 'linkedin',
+      name: 'LinkedIn Page',
+      picture: '/li.png',
+    },
+  };
+  return { group: 'group-1', posts: [first, second] };
+}
+
 // Key-based routing (not call-order) so interactive re-renders (tab switches)
 // keep returning the same fixtures. SWR call sites: post detail, analytics,
 // statistics, group.
@@ -810,6 +843,66 @@ describe('PostDetailModal', () => {
     expect(screen.queryByText('Channel A content')).toBeNull();
   });
 
+  it('marks each selected published channel read once', async () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      groupData: groupedPublishedChannels(),
+      permissionsData: commentsUpdatePermissions(),
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    await waitFor(() =>
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/post-1/social-comments/read',
+        { method: 'POST' },
+      ),
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /LinkedIn Page/ }));
+
+    await waitFor(() =>
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/post-9/social-comments/read',
+        { method: 'POST' },
+      ),
+    );
+    expect(mockFetchFn).toHaveBeenCalledWith(
+      '/posts/post-9/social-comments/unread-count',
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /X Channel/ }));
+    expect(
+      mockFetchFn.mock.calls.filter(
+        ([url, options]) =>
+          url === '/posts/post-1/social-comments/read' &&
+          options?.method === 'POST',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('does not probe or mark channels read without comments:update', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      groupData: groupedPublishedChannels(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /LinkedIn Page/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /X Channel/ }));
+
+    expect(
+      mockFetchFn.mock.calls.filter(([url]) =>
+        url.includes('/social-comments/'),
+      ),
+    ).toEqual([]);
+  });
+
   it('shows no channel tabs for single-channel groups', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
@@ -819,7 +912,11 @@ describe('PostDetailModal', () => {
   // 4.6e — mark-read now probes the unread count first, then POSTs read. The
   // POST is deferred behind the awaited probe, so it is not synchronous on mount.
   it('probes unread-count then POSTs mark-read on mount for a published post', async () => {
-    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() =>
       expect(mockFetchFn).toHaveBeenCalledWith(
@@ -841,7 +938,11 @@ describe('PostDetailModal', () => {
         json: async () => ({ unreadCount: 3 }),
       })
       .mockResolvedValueOnce({ ok: true });
-    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() => expect(mockMutateFn).toHaveBeenCalled());
   });
@@ -853,7 +954,11 @@ describe('PostDetailModal', () => {
         json: async () => ({ unreadCount: 0 }),
       })
       .mockResolvedValueOnce({ ok: true });
-    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() =>
       expect(mockFetchFn).toHaveBeenCalledWith(
@@ -869,7 +974,11 @@ describe('PostDetailModal', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], state: 'DRAFT' }],
     });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: data,
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     expect(mockFetchFn).not.toHaveBeenCalledWith(
       '/posts/post-1/social-comments/read',
@@ -881,7 +990,11 @@ describe('PostDetailModal', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], releaseId: 'missing' }],
     });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: data,
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     expect(mockFetchFn).not.toHaveBeenCalledWith(
       '/posts/post-1/social-comments/read',
