@@ -826,8 +826,10 @@ export class FileService {
           413,
         );
       }
+      // Log the host only: callers pass signed URLs (content packs, AI Designer
+      // assets), so the path/query must never reach the logs.
       this._logger.warn(
-        `URL import download failed for ${data.url}: ${(e as Error)?.message}`
+        `URL import download failed (host=${new URL(data.url).host}): ${(e as Error)?.message}`
       );
       throw new HttpException('Could not download the file', 502);
     }

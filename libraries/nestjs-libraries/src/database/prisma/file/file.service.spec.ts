@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'stream';
-import { BadRequestException, HttpException } from '@nestjs/common';
+import { BadRequestException, HttpException, Logger } from '@nestjs/common';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -775,6 +775,29 @@ describe('FileService — importFromUrl download error mapping', () => {
     expect(err).toBeInstanceOf(HttpException);
     expect((err as HttpException).getStatus()).toBe(502);
     expect((err as HttpException).message).toBe('Could not download the file');
+  });
+
+  it('logs the download host without leaking signed URL tokens', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody([Buffer.from('partial')], new Error('terminated')),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    await service
+      .importFromUrl('org-1', {
+        url: 'https://cdn.example.com/a.png?X-Amz-Signature=sekret&token=t0k',
+        name: 'a.png',
+        type: 'image',
+      })
+      .catch(() => undefined);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    warn.mockRestore();
   });
 });
 
