@@ -734,6 +734,25 @@ describe('CalendarItem card layout (C2)', () => {
       expect(screen.getByText('Scheduled')).toBeTruthy();
       expect(screen.getByText('Paused')).toBeTruthy();
     });
+
+    it('does not call a future repeat already published', () => {
+      calendarState.pauseStatus = { paused: false };
+      const { container } = render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            publishDate: new Date(Date.now() + 7 * 86400000),
+            intervalInDays: 7,
+          })}
+        />
+      );
+
+      expect(screen.getByText('Scheduled')).toBeTruthy();
+      expect(
+        screen.queryByText("Already published. It can't be moved.")
+      ).toBeNull();
+      expect(container.innerHTML).not.toContain('opacity-75');
+    });
   });
 
   describe('heading colour precedence', () => {

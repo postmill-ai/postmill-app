@@ -110,6 +110,8 @@ export const CalendarItem: FC<{
       post.creationMethod !== 'UNKNOWN');
   const [recovering, setRecovering] = useState(false);
   const isPublished = state === 'PUBLISHED';
+  const showsPublished =
+    isPublished && calendarPostStatus(post) === 'PUBLISHED';
   const isMissedDraft =
     state === 'DRAFT' && newDayjs(post.publishDate).isBefore(newDayjs());
   const platform = getPostPlatformName(post.integration?.providerIdentifier);
@@ -426,7 +428,7 @@ export const CalendarItem: FC<{
             (state === 'QUEUE' || state === 'DRAFT') &&
             'grayscale!',
           isPaused && 'grayscale! opacity-70',
-          isPublished && 'opacity-75'
+          showsPublished && 'opacity-75'
         )}
       >
         <div className="flex items-center gap-[5px] min-w-0 text-[10px] font-semibold leading-[14px]">
@@ -586,9 +588,11 @@ export const CalendarItem: FC<{
         )}
         {isPublished && (
           <div className="hidden group-hover:flex group-focus-within:flex flex-col gap-[5px] border-t border-newTableBorder pt-[5px] text-[9px] leading-[12px]">
-            <span className="text-newTableText">
-              {t('published_cannot_move', "Already published. It can't be moved.")}
-            </span>
+            {showsPublished && (
+              <span className="text-newTableText">
+                {t('published_cannot_move', "Already published. It can't be moved.")}
+              </span>
+            )}
             <div className="flex flex-wrap gap-[4px]">
               {hasValidReleaseUrl && (
                 <a
