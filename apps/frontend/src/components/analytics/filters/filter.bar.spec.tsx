@@ -29,11 +29,11 @@ vi.mock(
 
 import { AnalyticsFilterBar } from './filter.bar';
 
-// Must track the component's defaultRange() (today-30d → today): hardcoded
-// dates count as applied as soon as real time moves past them, which changes
-// the Filter button's aria-label and breaks the queries below.
+// Must track the component's inclusive defaultRange() (today-29d → today):
+// hardcoded dates count as applied as soon as real time moves past them, which
+// changes the Filter button's aria-label and breaks the queries below.
 const props = {
-  from: dayjs().subtract(30, 'day').format('YYYY-MM-DD'),
+  from: dayjs().subtract(29, 'day').format('YYYY-MM-DD'),
   to: dayjs().format('YYYY-MM-DD'),
   compare: false,
   onRangeChange: vi.fn(),
@@ -47,6 +47,10 @@ const props = {
 };
 
 describe('AnalyticsFilterBar', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // Mantine throws "MantineProvider was not found in component tree" when its
   // components render outside a provider — the app tree has none, so the
   // custom-range picker carries its own. This spec deliberately does NOT mock
@@ -95,6 +99,21 @@ describe('AnalyticsFilterBar', () => {
 
     expect(view.getAllByText('1 нояб. – 20 нояб. 2026 г.').length).toBeGreaterThan(0);
     expect(view.getByText('vs 12 окт. – 31 окт. 2026 г.')).toBeTruthy();
+  });
+
+  it('treats the inclusive 30-day default range as the unfiltered default', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2024-01-02"
+        to="2024-01-31"
+      />
+    );
+
+    expect(view.getByRole('button', { name: 'Filter' })).toBeTruthy();
+    expect(view.queryByRole('button', { name: 'Filter (1 applied)' })).toBeNull();
   });
 
   it('enables Clear all for a date-only filter and uses the atomic reset', () => {
