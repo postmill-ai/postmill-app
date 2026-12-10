@@ -262,6 +262,11 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'slack': {
+    // A Slack thread is one level deep: every reply carries the root's `ts` as
+    // its `thread_ts`, and a reply can't have replies of its own. Polling a
+    // scheduled thread post's `ts` can never find comments that belong to it,
+    // so every reply in the thread is synced from the root.
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: false,
     comments: true,
