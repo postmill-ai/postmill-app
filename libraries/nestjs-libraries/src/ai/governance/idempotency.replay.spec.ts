@@ -88,6 +88,19 @@ describe('createIdempotencyReplayMiddleware', () => {
     expect(b.res.body).toEqual({ id: 'one' });
   });
 
+  it('uses a short TTL for the pending claim and the full TTL for the completed response', async () => {
+    const { redis } = makeRedis();
+    const mw = createIdempotencyReplayMiddleware(redis);
+    const set = vi.mocked(redis.set);
+
+    const a = makeReqRes('ttl');
+    mw(a.req, a.res, () => a.res.json({ id: 'one' }));
+    await flush();
+
+    expect(set.mock.calls[0].slice(2)).toEqual(['EX', 900, 'NX']);
+    expect(set.mock.calls[1].slice(2)).toEqual(['EX', 86_400]);
+  });
+
   it('does not release the claim when the client disconnects', async () => {
     const { redis, store } = makeRedis();
     const mw = createIdempotencyReplayMiddleware(redis);
