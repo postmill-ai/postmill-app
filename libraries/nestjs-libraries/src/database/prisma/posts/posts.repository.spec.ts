@@ -63,6 +63,62 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('repeat execution claims', () => {
+    it('claims only the active generation and a later unclaimed occurrence', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+      const occurrence = new Date('2026-07-08T00:00:00.000Z');
+
+      const count = await repository.claimForRepeat(
+        'post-1',
+        'org-1',
+        4,
+        occurrence
+      );
+
+      expect(count).toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          organization: { pausedAt: null },
+          state: 'PUBLISHED',
+          intervalInDays: { not: null },
+          repeatGeneration: 4,
+          pausedAt: null,
+          deletedAt: null,
+          OR: [
+            { lastRepeatOccurrence: null },
+            { lastRepeatOccurrence: { lt: occurrence } },
+          ],
+        },
+        data: { lastRepeatOccurrence: occurrence },
+      });
+    });
+
+    it('advances the restart generation and resets its occurrence cursor', async () => {
+      const update = vi.fn().mockResolvedValue({ repeatGeneration: 5 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await expect(
+        repository.startRepeatGeneration('post-1', 'org-1')
+      ).resolves.toEqual({ repeatGeneration: 5 });
+      expect(update).toHaveBeenCalledWith({
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: 'PUBLISHED',
+          intervalInDays: { not: null },
+          deletedAt: null,
+        },
+        data: { repeatGeneration: { increment: 1 }, lastRepeatOccurrence: null },
+        select: { repeatGeneration: true },
+      });
+    });
+  });
+
   describe('deletePost', () => {
     it('soft-deletes the whole group and returns every parent post id', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);

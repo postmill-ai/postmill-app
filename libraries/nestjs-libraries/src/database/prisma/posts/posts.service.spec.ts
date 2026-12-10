@@ -697,6 +697,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
     getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
+    startRepeatGeneration: vi.fn().mockResolvedValue({ repeatGeneration: 1 }),
     ...overrides.postRepository,
   };
   const integrationManager = {
@@ -1596,6 +1597,7 @@ describe('4.1b — changeDate guards', () => {
         repeat: true,
         scheduledAt,
         occurrenceDate: scheduledAt,
+        repeatGeneration: 1,
       },
       id: expect.stringMatching(/^post_p1_resume_/),
     });

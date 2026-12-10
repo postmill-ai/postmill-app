@@ -1,0 +1,3 @@
+ALTER TABLE "Post"
+ADD COLUMN "repeatGeneration" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN "lastRepeatOccurrence" TIMESTAMP(3);

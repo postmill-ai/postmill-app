@@ -563,6 +563,8 @@ model Post {
   image                      String?
   creationMethod             CreationMethod            @default(UNKNOWN)
   intervalInDays             Int?
+  repeatGeneration           Int                       @default(0)
+  lastRepeatOccurrence       DateTime?
   error                      String?
   createdAt                  DateTime                  @default(now())
   updatedAt                  DateTime                  @updatedAt

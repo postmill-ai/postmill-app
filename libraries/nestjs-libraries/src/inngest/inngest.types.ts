@@ -12,6 +12,7 @@ export type InngestEvents = {
       repeat?: boolean;
       scheduledAt?: string;
       occurrenceDate?: string;
+      repeatGeneration?: number;
     };
   };
   'post/resume': {

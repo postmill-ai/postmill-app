@@ -125,7 +125,9 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 Organization posting pause uses nullable `Organization.pausedAt`/`pausedById` for the active
 transition. Nullable `Post.pausedAt` is a durable hold on missed work: the recovery finder and
 atomic publish claim exclude it until an explicit reschedule clears it. Pause/resume history is
-in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically.
+in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically. Recurring
+execution uses `Post.repeatGeneration` to invalidate superseded restart chains and
+`Post.lastRepeatOccurrence` for the atomic per-occurrence publish claim.
 
 ## Checklist
 
