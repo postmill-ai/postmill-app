@@ -8,6 +8,12 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 }));
 
 import { BadRequestException, HttpStatus } from '@nestjs/common';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { MediaController } from './media.controller';
 // Import from the SAME module the controller catches against so `instanceof` holds.
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
@@ -470,6 +476,15 @@ describe('MediaController — Designer AI-media routes', () => {
   });
 
   describe('getMediaJob', () => {
+    it('requires media:read in addition to the MEDIA read billing policy', () => {
+      expect(
+        Reflect.getMetadata(REQUIRE_PERMISSION_KEY, MediaController.prototype.getMediaJob)
+      ).toEqual({ resource: 'media', action: 'read' });
+      expect(
+        Reflect.getMetadata(CHECK_POLICIES_KEY, MediaController.prototype.getMediaJob)
+      ).toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+
     it('returns the landed File id and safe canonical playback metadata', async () => {
       const { controller, aiMediaService, fileService } = build();
       aiMediaService.getJob.mockResolvedValue({

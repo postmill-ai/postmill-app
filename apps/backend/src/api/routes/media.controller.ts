@@ -106,6 +106,7 @@ export class MediaController {
 
   @Get('/jobs/:id')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
   async getMediaJob(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
