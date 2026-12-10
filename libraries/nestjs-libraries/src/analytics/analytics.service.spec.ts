@@ -958,6 +958,28 @@ describe('AnalyticsService', () => {
       expect(r.posts[0].metrics).toEqual({ likes: 150 });
     });
 
+    it('keeps campaign metrics unfiltered by channels when no explicit selection is provided', async () => {
+      (analyticsRepository.getIntegrations as any).mockImplementation(
+        (_orgId: string, ids: string[]) =>
+          Promise.resolve(ids.length ? [mockIntegration] : [mockIntegration, mockIntegration2])
+      );
+
+      await service.getPosts(
+        mockOrg as any,
+        from,
+        to,
+        [],
+        undefined,
+        undefined,
+        1,
+        25,
+        { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getIntegrations).not.toHaveBeenCalled();
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
+    });
+
     it('returns paginated posts with default page/limit', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.getPostSnapshots as any).mockResolvedValue([
@@ -1311,11 +1333,9 @@ describe('AnalyticsService', () => {
           { id: 'ps2', organizationId: 'org1', postId: 'p2', integrationId: 'i2', metric: 'impressions', value: 80, date: d(2023, 12, 30), createdAt: new Date() },
         ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
-      // No explicit filter → getIntegrations([]) returns [] (Prisma `in: []`);
-      // the derived-channel lookup then resolves the campaign's channels.
-      (analyticsRepository.getIntegrations as any)
-        .mockResolvedValueOnce([])
-        .mockResolvedValue([mockIntegration]);
+      // No explicit filter skips the initial integration lookup; the
+      // derived-channel lookup then resolves the campaign's channels.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([]);
 
       await service.getMetricDetail(
@@ -1327,6 +1347,28 @@ describe('AnalyticsService', () => {
       // explicit filter — here `undefined` — as the 5th arg.
       expect(calls[0][4]).toBeUndefined();
       expect(calls[1][4]).toBeUndefined();
+    });
+
+    it('campaign scope: derives channels without treating all active channels as an explicit filter', async () => {
+      (analyticsRepository.getIntegrations as any).mockImplementation(
+        (_orgId: string, ids: string[]) =>
+          Promise.resolve(ids.length ? [mockIntegration] : [mockIntegration, mockIntegration2])
+      );
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 2), createdAt: new Date() },
+      ]);
+
+      const result = await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, [], false, { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1']);
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
+      expect(result.byChannel.map((channel) => channel.integrationId)).toEqual(['i1']);
+      expect(analyticsRepository.getMetricDetailTopPosts).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date)
+      );
     });
 
     it('returns with compare=true and movers (up)', async () => {
@@ -1498,6 +1540,27 @@ describe('AnalyticsService', () => {
       ]);
       const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1']);
       expect(r.posts[0].integration?.name).toBe('Test Channel');
+    });
+
+    it('campaign scope: limits the day post list to channels derived from the campaign', async () => {
+      (analyticsRepository.getIntegrations as any).mockImplementation(
+        (_orgId: string, ids: string[]) =>
+          Promise.resolve(ids.length ? [mockIntegration] : [mockIntegration, mockIntegration2])
+      );
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 2), createdAt: new Date() },
+      ]);
+
+      await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', [], { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1']);
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
+      expect(analyticsRepository.getDayPostSnapshots).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date)
+      );
     });
 
     it('handles post with no matching integration', async () => {
