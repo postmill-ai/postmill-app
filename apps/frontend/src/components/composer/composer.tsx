@@ -258,9 +258,8 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
 
   useEffect(() => {
     if (existingData.integration || existingData.group) {
-      if (existingData?.posts?.[0]?.intervalInDays) {
-        setRepeater(existingData.posts[0].intervalInDays);
-      }
+      const intervalInDays = existingData?.posts?.[0]?.intervalInDays;
+      setRepeater((intervalInDays ?? 0) > 0 ? intervalInDays : undefined);
       setTags(
         // @ts-ignore
         existingData?.posts?.[0]?.tags?.map((p: any) => ({

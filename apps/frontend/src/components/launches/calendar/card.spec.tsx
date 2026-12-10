@@ -483,6 +483,31 @@ describe('CalendarItem card layout (C2)', () => {
       expect(dragState.options.canDrag()).toBe(true);
     });
 
+    it.each([-3, 0])(
+      'does not mark a stored interval of %i days as recurring',
+      (intervalInDays) => {
+        render(
+          <CalendarItem
+            {...baseProps({ state: 'QUEUE' })}
+            post={basePost({ state: 'QUEUE', intervalInDays })}
+          />
+        );
+
+        expect(dragState.options.item.interval).toBe(false);
+      }
+    );
+
+    it('keeps a positive interval marked as recurring', () => {
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE', intervalInDays: 7 })}
+        />
+      );
+
+      expect(dragState.options.item.interval).toBe(true);
+    });
+
     it('shows the published label, fade, lock explanation, and safe platform link', () => {
       render(<CalendarItem {...baseProps()} />);
 

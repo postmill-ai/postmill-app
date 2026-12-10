@@ -1840,7 +1840,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 )}
               </DetailRow>
             )}
-            {!!activePost?.intervalInDays && (
+            {(activePost?.intervalInDays ?? 0) > 0 && (
               <DetailRow label={t('recurring', 'Recurring')}>
                 {t('repeats_every_n_days', 'Repeats every {{count}} days', {
                   count: activePost.intervalInDays,
