@@ -114,7 +114,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `AuthService.DUMMY_PASSWORD_HASH` (a fixed cost-12 hash,
   `apps/backend/src/services/auth/auth.service.ts`) when the email is unknown, so
   the bcrypt work is not skipped and response timing does not reveal registration.
-  Both routes return the same body/status for every case. Specs:
+  Both routes return the same body/status for every case, with one exception: login
+  may answer `User is not activated` for a pending account, but only after the
+  password matches, so a caller without the password learns nothing. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
 ## JWT
