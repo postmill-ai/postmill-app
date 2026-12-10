@@ -481,6 +481,24 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     return { read: true, reply: true, like: true };
   }
 
+  // Cursor over two Discord sources: the channel's replies to the post message
+  // and the post's thread (where `comment()` posts). `null` marks an exhausted
+  // source; a legacy plain message id is treated as `channelBefore`.
+  private parseCommentsCursor(cursor?: string): {
+    channelBefore?: string | null;
+    threadId?: string;
+    threadBefore?: string | null;
+  } {
+    if (!cursor) return {};
+    if (!cursor.startsWith('{')) return { channelBefore: cursor };
+    try {
+      const parsed = JSON.parse(cursor);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return { channelBefore: cursor };
+    }
+  }
+
   async fetchComments(
     id: string,
     accessToken: string,
@@ -491,20 +509,67 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
       const botToken = clientInformation?.token || '';
-      let url = `https://discord.com/api/channels/${id}/messages?limit=100`;
-      if (cursor) {
-        url += `&before=${cursor}`;
+      const headers = { Authorization: `Bot ${botToken}` };
+      const limit = 100;
+      const pageCursor = this.parseCommentsCursor(cursor);
+
+      // A post's comments can live in two places: replies in the channel that
+      // reference the post message, and messages in a thread started from it.
+      // Never read the whole channel — unrelated chatter is not a comment.
+      let channelMessages: any[] = [];
+      if (pageCursor.channelBefore !== null) {
+        let url = `https://discord.com/api/channels/${id}/messages?limit=${limit}`;
+        if (pageCursor.channelBefore) {
+          url += `&before=${pageCursor.channelBefore}`;
+        }
+        channelMessages = ((await (await this.fetch(url, { headers })).json()) || []) as any[];
       }
 
-      const response = await this.fetch(url, {
-        headers: {
-          Authorization: `Bot ${botToken}`,
-        },
-      });
-      const messages = await response.json() as any[];
+      let threadId = pageCursor.threadId;
+      if (!cursor) {
+        // The message object carries a `thread` stub when a thread was started
+        // from it (discord.js does this too). A deleted post has no replies.
+        try {
+          const postMessage = (await (
+            await this.fetch(
+              `https://discord.com/api/channels/${id}/messages/${postId}`,
+              { headers }
+            )
+          ).json()) as any;
+          threadId = postMessage?.thread?.id;
+        } catch {
+          threadId = undefined;
+        }
+      }
 
-      const comments: SocialCommentDTO[] = (messages || []).map((msg: any) => ({
+      let threadMessages: any[] = [];
+      if (threadId && pageCursor.threadBefore !== null) {
+        let url = `https://discord.com/api/channels/${threadId}/messages?limit=${limit}`;
+        if (pageCursor.threadBefore) {
+          url += `&before=${pageCursor.threadBefore}`;
+        }
+        threadMessages = ((await (await this.fetch(url, { headers })).json()) || []) as any[];
+      }
+
+      // Only replies count as comments. Pin notices and thread-created system
+      // messages also carry a message_reference but are not replies; forwards
+      // (`message_reference.type === 1`) are not replies either.
+      const isUserMessage = (msg: any) =>
+        msg?.type == null || msg.type === 0 || msg.type === 19;
+      const replies = channelMessages.filter(
+        (msg: any) =>
+          isUserMessage(msg) &&
+          msg.message_reference?.type !== 1 &&
+          msg.message_reference?.message_id === String(postId)
+      );
+      const threadComments = threadMessages.filter(isUserMessage);
+
+      const toComment = (msg: any): SocialCommentDTO => ({
         platformCommentId: msg.id,
+        // Thread messages need not reference the post directly; their root is
+        // the post message (same convention as Telegram).
+        parentPlatformCommentId:
+          msg.message_reference?.message_id || String(postId),
         author: {
           id: msg.author?.id || '',
           name: msg.author?.global_name || msg.author?.username || '',
@@ -517,9 +582,29 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         createdAt: msg.timestamp,
         likeCount: msg.reactions?.reduce((sum: number, r: any) => sum + (r.count || 0), 0) || 0,
         raw: msg,
-      }));
+      });
 
-      const nextCursor = messages?.length > 0 ? messages[messages.length - 1].id : undefined;
+      const byId = new Map<string, SocialCommentDTO>();
+      for (const msg of [...replies, ...threadComments]) {
+        if (msg?.id) byId.set(msg.id, toComment(msg));
+      }
+      const comments = [...byId.values()];
+
+      const channelExhausted = channelMessages.length < limit;
+      const threadExhausted = !threadId || threadMessages.length < limit;
+      const nextCursor =
+        channelExhausted && threadExhausted
+          ? undefined
+          : JSON.stringify({
+              channelBefore: channelExhausted
+                ? null
+                : channelMessages[channelMessages.length - 1]?.id ?? null,
+              threadId,
+              threadBefore: threadExhausted
+                ? null
+                : threadMessages[threadMessages.length - 1]?.id ?? null,
+            });
+
       return { comments, nextCursor };
     } catch (err) {
       throw err;
