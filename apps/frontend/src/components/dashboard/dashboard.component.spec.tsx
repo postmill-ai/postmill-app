@@ -5,6 +5,18 @@ import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
 
+const chartInstances: { config: any }[] = [];
+vi.mock('chart.js/auto', () => ({
+  default: class {
+    config: any;
+    constructor(_el: unknown, config: any) {
+      this.config = config;
+      chartInstances.push(this);
+    }
+    destroy() {}
+  },
+}));
+
 const translation = vi.hoisted(() => ({
   t: ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
     vars
@@ -135,20 +147,28 @@ vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', (
   useRecommendations: () => ({ data: { recommendations: [] }, isLoading: false }),
 }));
 
+let homeChartDateFormatter: ((date: string, compact: boolean) => string) | undefined;
+let homeChartTooltipDateFormatter: ((date: string) => string) | undefined;
 vi.mock('@postmill-ai/frontend/components/analytics/charts/line.chart', () => ({
   LineChart: ({
     series,
     formatDate,
+    formatTooltipDate,
   }: {
     series: Array<{ date: string }>;
     formatDate?: (date: string, compact: boolean) => string;
-  }) => (
-    <div
-      data-testid="line-chart"
-      data-dates={series.map((point) => point.date).join(',')}
-      data-labels={formatDate ? series.map((point) => formatDate(point.date, false)).join(',') : ''}
-    />
-  ),
+    formatTooltipDate?: (date: string) => string;
+  }) => {
+    homeChartDateFormatter = formatDate;
+    homeChartTooltipDateFormatter = formatTooltipDate;
+    return (
+      <div
+        data-testid="line-chart"
+        data-dates={series.map((point) => point.date).join(',')}
+        data-labels={formatDate ? series.map((point) => formatDate(point.date, true)).join(',') : ''}
+      />
+    );
+  },
 }));
 
 vi.mock('./widgets/channels.widget', () => ({
@@ -159,11 +179,43 @@ vi.mock('./widgets/kpi.strip', () => ({
   KpiStrip: () => <div data-testid="kpi-strip" />,
 }));
 
+const { LineChart: RealLineChart } = await vi.importActual<
+  typeof import('@postmill-ai/frontend/components/analytics/charts/line.chart')
+>('@postmill-ai/frontend/components/analytics/charts/line.chart');
+
 import { DashboardComponent } from './dashboard.component';
+
+function realHomeChartConfig() {
+  HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+    createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+  })) as any;
+  chartInstances.length = 0;
+  render(
+    <RealLineChart
+      series={[{ date: '2026-12-09', value: 1 }]}
+      formatDate={homeChartDateFormatter}
+      formatTooltipDate={homeChartTooltipDateFormatter}
+    />
+  );
+  return chartInstances[chartInstances.length - 1].config;
+}
+
+function realHomeChartTooltip() {
+  return realHomeChartConfig().options.plugins.tooltip.callbacks.title([
+    { label: '2026-12-09' },
+  ]);
+}
+
+function realHomeChartTick() {
+  return realHomeChartConfig().options.scales.x.ticks.callback(0);
+}
 
 describe('DashboardComponent shell', () => {
   beforeEach(() => {
     useCatalog('en');
+    i18next.resolvedLanguage = 'en';
+    homeChartDateFormatter = undefined;
+    homeChartTooltipDateFormatter = undefined;
     localStorage.clear();
     mockUser = {
       profile: { name: 'Rick', timezone: 'UTC' },
@@ -232,7 +284,7 @@ describe('DashboardComponent shell', () => {
     expect(screen.queryByText('Your channels')).toBeNull();
   });
 
-  it('passes the original ISO date to the Home chart for current-year tooltips', () => {
+  it('keeps wide English ticks short and includes the year in the real tooltip callback', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
@@ -243,11 +295,12 @@ describe('DashboardComponent shell', () => {
     render(<DashboardComponent />);
 
     expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('2026-12-09');
-    // Display labels use the catalog's chart_date_format (en: "MMM D").
     expect(screen.getByTestId('line-chart').getAttribute('data-labels')).toBe('Dec 9');
+    expect(realHomeChartTick()).toBe('Dec 9');
+    expect(realHomeChartTooltip()).toBe('Dec 9, 2026');
   });
 
-  it('preserves the ISO date when using the real Russian catalog', () => {
+  it('localizes wide ticks and the real tooltip callback with the Russian catalog', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
@@ -256,11 +309,13 @@ describe('DashboardComponent shell', () => {
       isLoading: false,
     };
     useCatalog('ru');
+    i18next.resolvedLanguage = 'ru';
     render(<DashboardComponent />);
 
     expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('2026-12-09');
-    // The ISO source keeps the year; the label is localized with ru "D.M".
     expect(screen.getByTestId('line-chart').getAttribute('data-labels')).toBe('9.12');
+    expect(realHomeChartTick()).toBe('9.12');
+    expect(realHomeChartTooltip()).toBe('9 дек. 2026 г.');
   });
 
   it('shows the setup notice to a member of an unfinished organization', () => {

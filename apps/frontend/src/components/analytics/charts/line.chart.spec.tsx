@@ -139,6 +139,25 @@ describe('LineChart', () => {
     expect(lastConfig().options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('Dec 9, 2026');
   });
 
+  it('uses a dedicated tooltip formatter without changing wide tick formatting', () => {
+    const formatDate = vi.fn(
+      (date: string, compact: boolean) => `${compact ? 'compact' : 'wide'}:${date}`
+    );
+    const formatTooltipDate = vi.fn((date: string) => `tooltip:${date}`);
+    render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={formatDate}
+        formatTooltipDate={formatTooltipDate}
+      />
+    );
+    const config = lastConfig();
+    expect(config.options.scales.x.ticks.callback(0)).toBe('wide:2026-12-09');
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe(
+      'tooltip:2026-12-09'
+    );
+  });
+
   it('forces integer ticks for count metrics', () => {
     render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="number" />);
 
