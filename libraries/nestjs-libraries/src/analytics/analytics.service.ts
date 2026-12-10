@@ -468,8 +468,7 @@ export class AnalyticsService {
 
     const clickMap = new Map<string, number>();
     for (const snap of snapshots) {
-      const current = clickMap.get(snap.shortLinkId) || 0;
-      clickMap.set(snap.shortLinkId, current + snap.clicks);
+      clickMap.set(snap.shortLinkId, snap.clicks);
     }
 
     return links.map((link) => ({
@@ -483,17 +482,31 @@ export class AnalyticsService {
   }
 
   async getShortLinkTimeseries(orgId: string, from: Date, to: Date) {
-    const snapshots = await this._orgShortLinkSettingsService.getAggregatedClicks(
-      orgId,
-      from,
-      to
-    );
+    const [snapshots, baselines] = await Promise.all([
+      this._orgShortLinkSettingsService.getAggregatedClicks(orgId, from, to),
+      this._orgShortLinkSettingsService.getLatestClicksBefore(orgId, from),
+    ]);
+
+    const previousByLink = new Map<string, number>();
+    for (const baseline of baselines) {
+      previousByLink.set(baseline.shortLinkId, baseline.clicks);
+    }
 
     const dateMap = new Map<string, number>();
     for (const snap of snapshots) {
+      const createdInWindow =
+        !snap.shortLink?.createdAt || snap.shortLink.createdAt >= from;
+      const previous = previousByLink.has(snap.shortLinkId)
+        ? previousByLink.get(snap.shortLinkId)!
+        : createdInWindow
+          ? 0
+          : snap.clicks;
+      const clicks = Math.max(0, snap.clicks - previous);
+      previousByLink.set(snap.shortLinkId, snap.clicks);
+
       const dateKey = dayjs(snap.date).format('YYYY-MM-DD');
       const current = dateMap.get(dateKey) || 0;
-      dateMap.set(dateKey, current + snap.clicks);
+      dateMap.set(dateKey, current + clicks);
     }
 
     return Array.from(dateMap.entries())

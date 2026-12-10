@@ -32,7 +32,7 @@ Scaffold one workspace package implementing `ShortLinkCapability`, register it w
 
 6. OAuth2 only: set `authType = 'oauth2'` and add the `oauth` object (`authorizeUrl(ctx, state, redirectUri, codeChallenge?)`, `exchangeCode(code, redirectUri, ctx, codeVerifier?)`). Read `clientId`/`clientSecret` from `ctx.extraConfig` (org-supplied, stored on `OrgShortLinkConfig.extraConfig`) — see `BitlyAdapter.oauth`.
 
-7. Database: no schema change — everything keys on `identifier`/`provider` strings. Models in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`: `OrgShortLinkConfig` (:1225, per-org encrypted config, multi-instance via `accountFingerprint`), `ShortLink` (:1246), `ShortLinkSnapshot` (:1265, daily clicks).
+7. Database: no schema change — everything keys on `identifier`/`provider` strings. Models in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`: `OrgShortLinkConfig` (:1225, per-org encrypted config, multi-instance via `accountFingerprint`), `ShortLink` (:1246), `ShortLinkSnapshot` (:1265, each row is the link's lifetime click total, snapshotted daily).
 
 8. Frontend: write nothing. `apps/frontend/src/components/settings/shared/kit/descriptors/shortlinks.descriptor.ts` (`shortlinksDescriptor`) renders config/test/set-primary/remove from the manifest; `form.oauth: true` + the `oauth-block` render the Connect-with-OAuth flow automatically for `authType === 'oauth2'` (session key `oauth_shortlink_provider`). Endpoints: `apps/backend/src/api/routes/org-shortlink-settings.controller.ts` (`/settings/shortlinks/*`); OAuth server logic: `libraries/nestjs-libraries/src/short-linking/short-link-oauth.service.ts`.
 

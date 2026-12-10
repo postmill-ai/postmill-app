@@ -110,7 +110,7 @@ Schema: `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. **A new 
 |---|---|---|
 | `OrgShortLinkConfig` (schema.prisma:1225) | Per-org provider config | `identifier`, `version` (default `"v1"`), `enabled`, `isActive`, `credentials` (encrypted), `customDomain`, `name`, `accountFingerprint`, `extraConfig`; `@@unique([organizationId, identifier, version, accountFingerprint])` |
 | `ShortLink` (schema.prisma:1246) | A shortened URL | `provider`, `providerVersion`, `shortUrl`, `originalUrl`, `providerLinkId?`, `postId?`; `@@unique([organizationId, shortUrl])` |
-| `ShortLinkSnapshot` (schema.prisma:1265) | Daily click counts | `clicks Float`, `date @db.Date`; `@@unique([shortLinkId, date])` |
+| `ShortLinkSnapshot` (schema.prisma:1265) | Lifetime click total per link, snapshotted daily | `clicks Float`, `date @db.Date`; `@@unique([shortLinkId, date])` |
 
 Multi-instance support: an org can hold several configs for one provider, distinguished by `accountFingerprint`; `isActive` marks the primary.
 

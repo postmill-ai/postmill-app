@@ -80,6 +80,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink
   OrgShortLinkSettingsService: class MockOrgShortLinkSettingsService {
     getLinksForOrg = vi.fn();
     getAggregatedClicks = vi.fn();
+    getLatestClicksBefore = vi.fn().mockResolvedValue([]);
   },
 }));
 
@@ -1698,7 +1699,7 @@ describe('AnalyticsService', () => {
   });
 
   describe('getShortLinks', () => {
-    it('aggregates clicks per link and returns enriched link rows', async () => {
+    it('uses the latest lifetime click level per link', async () => {
       const from = new Date('2024-01-01');
       const to = new Date('2024-01-07');
       (shortLinkSettingsService.getLinksForOrg as any).mockResolvedValue([
@@ -1706,8 +1707,8 @@ describe('AnalyticsService', () => {
         { id: 'l2', shortUrl: 'https://sh.rt/b', originalUrl: 'https://example.com/b', provider: 'bitly', createdAt: new Date('2024-01-02') },
       ]);
       (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
-        { shortLinkId: 'l1', clicks: 42, date: new Date('2024-01-03T12:00:00.000Z') },
-        { shortLinkId: 'l1', clicks: 8, date: new Date('2024-01-04T12:00:00.000Z') },
+        { shortLinkId: 'l1', clicks: 100, date: new Date('2024-01-03T12:00:00.000Z') },
+        { shortLinkId: 'l1', clicks: 120, date: new Date('2024-01-04T12:00:00.000Z') },
         { shortLinkId: 'l2', clicks: 7, date: new Date('2024-01-05T12:00:00.000Z') },
       ]);
 
@@ -1716,7 +1717,7 @@ describe('AnalyticsService', () => {
       expect(shortLinkSettingsService.getLinksForOrg).toHaveBeenCalledWith('org1');
       expect(shortLinkSettingsService.getAggregatedClicks).toHaveBeenCalledWith('org1', from, to);
       expect(result).toHaveLength(2);
-      expect(result[0].clicks).toBe(50);
+      expect(result[0].clicks).toBe(120);
       expect(result[1].clicks).toBe(7);
     });
 
@@ -1733,21 +1734,68 @@ describe('AnalyticsService', () => {
   });
 
   describe('getShortLinkTimeseries', () => {
-    it('aggregates clicks by date and returns a sorted daily series', async () => {
+    it('returns daily deltas from per-link lifetime levels and pre-window baselines', async () => {
       const from = new Date('2024-01-01');
       const to = new Date('2024-01-07');
       (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
-        { date: new Date('2024-01-01T12:00:00.000Z'), clicks: 10 },
-        { date: new Date('2024-01-01T12:00:00.000Z'), clicks: 5 },
-        { date: new Date('2024-01-02T12:00:00.000Z'), clicks: 15 },
+        { shortLinkId: 'l1', date: new Date('2024-01-01T12:00:00.000Z'), clicks: 100 },
+        { shortLinkId: 'l2', date: new Date('2024-01-01T12:00:00.000Z'), clicks: 5 },
+        { shortLinkId: 'l1', date: new Date('2024-01-02T12:00:00.000Z'), clicks: 120 },
+        { shortLinkId: 'l2', date: new Date('2024-01-02T12:00:00.000Z'), clicks: 15 },
+        { shortLinkId: 'l1', date: new Date('2024-01-03T12:00:00.000Z'), clicks: 110 },
+      ]);
+      (shortLinkSettingsService.getLatestClicksBefore as any).mockResolvedValue([
+        { shortLinkId: 'l1', clicks: 90 },
+        { shortLinkId: 'l2', clicks: 0 },
       ]);
 
       const result = await service.getShortLinkTimeseries('org1', from, to);
 
       expect(shortLinkSettingsService.getAggregatedClicks).toHaveBeenCalledWith('org1', from, to);
+      expect(shortLinkSettingsService.getLatestClicksBefore).toHaveBeenCalledWith('org1', from);
       expect(result).toEqual([
         { date: '2024-01-01', clicks: 15 },
-        { date: '2024-01-02', clicks: 15 },
+        { date: '2024-01-02', clicks: 30 },
+        { date: '2024-01-03', clicks: 0 },
+      ]);
+    });
+
+    it('does not attribute pre-window lifetime levels to older links after retention pruning', async () => {
+      const from = new Date('2024-01-01');
+      const to = new Date('2024-01-07');
+      (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
+        {
+          shortLinkId: 'older',
+          date: new Date('2024-01-01T12:00:00.000Z'),
+          clicks: 5000,
+          shortLink: { createdAt: new Date('2023-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'newer',
+          date: new Date('2024-01-01T12:00:00.000Z'),
+          clicks: 40,
+          shortLink: { createdAt: new Date('2024-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'older',
+          date: new Date('2024-01-02T12:00:00.000Z'),
+          clicks: 5012,
+          shortLink: { createdAt: new Date('2023-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'newer',
+          date: new Date('2024-01-02T12:00:00.000Z'),
+          clicks: 45,
+          shortLink: { createdAt: new Date('2024-01-01T12:00:00.000Z') },
+        },
+      ]);
+      (shortLinkSettingsService.getLatestClicksBefore as any).mockResolvedValue([]);
+
+      const result = await service.getShortLinkTimeseries('org1', from, to);
+
+      expect(result).toEqual([
+        { date: '2024-01-01', clicks: 40 },
+        { date: '2024-01-02', clicks: 17 },
       ]);
     });
 
