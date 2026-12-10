@@ -244,6 +244,8 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
                 thumbnail: video.thumbUrl,
                 type: 'video' as const,
                 source: video.source,
+                id: video.id,
+                stockType: 'video' as const,
                 attribution: video.attribution,
                 name: video.description || undefined,
               };

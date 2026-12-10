@@ -60,6 +60,10 @@ export interface StockMediaSelection {
   thumbnail?: string;
   type: 'image' | 'video' | 'audio';
   source?: string;
+  /** Provider asset id — content-pack imports mint a licensed download from it. */
+  id?: string;
+  /** Stock browser kind — selects the correct content-pack capability. */
+  stockType?: 'photo' | 'vector' | 'video' | 'sticker' | 'icon' | 'audio';
   attribution?: Record<string, unknown>;
   downloadLocation?: string | null;
   name?: string;

@@ -132,8 +132,10 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   that imports the batch itself (the AI Designer does). SVG stock assets are rasterized client-side
   and uploaded through `/files/upload-simple` instead of sending active SVG markup to `/files/import`;
   raster assets still use `/files/import`. Premium content-pack items always use `/files/import` with
-  `downloadLocation` (the licensed asset is minted server-side); a licensed SVG download is rendered
-  to PNG server-side (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
+  `downloadLocation` set to the provider **asset id** (the licensed asset is minted server-side);
+  forward the stock browser kind (`stockType`: photo/vector/video/sticker/icon/audio) so the backend
+  resolves the right pack capability. A licensed SVG download is rendered to PNG server-side
+  (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
 - Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`

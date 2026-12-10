@@ -205,6 +205,8 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
                 thumbnail: sticker.thumbUrl,
                 type,
                 source: sticker.source,
+                id: sticker.id,
+                stockType: 'sticker' as const,
                 attribution: sticker.attribution,
                 name: sticker.description || undefined,
               };
