@@ -215,7 +215,7 @@ describe('AuthService (backend)', () => {
       expect(ua).toBe('UA2');
     });
 
-    it('does not issue tokens when another request rotates the session first', async () => {
+    it('rejects the loser of a concurrent rotation without revoking the session', async () => {
       usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
       usersService.rotateSessionToken.mockResolvedValue({ count: 0 });
       usersService.findSessionByPreviousTokenHash.mockResolvedValue({
@@ -227,15 +227,10 @@ describe('AuthService (backend)', () => {
 
       await expect(
         service.refreshAccessToken('a'.repeat(128), 'ip', 'ua')
-      ).rejects.toThrow('Refresh token reuse detected — session revoked');
+      ).rejects.toThrow('Invalid refresh token');
 
-      expect(usersService.findSessionByPreviousTokenHash).toHaveBeenCalledWith(
-        sha256('a'.repeat(128))
-      );
-      expect(usersService.revokeSession).toHaveBeenCalledWith(
-        'user-1',
-        'session-1'
-      );
+      expect(usersService.findSessionByPreviousTokenHash).not.toHaveBeenCalled();
+      expect(usersService.revokeSession).not.toHaveBeenCalled();
       expect(usersService.getUserById).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });

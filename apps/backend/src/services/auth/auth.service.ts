@@ -532,25 +532,22 @@ export class AuthService {
     return { token, userId: undefined as string | undefined };
   }
 
-  private async rejectInvalidRefreshToken(tokenHash: string): Promise<never> {
-    const rotatedSession =
-      await this._userService.findSessionByPreviousTokenHash(tokenHash);
-    if (rotatedSession && !rotatedSession.revokedAt) {
-      await this._userService.revokeSession(
-        rotatedSession.userId,
-        rotatedSession.id
-      );
-      throw new Error('Refresh token reuse detected — session revoked');
-    }
-    throw new Error('Invalid refresh token');
-  }
-
   async refreshAccessToken(refreshToken: string, ip: string, userAgent: string) {
     const tokenHash = this.hashToken(refreshToken);
     const session = await this._userService.findSessionByTokenHash(tokenHash);
 
     if (!session) {
-      await this.rejectInvalidRefreshToken(tokenHash);
+      // Reuse of a rotated-out token revokes the live session it belonged to.
+      const rotatedSession =
+        await this._userService.findSessionByPreviousTokenHash(tokenHash);
+      if (rotatedSession && !rotatedSession.revokedAt) {
+        await this._userService.revokeSession(
+          rotatedSession.userId,
+          rotatedSession.id
+        );
+        throw new Error('Refresh token reuse detected — session revoked');
+      }
+      throw new Error('Invalid refresh token');
     }
 
     if (session.revokedAt) {
@@ -575,7 +572,7 @@ export class AuthService {
       userAgent
     );
     if (!rotation.count) {
-      await this.rejectInvalidRefreshToken(tokenHash);
+      throw new Error('Invalid refresh token');
     }
 
     // Issue new JWT
