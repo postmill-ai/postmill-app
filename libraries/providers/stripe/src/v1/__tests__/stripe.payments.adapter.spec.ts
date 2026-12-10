@@ -459,6 +459,26 @@ describe('cancel', () => {
     });
   });
 
+  it('cancels an incomplete add-on instead of scheduling it at period end (KAN-711)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base(),
+        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
+        { id: 'sub_i', status: 'incomplete', metadata: { addon: 'storage' } },
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_a', {
+      cancel_at_period_end: true,
+    });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_i', expect.anything());
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_i');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_1');
+  });
+
   it('cancelNow tears down the base subscription and every add-on (KAN-711)', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [

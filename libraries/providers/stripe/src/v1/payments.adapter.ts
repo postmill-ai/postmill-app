@@ -394,7 +394,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // A subscription still exists at Stripe unless it was canceled or its
   // incomplete checkout expired. Teardown paths must reach these rows too:
-  // past_due/unpaid add-ons are not "active" but still bill.
+  // past_due/unpaid add-ons are not "active", but they still exist and can
+  // bill again once paid.
   private _isCancelable(sub: Stripe.Subscription) {
     return sub.status !== 'canceled' && sub.status !== 'incomplete_expired';
   }
@@ -643,7 +644,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       metadata: { service: SERVICE_TAG },
     });
     await Promise.all(
-      addonSubs.map((s) => this.stripe.subscriptions.update(s.id, { cancel_at_period_end: true })),
+      addonSubs.map((s) =>
+        // `incomplete` subscriptions only accept metadata/default_source updates,
+        // so cancel_at_period_end is rejected. They also have no paid period to
+        // run out; cancel instead so a pending first payment can't start a
+        // subscription that outlives the base.
+        s.status === 'incomplete'
+          ? this.stripe.subscriptions.cancel(s.id)
+          : this.stripe.subscriptions.update(s.id, { cancel_at_period_end: true }),
+      ),
     );
     return {
       cancelAt: cancel_at ? new Date(cancel_at * 1000) : null,
