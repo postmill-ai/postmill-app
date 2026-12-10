@@ -3734,6 +3734,7 @@
   "designer_updated_from_another_format": "تم التحديث من تنسيق آخر",
   "designer_upload_custom": "تحميل مخصص",
   "designer_uploading_ellipsis": "جارٍ التحميل...",
+  "designer_running_renders_block_exit": "Wait for these renders to finish — they can't be cancelled and are still charged.",
   "designer_use_completed_renders": "Use completed renders",
   "designer_use_rendered_poster": "استخدام الصورة الرئيسية المُنشأة",
   "designer_video_renders_async_description": "تتم معالجة عمليات عرض الفيديو بشكل غير متزامن. يمكنك التحقق من التقدم على هذه الشاشة بعد البدء.",

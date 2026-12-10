@@ -3753,6 +3753,7 @@
   "designer_updated_from_another_format": "Zaktualizowano z innego formatu",
   "designer_upload_custom": "Prześlij własny",
   "designer_uploading_ellipsis": "Przesyłanie...",
+  "designer_running_renders_block_exit": "Wait for these renders to finish — they can't be cancelled and are still charged.",
   "designer_use_completed_renders": "Use completed renders",
   "designer_use_rendered_poster": "Użyj wyrenderowanego plakatu",
   "designer_video_renders_async_description": "Renderowanie wideo jest przetwarzane asynchronicznie. Po rozpoczęciu możesz śledzić postęp na tym ekranie.",

@@ -3714,6 +3714,7 @@
   "designer_updated_from_another_format": "Başka bir formattan güncellendi",
   "designer_upload_custom": "Özel yükle",
   "designer_uploading_ellipsis": "Yükleniyor...",
+  "designer_running_renders_block_exit": "Wait for these renders to finish — they can't be cancelled and are still charged.",
   "designer_use_completed_renders": "Use completed renders",
   "designer_use_rendered_poster": "Render edilmiş posteri kullan",
   "designer_video_renders_async_description": "Video render'ları eşzamansız olarak işlenir. Başlattıktan sonra ilerlemeyi bu ekrandan kontrol edebilirsiniz.",

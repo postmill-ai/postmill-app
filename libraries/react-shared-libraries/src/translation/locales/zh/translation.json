@@ -3714,6 +3714,7 @@
   "designer_updated_from_another_format": "已从其他格式更新",
   "designer_upload_custom": "上传自定义内容",
   "designer_uploading_ellipsis": "正在上传…",
+  "designer_running_renders_block_exit": "Wait for these renders to finish — they can't be cancelled and are still charged.",
   "designer_use_completed_renders": "Use completed renders",
   "designer_use_rendered_poster": "使用已渲染的封面",
   "designer_video_renders_async_description": "视频渲染是异步处理的。启动后你可以在此屏幕上查看进度。",

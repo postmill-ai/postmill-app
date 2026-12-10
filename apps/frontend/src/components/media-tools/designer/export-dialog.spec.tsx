@@ -137,6 +137,8 @@ const makeSingleOutputStore = () => {
   return store;
 };
 
+const fetchResponse = (body: unknown) => ({ ok: true, json: async () => body });
+
 const makeVideoStore = () => {
   const store = createDesignerStore(400, 400);
   const output = {
@@ -543,6 +545,110 @@ describe('ExportDialog static export recovery', () => {
     expect(mocks.upload).toHaveBeenCalledTimes(1);
     expect(mocks.render).toHaveBeenCalledTimes(1);
     expect(mocks.toast).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('ExportDialog video render retry guards', () => {
+  it('enqueues each failed output once on a double-click Retry', async () => {
+    const postIds = ['job-a', 'job-b'];
+    let postCount = 0;
+    let resolveRetry: ((value: any) => void) | undefined;
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        postCount += 1;
+        const id = postIds[postCount - 1];
+        return id
+          ? Promise.resolve(fetchResponse({ id }))
+          : new Promise((resolve) => { resolveRetry = resolve; });
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return Promise.resolve(fetchResponse({ status: 'failed', errorMessage: 'Render failed' }));
+      }
+      if (url === '/media/designs/render-video/job-b') {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 10 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(postCount).toBe(2);
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+
+    expect(postCount).toBe(3);
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      resolveRetry?.(fetchResponse({ id: 'job-a2' }));
+    });
+  });
+
+  it('blocks Back and Use completed renders while a sibling render is still running', async () => {
+    const postIds = ['job-a', 'job-b', 'job-c'];
+    let postCount = 0;
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const id = postIds[postCount];
+        postCount += 1;
+        return Promise.resolve(fetchResponse({ id }));
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return Promise.resolve(fetchResponse({
+          status: 'completed',
+          fileId: 'file-a',
+          artifactUrl: '/files/a.mp4',
+        }));
+      }
+      if (url === '/media/designs/render-video/job-b') {
+        return Promise.resolve(fetchResponse({ status: 'failed', errorMessage: 'Render failed' }));
+      }
+      if (url === '/media/designs/render-video/job-c') {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 25 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    const store = makeVideoStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: [
+          ...state.doc.outputs,
+          { ...state.doc.outputs[0], id: 'video-c', name: 'C' },
+        ],
+      },
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 3 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    expect(await screen.findByText('Render Failed')).toBeTruthy();
+    const back = screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement;
+    const useCompleted = screen.getByRole('button', { name: 'Use completed renders' }) as HTMLButtonElement;
+
+    expect(back.disabled).toBe(true);
+    expect(useCompleted.disabled).toBe(true);
+    expect(screen.getByText(/can't be cancelled and are still charged/)).toBeTruthy();
+
+    fireEvent.click(back);
+    fireEvent.click(useCompleted);
+    expect(screen.getByText('Render Failed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 });
 
