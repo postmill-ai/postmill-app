@@ -1146,6 +1146,7 @@ model OAuthAuthorization {
   scope                 String?      // requested scopes
   tokenExpiresAt        DateTime?    // access token expiry
   refreshToken          String?      // refresh token (encrypted)
+  previousRefreshToken  String?
   refreshTokenExpiresAt DateTime?    // refresh token expiry
   revokedAt             DateTime?
   createdAt             DateTime     @default(now())
@@ -1157,6 +1158,7 @@ model OAuthAuthorization {
   @@unique([oauthAppId, userId, organizationId])
   @@index([accessToken])
   @@index([authorizationCode])
+  @@index([previousRefreshToken])
   @@index([oauthAppId])
   @@index([userId])
   @@index([organizationId])

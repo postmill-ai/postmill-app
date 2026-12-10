@@ -43,6 +43,14 @@ export class OAuthController {
   @Post('/token')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async token(@Body() body: TokenExchangeDto) {
+    if (body.grant_type === 'refresh_token') {
+      return this._oauthService.refreshAccessToken(
+        body.refresh_token!,
+        body.client_id,
+        body.client_secret
+      );
+    }
+
     if (body.grant_type !== 'authorization_code') {
       throw new HttpException(
         { error: 'unsupported_grant_type' },
@@ -51,7 +59,7 @@ export class OAuthController {
     }
 
     return this._oauthService.exchangeCodeForToken(
-      body.code,
+      body.code!,
       body.client_id,
       body.client_secret,
       {

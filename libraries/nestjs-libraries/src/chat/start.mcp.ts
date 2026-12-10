@@ -456,7 +456,7 @@ export const startMcp = async (app: INestApplication) => {
       authorization_endpoint: `${process.env.FRONTEND_URL}/oauth/authorize`,
       token_endpoint: `${process.env.NEXT_PUBLIC_OVERRIDE_BACKEND_URL || backendUrl}/oauth/token`,
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256'],
       // 3.3: no tool enforces mcp:admin, so advertising it overstates the grant.
       // mapPersistedScopes still accepts it (via KNOWN_MCP_SCOPES) for back-compat

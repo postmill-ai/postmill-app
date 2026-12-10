@@ -121,7 +121,34 @@ Response:
 }
 ```
 
-Only `grant_type=authorization_code` is supported. The endpoint is throttled to 20/min.
+The endpoint supports `grant_type=authorization_code` and `grant_type=refresh_token`. It is throttled to 20/min.
+
+### Step 4: Refresh tokens
+
+```http
+POST /oauth/token
+Content-Type: application/json
+
+{
+  "grant_type": "refresh_token",
+  "refresh_token": "posr_<base64>",
+  "client_id": "pca_...",
+  "client_secret": "<pcs_...>"
+}
+```
+
+Response:
+
+```json
+{
+  "access_token": "pos_<base64>",
+  "token_type": "bearer",
+  "expires_in": 3600,
+  "refresh_token": "posr_<base64>"
+}
+```
+
+Refresh responses do not include `id`, `cus`, or `scope`; the granted scope remains unchanged. Each refresh rotates both tokens. A rotated-out refresh token is invalid, and replaying it revokes the authorization, requiring a new interactive authorization flow.
 
 ### PKCE
 
