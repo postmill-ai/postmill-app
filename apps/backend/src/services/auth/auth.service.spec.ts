@@ -129,6 +129,7 @@ describe('AuthService (backend)', () => {
       createOrgAndUser: vi.fn(),
       createInvitedUser: vi.fn(),
       addUserToOrg: vi.fn(),
+      getInviteJoinFailureReason: vi.fn().mockResolvedValue(null),
     };
     notificationService = { sendEmail: vi.fn().mockResolvedValue(undefined) };
     providerInstance = {
@@ -623,6 +624,43 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.not.objectContaining({ password: expect.anything() })
       );
+    });
+
+    it('logs in but returns why an invite could not be joined', async () => {
+      const invite = {
+        orgId: 'org-9',
+        role: 'ADMIN' as const,
+        id: 'invite-1',
+        roleId: 'role-admin',
+      };
+      usersService.getUserByEmail.mockResolvedValue({ ...existingUser });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      organizationService.addUserToOrg.mockResolvedValue(false);
+      organizationService.getInviteJoinFailureReason.mockResolvedValue(
+        'invitation_already_used'
+      );
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeLoginBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-9',
+        'ADMIN',
+        'role-admin'
+      );
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).toHaveBeenCalledWith('invite-1', 'org-9');
+      expect(result.addedOrg).toBe(false);
+      expect(result.inviteError).toBe('invitation_already_used');
+      expect(result.jwt).toBe('jwt:user-1');
     });
   });
 

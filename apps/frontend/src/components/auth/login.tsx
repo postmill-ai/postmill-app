@@ -69,6 +69,7 @@ export function Login() {
   const t = useT();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -90,6 +91,7 @@ export function Login() {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
+    setInviteError(null);
     const login = await fetchData('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -109,8 +111,31 @@ export function Login() {
       setLoading(false);
     } else {
       storageSet('local', 'lastLogin', new Date().toISOString());
+      // Login still succeeded (the auth cookie is set), but a skipped invite
+      // join carries the reason so we can explain why the user is not in the
+      // invited workspace. The backend suppresses `reload` in that case.
+      const body = await login.json().catch(() => null);
+      if (body?.inviteError) {
+        setInviteError(body.inviteError);
+        setLoading(false);
+      }
     }
   };
+
+  const inviteErrorMessage =
+    inviteError === 'invitation_already_used'
+      ? t('invitation_already_used', 'This invitation has already been used.')
+      : inviteError === 'workspace_plan_requires_upgrade'
+        ? t(
+            'invitation_workspace_plan_requires_upgrade',
+            "This workspace can't add members on its current plan."
+          )
+        : inviteError
+          ? t(
+              'invitation_join_failed',
+              'You signed in, but could not join the invited workspace.'
+            )
+          : null;
 
   const renderProviders = () => {
     if (visibleProviders.length > 0) {
@@ -188,6 +213,22 @@ export function Login() {
                   placeholder={t('label_password', 'Password')}
                 />
               </div>
+              {inviteErrorMessage && (
+                <div
+                  className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4"
+                  role="alert"
+                >
+                  <p className="text-amber-400 text-sm mb-2">
+                    {inviteErrorMessage}
+                  </p>
+                  <Link
+                    href="/dashboard"
+                    className="text-amber-400 underline hover:font-bold text-sm"
+                  >
+                    {t('continue_to_dashboard', 'Continue to dashboard')}
+                  </Link>
+                </div>
+              )}
               {notActivated && (
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4">
                   <p className="text-amber-400 text-sm mb-2">

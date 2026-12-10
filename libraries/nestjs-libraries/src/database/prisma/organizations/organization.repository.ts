@@ -10,6 +10,13 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 // Bump when the ToS materially changes so re-acceptance can be detected.
 export const TOS_VERSION = '1.0';
 
+// Why an existing user could not be added to the invited organization. Kept as
+// stable codes so the login API can return the reason and the UI can translate
+// it instead of guessing from a boolean.
+export type InviteJoinFailureReason =
+  | 'invitation_already_used'
+  | 'workspace_plan_requires_upgrade';
+
 @Injectable()
 export class OrganizationRepository {
   constructor(
@@ -353,6 +360,38 @@ export class OrganizationRepository {
       }
       return membership;
     }
+  }
+
+  /**
+   * Explains why addUserToOrg returned false for this invite. Only called
+   * after a failed join, so the extra reads never sit on the success path.
+   */
+  async getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    const inviteOwner = await this._user.model.user.findFirst({
+      where: { inviteId: id },
+      select: { id: true },
+    });
+
+    if (inviteOwner) {
+      return 'invitation_already_used';
+    }
+
+    const organization = await this._organization.model.organization.findFirst({
+      where: { id: orgId },
+      select: { subscription: true },
+    });
+
+    if (
+      billingEnabled() &&
+      organization?.subscription?.subscriptionTier === SubscriptionTier.STARTER
+    ) {
+      return 'workspace_plan_requires_upgrade';
+    }
+
+    return null;
   }
 
   async createInvitedUser(

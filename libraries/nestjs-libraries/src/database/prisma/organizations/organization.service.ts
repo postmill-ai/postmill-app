@@ -9,7 +9,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
+import {
+  InviteJoinFailureReason,
+  OrganizationRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
@@ -19,6 +22,8 @@ import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
+
+export type { InviteJoinFailureReason };
 
 // The org attached to the request carries the caller's membership row
 // (see org.from.request decorator) — surface just the roleId we read here.
@@ -83,6 +88,13 @@ export class OrganizationService {
     roleId?: string,
   ) {
     return this._organizationRepository.addUserToOrg(userId, id, orgId, role, roleId);
+  }
+
+  getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    return this._organizationRepository.getInviteJoinFailureReason(id, orgId);
   }
 
   getOrgById(id: string) {

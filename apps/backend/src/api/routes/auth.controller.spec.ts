@@ -255,6 +255,48 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.clearCookie).toHaveBeenCalledWith('org', expect.objectContaining({ path: '/' }));
       expect(res.json).toHaveBeenCalledWith({ login: true });
     });
+
+    it.each([
+      'invitation_already_used',
+      'workspace_plan_requires_upgrade',
+    ] as const)(
+      'still logs in and returns the skipped-invite reason (%s) so the login page can explain it',
+      async (inviteError) => {
+        const invite = {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER' as const,
+          roleId: 'role-member',
+        };
+        const { controller } = makeController({
+          authService: {
+            getOrgFromCookie: vi.fn().mockReturnValue(invite),
+            routeAuth: vi.fn().mockResolvedValue({
+              jwt: 'jwt-token',
+              refreshToken: 'refresh-token',
+              addedOrg: false,
+              inviteError,
+            }),
+          } as any,
+        });
+        const res = mockResponse();
+
+        await controller.login(
+          { cookies: { org: 'used-invite' } } as any,
+          { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        );
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+        expect(res.json).toHaveBeenCalledWith({ login: true, inviteError });
+        // No reload header: the login page must render the reason instead of
+        // navigating away (which would drop the response).
+        expect(res.header).not.toHaveBeenCalledWith('reload', 'true');
+      }
+    );
   });
 
   describe('GET /providers', () => {

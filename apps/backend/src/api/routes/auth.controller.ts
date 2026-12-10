@@ -168,13 +168,14 @@ export class AuthController {
         clearInviteCookie(response);
       }
 
-      const { jwt, refreshToken, addedOrg } = await this._authService.routeAuth(
-        body.provider,
-        body,
-        ip,
-        userAgent,
-        invite
-      );
+      const { jwt, refreshToken, addedOrg, inviteError } =
+        await this._authService.routeAuth(
+          body.provider,
+          body,
+          ip,
+          userAgent,
+          invite
+        );
 
       response.cookie('auth', jwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -216,9 +217,15 @@ export class AuthController {
       }
 
       issueCsrfToken(response);
-      response.header('reload', 'true');
+      // A skipped invite join still signs the user in, but the response must
+      // reach the login page instead of triggering its generic reload so the
+      // page can explain why they didn't join.
+      if (!inviteError) {
+        response.header('reload', 'true');
+      }
       response.status(200).json({
         login: true,
+        ...(inviteError ? { inviteError } : {}),
       });
     } catch (e: any) {
       Logger.error('Login failed', e instanceof Error ? e.message : String(e), AuthController.name);
