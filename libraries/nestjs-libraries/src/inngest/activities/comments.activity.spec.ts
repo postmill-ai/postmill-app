@@ -47,7 +47,6 @@ describe('CommentsActivity', () => {
       syncComments: vi.fn().mockResolvedValue([]),
       classifyPostComments: vi.fn().mockResolvedValue(undefined),
       getPublishedPostsForSync: vi.fn().mockResolvedValue([]),
-      getPostsWithRecentComments: vi.fn().mockResolvedValue([]),
       findCommentsToPrune: vi.fn().mockResolvedValue([]),
       softDeleteCommentsByIds: vi.fn().mockResolvedValue(undefined),
       getPostsForCommentDigest: vi.fn().mockResolvedValue([]),
@@ -190,14 +189,12 @@ describe('CommentsActivity', () => {
         commentIds: ['new-1', 'new-2'],
         timeframe: 'last_sync',
       });
-      expect(socialCommentsService.getPostsWithRecentComments).not.toHaveBeenCalled();
     });
 
     it('does not dispatch a batch when no comments were inserted', async () => {
       await activity.dispatchWebhookForComments('org-1', []);
 
       expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
-      expect(socialCommentsService.getPostsWithRecentComments).not.toHaveBeenCalled();
     });
   });
 

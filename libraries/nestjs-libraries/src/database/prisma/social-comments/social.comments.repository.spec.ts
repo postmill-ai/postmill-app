@@ -919,16 +919,8 @@ describe('SocialCommentsRepository', () => {
     );
   });
 
-  it('excludes soft-deleted posts from recent-comment webhooks and digests', async () => {
+  it('excludes soft-deleted posts from comment digests', async () => {
     const since = new Date('2024-01-01');
-    await repository.getPostsWithRecentComments('org1', since);
-    expect(mockPost.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ deletedAt: null }),
-      })
-    );
-
-    mockPost.findMany.mockClear();
     await repository.getPostsForCommentDigest('org1', since);
     expect(mockPost.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

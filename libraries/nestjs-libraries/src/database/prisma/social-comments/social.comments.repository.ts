@@ -503,21 +503,6 @@ export class SocialCommentsRepository {
 
   // ── CommentsActivity extraction (D1): comment-sweep data access ──
 
-  // Posts that received fresh, non-own comments since `since` (id-only probe).
-  getPostsWithRecentComments(orgId: string, since: Date, take = 50) {
-    return this._post.model.post.findMany({
-      where: {
-        organizationId: orgId,
-        deletedAt: null,
-        socialComments: {
-          some: { createdAt: { gte: since }, isOwn: false, deletedAt: null },
-        },
-      },
-      select: { id: true },
-      take,
-    });
-  }
-
   // A page of live comments older than `cutoff` (id-only), for the prune loop.
   findCommentsToPrune(orgId: string, cutoff: Date, take = 1000) {
     return this._socialComment.model.socialComment.findMany({

@@ -928,14 +928,6 @@ Return valid JSON matching the requested schema.`,
     );
   }
 
-  getPostsWithRecentComments(orgId: string, since: Date, take = 50) {
-    return this._socialCommentsRepository.getPostsWithRecentComments(
-      orgId,
-      since,
-      take,
-    );
-  }
-
   findCommentsToPrune(orgId: string, cutoff: Date, take = 1000) {
     return this._socialCommentsRepository.findCommentsToPrune(orgId, cutoff, take);
   }

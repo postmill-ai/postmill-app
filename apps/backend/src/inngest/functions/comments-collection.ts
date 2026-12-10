@@ -72,7 +72,7 @@ export const createCommentsSyncOrg = (commentsActivity: CommentsActivity) =>
           `sync-comments-page-${cursor ?? 'start'}`,
           () => commentsActivity.syncPostCommentsPage(organizationId, daysBack, cursor)
         );
-        newCommentIds.push(...result.newCommentIds);
+        newCommentIds.push(...(result.newCommentIds ?? []));
         cursor = result.nextCursor;
       } while (cursor);
       await step

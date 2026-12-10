@@ -153,6 +153,20 @@ describe('createCommentsSyncOrg (per-org event handler)', () => {
     expect(commentsActivity.notifyNewComments).toHaveBeenCalledWith('org-9');
   });
 
+  it('treats legacy memoized pages without newCommentIds as empty', async () => {
+    commentsActivity.syncPostCommentsPage.mockResolvedValue({ processed: 0 });
+    const step = createMockStep();
+
+    await expect(getHandler()({
+      step,
+      event: { data: { organizationId: 'org-9', daysBack: 7 } },
+    })).resolves.toBeUndefined();
+
+    expect(commentsActivity.dispatchWebhookForComments).toHaveBeenCalledWith('org-9', []);
+    expect(commentsActivity.pruneComments).toHaveBeenCalledWith('org-9');
+    expect(commentsActivity.notifyNewComments).toHaveBeenCalledWith('org-9');
+  });
+
   it('checkpoints pagination across durable steps when there are more pages', async () => {
     commentsActivity.syncPostCommentsPage
       .mockResolvedValueOnce({ processed: 50, nextCursor: 'cursor-1', newCommentIds: ['new-1'] })

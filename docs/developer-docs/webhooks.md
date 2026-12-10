@@ -149,7 +149,16 @@ The raw Prisma row is never shipped. **The envelope shape differs by delivery pa
 }
 ```
 
-The batched digest path emits a different flat shape — `{ "event": "comment.new", "batchSize": 12, "timeframe": "..." }` (`comments.activity.ts:99-102`).
+The batched digest path emits a different flat shape. `batchSize` counts comments newly inserted by the sync, and `commentIds` contains their platform comment IDs:
+
+```json
+{
+  "event": "comment.new",
+  "batchSize": 2,
+  "commentIds": ["platform-comment-1", "platform-comment-2"],
+  "timeframe": "last_sync"
+}
+```
 
 `comment.reply` (flat, no `timestamp`):
 
