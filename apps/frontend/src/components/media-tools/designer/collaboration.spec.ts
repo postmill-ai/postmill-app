@@ -172,6 +172,88 @@ describe('collaboration Yjs contract', () => {
     expect(clip.keyframes?.[1].props).toEqual({ x: 100, opacity: 0.5 });
   });
 
+  it('round-trips text reveals and caption styles to peers and reloads', () => {
+    const author = new Y.Doc();
+    const peer = new Y.Doc();
+    const doc = makeVideoDoc();
+    const clips = (doc.outputs[0] as VideoOutput).tracks[0].clips;
+    clips[0].textReveal = { mode: 'chars', durationMs: 1600, offsetMs: 800 };
+    clips[1].captionStyle = {
+      preset: 'box-highlight',
+      activeColor: '#111827',
+      inactiveColor: '#ffffff',
+      spokenColor: '#94a3b8',
+      highlightColor: '#facc15',
+    };
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+
+    Y.applyUpdate(peer, sendUpdate(author, doc, lastAuthor));
+    const peerClips = (rebuildDocFromY(peer.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips;
+    expect(peerClips[0].textReveal).toEqual(clips[0].textReveal);
+    expect(peerClips[1].captionStyle).toEqual(clips[1].captionStyle);
+
+    const peerDoc = rebuildDocFromY(peer.getMap(Y_DOC))!;
+    (peerDoc.outputs[0] as VideoOutput).tracks[0].clips[1].x = 250;
+    const lastPeer: { current: DesignerDoc | null } = { current: deepClone(peerDoc) };
+    Y.applyUpdate(author, sendUpdate(peer, peerDoc, lastPeer));
+    const mergedClips = (rebuildDocFromY(author.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips;
+    expect(mergedClips[0].textReveal).toEqual(clips[0].textReveal);
+    expect(mergedClips[1].captionStyle).toEqual(clips[1].captionStyle);
+    expect(mergedClips[1].x).toBe(250);
+
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(peer));
+    const reloadedClips = (rebuildDocFromY(reloaded.getMap(Y_DOC))!.outputs[0] as VideoOutput)
+      .tracks[0].clips;
+    expect(reloadedClips[0].textReveal).toEqual(clips[0].textReveal);
+    expect(reloadedClips[1].captionStyle).toEqual(clips[1].captionStyle);
+  });
+
+  it('synchronizes timed text changes and removals while keeping legacy maps fieldless', () => {
+    const ydoc = new Y.Doc();
+    const doc = makeVideoDoc();
+    const clip = (doc.outputs[0] as VideoOutput).tracks[0].clips[0];
+    const last: { current: DesignerDoc | null } = { current: null };
+    sendUpdate(ydoc, doc, last);
+
+    const docMap = ydoc.getMap(Y_DOC);
+    const yClip = () => docMap
+      .get('outputs')
+      ?.toArray()[0]
+      ?.get('tracks')
+      ?.toArray()[0]
+      ?.get('clips')
+      ?.toArray()[0] as Y.Map<any>;
+    const rebuiltClip = () => (rebuildDocFromY(docMap)!.outputs[0] as VideoOutput)
+      .tracks[0].clips[0];
+    expect(yClip().has('textReveal')).toBe(false);
+    expect(yClip().has('captionStyle')).toBe(false);
+    expect(rebuiltClip().textReveal).toBeUndefined();
+    expect(rebuiltClip().captionStyle).toBeUndefined();
+
+    clip.textReveal = { mode: 'chars', durationMs: 1200, offsetMs: 300 };
+    clip.captionStyle = { preset: 'word-pop', activeColor: '#ffffff' };
+    sendUpdate(ydoc, doc, last);
+    expect(rebuiltClip().textReveal).toEqual(clip.textReveal);
+    expect(rebuiltClip().captionStyle).toEqual(clip.captionStyle);
+
+    clip.textReveal = { mode: 'words', durationMs: 900, offsetMs: 150 };
+    clip.captionStyle = { preset: 'karaoke', spokenColor: '#facc15' };
+    sendUpdate(ydoc, doc, last);
+    expect(rebuiltClip().textReveal).toEqual(clip.textReveal);
+    expect(rebuiltClip().captionStyle).toEqual(clip.captionStyle);
+
+    clip.textReveal = undefined;
+    clip.captionStyle = undefined;
+    sendUpdate(ydoc, doc, last);
+    expect(yClip().has('textReveal')).toBe(false);
+    expect(yClip().has('captionStyle')).toBe(false);
+    expect(rebuiltClip().textReveal).toBeUndefined();
+    expect(rebuiltClip().captionStyle).toBeUndefined();
+  });
+
   it('preserves active static geometry while reconciling a remote document on release', () => {
     const store = createDesignerStore();
     const shape = (id: string, x: number) => ({

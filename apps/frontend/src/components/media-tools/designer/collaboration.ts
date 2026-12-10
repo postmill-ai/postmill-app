@@ -340,7 +340,7 @@ function syncClipMap(
     deleteIfPresent(m, 'transitionOut');
   }
 
-  for (const key of ['fillGradient', 'textStroke', 'motionPath'] as const) {
+  for (const key of ['fillGradient', 'textStroke', 'motionPath', 'textReveal', 'captionStyle'] as const) {
     if (clip[key]) {
       setIfChanged(m, key, JSON.stringify(clip[key]));
     } else {
@@ -491,7 +491,7 @@ function yToVideoClip(m: Y.Map<any>): VideoClip {
     clip.transitionOut = JSON.parse(m.get('transitionOut'));
   }
 
-  for (const key of ['fillGradient', 'textStroke', 'motionPath'] as const) {
+  for (const key of ['fillGradient', 'textStroke', 'motionPath', 'textReveal', 'captionStyle'] as const) {
     if (m.has(key)) {
       try {
         (clip as any)[key] = JSON.parse(m.get(key));
