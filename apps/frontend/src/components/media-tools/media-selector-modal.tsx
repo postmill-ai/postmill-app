@@ -25,7 +25,7 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 import type { StockMediaSelection } from './stock.types';
 import { mediaItemFromFileSelection, mediaItemFromStockSelection } from './designer/stock-media-drag';
 import { recordFilesUsage } from '@postmill-ai/frontend/components/files/file-usage';
-import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { useCanImportStockMedia } from './use-can-import-stock-media';
 
 export type MediaKind = 'image' | 'video' | 'audio';
 
@@ -210,12 +210,10 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const uppyLocale = getMediaPickerUppyLocale(i18next.resolvedLanguage);
   const fetch = useFetch();
   const toaster = useToaster();
-  const permissions = usePermissions();
-  // Stock picks import through /files/import, which requires media:create. Until
-  // permissions resolve, render optimistically (the established convention);
-  // once resolved, read-only roles get stock browsing without the import action.
-  const canImportStock =
-    !permissions.isResolved || permissions.hasPermission('media', 'create');
+  // Stock picks import through /files/import, which requires media:create. The
+  // hook renders optimistically until permissions resolve; once resolved,
+  // read-only roles get stock browsing without the import action.
+  const canImportStock = useCanImportStockMedia();
   const importStockMedia = useImportStockMedia();
   const titleId = useId();
   const tabs = useMemo(() => {
