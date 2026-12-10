@@ -133,6 +133,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
+- `POST /auth/forgot` responds `{ forgot: true }` for unknown, provider-backed and
+  LOCAL addresses. Only a LOCAL account enqueues reset mail, and the request does
+  not await the enqueue; failures are logged without changing the response.
+  Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
 ## JWT
 
