@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { UpdateWatchlistDto, AnalyticsPostsQueryDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
   AuthorizationActions,
@@ -736,11 +738,56 @@ describe('AuthZ decorator metadata (R2.1 / R2.2)', () => {
     expect(requirePerm('narrate')).toEqual({ resource: 'analytics', action: 'read' });
   });
 
-  // GET routes stay on the org-scope default (no RequirePermission).
-  it('read routes are not RBAC-gated', () => {
+  it('defaults read routes to analytics:read at the controller level', () => {
+    expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, PublicAnalyticsV1Controller)).toEqual({
+      resource: 'analytics',
+      action: 'read',
+    });
     for (const m of ['getOverview', 'getChannel', 'listAnomalies', 'listAlertRules', 'listWatchlist']) {
       expect(requirePerm(m)).toBeUndefined();
     }
+  });
+});
+
+describe('analytics cookie RBAC', () => {
+  const makeGuard = (permissions: string[]) => {
+    const rolesService = {
+      getEffectivePermissions: vi.fn().mockResolvedValue({ permissions }),
+    };
+    const audit = { record: vi.fn() };
+    return new OrgRbacGuard(new Reflector(), rolesService as any, audit as any);
+  };
+
+  const makeContext = (handler: string, authSource = 'cookie') => ({
+    getHandler: () => (PublicAnalyticsV1Controller.prototype as any)[handler],
+    getClass: () => PublicAnalyticsV1Controller,
+    switchToHttp: () => ({
+      getRequest: () => ({
+        user: { id: 'user-1' },
+        org: { id: 'org-1' },
+        authSource,
+      }),
+    }),
+  }) as any;
+
+  it.each(['getBestTime', 'getRecommendations', 'getHealth', 'getContentInsights', 'listAnomalies', 'getShortLinks'])(
+    'denies %s to a cookie role without analytics:read',
+    async (handler) => {
+      await expect(makeGuard([]).canActivate(makeContext(handler))).rejects.toThrow(ForbiddenException);
+    }
+  );
+
+  it('allows a cookie role with analytics:read', async () => {
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks'))).resolves.toBe(true);
+  });
+
+  it('keeps method-level analytics:update overrides', async () => {
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('refreshChannel'))).rejects.toThrow(ForbiddenException);
+    await expect(makeGuard(['analytics:update']).canActivate(makeContext('refreshChannel'))).resolves.toBe(true);
+  });
+
+  it('preserves public credential authorization', async () => {
+    await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
   });
 });
 
