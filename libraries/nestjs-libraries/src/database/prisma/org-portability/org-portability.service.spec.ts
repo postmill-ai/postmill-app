@@ -15,6 +15,7 @@ import {
   unwrapOrgArchiveKey,
   wrapOrgArchiveKey,
 } from './org-portability.crypto';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 const redis = new Map<string, string>();
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -111,7 +112,11 @@ const makeService = () => {
   };
   const encryption = {
     encrypt: vi.fn((value: string) => value),
-    decrypt: vi.fn((value: string) => value === 'v2:encrypted-provider-token' ? 'plain-provider-token' : value),
+    decrypt: vi.fn((value: string) => {
+      if (value === 'v2:encrypted-provider-token') return 'plain-provider-token';
+      if (value === 'v2:unreadable') throw new Error('decrypt failed');
+      return value;
+    }),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const service = new OrgPortabilityService(
@@ -120,7 +125,7 @@ const makeService = () => {
     encryption as any,
     audit as any,
   );
-  return { service, repository, adapter, job, audit };
+  return { service, repository, adapter, job, audit, encryption };
 };
 
 beforeEach(() => {
@@ -177,6 +182,48 @@ describe('OrgPortabilityService export', () => {
     expect((await service.consumeDownload(token)).id).toBe(job.id);
     await expect(service.consumeDownload(token)).rejects.toThrow('expired or already used');
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers a legacy Skool cookie JWT and skips unreadable secrets instead of failing', async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'org-export-legacy-secret';
+    try {
+      const { service, repository, job } = makeService();
+      const legacyJwt = AuthService.signJWT({
+        client_id: 'client-1',
+        auth_token: 'cookie-secret',
+      });
+      repository.modelBatch.mockImplementation(async (model: string) => {
+        if (model !== 'integration') return [];
+        return [{
+          id: 'integration-1',
+          organizationId: 'org-1',
+          name: 'Skool',
+          token: 'v2:unreadable',
+          refreshToken: '',
+          customInstanceDetails: legacyJwt,
+        }];
+      });
+
+      await service.processExport(job.id);
+
+      expect(repository.failExportJob).not.toHaveBeenCalled();
+      expect(repository.completeExportJob).toHaveBeenCalled();
+      const entries = unzipSync(readFileSync(job.spoolPath));
+      const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+      expect(manifest.counts.Integration).toBe(1);
+      const archiveKey = unwrapOrgArchiveKey(manifest.crypto, passphrase);
+      expect(decryptOrgSecretRefs(manifest.crypto.secrets, archiveKey)).toEqual([{
+        model: 'Integration',
+        id: 'integration-1',
+        field: 'customInstanceDetails',
+        value: JSON.stringify({ client_id: 'client-1', auth_token: 'cookie-secret' }),
+      }]);
+      expect(strFromU8(entries['domains/Integration.ndjson'])).not.toContain('cookie-secret');
+    } finally {
+      if (previousSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = previousSecret;
+    }
   });
 
   it('inventories custom brand fonts through base storage with path sanitization and deduplication', async () => {

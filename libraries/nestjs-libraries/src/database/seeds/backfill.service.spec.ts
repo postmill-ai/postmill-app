@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -24,7 +24,10 @@ type Tx = {
   organization: { updateMany: ReturnType<typeof vi.fn> };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
-  integration: { findMany: ReturnType<typeof vi.fn> };
+  integration: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   orgProviderConfiguration: { findMany: ReturnType<typeof vi.fn> };
   contentPackConfig: { findMany: ReturnType<typeof vi.fn> };
   orgVpnConfig: { findMany: ReturnType<typeof vi.fn> };
@@ -51,7 +54,10 @@ const makeTx = (): Tx => ({
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-  integration: { findMany: vi.fn().mockResolvedValue([]) },
+  integration: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
   orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]) },
@@ -339,6 +345,85 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     expect(ledger.markApplied).toHaveBeenCalledWith(
       'backfill:legacy secret re-encryption',
     );
+  });
+});
+
+describe('BackfillService — skool legacy cookie rows', () => {
+  const JWT_SECRET = 'test-jwt-secret-for-skool-cookie-repair';
+  const previousSecret = process.env.JWT_SECRET;
+
+  beforeEach(() => {
+    process.env.JWT_SECRET = JWT_SECRET;
+  });
+
+  afterEach(() => {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  });
+
+  const runStep = (rows: Array<Record<string, unknown>>) => {
+    const integration = {
+      findMany: vi.fn().mockResolvedValue(rows),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const tx = { integration };
+    const service = new BackfillService({} as never);
+    return (service as any).repairLegacySkoolCookieRows(tx).then(() => integration);
+  };
+
+  it('re-encrypts a signed cookie JWT written by the old refresh', async () => {
+    const legacy = AuthService.signJWT({
+      client_id: 'client-1',
+      auth_token: 'cookie-secret',
+    });
+    const integration = await runStep([
+      {
+        id: 'int-1',
+        providerIdentifier: 'skool',
+        customInstanceDetails: legacy,
+      },
+    ]);
+
+    expect(integration.updateMany).toHaveBeenCalledTimes(1);
+    const update = integration.updateMany.mock.calls[0][0];
+    expect(update.where).toEqual({ id: 'int-1' });
+    expect(update.data.customInstanceDetails.startsWith('v2:')).toBe(true);
+    expect(
+      JSON.parse(AuthService.fixedDecryption(update.data.customInstanceDetails))
+    ).toEqual({ client_id: 'client-1', auth_token: 'cookie-secret' });
+    expect(update.data.refreshNeeded).toBeUndefined();
+  });
+
+  it('clears and flags a Skool row that cannot be recovered', async () => {
+    const integration = await runStep([
+      {
+        id: 'int-2',
+        providerIdentifier: 'skool',
+        customInstanceDetails: 'not-a-signed-cookie-jwt',
+      },
+    ]);
+
+    expect(integration.updateMany).toHaveBeenCalledWith({
+      where: { id: 'int-2' },
+      data: { customInstanceDetails: null, refreshNeeded: true },
+    });
+  });
+
+  it('leaves an unrecoverable non-Skool value untouched', async () => {
+    const integration = await runStep([
+      {
+        id: 'int-3',
+        providerIdentifier: 'mastodon',
+        customInstanceDetails: 'legacy-value-for-another-provider',
+      },
+    ]);
+
+    expect(integration.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when every row is already v2: (query filters them out)', async () => {
+    const integration = await runStep([]);
+    expect(integration.updateMany).not.toHaveBeenCalled();
   });
 });
 

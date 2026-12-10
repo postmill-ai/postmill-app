@@ -80,7 +80,10 @@ not in `tools/db`. `BackfillService` runs at every boot; register a one-time ste
 `_runStep(label, fn, true)` — it is ledger-gated (`backfill:<label>`) so it runs exactly once per
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
 throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
-`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
+`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. Reconciliation
+steps (the default) also repair rows a newer writer can still produce in an old shape: for example
+`skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool cookie rows (or clears and
+flags them for reconnect when they cannot be verified). `tools/db` is for
 operator-invoked one-shots that a runbook names.
 
 ## Rollback

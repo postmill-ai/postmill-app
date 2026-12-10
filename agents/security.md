@@ -77,7 +77,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   deterministic CBC writer (`encryptDeterministic`) were removed. Pre-v1 stored
   values are rewritten to `v2:` at boot by the ledger-gated **"legacy secret
   re-encryption"** backfill step (`backfill.service.ts`, CBC reader:
-  `database/seeds/legacy-cbc.crypto.ts`).
+  `database/seeds/legacy-cbc.crypto.ts`). A second reconciliation,
+  **"skool legacy cookie rows"**, repairs the pre-v1.7 Skool extension rows that
+  were stored as a signed JWT (re-encrypted when the signature verifies, otherwise
+  cleared and flagged `refreshNeeded`), and organization export recovers the same
+  value instead of failing.
 - Key: `ENCRYPTION_KEY` (base64/hex/raw, normalized to 32 bytes) if set, else derived
   as `sha256(JWT_SECRET)` (`getEncryptionKey`, `auth.service.ts:10-33`).
 - **Single-key model:** one deployment-wide key encrypts every secret — there is NO
