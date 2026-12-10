@@ -15,6 +15,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
 }));
 
+vi.mock('../media-picker-uppy-locale', () => ({
+  getMediaPickerUppyLocale: () => ({}),
+}));
+
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
 }));
@@ -924,5 +928,28 @@ describe('DesignerCanvas viewport controls', () => {
     expect(store.getState().zoom).toBe(0.51);
     expect(store.getState().viewportX).toBe(22.5);
     expect(store.getState().viewportY).toBe(98);
+  });
+});
+
+
+describe('DesignerCanvas group nudge', () => {
+  it('moves each visible member once and leaves the placeholder untouched', async () => {
+    const store = groupedStore();
+    const before = store.getState().doc.outputs[0].children;
+    const group = before.find((element) => element.type === 'group')!;
+    store.getState().setSelectedIds([group.id, 'moving']);
+    const historyLength = store.getState().history.length;
+    await renderCanvas(store);
+    const canvas = document.querySelector('.designer-canvas-container')!;
+
+    fireEvent.keyDown(canvas, { key: 'ArrowRight', shiftKey: true });
+
+    const after = store.getState().doc.outputs[0].children;
+    expect(after.find((element) => element.id === 'moving')).toMatchObject({ x: 30, y: 30 });
+    expect(after.find((element) => element.id === 'sibling')).toMatchObject({ x: 310, y: 40 });
+    expect(after.find((element) => element.id === group.id)).toMatchObject({ x: 0, y: 0, width: 0 });
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    act(() => store.getState().undo());
+    expect(store.getState().doc.outputs[0].children).toEqual(before);
   });
 });
