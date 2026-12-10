@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useRef, useState } from 'react';
+import React, { FC, useEffect, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import type { DesignerElement, DesignerOutput } from '../designer.store';
@@ -125,6 +125,11 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   const outputFrozen = output?.frozen === true;
   const hasLockedSelection = selectedEls.some((element) => isEffectivelyLocked(elements, element));
   const selectedEl = selectedEls[0];
+  const selectedOpacity = Math.round((selectedEl?.opacity ?? 1) * 100);
+
+  useEffect(() => {
+    if (opacityInputRef.current) opacityInputRef.current.value = String(selectedOpacity);
+  }, [selectedEl?.id, selectedOpacity]);
 
   const actions = layerActions(store as never, () => ({
     selectedEls,
@@ -212,7 +217,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
             aria-label={t('layer_opacity', 'Opacity')}
             key={selectedEl?.id || 'none'}
             ref={opacityInputRef}
-            defaultValue={Math.round((selectedEl?.opacity ?? 1) * 100)}
+            defaultValue={selectedOpacity}
             disabled={!!selectionReason}
             onBlur={commitOpacity}
             onKeyDown={(event) => {

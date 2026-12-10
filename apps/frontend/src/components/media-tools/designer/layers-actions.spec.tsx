@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { LayersActions } from './panels/layers-actions';
@@ -202,6 +202,38 @@ describe('LayersActions', () => {
     expect(store.getState().doc.outputs[0].children[0].opacity).toBe(0.45);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     fireEvent.blur(opacity);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('synchronizes opacity after Inspector edits and Undo without recommitting stale values', () => {
+    const store = withLayers(1);
+    const [element] = store.getState().doc.outputs[0].children;
+    store.getState().setSelectedIds([element.id]);
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
+    const historyLength = store.getState().history.length;
+
+    act(() => {
+      store.getState().updateElementsSilent([element.id], { opacity: 0.35 });
+      store.getState().pushHistory('change_opacity');
+    });
+    expect(opacity.value).toBe('35');
+
+    fireEvent.focus(opacity);
+    fireEvent.blur(opacity);
+    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(0.35);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+
+    act(() => store.getState().undo());
+    const undoneOpacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
+    expect(undoneOpacity.value).toBe('100');
+
+    act(() => store.getState().setSelectedIds([element.id]));
+    const restoredOpacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
+    expect(restoredOpacity.value).toBe('100');
+    fireEvent.focus(restoredOpacity);
+    fireEvent.blur(restoredOpacity);
+    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(1);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });
 });
