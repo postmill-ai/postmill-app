@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createDesignerStore, type VideoOutput } from './designer.store';
 import { findTransitionWindows, interpolateKeyframes } from './video-preview';
+import {
+  TEXT_ANIMATION_PRESETS,
+  buildTextAnimationUpdate,
+  matchTextAnimationPresets,
+} from './text-animation-presets';
 
 const setup = () => {
   const store = createDesignerStore();
@@ -178,24 +183,63 @@ describe('splitClip animation', () => {
     }
   });
 
-  it('keeps a looping emphasis preset looping on both halves', () => {
+  it('keeps a looping emphasis preset looping at its original phase on both halves', () => {
     const { store, trackId } = setup();
     store.getState().updateClip(0, trackId, 'clip', {
       keyframes: [
-        { tMs: 0, props: { width: 1, height: 1 }, animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
-        { tMs: 300, props: { width: 1.08, height: 1.08 }, animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
-        { tMs: 600, props: { width: 1, height: 1 }, animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
+        { tMs: 0, props: { width: 1, height: 1 }, ease: 'easeInOut', animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
+        { tMs: 300, props: { width: 1.08, height: 1.08 }, ease: 'easeInOut', animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
+        { tMs: 600, props: { width: 1, height: 1 }, ease: 'easeInOut', animationPreset: { name: 'Pulse', category: 'emphasis', loop: true } },
       ],
     });
-    store.getState().splitClip(0, trackId, 'clip', 1500); // 1300ms into the clip
+    const original = originalClip(store);
+    store.getState().splitClip(0, trackId, 'clip', 1650); // 1450ms into the clip
     const [first, second] = clips(store);
 
     expect(first.keyframes).toHaveLength(3);
-    expect(second.keyframes).toHaveLength(3);
-    // The cycle is keyed off its own frames, not the clip's position: the
-    // second half keeps pulsing instead of freezing on a single frame.
-    expect(interpolateKeyframes(second, 0).width).toBeCloseTo(1, 6);
-    expect(interpolateKeyframes(second, 150).width).toBeCloseTo(1.04, 6);
+    // The cycle is keyed off its own frames, not the clip's position. The
+    // second half resumes 250ms into the 600ms cycle instead of restarting it.
+    expect(interpolateKeyframes(second, 0).width).toBeCloseTo(1.075555, 5);
+    expect(interpolateKeyframes(second, 150).width).toBeCloseTo(1.062222, 5);
+    expect(interpolateKeyframes(second, 150).width).not.toBeCloseTo(
+      interpolateKeyframes(second, 0).width,
+      3
+    );
+
+    for (let ms = 0; ms <= 1450; ms += 50) {
+      expectPropsClose(interpolateKeyframes(first, ms), interpolateKeyframes(original, ms));
+    }
+    for (let ms = 1450; ms <= 2000; ms += 50) {
+      expectPropsClose(
+        interpolateKeyframes(second, ms - 1450),
+        interpolateKeyframes(original, ms)
+      );
+    }
+  });
+
+  it('keeps the presets recognisable on the half that owns them after a split', () => {
+    const { store, trackId } = setup();
+    const pop = TEXT_ANIMATION_PRESETS.find((preset) => preset.name === 'Pop')!;
+    const fadeOut = TEXT_ANIMATION_PRESETS.find((preset) => preset.name === 'Fade Out')!;
+    const clip = originalClip(store);
+    const withEntrance = { ...clip, ...buildTextAnimationUpdate(pop, clip) };
+    const withExit = {
+      ...withEntrance,
+      ...buildTextAnimationUpdate(fadeOut, withEntrance),
+    };
+    store.getState().updateClip(0, trackId, 'clip', { keyframes: withExit.keyframes });
+    expect(matchTextAnimationPresets(originalClip(store))).toEqual({
+      entrance: 'Pop',
+      exit: 'Fade Out',
+    });
+
+    store.getState().splitClip(0, trackId, 'clip', 1200); // 1000ms into the clip
+    const [first, second] = clips(store);
+
+    // A boundary frame on a group that finished before the cut used to make
+    // the inspector stop recognising the preset.
+    expect(matchTextAnimationPresets(first)).toEqual({ entrance: 'Pop' });
+    expect(matchTextAnimationPresets(second)).toEqual({ exit: 'Fade Out' });
   });
 
   it('leaves clips without fades, transitions or keyframes unchanged by the split', () => {
