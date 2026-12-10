@@ -3,19 +3,30 @@
 import { FC } from 'react';
 import { DayDetailResponse } from '../utils';
 import { Drawer } from '../kit/drawer';
+import { ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { formatAnalyticsDate } from '../date-range';
 
 interface DayDetailPanelProps {
   data?: DayDetailResponse;
+  error?: Error;
   open: boolean;
   onClose: () => void;
+  onRetry?: () => void;
 }
 
-export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose }) => {
+export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, error, open, onClose, onRetry }) => {
   const t = useT();
-  if (!data) return null;
+  if (!data) {
+    if (!error) return null;
+    const title = t('day_drill_fetch_failed', 'Failed to fetch day drill');
+    return (
+      <Drawer open={open} onClose={onClose} ariaLabel={title}>
+        <ErrorState title={title} onRetry={onRetry} />
+      </Drawer>
+    );
+  }
 
   return (
     <Drawer open={open} onClose={onClose} ariaLabel={data.label || data.metric}>

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MetricDetailPanel } from './metric.detail.panel';
 import { MetricDetailResponse } from '../utils';
 
@@ -188,5 +188,20 @@ describe('MetricDetailPanel', () => {
     };
     render(<MetricDetailPanel {...baseProps} data={data} />);
     expect(screen.queryByText('0.0%')).toBeNull();
+  });
+
+  it('shows a retryable error instead of disappearing on failure', () => {
+    const onRetry = vi.fn();
+    render(
+      <MetricDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch metric drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

@@ -255,4 +255,32 @@ describe('ChannelDetailPanel', () => {
     // A second animate-pulse block appears for the loading drill.
     expect(dialog.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0);
   });
+
+  it('shows channel detail failure with retry instead of a permanent skeleton', () => {
+    const onRetry = vi.fn();
+    render(
+      <ChannelDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch channel detail')).toBeTruthy();
+    expect(screen.getByRole('dialog').querySelector('.animate-pulse')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed metric drill open and offers retry', () => {
+    const retry = vi.fn();
+    stubMetric({ error: new Error('boom'), mutate: retry });
+    render(<ChannelDetailPanel {...baseProps} data={data} />);
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+
+    expect(screen.getByText('Failed to fetch channel metric')).toBeTruthy();
+    expect(screen.queryByText('12,345')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 });
