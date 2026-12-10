@@ -69,11 +69,19 @@ export const DatePicker: FC<{
   }, [open]);
   useEffect(() => {
     if (!open) return;
+    const popover = popoverRef.current;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
     };
+    popover?.addEventListener('keydown', onKeyDown);
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      popover?.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [open, close]);
   const ref = useClickOutside<HTMLDivElement>(() => {
     setOpen(false);
@@ -110,7 +118,10 @@ export const DatePicker: FC<{
         aria-controls={popoverId}
         aria-haspopup="dialog"
         onClick={changeShow}
-        className="cursor-pointer flex flex-1 items-center justify-center gap-[8px] text-start"
+        className={clsx(
+          'cursor-pointer flex flex-1 items-center gap-[8px] text-start',
+          onClear && date ? 'justify-start' : 'justify-center'
+        )}
       >
         <span>
           <CalendarIcon />
