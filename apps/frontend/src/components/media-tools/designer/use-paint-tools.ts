@@ -428,7 +428,9 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       if (!painting.current || !activeRasterId.current) return;
       const state = store.getState();
       const out = state.doc.outputs[state.currentOutput];
-      const children = (out as DesignerOutput)?.children || [];
+      const children = out && 'children' in out
+        ? pageChildren(out as DesignerOutput, state.currentPage)
+        : [];
       // Only the target's position is read, and three kinds of paint target
       // exist: an element, a layer mask (keyed `${owner.id}:mask`, so the
       // owner's box), or a raster CLIP in a video document (no children at

@@ -135,6 +135,22 @@ describe('addImageElementFromMedia', () => {
     expect(imagesOf(fallbackStore)[0].name).not.toContain('private-file-id');
   });
 
+  it('corrects unknown dimensions on the active later page', async () => {
+    vi.mocked(probeImageNaturalSize).mockResolvedValue({ width: 2000, height: 1000 });
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addPage();
+
+    addImageElementFromMedia(store, { url: '/uploads/page-2.jpg' });
+    await flush();
+
+    const output = store.getState().doc.outputs[0];
+    expect(output.children).toHaveLength(0);
+    expect(output.pages![0].children[0]).toMatchObject({
+      src: '/uploads/page-2.jpg', width: 864, height: 432,
+      naturalWidth: 2000, naturalHeight: 1000,
+    });
+  });
+
   it('does not resurrect an element that was removed before the probe resolved', async () => {
     vi.mocked(probeImageNaturalSize).mockResolvedValue({ width: 2000, height: 1000 });
     const store = createDesignerStore(1080, 1080);

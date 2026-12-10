@@ -15,6 +15,7 @@ import { useBrandKit } from '../brand-kit-context';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { withBrandColorRoles, withBrandLogoRoles } from '@postmill-ai/frontend/components/settings/brand/brand-visual-fields';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 
 type BrandProfile = Brand;
 
@@ -38,6 +39,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
   const selectedIds = store((s: any) => s.selectedIds);
   const selectedClip = store((s: any) => s.selectedClip);
   const out = store((s: any) => s.doc.outputs[s.currentOutput]);
+  const currentPage = store((s: any) => s.currentPage);
   const [saving, setSaving] = useState(false);
 
   const {
@@ -62,10 +64,10 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
         ?.clips.find((clip: any) => clip.id === selectedClip.clipId) || null;
     }
     if (selectedIds.length !== 1) return null;
-    return out?.children.find(
+    return out && pageChildren(out, currentPage).find(
       (el: any) => el.id === selectedIds[0]
     );
-  }, [selectedIds, selectedClip, out]);
+  }, [selectedIds, selectedClip, out, currentPage]);
   const selectedTrackType = out?.tracks
     ? out.tracks.find((track: any) => track.id === selectedClip?.trackId)?.type
     : selectedElement?.type;

@@ -274,15 +274,17 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
           disabledReason={selectionReason || (!clip || (clip.enabled && !clip.enabled()) ? selectionReason : undefined)}
           onClick={() => clip?.run()}
         />
-        <ActionButton
-          label={allLinked ? t('designer_unlink', 'Unlink') : t('designer_link_short', 'Link')}
-          description={allLinked
-            ? t('designer_unlink_hint', 'Stop propagating edits from these layers to other formats.')
-            : t('designer_link_hint', 'Propagate edits from these layers to their linked formats.')}
-          icon={LinkLayersIcon}
-          disabledReason={selectionReason}
-          onClick={toggleLink}
-        />
+        {currentPage === 0 && (
+          <ActionButton
+            label={allLinked ? t('designer_unlink', 'Unlink') : t('designer_link_short', 'Link')}
+            description={allLinked
+              ? t('designer_unlink_hint', 'Stop propagating edits from these layers to other formats.')
+              : t('designer_link_hint', 'Propagate edits from these layers to their linked formats.')}
+            icon={LinkLayersIcon}
+            disabledReason={selectionReason}
+            onClick={toggleLink}
+          />
+        )}
         <ActionButton
           label={t('delete', 'Delete')}
           description={t('designer_delete_layers_hint', 'Delete the selected layers. Locked layers stay unchanged.')}

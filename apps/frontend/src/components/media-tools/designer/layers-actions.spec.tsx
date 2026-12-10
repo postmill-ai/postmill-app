@@ -189,6 +189,17 @@ describe('LayersActions', () => {
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toHaveProperty('disabled', true);
   });
 
+  it('does not expose page-1-only linking on a later page', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({ ...shape('page-2-shape'), originId: undefined });
+    store.getState().setSelectedIds(['page-2-shape']);
+    render(<LayersActions store={store} />);
+
+    expect(screen.queryByRole('button', { name: 'Link' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull();
+  });
+
   it('commits opacity on blur without stacking no-op history', () => {
     const store = withLayers(1);
     const [element] = store.getState().doc.outputs[0].children;
