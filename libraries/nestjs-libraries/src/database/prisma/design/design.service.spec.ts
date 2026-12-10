@@ -38,6 +38,7 @@ describe('DesignService', () => {
     update: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     updateTemplate: ReturnType<typeof vi.fn>;
+    deleteTemplate: ReturnType<typeof vi.fn>;
     setTemplateThumbnail: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     findTemplateForOrg: ReturnType<typeof vi.fn>;
@@ -100,6 +101,7 @@ describe('DesignService', () => {
       update: vi.fn(),
       createTemplate: vi.fn(),
       updateTemplate: vi.fn(),
+      deleteTemplate: vi.fn(),
       setTemplateThumbnail: vi.fn(),
       findById: vi.fn(),
       findTemplateForOrg: vi.fn(),
@@ -720,6 +722,10 @@ describe('DesignService', () => {
   });
 
   describe('updateTemplate', () => {
+    beforeEach(() => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
+    });
+
     it('validates the doc when present', async () => {
       const doc = makeDoc();
       await service.updateTemplate('org-1', 't1', { doc });
@@ -731,6 +737,22 @@ describe('DesignService', () => {
           doc: expect.objectContaining({ mode: 'image' }),
         })
       );
+    });
+
+    it('404s on a deleted or foreign template before writing', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(
+        service.updateTemplate('org-1', 't1', { name: 'Renamed' })
+      ).rejects.toThrow(NotFoundException);
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+    });
+
+    it('deleteTemplate 404s on a deleted or foreign template and never deletes', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(service.deleteTemplate('org-1', 't1')).rejects.toThrow(NotFoundException);
+      expect(repository.deleteTemplate).not.toHaveBeenCalled();
     });
   });
 
@@ -1104,6 +1126,7 @@ describe('DesignService', () => {
     });
 
     it('updateTemplate rejects a foreign thumbnailFileId', async () => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
       fileService.getFileById.mockResolvedValue(null);
 
       await expect(

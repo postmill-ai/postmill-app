@@ -222,6 +222,43 @@ describe('DesignRepository — design versions', () => {
   });
 });
 
+describe('DesignRepository — template soft delete', () => {
+  it('updateTemplate scopes writes to a live template and propagates not-found', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.designTemplate.update.mockRejectedValue(notFound);
+
+    await expect(
+      repo.updateTemplate('t1', 'org-1', { name: 'Renamed' })
+    ).rejects.toBe(notFound);
+
+    expect(model.designTemplate.update).toHaveBeenCalledWith({
+      where: { id: 't1', organizationId: 'org-1', deletedAt: null },
+      data: { name: 'Renamed' },
+    });
+  });
+
+  it('deleteTemplate stamps deletedAt only while the template is live', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.update.mockResolvedValue({ id: 't1' });
+
+    await repo.deleteTemplate('t1', 'org-1');
+
+    expect(model.designTemplate.update).toHaveBeenCalledWith({
+      where: { id: 't1', organizationId: 'org-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+
+  it('deleteTemplate propagates not-found for an already deleted or foreign template', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.designTemplate.update.mockRejectedValue(notFound);
+
+    await expect(repo.deleteTemplate('gone', 'org-1')).rejects.toBe(notFound);
+  });
+});
+
 describe('DesignRepository — templates pagination', () => {
   it('findTemplatesByOrg without pagination returns the full list (no LIMIT/OFFSET)', async () => {
     const { repo, model } = makeRepo();
