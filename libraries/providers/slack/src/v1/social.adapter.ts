@@ -1,10 +1,12 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
   PostDetails,
   PostResponse,
+  RefreshToken,
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
@@ -13,14 +15,21 @@ import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { SlackDto } from '@postmill-ai/provider-kernel';
-import {
-  BadBody,
-  RefreshToken,
-  Tool,
-  runSocialDelete,
-} from '@postmill-ai/provider-kernel';
+import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Slack reports these as HTTP 200 with `ok: false`, so SocialAbstract.fetch
+// never sees them as auth failures. Nothing was posted in either case.
+const SLACK_AUTH_ERRORS = [
+  'invalid_auth',
+  'not_authed',
+  'token_revoked',
+  'token_expired',
+  'account_inactive',
+];
+const SLACK_RATE_LIMIT_ERRORS = ['ratelimited', 'rate_limited'];
+
 export class SlackProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Slack has moderate API limits
   identifier = 'slack';
@@ -139,11 +148,26 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     json: { ok?: boolean; error?: string } | undefined,
     action: string
   ): void {
-    // Slack reports API-level failures as HTTP 200 with `ok: false`. Treating
-    // those as success leaves a post marked PUBLISHED with no release id.
-    if (json?.ok === false) {
-      throw new Error(`Slack ${action} failed: ${json.error || 'unknown_error'}`);
+    // Slack reports API-level failures as HTTP 200 with `ok: false`, so
+    // SocialAbstract.fetch never classifies them. Treating those as success
+    // leaves a post marked PUBLISHED with no release id. Nothing was posted in
+    // any of these branches, so a retried rate-limit attempt cannot double-post.
+    if (json?.ok !== false) {
+      return;
     }
+    const code = json.error || 'unknown_error';
+    const message = `Slack ${action} failed: ${code}`;
+    const detail = JSON.stringify({ error: code });
+    if (SLACK_AUTH_ERRORS.includes(code)) {
+      // Retryable, and the refresh flow flags the channel for reconnect.
+      throw new RefreshToken('slack', detail, {} as BodyInit, message);
+    }
+    if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+      // Retryable; do not count a transient limit toward the circuit breaker.
+      throw new Error(message);
+    }
+    // Permanent rejection: non-retriable and must not trip the breaker.
+    throw new BadBody('slack', detail, {} as BodyInit, message);
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
@@ -266,13 +290,21 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         const code = result.error || 'unknown_error';
         const message = `Slack deletion failed: ${code}`;
         const detail = JSON.stringify({ error: code });
-        if (code === 'invalid_auth' || code === 'token_revoked') {
-          throw new RefreshToken('slack', detail, {} as BodyInit, message);
+        if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+          // Deletion runs inside the request, so nothing retries a plain Error.
+          // A 429 BadBody is reported as rate_limited ("retry later"), the same
+          // result as an HTTP 429 from SocialAbstract.fetch.
+          throw new BadBody(
+            'slack',
+            detail,
+            {} as BodyInit,
+            message,
+            429
+          );
         }
-        if (code === 'ratelimited') {
-          throw new Error(message);
-        }
-        throw new BadBody('slack', detail, {} as BodyInit, message);
+        // Reuse the publish/comment classification so an auth failure gets the
+        // same refresh + reconnect_required outcome everywhere in the provider.
+        this._assertSlackOk({ ok: false, error: code }, 'deletion');
       }
     });
   }

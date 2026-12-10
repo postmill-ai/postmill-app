@@ -5,24 +5,42 @@ import { SlackProvider } from './social.adapter';
 const integration = { name: 'Postmill', picture: '' } as any;
 
 class TestRefreshTokenError extends Error {
-  constructor(...args: any[]) {
-    super(args[3]);
+  constructor(
+    readonly identifier: string,
+    readonly json: string,
+    readonly body: BodyInit,
+    message = '',
+  ) {
+    super(message);
   }
 }
 class TestBadBodyError extends Error {
-  constructor(...args: any[]) {
-    super(args[3]);
+  constructor(
+    readonly identifier: string,
+    readonly json: string,
+    readonly body: BodyInit,
+    message = '',
+    readonly status?: number,
+  ) {
+    super(message);
   }
 }
 
-describe('SlackProvider.deletePost failures', () => {
-  beforeEach(() => {
-    setSocialFetchPorts({
-      RefreshTokenError: TestRefreshTokenError,
-      BadBodyError: TestBadBodyError,
-    } as any);
-  });
+const jsonResponse = (body: Record<string, unknown>) =>
+  ({
+    json: async () => body,
+  }) as Response;
 
+beforeEach(() => {
+  // The kernel's BadBody/RefreshToken proxies construct the port-injected
+  // classes, so every test that can throw them needs the ports wired.
+  setSocialFetchPorts({
+    RefreshTokenError: TestRefreshTokenError,
+    BadBodyError: TestBadBodyError,
+  } as any);
+});
+
+describe('SlackProvider.deletePost failures', () => {
   const deleteWithError = async (code: string) => {
     const provider = new SlackProvider();
     vi.spyOn(provider, 'fetch').mockResolvedValue({
@@ -38,33 +56,43 @@ describe('SlackProvider.deletePost failures', () => {
       .catch((error: Error) => error);
   };
 
-  it.each(['invalid_auth', 'token_revoked'])(
-    'classifies %s as a refresh-token error',
+  it.each([
+    'invalid_auth',
+    'not_authed',
+    'token_revoked',
+    'token_expired',
+    'account_inactive',
+  ])('classifies %s as a refresh-token error', async (code) => {
+    const error = await deleteWithError(code);
+
+    expect(error).toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe(`Slack deletion failed: ${code}`);
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+  });
+
+  it.each(['ratelimited', 'rate_limited'])(
+    'reports %s as a retryable rate limit',
     async (code) => {
       const error = await deleteWithError(code);
 
-      expect(error).toBeInstanceOf(TestRefreshTokenError);
-      expect(error).not.toBeInstanceOf(TestBadBodyError);
-      expect(error.message).toBe(`Slack deletion failed: ${code}`);
-      expect(error.message).not.toContain('xoxb-secret-token');
-    }
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+      expect((error as TestBadBodyError).status).toBe(429);
+      expect((error as Error).message).toBe(`Slack deletion failed: ${code}`);
+      expect((error as Error).message).not.toContain('xoxb-secret-token');
+    },
   );
-
-  it('keeps ratelimited retryable', async () => {
-    const error = await deleteWithError('ratelimited');
-
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
-    expect(error).not.toBeInstanceOf(TestBadBodyError);
-    expect(error.message).toBe('Slack deletion failed: ratelimited');
-  });
 
   it('classifies other API failures as bad-body errors', async () => {
     const error = await deleteWithError('channel_not_found');
 
     expect(error).toBeInstanceOf(TestBadBodyError);
     expect(error).not.toBeInstanceOf(TestRefreshTokenError);
-    expect(error.message).toBe('Slack deletion failed: channel_not_found');
+    expect((error as TestBadBodyError).status).toBeUndefined();
+    expect((error as Error).message).toBe(
+      'Slack deletion failed: channel_not_found',
+    );
   });
 
   it('preserves already-deleted handling', async () => {
@@ -75,11 +103,11 @@ describe('SlackProvider.deletePost failures', () => {
 });
 
 describe('SlackProvider chat.postMessage failures', () => {
-  it('rejects post() instead of returning an undefined release id', async () => {
+  it('rejects post() permanently for channel_not_found', async () => {
     const provider = new SlackProvider();
-    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: false, error: 'channel_not_found' }),
-    } as Response);
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(jsonResponse({ ok: false, error: 'channel_not_found' }));
 
     const error = await provider
       .post(
@@ -97,7 +125,7 @@ describe('SlackProvider chat.postMessage failures', () => {
       )
       .catch((err: Error) => err);
 
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(TestBadBodyError);
     expect((error as Error).message).toBe(
       'Slack post failed: channel_not_found',
     );
@@ -109,11 +137,11 @@ describe('SlackProvider chat.postMessage failures', () => {
     );
   });
 
-  it('rejects comment() instead of returning an undefined release id', async () => {
+  it('rejects comment() permanently for msg_too_long', async () => {
     const provider = new SlackProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: false, error: 'msg_too_long' }),
-    } as Response);
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'msg_too_long' }),
+    );
 
     const error = await provider
       .comment(
@@ -133,10 +161,67 @@ describe('SlackProvider chat.postMessage failures', () => {
       )
       .catch((err: Error) => err);
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe(
-      'Slack comment failed: msg_too_long',
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe('Slack comment failed: msg_too_long');
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+  });
+
+  it.each(['invalid_auth', 'token_revoked', 'account_inactive'])(
+    'rejects post() with the refresh class for %s',
+    async (code) => {
+      const provider = new SlackProvider();
+      vi.spyOn(provider, 'fetch').mockResolvedValue(
+        jsonResponse({ ok: false, error: code }),
+      );
+
+      const error = await provider
+        .post(
+          'C1',
+          'xoxb-secret-token',
+          [
+            {
+              id: 'post-1',
+              message: 'Hello',
+              settings: { channel: 'C1' },
+              media: [],
+            } as any,
+          ],
+          integration,
+        )
+        .catch((err: Error) => err);
+
+      expect(error).toBeInstanceOf(TestRefreshTokenError);
+      expect((error as Error).message).toBe(`Slack post failed: ${code}`);
+      expect((error as Error).message).not.toContain('xoxb-secret-token');
+    },
+  );
+
+  it('keeps ratelimited retryable as a plain error', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'ratelimited' }),
     );
+
+    const error = await provider
+      .post(
+        'C1',
+        'xoxb-secret-token',
+        [
+          {
+            id: 'post-1',
+            message: 'Hello',
+            settings: { channel: 'C1' },
+            media: [],
+          } as any,
+        ],
+        integration,
+      )
+      .catch((err: Error) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe('Slack post failed: ratelimited');
     expect((error as Error).message).not.toContain('xoxb-secret-token');
   });
 });
@@ -144,9 +229,9 @@ describe('SlackProvider chat.postMessage failures', () => {
 describe('SlackProvider.fetchComments', () => {
   it('throws for an HTTP-200 API error payload', async () => {
     const provider = new SlackProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: false, error: 'invalid_auth' }),
-    } as Response);
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'invalid_auth' }),
+    );
 
     await expect(
       provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
@@ -155,9 +240,9 @@ describe('SlackProvider.fetchComments', () => {
 
   it('returns an empty result for a successful response with no replies', async () => {
     const provider = new SlackProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: true, messages: [] }),
-    } as Response);
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: true, messages: [] }),
+    );
 
     await expect(
       provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
