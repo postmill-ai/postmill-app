@@ -731,6 +731,88 @@ function makePostsService(overrides: Record<string, any> = {}) {
   return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
 
+describe('connected channel provider resolution', () => {
+  const provider = () => ({
+    checkValidity: vi.fn().mockResolvedValue(true),
+    maxLength: vi.fn().mockReturnValue(280),
+    stripLinks: vi.fn().mockReturnValue(false),
+  });
+
+  it('validates a connected channel when the new-connection gate rejects it', async () => {
+    const { service, integrationService, integrationManager } = makePostsService();
+    integrationService.getIntegrationById.mockResolvedValue({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      additionalSettings: '[]',
+      name: 'Connected X account',
+    });
+    integrationManager.getSocialIntegration.mockRejectedValue(
+      new Error('Integration not available: x')
+    );
+    integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+
+    const [result] = await service.validatePosts('org-1', [
+      {
+        type: 'draft',
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'Draft text', image: [] }],
+      },
+    ]);
+
+    expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith('x', 'v1');
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: 'int-1',
+      identifier: 'x',
+      errors: true,
+      emptyContent: false,
+      tooLong: false,
+    });
+  });
+
+  it('creates a draft for a connected channel when the new-connection gate rejects it', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockRejectedValue(
+      new Error('Integration not available: x')
+    );
+    integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+    postRepository.createOrUpdatePost.mockResolvedValue({
+      posts: [
+        {
+          id: 'draft-1',
+          state: 'DRAFT',
+          integration: { providerVersion: 'v1' },
+        },
+      ],
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    const result = await service.createPost(
+      'org-1',
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            integration: { id: 'int-1' },
+            settings: { __type: 'x' },
+            value: [{ content: 'Draft text', image: [] }],
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith('x');
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(result).toEqual([{ postId: 'draft-1', integration: 'int-1' }]);
+  });
+});
+
 describe('internal post comments', () => {
   it('loads comments after verifying post ownership', async () => {
     const comments = [{ id: 'comment-1', content: 'Internal note' }];
