@@ -8,12 +8,19 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { PermissionItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 
 /** Derives a stable machine key from a display name (create flow only). */
-export const roleKeyFromName = (name: string): string =>
-  name
+export const roleKeyFromName = (name: string): string => {
+  const key = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 50);
+  // Keep in sync with RESERVED_SYSTEM_ROLE_KEYS in the backend roles service;
+  // reserved keys are rejected for custom roles, so prefix them like the
+  // migration renames existing rows.
+  return ['owner', 'admin', 'editor', 'member', 'viewer'].includes(key)
+    ? `custom-${key}`
+    : key;
+};
 
 export interface RoleEditorProps {
   mode: 'create' | 'edit';

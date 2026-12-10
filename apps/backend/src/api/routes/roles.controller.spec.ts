@@ -109,14 +109,24 @@ describe('RolesController', () => {
         metatype: method === 'create' ? CreateRoleDto : UpdateRoleDto,
       });
 
-    it.each(['create', 'update'] as const)('%s rejects key admin with a 400', async (method) => {
-      await expect(validateBody(method, {
+    it('rejects create with key admin with a 400', async () => {
+      await expect(validateBody('create', {
         key: 'admin',
         name: 'Custom',
         permissionIds: ['p1'],
       })).rejects.toMatchObject({
         status: 400,
         response: { message: ['Role key is reserved for system roles'] },
+      });
+    });
+
+    it('rejects update with a key as an unknown property', async () => {
+      await expect(validateBody('update', {
+        key: 'admin',
+        name: 'Custom',
+      })).rejects.toMatchObject({
+        status: 400,
+        response: { message: ['property key should not exist'] },
       });
     });
   });

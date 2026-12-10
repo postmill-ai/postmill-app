@@ -47,11 +47,6 @@ export class CreateRoleDto {
 export class UpdateRoleDto {
   @IsOptional()
   @IsString()
-  @IsNotIn([...RESERVED_SYSTEM_ROLE_KEYS], { message: 'Role key is reserved for system roles' })
-  key?: string;
-
-  @IsOptional()
-  @IsString()
   name?: string;
 
   @IsOptional()

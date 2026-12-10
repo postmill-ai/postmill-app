@@ -410,10 +410,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 ## System role keys and custom roles
 
 - The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create/update requests and setup imports reject them with a bad-request error before
-  any role rows are written. Role-key privilege checks must also require `isSystem`; a matching key
-  on a custom role never grants owner/admin behavior. `GET /settings/roles/me` returns `isSystem`
-  alongside the role key so frontend owner/admin gates fail closed for custom roles.
+  Custom-role create requests and setup imports reject them with a bad-request error before any role
+  rows are written; role updates cannot change a key. Role-key privilege checks must also require
+  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
+  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
+  closed for custom roles.
 - Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
   roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
   need to rename memberships or permissions manually: role IDs, assignments, names, and permission
