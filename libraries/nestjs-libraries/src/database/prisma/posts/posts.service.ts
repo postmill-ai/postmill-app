@@ -2072,6 +2072,9 @@ export class PostsService {
     if (!posts.length) {
       throw new NotFoundException('Post not found');
     }
+    // KAN-472: imported posts are read-only. `update` would otherwise rewrite an
+    // imported row's publishDate (and clear pausedAt) without any workflow.
+    posts.forEach((post) => this._assertNotImported(post));
     if (action === 'schedule' && posts.some((post) => post.state === 'PUBLISHED')) {
       throw new BadRequestException('Cannot reschedule a published post');
     }
