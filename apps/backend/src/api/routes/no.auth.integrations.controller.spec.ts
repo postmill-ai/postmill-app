@@ -7,6 +7,7 @@ const {
   getSocialIntegration,
   requireClientInformation,
   createOrUpdateIntegration,
+  getIntegrationById,
   checkPreviousConnections,
   saveProviderPage,
   getOrgById,
@@ -19,6 +20,7 @@ const {
   getSocialIntegration: vi.fn(),
   requireClientInformation: vi.fn(),
   createOrUpdateIntegration: vi.fn(),
+  getIntegrationById: vi.fn(),
   checkPreviousConnections: vi.fn(),
   saveProviderPage: vi.fn(),
   getOrgById: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock(
   () => ({
     IntegrationService: class {
       createOrUpdateIntegration = createOrUpdateIntegration;
+      getIntegrationById = getIntegrationById;
       checkPreviousConnections = checkPreviousConnections;
       saveProviderPage = saveProviderPage;
     },
@@ -130,6 +133,7 @@ import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integra
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
@@ -512,6 +516,7 @@ describe('NoAuthIntegrationsController channel egress', () => {
     requireClientInformation.mockResolvedValue({});
     getOrgById.mockResolvedValue({ id: 'org-1', isTrailing: false });
     createOrUpdateIntegration.mockResolvedValue(integration);
+    getIntegrationById.mockResolvedValue(integration);
     checkPreviousConnections.mockResolvedValue(false);
     startRefreshWorkflow.mockResolvedValue(undefined);
 
@@ -625,4 +630,52 @@ describe('NoAuthIntegrationsController channel egress', () => {
     expect(pagesSeen).toEqual([vpn ? dispatcher : undefined]);
     expect(getVpnDispatcher()).toBeUndefined();
   });
+
+  it.each([true, false])(
+    'runs the extension cookie refresh with VPN=%s',
+    async (vpn) => {
+      const seen: unknown[] = [];
+      const provider = makeProvider({
+        isChromeExtension: true,
+        authenticate: vi.fn(async () => {
+          seen.push(getVpnDispatcher());
+          return { ...authDetails };
+        }),
+      });
+      const { controller, getVpnSelectionForIntegration } = build(
+        vpn,
+        provider
+      );
+      const verifyJWT = vi
+        .spyOn(AuthService, 'verifyJWT')
+        .mockReturnValue({
+          integrationId: integration.id,
+          organizationId: integration.organizationId,
+          internalId: integration.internalId,
+          provider: 'testprovider',
+        });
+
+      try {
+        const result = await controller.extensionRefreshCookies({
+          jwt: 'extension-jwt',
+          cookies: Buffer.from(
+            JSON.stringify({ cookie: 'value' })
+          ).toString('base64'),
+        } as any);
+
+        expect(result).toEqual({ success: true });
+        expect(seen).toEqual([vpn ? dispatcher : undefined]);
+        if (vpn) {
+          expect(getVpnSelectionForIntegration).toHaveBeenCalledWith(
+            'org-1',
+            'cfg-1',
+            'testprovider'
+          );
+        }
+        expect(getVpnDispatcher()).toBeUndefined();
+      } finally {
+        verifyJWT.mockRestore();
+      }
+    }
+  );
 });
