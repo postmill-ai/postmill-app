@@ -162,7 +162,8 @@ export class LnkifyAdapter implements ShortLinkCapability {
           throw new Error('Lnkify: link not found');
         }
         results.push({
-          short: `https://${this.resolveDomain(ctx)}/${info.lnkify}`,
+          // Snapshot matching uses `l.shortUrl === stat.short`; echo a URL input, even from an old domain.
+          short: /^https?:\/\//i.test(link) ? link : `https://${this.resolveDomain(ctx)}/${info.lnkify}`,
           original: info.target || '',
           clicks: String(info.hitCount ?? '0'),
         });
