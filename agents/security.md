@@ -131,8 +131,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   enumeration signal.
   **Self-host exception:** with no email provider a new account is signed in at
   once, so an existing LOCAL email keeps the explicit `400 Registration failed`.
-  Apart from that exception, these routes return the same body/status for every
-  case. Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`,
+  Apart from these two exceptions, these routes return the same body/status for
+  every case. Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`,
   `organization.repository.spec.ts`.
 
 ## JWT
