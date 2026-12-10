@@ -196,7 +196,7 @@ export class PeerTubeProvider extends SocialAbstract implements SocialProvider {
     const { base, username, password } = this.creds(integration);
     const token = await this.login(base, username, password);
     const endpoint = postDetails.parentReleaseId
-      ? `${base}/api/v1/videos/${postDetails.parentReleaseId}/comments/${postDetails.releaseId}`
+      ? `${base}/api/v1/videos/${postDetails.rootReleaseId || postDetails.parentReleaseId}/comments/${postDetails.releaseId}`
       : `${base}/api/v1/videos/${postDetails.releaseId}`;
     return runSocialDelete(() =>
       this.fetch(endpoint, {
