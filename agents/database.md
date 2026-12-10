@@ -160,7 +160,10 @@ is in `AuditLog`; clearing the organization pause must not clear missed-post hol
 Recurring execution uses `Post.repeatGeneration` to invalidate superseded restart chains and
 `Post.lastRepeatOccurrence` for the atomic per-occurrence publish claim. The repeat claim is gated by
 the organization pause, active generation and occurrence cursor, not `Post.pausedAt`, so a
-resume-dispatched future repeat can proceed while its missed-post hold remains visible.
+resume-dispatched future repeat can proceed while its missed-post hold remains visible. The
+nullable `Organization.resumeDispatchPausedAt`/`resumeDispatchPendingAt` pair retains the original
+pause and transition cursors until every resume dispatch succeeds; an already-unpaused Resume retries
+that pending intent, and completion clears it only when the pending timestamp still matches.
 
 ## Checklist
 
