@@ -9,8 +9,8 @@ import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/des
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CollaborationGateway } from './collaboration.gateway';
 
-const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
-const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES = MAX_DOCUMENT_BYTES;
 const MAX_ROOMS_PER_ORG = 50;
 const MAX_CONNECTIONS_PER_ROOM = 20;
 
@@ -385,6 +385,56 @@ describe('CollaborationGateway socket auth', () => {
     await expect(closed).resolves.toMatchObject({ code: 1009 });
   });
 
+  it('accepts and broadcasts a valid design larger than the old 2 MiB frame cap', async () => {
+    mockDesignMembers();
+    const sender = connect({ token: 'valid-token', room: 'design_design-1' });
+    const peer = connect({ token: 'valid-token', room: 'design_design-1' });
+    sender.socket.on('error', (): void => {});
+    peer.socket.on('error', (): void => {});
+    await Promise.all([sender.firstMessage, peer.firstMessage]);
+
+    const sources = Array.from({ length: 10 }, () =>
+      `data:image/png;base64,${'a'.repeat(262_000)}`
+    );
+    const data = JSON.stringify({
+      version: 2,
+      mode: 'image',
+      outputs: [
+        {
+          id: 'output-1',
+          width: 1080,
+          height: 1080,
+          children: sources.map((src, index) => ({
+            id: `element-${index}`,
+            type: 'image',
+            src,
+          })),
+        },
+      ],
+    });
+    const probe = new Y.Doc();
+    probe.getMap('doc').set('data', data);
+    const update = Y.encodeStateAsUpdate(probe);
+    probe.destroy();
+
+    expect(update.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect(update.byteLength).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+
+    const peerReceived = new Promise<Buffer>((resolve) =>
+      peer.socket.once('message', (message) =>
+        resolve(Buffer.from(message as Buffer))
+      )
+    );
+    sender.socket.send(update);
+
+    const received = await peerReceived;
+    expect(received.equals(Buffer.from(update))).toBe(true);
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getMap('doc').get('data')).toBe(data);
+    sender.socket.close();
+    peer.socket.close();
+  });
+
   it('rejects an update that would exceed the total document size', async () => {
     mockDesignMembers();
     const { socket, closed, firstMessage } = connect({
@@ -431,6 +481,49 @@ describe('CollaborationGateway socket auth', () => {
 
     await expect(excess.closed).resolves.toMatchObject({ code: 4004 });
     expect((gateway as any).rooms.size).toBe(MAX_ROOMS_PER_ORG);
+    sockets.forEach((socket) => socket.close());
+  });
+
+  it('evicts an empty room instead of refusing a new room at the cap', async () => {
+    mockDesignMembers();
+    const sockets: WebSocket[] = [];
+    for (let index = 0; index < MAX_ROOMS_PER_ORG; index++) {
+      const connection = connect({
+        token: 'valid-token',
+        room: `design_design-${index}`,
+      });
+      sockets.push(connection.socket);
+      await connection.firstMessage;
+    }
+
+    await Promise.all(
+      sockets.map(
+        (socket) =>
+          new Promise<void>((resolve) => {
+            socket.once('close', () => resolve());
+            socket.close();
+          })
+      )
+    );
+    await vi.waitFor(() => {
+      const rooms = (gateway as any).rooms as Map<
+        string,
+        { clients: Set<unknown> }
+      >;
+      expect(
+        Array.from(rooms.values()).every((room) => room.clients.size === 0)
+      ).toBe(true);
+    });
+
+    const replacement = connect({
+      token: 'valid-token',
+      room: 'design_design-replacement',
+    });
+    await replacement.firstMessage;
+
+    expect(gateway.getConnectedCount('org-1:design_design-replacement')).toBe(1);
+    expect((gateway as any).rooms.size).toBe(MAX_ROOMS_PER_ORG);
+    replacement.socket.close();
   });
 
   it('caps the number of connections in a room', async () => {

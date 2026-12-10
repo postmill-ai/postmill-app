@@ -128,13 +128,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
 - Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
   member who loses read access, or whose design is deleted, is closed with `4003`.
-- WebSocket messages are capped at 2 MiB by `ws` `maxPayload`; oversized messages close with `1009`.
-  The complete merged Yjs document is capped at 4 MiB, checked without mutating the live document;
-  an update above that ceiling is not broadcast and closes its sender with `1009`.
-- An organization may retain at most 50 rooms, including empty rooms during their five-minute
-  cleanup window, and a room may have at most 20 connections. Further joins close with `4004` and
-  `4005` respectively. Enforcement: `CollaborationGateway._authorizeRoom`, `_handleConnection`,
-  and `WebSocketServer` options in
+- WebSocket messages and the complete merged Yjs document are both capped at 8 MiB. The frame cap
+  equals the document cap because a joining client pushes its full state; `ws` `maxPayload` closes
+  oversized frames with `1009`. A document above the ceiling is checked without mutating the live
+  document, is not broadcast, and closes only its sender with `1009`. The Designer treats these
+  closes as final instead of reconnecting, so a design too large to sync stays save-only.
+- An organization may retain at most 50 rooms and a room may have at most 20 connections. When a
+  new room would exceed the organization cap, an empty room awaiting cleanup is evicted first;
+  only when no empty room exists is the join refused with `4004`. Excess connections close with
+  `4005`. Enforcement: `CollaborationGateway._authorizeRoom`, `_handleConnection`,
+  `_evictEmptyRoom`, and `WebSocketServer` options in
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)

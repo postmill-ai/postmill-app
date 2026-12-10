@@ -6,8 +6,12 @@ import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-con
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
-const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
-const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
+// The frame cap must equal the document cap: on join the client pushes its full
+// state, so any document the room accepts must fit in one WebSocket message.
+// Eight MiB leaves headroom for designs carrying inline images (ten 256 KiB
+// sources is ~2.6 MiB) while keeping 50 retained rooms per organization bounded.
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES = MAX_DOCUMENT_BYTES;
 const MAX_ROOMS_PER_ORG = 50;
 const MAX_CONNECTIONS_PER_ROOM = 20;
 
@@ -15,6 +19,9 @@ interface RoomClients {
   clients: Set<WebSocket>;
   ydoc: Y.Doc;
   cleanupTimer?: ReturnType<typeof setTimeout>;
+  // Upper bound on the encoded Yjs document, kept in sync as updates arrive so
+  // steady-state frames do not re-encode the whole document.
+  sizeBound: number;
 }
 
 // HTTP re-runs its guards on every request. A long-lived design socket re-checks
@@ -153,123 +160,156 @@ export class CollaborationGateway {
     identity: CollaborationIdentity,
     initialCanWrite: boolean
   ) {
-    const rawRoom = url.searchParams.get('room') || 'default';
-    const roomName = `${identity.orgId}:${rawRoom}`;
-    let canWrite = initialCanWrite;
-    let reauthzTimer: ReturnType<typeof setInterval> | undefined;
+      const rawRoom = url.searchParams.get('room') || 'default';
+      const roomName = `${identity.orgId}:${rawRoom}`;
+      let canWrite = initialCanWrite;
+      let reauthzTimer: ReturnType<typeof setInterval> | undefined;
 
-    let room = this.rooms.get(roomName);
-    if (!room && this._orgRoomCount(identity.orgId) >= MAX_ROOMS_PER_ORG) {
-      socket.close(4004, 'Organization room limit reached');
-      return;
-    }
-    if (room && room.clients.size >= MAX_CONNECTIONS_PER_ROOM) {
-      socket.close(4005, 'Room connection limit reached');
-      return;
-    }
+      let room = this.rooms.get(roomName);
+      if (!room && this._orgRoomCount(identity.orgId) >= MAX_ROOMS_PER_ORG) {
+        // Empty rooms waiting out their cleanup window still count toward the
+        // cap. Reclaim one instead of refusing a member for five minutes.
+        if (!this._evictEmptyRoom(identity.orgId)) {
+          socket.close(4004, 'Organization room limit reached');
+          return;
+        }
+      }
+      if (room && room.clients.size >= MAX_CONNECTIONS_PER_ROOM) {
+        socket.close(4005, 'Room connection limit reached');
+        return;
+      }
 
-    this.logger.log(`Collaboration: client joined room=${roomName}`);
+      this.logger.log(`Collaboration: client joined room=${roomName}`);
 
-    if (!room) {
-      room = { clients: new Set(), ydoc: new Y.Doc() };
-      this.rooms.set(roomName, room);
-    }
+      if (!room) {
+        room = { clients: new Set(), ydoc: new Y.Doc(), sizeBound: 0 };
+        this.rooms.set(roomName, room);
+      }
 
-    if (room.cleanupTimer) {
-      clearTimeout(room.cleanupTimer);
-      room.cleanupTimer = undefined;
-    }
+      if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = undefined;
+      }
 
-    room.clients.add(socket);
-    this.clientRoom.set(socket, roomName);
+      room.clients.add(socket);
+      this.clientRoom.set(socket, roomName);
 
-    if (rawRoom.startsWith('design_')) {
-      reauthzTimer = setInterval(() => {
-        this._authorizeRoom(rawRoom, identity)
-          .then((access) => {
-            if (!access) {
-              socket.close(4003, 'Design access denied');
-              return;
+      if (rawRoom.startsWith('design_')) {
+        reauthzTimer = setInterval(() => {
+          this._authorizeRoom(rawRoom, identity)
+            .then((access) => {
+              if (!access) {
+                socket.close(4003, 'Design access denied');
+                return;
+              }
+              canWrite = access.canWrite;
+            })
+            .catch(() => {
+              // A transient lookup failure keeps the last known access rather
+              // than dropping a valid collaborator mid-session.
+            });
+        }, REAUTHZ_INTERVAL_MS);
+      }
+
+      const initialState = Y.encodeStateAsUpdate(room.ydoc);
+      socket.send(initialState);
+
+      socket.on('message', (data) => {
+        if (!canWrite) return;
+        try {
+          const update = new Uint8Array(data as ArrayBuffer);
+          const currentRoom = this.clientRoom.get(socket);
+          if (!currentRoom) return;
+          const r = this.rooms.get(currentRoom);
+          if (!r) return;
+
+          // The bound trails the real encoded size (updates can overlap), but
+          // it never under-reports it, so the fast path cannot exceed the cap.
+          if (r.sizeBound + update.byteLength <= MAX_DOCUMENT_BYTES) {
+            Y.applyUpdate(r.ydoc, update);
+            r.sizeBound += update.byteLength;
+          } else {
+            const currentState = Y.encodeStateAsUpdate(r.ydoc);
+            if (
+              currentState.byteLength + update.byteLength <=
+              MAX_DOCUMENT_BYTES
+            ) {
+              Y.applyUpdate(r.ydoc, update);
+              r.sizeBound = currentState.byteLength + update.byteLength;
+            } else {
+              const candidate = new Y.Doc();
+              try {
+                Y.applyUpdate(candidate, currentState);
+                Y.applyUpdate(candidate, update);
+              } catch (err) {
+                candidate.destroy();
+                throw err;
+              }
+
+              const candidateSize = Y.encodeStateAsUpdate(candidate).byteLength;
+              if (candidateSize > MAX_DOCUMENT_BYTES) {
+                candidate.destroy();
+                socket.close(1009, 'Document size limit exceeded');
+                return;
+              }
+
+              r.ydoc.destroy();
+              r.ydoc = candidate;
+              r.sizeBound = candidateSize;
             }
-            canWrite = access.canWrite;
-          })
-          .catch(() => {
-            // A transient lookup failure keeps the last known access rather
-            // than dropping a valid collaborator mid-session.
+          }
+
+          r.clients.forEach((client) => {
+            if (client !== socket && client.readyState === WebSocket.OPEN) {
+              client.send(data);
+            }
           });
-      }, REAUTHZ_INTERVAL_MS);
-    }
+        } catch (err) {
+          this.logger.warn(`Failed to apply Yjs update: ${(err as Error).message}`);
+        }
+      });
 
-    const initialState = Y.encodeStateAsUpdate(room.ydoc);
-    socket.send(initialState);
-
-    socket.on('message', (data) => {
-      if (!canWrite) return;
-      try {
-        const update = new Uint8Array(data as ArrayBuffer);
+      socket.on('close', () => {
+        if (reauthzTimer) {
+          clearInterval(reauthzTimer);
+          reauthzTimer = undefined;
+        }
         const currentRoom = this.clientRoom.get(socket);
         if (!currentRoom) return;
         const r = this.rooms.get(currentRoom);
         if (!r) return;
+        r.clients.delete(socket);
+        this.clientRoom.delete(socket);
 
-        const currentState = Y.encodeStateAsUpdate(r.ydoc);
-        if (currentState.byteLength + update.byteLength > MAX_DOCUMENT_BYTES) {
-          const candidate = new Y.Doc();
-          try {
-            Y.applyUpdate(candidate, currentState);
-            Y.applyUpdate(candidate, update);
-          } catch (err) {
-            candidate.destroy();
-            throw err;
-          }
-
-          if (Y.encodeStateAsUpdate(candidate).byteLength > MAX_DOCUMENT_BYTES) {
-            candidate.destroy();
-            socket.close(1009, 'Document size limit exceeded');
-            return;
-          }
-
-          r.ydoc.destroy();
-          r.ydoc = candidate;
-        } else {
-          Y.applyUpdate(r.ydoc, update);
+        if (r.clients.size <= 0) {
+          r.cleanupTimer = setTimeout(() => {
+            const room = this.rooms.get(currentRoom);
+            if (room && room.clients.size <= 0) {
+              room.ydoc.destroy();
+              this.rooms.delete(currentRoom);
+              this.logger.log(`Collaboration: cleaned up room=${currentRoom}`);
+            }
+          }, 300000);
         }
+      });
 
-        r.clients.forEach((client) => {
-          if (client !== socket && client.readyState === WebSocket.OPEN) {
-            client.send(data);
-          }
-        });
-      } catch (err) {
-        this.logger.warn(`Failed to apply Yjs update: ${(err as Error).message}`);
+      socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+  }
+
+  private _evictEmptyRoom(orgId: string): boolean {
+    const prefix = `${orgId}:`;
+    for (const [roomName, room] of this.rooms) {
+      if (!roomName.startsWith(prefix) || room.clients.size > 0) continue;
+      if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = undefined;
       }
-    });
-
-    socket.on('close', () => {
-      if (reauthzTimer) {
-        clearInterval(reauthzTimer);
-        reauthzTimer = undefined;
-      }
-      const currentRoom = this.clientRoom.get(socket);
-      if (!currentRoom) return;
-      const r = this.rooms.get(currentRoom);
-      if (!r) return;
-      r.clients.delete(socket);
-      this.clientRoom.delete(socket);
-
-      if (r.clients.size <= 0) {
-        r.cleanupTimer = setTimeout(() => {
-          const room = this.rooms.get(currentRoom);
-          if (room && room.clients.size <= 0) {
-            room.ydoc.destroy();
-            this.rooms.delete(currentRoom);
-            this.logger.log(`Collaboration: cleaned up room=${currentRoom}`);
-          }
-        }, 300000);
-      }
-    });
-
-    socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+      room.ydoc.destroy();
+      this.rooms.delete(roomName);
+      this.logger.log(`Collaboration: evicted idle room=${roomName}`);
+      return true;
+    }
+    return false;
   }
 
   private _orgRoomCount(orgId: string): number {
