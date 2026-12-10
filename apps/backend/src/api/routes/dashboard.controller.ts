@@ -35,6 +35,30 @@ const KIND_PERMISSION_MAP: Record<AttentionKind, string> = {
   anomalies: 'analytics:read',
 };
 
+const isValidTimezone = (timezone?: string | null): timezone is string => {
+  if (!timezone) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// "today" must come from the Settings zone; the profile zone is only a
+// fallback for older clients that send no `?timezone=`.
+const resolveTimezone = (requested?: string, profile?: string | null) => {
+  if (isValidTimezone(requested)) {
+    return requested;
+  }
+  if (isValidTimezone(profile)) {
+    return profile;
+  }
+  return undefined;
+};
+
 @Controller('/dashboard')
 export class DashboardController {
   constructor(
@@ -138,6 +162,7 @@ export class DashboardController {
   async getAttention(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
+    @Query('timezone') requestedTimezone?: string,
   ) {
     if (!org?.id || !user?.id) {
       throw new UnauthorizedException();
@@ -159,7 +184,10 @@ export class DashboardController {
       planUsage = await this._dashboardService.buildPlanUsage(org, subscription, options);
     }
 
-    const timezone = (user as any).profile?.timezone;
+    const timezone = resolveTimezone(
+      requestedTimezone,
+      (user as any).profile?.timezone,
+    );
 
     return this._dashboardService.getAttention(
       org.id,

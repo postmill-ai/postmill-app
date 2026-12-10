@@ -182,6 +182,52 @@ describe('DashboardController', () => {
     );
   });
 
+  it('GET /attention forwards the configured timezone from the client', async () => {
+    await controller.getAttention(org, user, 'Pacific/Auckland');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('prefers a valid query zone over the profile zone', async () => {
+    const profiledUser = {
+      ...user,
+      profile: { timezone: 'America/Los_Angeles' },
+    } as any;
+
+    await controller.getAttention(org, profiledUser, 'Pacific/Auckland');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('falls back to the profile zone when the query zone is invalid', async () => {
+    const profiledUser = {
+      ...user,
+      profile: { timezone: 'America/Los_Angeles' },
+    } as any;
+
+    await controller.getAttention(org, profiledUser, 'Not/AZone');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'America/Los_Angeles',
+    );
+  });
+
   it('GET /brief returns the cached brief response', async () => {
     briefService.getCachedBrief.mockResolvedValue({
       brief: 'Already cached',

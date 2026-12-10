@@ -154,10 +154,47 @@ describe('DashboardBriefService', () => {
         'Pacific/Auckland'
       );
       expect(mockRedisService.set).toHaveBeenCalledWith(
-        'dashboard:brief:org-1:Pacific/Auckland:2026-12-11',
+        'dashboard:brief:org-1:2026-12-11',
         expect.any(String),
         expect.any(Number)
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one cache key for different spellings of the same zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+    try {
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockRedisService.get.mockResolvedValue(null);
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+      mockAiModelProvider.generateText.mockResolvedValue('brief text');
+      mockRedisService.set.mockResolvedValue(undefined);
+
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        [],
+        undefined,
+        'Pacific/Auckland'
+      );
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        [],
+        undefined,
+        'PACIFIC/auckland'
+      );
+
+      expect(
+        new Set(mockRedisService.set.mock.calls.map((call) => call[0]))
+      ).toEqual(new Set(['dashboard:brief:org-1:2026-12-11']));
     } finally {
       vi.useRealTimers();
     }

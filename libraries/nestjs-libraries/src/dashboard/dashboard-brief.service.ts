@@ -47,10 +47,11 @@ export class DashboardBriefService {
     private _redisService: RedisService
   ) {}
 
-  private _cacheKey(orgId: string, timezone: string, date: string) {
-    // The window is "today" in the caller's zone, so a brief generated for one
-    // zone must not be served to a member whose calendar day differs.
-    return `dashboard:brief:${orgId}:${timezone}:${date}`;
+  private _cacheKey(orgId: string, date: string) {
+    // The date already separates members on different calendar days. Do not add
+    // the zone: it arrives from the client, so different spellings of the same
+    // zone would each miss the cache and trigger a paid generation.
+    return `dashboard:brief:${orgId}:${date}`;
   }
 
   private _isValidTimezone(timezone: string) {
@@ -97,7 +98,7 @@ export class DashboardBriefService {
   ): Promise<DashboardBriefResponse | DashboardBriefCached> {
     const tz = this._userTimezone(user, timezone);
     const day = this._orgDay(user, tz);
-    const key = this._cacheKey(org.id, tz, day);
+    const key = this._cacheKey(org.id, day);
     try {
       const cached = await this._redisService.get(key);
       if (cached) {
@@ -131,7 +132,7 @@ export class DashboardBriefService {
 
     const tz = this._userTimezone(user, timezone);
     const day = this._orgDay(user, tz);
-    const key = this._cacheKey(org.id, tz, day);
+    const key = this._cacheKey(org.id, day);
 
     return singleFlight(key, async () => {
       try {
