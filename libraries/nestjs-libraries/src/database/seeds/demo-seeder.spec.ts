@@ -158,6 +158,41 @@ describe('DemoSeeder._seedCast', () => {
   });
 });
 
+describe('DemoSeeder._seedShortLinks', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2024-01-01T23:30:00.000Z'));
+    vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('stamps demo snapshots with UTC days on a non-UTC host', async () => {
+    const prisma = {
+      shortLink: { upsert: vi.fn().mockResolvedValue(undefined) },
+      shortLinkSnapshot: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        createMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const seeder = makeSeeder(prisma as never);
+    const posts = [{ id: 'post-1', campaign: true, state: 'PUBLISHED' }];
+
+    await (seeder as any)._seedShortLinks(ORG_ID, posts, () => 0.5);
+
+    const { data } = prisma.shortLinkSnapshot.createMany.mock.calls[0][0];
+    expect(data).toHaveLength(14);
+    data.forEach((row: any) =>
+      expect(row.date.toISOString()).toMatch(/T00:00:00\.000Z$/),
+    );
+    expect(data[0].date.toISOString()).toBe('2023-12-19T00:00:00.000Z');
+    expect(data[data.length - 1].date.toISOString()).toBe('2024-01-01T00:00:00.000Z');
+  });
+});
+
 describe('DemoSeeder.seed', () => {
   let previousNodeEnv: string | undefined;
 

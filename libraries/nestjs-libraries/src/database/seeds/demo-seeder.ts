@@ -699,7 +699,7 @@ export class DemoSeeder {
           organizationId: orgId,
           shortLinkId: id,
           clicks: Math.round((6 + i * 3) * Math.pow(1.13, age) * (0.8 + rand() * 0.4)),
-          date: dayjs().subtract(d, 'day').startOf('day').toDate(),
+          date: dayjs.utc().subtract(d, 'day').startOf('day').toDate(),
         });
       }
     }
