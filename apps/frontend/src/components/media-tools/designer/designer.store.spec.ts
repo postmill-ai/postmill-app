@@ -4222,6 +4222,57 @@ describe('duplication review regressions', () => {
     for (const copy of copiedShapes) expect(copy.parentId).toBe(copiedGroup.id);
   });
 
+  it('copies a self-parented group instead of skipping it as its own descendant', () => {
+    const store = createDesignerStore();
+    const group = (id: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().addElement({ ...group('g'), parentId: 'g' } as any);
+    store.getState().addElement({
+      id: 's', type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId: 'g',
+    });
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['g']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
+  it('copies a group cycle once when only one group is selected', () => {
+    const store = createDesignerStore();
+    const group = (id: string, parentId: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId,
+    });
+    store.getState().addElement(group('a', 'b') as any);
+    store.getState().addElement(group('b', 'a') as any);
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['a']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
+  it('copies a group cycle once when both groups are selected', () => {
+    const store = createDesignerStore();
+    const group = (id: string, parentId: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId,
+    });
+    store.getState().addElement(group('a', 'b') as any);
+    store.getState().addElement(group('b', 'a') as any);
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['a', 'b']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
   it.each(['image', 'video'] as const)('inserts a %s duplicate immediately after a non-last source', (mode) => {
     const store = createDesignerStore();
     if (mode === 'video') store.getState().setMode('video');

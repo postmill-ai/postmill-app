@@ -1344,22 +1344,25 @@ export const createDesignerStore = (
         // A selected group already takes its members with it. Copy those ids
         // only through the group, so a select-all does not duplicate them twice
         // (or leave the extra copy parented to the ORIGINAL group).
-        const insideSelectedGroup = new Set<string>();
-        for (const id of selected) {
+        const subtrees = new Map(selected.map((id) => {
           const el = children.find((e) => e.id === id);
-          if (el?.type === 'group') {
-            descendantIds(children, id).forEach((childId) => insideSelectedGroup.add(childId));
-          }
-        }
+          return [id, new Set(el?.type === 'group' ? descendantIds(children, id) : [])] as const;
+        }));
+        // A cyclic parentId chain makes a group its own descendant; only a
+        // strict ancestor takes the id with it.
+        const insideSelectedGroup = new Set(selected.filter((id) => selected.some((groupId) =>
+          groupId !== id && subtrees.get(groupId)?.has(id) && !subtrees.get(id)?.has(groupId))));
+        const copied = new Set<string>();
         const selectedIds: string[] = [];
         const copies = selected.flatMap((id) => {
-          if (insideSelectedGroup.has(id)) return [];
+          if (insideSelectedGroup.has(id) || copied.has(id)) return [];
           const el = children.find((e) => e.id === id);
           if (!el) return [];
 
           // Duplicating a group takes its contents with it.
           const subtree = el.type === 'group' ? descendantIds(children, id) : [];
           const sourceIds = [id, ...subtree];
+          sourceIds.forEach((sourceId) => copied.add(sourceId));
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
           const groupRemap: Record<string, string> = {};
           selectedIds.push(idMap.get(id) as string);
