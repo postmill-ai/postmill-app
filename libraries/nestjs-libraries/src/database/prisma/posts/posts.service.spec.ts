@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Logger } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
   PostsRepository: vi.fn(),
@@ -811,6 +811,41 @@ describe('connected channel provider resolution', () => {
     expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
     expect(result).toEqual([{ postId: 'draft-1', integration: 'int-1' }]);
   });
+
+  it.each(['schedule', 'now'] as const)(
+    'keeps the availability gate for a %s post',
+    async (type) => {
+      const { service, integrationManager, postRepository } = makePostsService();
+      integrationManager.getSocialIntegration.mockRejectedValue(
+        new NotFoundException('Integration not available: x')
+      );
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+
+      await expect(
+        service.createPost(
+          'org-1',
+          {
+            type,
+            date: '2099-01-01T10:00:00',
+            shortLink: false,
+            tags: [],
+            posts: [
+              {
+                integration: { id: 'int-1' },
+                settings: { __type: 'x' },
+                value: [{ content: 'Scheduled text', image: [] }],
+              },
+            ],
+          } as any,
+          'WEB'
+        )
+      ).rejects.toThrow('Integration not available: x');
+
+      expect(integrationManager.getSocialIntegration).toHaveBeenCalledWith('x', 'org-1');
+      expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('internal post comments', () => {

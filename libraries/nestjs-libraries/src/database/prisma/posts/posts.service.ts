@@ -1330,7 +1330,9 @@ export class PostsService {
       const providerIdentifier = (post.settings as any)?.__type;
       const provider = channellessDraft
         ? undefined
-        : this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier);
+        : body.type === 'draft'
+          ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
+          : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
       if (!channellessDraft && !provider) {
         throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
       }
